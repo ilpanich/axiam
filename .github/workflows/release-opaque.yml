@@ -455,7 +455,7 @@ jobs:
       # release (release.yml). Without this, whichever of the two releases was
       # created last took it — and with the server release failing on beta17
       # and beta18, `releases/latest` resolved to this library bundle.
-      - uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228  # v3.0.2
+      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3  # v3.0.4
         with:
           files: dist/*
           fail_on_unmatched_files: true

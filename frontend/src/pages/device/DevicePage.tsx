@@ -34,7 +34,11 @@ interface DecideOutcome {
 export function DevicePage() {
   const [searchParams] = useSearchParams();
   const [step, setStep] = useState<Step>("entry");
-  const [rawCode, setRawCode] = useState("");
+  // A `?user_code=` (the QR-code path, below) seeds the field on first render,
+  // so the code shows while it verifies without a setState inside the effect.
+  const [rawCode, setRawCode] = useState(() =>
+    normalizeUserCode(searchParams.get("user_code") ?? ""),
+  );
   const [verifying, setVerifying] = useState(false);
   const [deciding, setDeciding] = useState(false);
   const [error, setError] = useState("");
@@ -76,7 +80,10 @@ export function DevicePage() {
   const prefillCode = searchParams.get("user_code");
   useEffect(() => {
     if (prefillCode) {
-      setRawCode(normalizeUserCode(prefillCode));
+      // A fetch started by the URL is the external sync effects are for; the
+      // loading/error flags runVerify sets before its first await are part of it.
+      // runVerify also stores the normalized code once the server answers.
+      // oxlint-disable-next-line react/set-state-in-effect
       void runVerify(prefillCode);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -20,6 +20,7 @@ mod common;
 
 use std::sync::Arc;
 
+use axiam_core::error::AxiamError;
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::CreateUser;
@@ -109,7 +110,7 @@ async fn a_cancel_and_the_purge_claim_sent_together_never_both_win() {
                 let found = repo.find_by_token_hash(tenant, &format!("h-{round}")).await;
                 assert!(found.unwrap().is_some(), "round {round}: the read");
                 barrier.wait().await;
-                repo.cancel_pending(tenant, request).await.unwrap()
+                repo.cancel_pending(tenant, request).await
             })
         };
         let claim = {
@@ -128,31 +129,44 @@ async fn a_cancel_and_the_purge_claim_sent_together_never_both_win() {
                 // across the rounds, so both outcomes are exercised.
                 let stagger = u64::try_from(round % 4).unwrap() * 400;
                 tokio::time::sleep(std::time::Duration::from_micros(stagger)).await;
-                repo.claim_for_purge(tenant, user, sweep_now, lease())
-                    .await
-                    .unwrap()
+                repo.claim_for_purge(tenant, user, sweep_now, lease()).await
             })
         };
-        let cancelled = cancel.await.unwrap();
-        let claimed = claim.await.unwrap();
+        // A side the engine aborts on the conflict answers `WriteContention`
+        // (the REST layer's 503 + Retry-After): nothing of it committed, so it
+        // did not win. Any other error is a failure.
+        let cancelled = lost_to_contention(cancel.await.unwrap(), round);
+        let claimed = lost_to_contention(claim.await.unwrap(), round);
 
         let account = SurrealUserRepository::new(db.handle())
             .get_by_id(tenant, user)
             .await
             .unwrap();
         match (cancelled, claimed) {
-            (CancelOutcome::Cancelled, PurgeClaimOutcome::NotDue) => {
+            (Some(CancelOutcome::Cancelled), Some(PurgeClaimOutcome::NotDue) | None) => {
                 assert!(!account.deletion_pending, "round {round}: active again");
                 cancels_won += 1;
             }
-            (CancelOutcome::Erasing, PurgeClaimOutcome::Claimed) => {
+            (Some(CancelOutcome::Erasing) | None, Some(PurgeClaimOutcome::Claimed)) => {
                 assert!(account.deletion_pending, "round {round}: still due");
                 claims_won += 1;
             }
+            // Both aborted: nothing committed, which is safe; the account is
+            // as it was, and the cancel and the sweep each retry.
+            (None, None) => assert!(account.deletion_pending, "round {round}: untouched"),
             other => panic!("round {round}: both or neither won: {other:?}"),
         }
     }
     eprintln!("cancels won {cancels_won}, claims won {claims_won}");
+}
+
+/// `Some(outcome)`, or `None` when the engine aborted the write on the conflict.
+fn lost_to_contention<T>(result: Result<T, AxiamError>, round: usize) -> Option<T> {
+    match result {
+        Ok(outcome) => Some(outcome),
+        Err(AxiamError::WriteContention) => None,
+        Err(e) => panic!("round {round}: {e:?}"),
+    }
 }
 
 /// Sequentially: each order, and each other state a cancel can meet.

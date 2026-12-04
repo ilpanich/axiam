@@ -330,6 +330,10 @@ export function LoginPage() {
     // every time; from here that is an unbroken sequence of sign-in forms, and
     // after three in a minute the honest answer is to stop. See `@/lib/reauth`.
     if (returnTo && !recordReauthAttempt(returnTo)) {
+      // Not derivable during render: recordReauthAttempt writes the attempt
+      // to storage, so it must run exactly once, here, and its verdict can
+      // only reach the render through state.
+      // oxlint-disable-next-line react/set-state-in-effect
       setLoopBlocked(m.loopBlocked);
       return;
     }

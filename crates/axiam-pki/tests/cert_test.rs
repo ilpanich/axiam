@@ -1118,6 +1118,27 @@ async fn cert_generate_grants_the_full_window_when_the_issuer_allows_it() {
         "the full requested window must be granted, not quietly shortened"
     );
     assert_eq!(generated.certificate.status, CertificateStatus::Active);
+
+    // The row's window is the certificate's, to the second: X.509 times carry
+    // no fraction, and a row that began a fraction of a second after its
+    // certificate refused whole-second validity checks (the SAML IdP's) for
+    // the rest of the second it was issued in.
+    use x509_parser::certificate::X509Certificate;
+    use x509_parser::prelude::FromDer;
+    let (_, block) =
+        x509_parser::pem::parse_x509_pem(generated.certificate.public_cert_pem.as_bytes())
+            .expect("PEM");
+    let (_, cert) = X509Certificate::from_der(&block.contents).expect("DER");
+    assert_eq!(
+        generated.certificate.not_before.timestamp_nanos_opt(),
+        Some(cert.validity().not_before.timestamp() * 1_000_000_000),
+        "the row's not_before is the certificate's notBefore"
+    );
+    assert_eq!(
+        generated.certificate.not_after.timestamp_nanos_opt(),
+        Some(cert.validity().not_after.timestamp() * 1_000_000_000),
+        "the row's not_after is the certificate's notAfter"
+    );
 }
 
 /// RSA-4096 issuance end to end.

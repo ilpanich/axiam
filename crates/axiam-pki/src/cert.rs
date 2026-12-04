@@ -10,7 +10,7 @@ use axiam_core::models::server_names::{RequestedName, check_leaf_names};
 use axiam_core::repository::{
     CaCertificateRepository, CertificateRepository, PaginatedResult, Pagination,
 };
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, SubsecRound, Utc};
 use rcgen::{
     CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose,
     SanType,
@@ -340,8 +340,13 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
         // to produce for both that case and a genuine decryption failure.
         let store = self.custodians.store_for(ca_cert.key_custody)?;
 
-        let not_before = now;
-        let requested_not_after = now
+        // Whole seconds: an X.509 validity time has no fraction, so the window
+        // the row records must be the one the certificate carries. A row
+        // keeping `now`'s fraction began up to a second after its certificate
+        // and refused a signer that checks at whole seconds (the SAML IdP
+        // does) for the rest of the second it was issued in.
+        let not_before = now.trunc_subsecs(0);
+        let requested_not_after = not_before
             .checked_add_signed(Duration::days(i64::from(validity_days)))
             .ok_or_else(|| AxiamError::Validation {
                 message: "validity_days produces a date out of range".into(),

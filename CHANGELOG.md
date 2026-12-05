@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-12-05
+
 ### Added
 
 - Production profiles for the Docker Compose stack: `just prod-up-performance`
@@ -45,6 +47,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (suspended-tenant enforcement, PKCE downgrade refusal, introspection and
   audit-read scoping, the caches on by default and their cross-replica
   revocation window, contracts 1.68–1.69), and the post-quantum edge.
+
+- Pin the prod compose subnet and set TRUSTED_PROXIES in the security profile
+
+- Publish benchmark run 8; add high-performance and high-security prod profiles
+
+- Drop the RUSTSEC-2026-0594 ignore; restate RUSTSEC-2023-0071
+
+### Fixed
+
+- Rsa 0.10 (Marvin) and actix-web cookie 0.18 (nonce reuse)
 
 ## [1.4.1] - 2026-12-05
 

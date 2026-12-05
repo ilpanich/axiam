@@ -9,8 +9,8 @@
     "license": {
       "name": "Apache-2.0"
     },
-    "version": "1.4.1",
-    "x-axiam-spec-digest": "sha256:793f2698fa9be9b61bd62b50e6b056da0b8b3714b4b60372f12fb0c3337c4fd8"
+    "version": "1.4.2",
+    "x-axiam-spec-digest": "sha256:57f9652e5c9cdd505f6688a8f0745fc3095cf550da710ab9111b0895f2ec746d"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {

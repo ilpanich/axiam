@@ -188,7 +188,10 @@ EXEMPT: dict[str, str] = {
         "Health & observability page"
     ),
     "AXIAM__AUTH__SESSION_VALIDATION_CACHE_TTL_SECS": "covered with the caches on the Deploy page",
-    "AXIAM__AUTHZ__DECISION_CACHE_BROADCAST_ENABLED": "covered with the caches on the Deploy page",
+    # `AXIAM__AUTHZ__DECISION_CACHE_BROADCAST_ENABLED` was exempt here as
+    # "covered with the caches on the Deploy page". The high-performance prod
+    # profile (123bb1f) turns it on, and the configuration page's profile table
+    # now names it with that value, so the exemption is gone.
     # `AXIAM__GRPC__GRPC_ADMIN_PER_SEC` was exempt on the ground that the gRPC
     # per-family limits are on the gRPC API page. They were — as a description,
     # without the key's name. The beta11 remediation moved `ReactorAdminService`

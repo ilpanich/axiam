@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-05
+
 ### Changed
 
 - Benchmark run 7 (AXIAM 1.4.0, 2026-12-03/05) is published: the eighth draft of
@@ -28,6 +30,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `credential_hash`. The website and the analysis state both products' Argon2id
   parameters (OWASP-equivalent, AXIAM's the more memory-hard) and that
   surrealdb/surrealdb#7667 was closed without a linked fix.
+
+- bench-vm: let run 8 accept product drift on main, recorded
+
+- Prepare run 8 on the run-7 VM; state both Argon2id configurations
+
+- Publish benchmark run 7 (AXIAM 1.4.0) — website, analysis, comparisons
+
+- A write aborted on contention lost the cancel/purge race
+
+- Bump actix-http
+
+- Bump the minor-patch group in /frontend with 10 updates
+
+- Bump softprops/action-gh-release from 3.0.2 to 3.0.4
+
+- Bump actions/download-artifact from 8.0.1 to 8.0.2
+
+- Bump EmbarkStudios/cargo-deny-action from 2.1.3 to 2.1.5
+
+- Bump github/codeql-action/upload-sarif
+
+- Bump sigstore/cosign-installer from 4.1.3 to 4.1.4
+
+- Run 6c — queries checked over the whole 3.x-to-1.3.1 range; 3.3.4 fallback
+
+- Run 6c — AXIAM 1.3.1 on a SurrealDB 3.3.5 server
+
+- Run 6b — the comparison with every role's cap raised, on AXIAM 1.3.1
+
+- Put SDK_BENCH_CONCURRENCY before just in the SDK-pass command
+
+- Target the VM comparison round at v1.3.0 (SurrealDB 4.0)
+
+- Runbook for the comparison round on a dedicated Infomaniak VM
 
 ### Added
 
@@ -51,10 +87,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   like for like on every target; AXIAM's first refresh token comes from the
   authorization-code flow with PKCE.
 
+- run7.sh — benchmark run 7 (AXIAM 1.4.0) end to end, unattended
+
+- oauth2_refresh_grant — the OAuth2 refresh grant, like for like
+
+- Provision the benchmark VM with OpenTofu and five host scripts
+
 ### Fixed
 
 - The C# SDK bench targets `net10.0`, as the SDK does; the per-run retarget of
   runbook §5.1 is no longer needed.
+
+- Record a leaf's validity window at whole seconds
+
+- Bump cross-spawn to 7.1.2 in b7-mcp-server
+
+- Suppress RUSTSEC-2026-0620 and satisfy oxlint 1.95 set-state-in-effect
+
+- Build the Java SDK with its own Maven, and verify the PATH the benches see
+
+- Install a just that can parse the benchmark justfile
+
+- Install Go from the module proxy when go.dev fails
+
+- Say where a host script stopped, and find swiftly's env wherever it is
 
 ## [1.4.0] - 2026-11-28
 

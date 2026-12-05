@@ -162,13 +162,13 @@ async fn login(
     assert_eq!(resp.status().as_u16(), 200, "login must succeed");
     let access = resp
         .response()
-        .cookies()
+        .cookies_0_18()
         .find(|c| c.name() == "axiam_access")
         .map(|c| c.value().to_owned())
         .expect("axiam_access cookie");
     let csrf = resp
         .response()
-        .cookies()
+        .cookies_0_18()
         .find(|c| c.name() == "axiam_csrf")
         .map(|c| c.value().to_owned())
         .expect("axiam_csrf cookie");

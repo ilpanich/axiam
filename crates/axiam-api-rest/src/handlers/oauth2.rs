@@ -758,7 +758,7 @@ async fn resolve_authorize_principal<C: Connection + Clone>(
     }
 
     // The cookie, and whether it still names a live session in this tenant.
-    let presented = http_req.cookie(crate::middleware::csrf::COOKIE_OP_SESSION);
+    let presented = http_req.cookie_0_18(crate::middleware::csrf::COOKIE_OP_SESSION);
     let resolved = match presented.as_ref() {
         Some(cookie) => {
             let digest = axiam_auth::token::hash_browser_session_token(cookie.value());
@@ -1183,7 +1183,7 @@ async fn resolve_authorize_principal<C: Connection + Clone>(
         // a tenant path, the bare one otherwise — and only that copy. The
         // others may hold a later sign-in into another tenant that is still
         // good where it is scoped.
-        builder.cookie(crate::middleware::csrf::clear_presented_op_session_cookie(
+        builder.cookie_0_18(crate::middleware::csrf::clear_presented_op_session_cookie(
             crate::middleware::tenant_path::binding_of(http_req).map(|b| b.tenant_id),
         ));
     }
@@ -4470,7 +4470,7 @@ pub async fn userinfo_post<C: Connection + Clone>(
     let header_present = req
         .headers()
         .contains_key(actix_web::http::header::AUTHORIZATION);
-    let cookie_present = req.cookie("axiam_access").is_some();
+    let cookie_present = req.cookie_0_18("axiam_access").is_some();
     if header_present || cookie_present {
         return HttpResponse::BadRequest().json(OAuth2ErrorResponse {
             error: "invalid_request".into(),
@@ -6717,7 +6717,7 @@ pub async fn end_session_at_cookie_path<C: Connection + Clone>(
         ));
     };
 
-    if let Some(cookie) = req.cookie(crate::middleware::csrf::COOKIE_OP_SESSION) {
+    if let Some(cookie) = req.cookie_0_18(crate::middleware::csrf::COOKIE_OP_SESSION) {
         let digest = axiam_auth::token::hash_browser_session_token(cookie.value());
         match state
             .session_repo
@@ -6836,7 +6836,7 @@ fn clear_logout_cookies(
     tenant_id: Uuid,
 ) {
     for cookie in logout_cookies(config, tenant_id) {
-        response.cookie(cookie);
+        response.cookie_0_18(cookie);
     }
 }
 
@@ -6847,7 +6847,7 @@ fn clear_logout_cookies(
 pub(crate) fn logout_cookies(
     config: &axiam_auth::config::AuthConfig,
     tenant_id: Uuid,
-) -> Vec<actix_web::cookie::Cookie<'static>> {
+) -> Vec<actix_web::cookie_0_18::Cookie<'static>> {
     let mut cookies = api_logout_cookies(config);
     cookies.extend(crate::middleware::csrf::clear_op_session_cookies(
         tenant_id, config,
@@ -6860,7 +6860,7 @@ pub(crate) fn logout_cookies(
 /// credential its retry needs (F4-R12-07).
 pub(crate) fn api_logout_cookies(
     config: &axiam_auth::config::AuthConfig,
-) -> Vec<actix_web::cookie::Cookie<'static>> {
+) -> Vec<actix_web::cookie_0_18::Cookie<'static>> {
     let cookie_secure = config.cookie_secure;
     vec![
         crate::middleware::csrf::clear_access_cookie(cookie_secure),
@@ -6925,7 +6925,7 @@ fn logout_incomplete_page(
         .content_type("text/html; charset=utf-8");
     if keep_op_session {
         for cookie in api_logout_cookies(config) {
-            response.cookie(cookie);
+            response.cookie_0_18(cookie);
         }
     } else {
         clear_logout_cookies(&mut response, config, tenant_id);
@@ -7426,7 +7426,10 @@ mod logout_incomplete_tests {
     use axiam_auth::config::AuthConfig;
 
     fn cleared_cookie_names(response: &HttpResponse) -> Vec<String> {
-        response.cookies().map(|c| c.name().to_owned()).collect()
+        response
+            .cookies_0_18()
+            .map(|c| c.name().to_owned())
+            .collect()
     }
 
     /// F4-R12-07: a failed logout leaves the session live, so on the cookie

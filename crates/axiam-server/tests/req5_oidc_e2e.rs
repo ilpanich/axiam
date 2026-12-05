@@ -17,7 +17,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::Duration as CDuration;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey;
 use rsa::pkcs1::EncodeRsaPrivateKey;
 use rsa::traits::PublicKeyParts;
 use serde_json::json;
@@ -38,8 +38,8 @@ struct TestKeys {
 
 impl TestKeys {
     fn generate(kid: &str) -> Self {
-        let mut rng = rand_core::OsRng;
-        let private_key = RsaPrivateKey::new(&mut rng, 2048).expect("generate RSA key");
+        let mut rng = rand::rng();
+        let private_key = PrivateKey::new(&mut rng, 2048).expect("generate RSA key");
 
         let private_key_pem = private_key
             .to_pkcs1_pem(rsa::pkcs8::LineEnding::LF)
@@ -47,8 +47,8 @@ impl TestKeys {
             .to_string();
 
         // Extract modulus (n) and public exponent (e) for JWK.
-        let n = URL_SAFE_NO_PAD.encode(private_key.n().to_bytes_be());
-        let e = URL_SAFE_NO_PAD.encode(private_key.e().to_bytes_be());
+        let n = URL_SAFE_NO_PAD.encode(private_key.n().to_be_bytes_trimmed_vartime());
+        let e = URL_SAFE_NO_PAD.encode(private_key.e().to_be_bytes_trimmed_vartime());
 
         let jwk_json = json!({
             "kty": "RSA",

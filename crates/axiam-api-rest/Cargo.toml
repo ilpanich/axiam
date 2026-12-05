@@ -97,10 +97,10 @@ tracing-subscriber = { workspace = true }
 # first-time-SSO e2e (CQ-B40). Versions/rationale mirror axiam-server's
 # existing req5_oidc_e2e.rs dev-dependencies exactly.
 wiremock = "0.6"
-rsa = { version = "0.9", features = ["sha2"] }
-# rsa 0.9 requires a rand_core 0.6 CryptoRng; the workspace `rand` (0.9) ThreadRng
-# does not satisfy it. Use rand_core 0.6 OsRng for RSA test-key generation.
-rand_core = { version = "0.6", features = ["getrandom"] }
+# 0.10 for the Marvin fix (GHSA-c38w-74pg-36hr); `pkcs1/pem` is what
+# `to_pkcs1_pem` needs now that rsa has no `pem` feature of its own.
+rsa = "0.10"
+pkcs1 = { version = "0.8", features = ["pem"] }
 # Generates ephemeral Ed25519 JWT signing keypairs at test runtime instead of
 # embedding literal PEM key material in source (GitGuardian: no new secret
 # literals). Already a workspace dependency (axiam-pki, axiam-server).

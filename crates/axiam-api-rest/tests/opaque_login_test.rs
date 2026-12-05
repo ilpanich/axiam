@@ -259,7 +259,7 @@ async fn password_login(
     }
     let mut access = None;
     let mut csrf = None;
-    for cookie in resp.response().cookies() {
+    for cookie in resp.response().cookies_0_18() {
         match cookie.name() {
             "axiam_access" => access = Some(cookie.value().to_string()),
             "axiam_csrf" => csrf = Some(cookie.value().to_string()),
@@ -341,11 +341,11 @@ async fn enroll_via_password_change(
     let req = test::TestRequest::post()
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/auth/password/change")
-        .cookie(actix_web::cookie::Cookie::new(
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
             "axiam_access",
             access.to_string(),
         ))
-        .cookie(actix_web::cookie::Cookie::new(
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
             "axiam_csrf",
             csrf.to_string(),
         ))
@@ -372,7 +372,7 @@ async fn opaque_login(
     serde_json::Value,
     u16,
     serde_json::Value,
-    Vec<actix_web::cookie::Cookie<'static>>,
+    Vec<actix_web::cookie_0_18::Cookie<'static>>,
 ) {
     let (state, ke1) = ClientLoginState::start(password).unwrap();
 
@@ -418,10 +418,10 @@ async fn opaque_login(
         .to_request();
     let resp = test::call_service(app, req).await;
     let status = resp.status().as_u16();
-    let cookies: Vec<actix_web::cookie::Cookie<'static>> = resp
+    let cookies: Vec<actix_web::cookie_0_18::Cookie<'static>> = resp
         .response()
-        .cookies()
-        .map(actix_web::cookie::Cookie::into_owned)
+        .cookies_0_18()
+        .map(actix_web::cookie_0_18::Cookie::into_owned)
         .collect();
     let body: serde_json::Value = test::read_body_json(resp).await;
     (start_status, started, status, body, cookies)
@@ -515,10 +515,12 @@ async fn d11_an_opaque_sign_in_sets_the_bare_and_the_tenant_op_cookie() {
         assert!(!c.value().is_empty());
         assert!(c.http_only().unwrap_or(false));
         assert!(c.secure().unwrap_or(false));
-        assert_eq!(c.same_site(), Some(actix_web::cookie::SameSite::Lax));
+        assert_eq!(c.same_site(), Some(actix_web::cookie_0_18::SameSite::Lax));
         assert_eq!(
             c.max_age(),
-            Some(actix_web::cookie::time::Duration::seconds(lifetime as i64))
+            Some(actix_web::cookie_0_18::time::Duration::seconds(
+                lifetime as i64
+            ))
         );
     }
 }
@@ -720,8 +722,11 @@ async fn a_record_is_refused_when_the_tenant_has_opaque_disabled() {
     let req = test::TestRequest::post()
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/auth/password/change")
-        .cookie(actix_web::cookie::Cookie::new("axiam_access", access))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", csrf.clone()))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new("axiam_access", access))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            csrf.clone(),
+        ))
         .insert_header(("X-CSRF-Token", csrf))
         .set_json(serde_json::json!({
             "current_password": password(),
@@ -1237,7 +1242,7 @@ async fn finish_held(
     let status = resp.status().as_u16();
     let session = resp
         .response()
-        .cookies()
+        .cookies_0_18()
         .any(|c| c.name() == "axiam_access");
     (status, session)
 }
@@ -1345,8 +1350,11 @@ async fn n7_a_change_without_a_record_retires_the_old_opaque_record() {
     let req = test::TestRequest::post()
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/auth/password/change")
-        .cookie(actix_web::cookie::Cookie::new("axiam_access", access))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", csrf.clone()))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new("axiam_access", access))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            csrf.clone(),
+        ))
         .insert_header(("X-CSRF-Token", csrf))
         .set_json(serde_json::json!({
             "current_password": new_password(),

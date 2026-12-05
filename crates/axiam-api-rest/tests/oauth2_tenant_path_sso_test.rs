@@ -29,7 +29,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use actix_web::cookie::{Cookie, SameSite, time::Duration};
+use actix_web::cookie_0_18::{Cookie, SameSite, time::Duration};
 use actix_web::{App, test, web};
 use axiam_api_rest::authz::{AllowAllAuthzChecker, AuthzChecker};
 use axiam_api_rest::state::AppState;
@@ -293,7 +293,7 @@ fn login_request(org_id: Uuid, tenant_id: Uuid, username: &str) -> test::TestReq
 /// Every `axiam_op_session` `Set-Cookie` a response carries, in order.
 fn op_cookies(resp: &actix_web::dev::ServiceResponse) -> Vec<Cookie<'static>> {
     resp.response()
-        .cookies()
+        .cookies_0_18()
         .filter(|c| c.name() == "axiam_op_session")
         .map(Cookie::into_owned)
         .collect()
@@ -1437,7 +1437,7 @@ async fn sign_in_full(app: &impl TestApp, org_id: Uuid, tenant_id: Uuid) -> Sign
     assert_eq!(resp.status().as_u16(), 200, "login must succeed");
     let value = |name: &str| {
         resp.response()
-            .cookies()
+            .cookies_0_18()
             .find(|c| c.name() == name)
             .map(|c| c.value().to_owned())
             .unwrap_or_else(|| panic!("the login must set {name}"))
@@ -1599,7 +1599,7 @@ async fn d11_logout_by_an_org_level_principal_acting_on_a_child_tenant_ends_its_
     );
     let cookie = |name: &str| {
         resp.response()
-            .cookies()
+            .cookies_0_18()
             .find(|c| c.name() == name)
             .map(|c| c.value().to_owned())
             .unwrap()

@@ -75,7 +75,23 @@ serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 
 # Web framework
-actix-web = "4"
+# Default features minus `cookies`, plus `cookies-0_18`: the default `cookies`
+# feature is cookie 0.16, which GHSA-8wcq-xq25-7fhm (private-jar nonce reuse
+# after fork, fixed in 0.18.3) leaves unpatched. actix-web 4.21 is the first
+# release that offers 0.18; its API is `actix_web::cookie_0_18` and the
+# `*_0_18` methods. Every crate in the graph that enables actix-web's
+# `default` would put 0.16 back, so `cargo tree -i cookie@0.16.2` must stay empty.
+actix-web = { version = "4.21", default-features = false, features = [
+    "macros",
+    "compress-brotli",
+    "compress-gzip",
+    "compress-zstd",
+    "cookies-0_18",
+    "http2",
+    "unicode",
+    "compat",
+    "ws",
+] }
 actix-rt = "2"
 actix-http = "3"
 actix-cors = "0.7"

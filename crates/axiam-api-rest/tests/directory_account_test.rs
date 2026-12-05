@@ -239,11 +239,11 @@ fn post(uri: &str, body: serde_json::Value) -> test::TestRequest {
 }
 
 fn with_session(req: test::TestRequest, session: &(String, String)) -> test::TestRequest {
-    req.cookie(actix_web::cookie::Cookie::new(
+    req.cookie_0_18(actix_web::cookie_0_18::Cookie::new(
         "axiam_access",
         session.0.clone(),
     ))
-    .cookie(actix_web::cookie::Cookie::new(
+    .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
         "axiam_csrf",
         session.1.clone(),
     ))
@@ -280,7 +280,7 @@ async fn login(
     }
     let mut access = None;
     let mut csrf = None;
-    for cookie in resp.response().cookies() {
+    for cookie in resp.response().cookies_0_18() {
         match cookie.name() {
             "axiam_access" => access = Some(cookie.value().to_string()),
             "axiam_csrf" => csrf = Some(cookie.value().to_string()),
@@ -588,7 +588,7 @@ async fn opaque_never_authenticates_a_directory_account() {
         401,
         "login/finish must refuse a directory account"
     );
-    assert_eq!(resp.response().cookies().count(), 0);
+    assert_eq!(resp.response().cookies_0_18().count(), 0);
 
     // The start door: a fresh exchange is served the decoy, which the client
     // cannot open even with the right password.

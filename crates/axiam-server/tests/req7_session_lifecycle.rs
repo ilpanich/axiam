@@ -184,12 +184,12 @@ async fn login(
     }
     let access = resp
         .response()
-        .cookies()
+        .cookies_0_18()
         .find(|c| c.name() == "axiam_access")
         .map(|c| c.value().to_owned())?;
     let csrf = resp
         .response()
-        .cookies()
+        .cookies_0_18()
         .find(|c| c.name() == "axiam_csrf")
         .map(|c| c.value().to_owned())?;
     Some((access, csrf))

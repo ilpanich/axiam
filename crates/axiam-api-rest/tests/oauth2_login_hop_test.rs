@@ -240,7 +240,7 @@ async fn sign_in(app: &impl TestApp, org_id: Uuid, tenant_id: Uuid) -> String {
     let resp = test::call_service(app, req).await;
     assert_eq!(resp.status().as_u16(), 200, "login must succeed");
     resp.response()
-        .cookies()
+        .cookies_0_18()
         .find(|c| c.name() == "axiam_op_session")
         .map(|c| c.value().to_owned())
         .expect("a browser login must set axiam_op_session")
@@ -647,7 +647,7 @@ async fn a_stale_op_cookie_produces_a_reauth_hop_and_is_cleared() {
     );
     let removal = resp
         .response()
-        .cookies()
+        .cookies_0_18()
         .find(|c| c.name() == "axiam_op_session")
         .expect("the dead cookie must be cleared");
     assert_eq!(removal.value(), "");
@@ -1037,12 +1037,12 @@ async fn t0_6_a_browser_login_sets_the_op_session_cookie_with_its_intended_attri
     let resp = test::call_service(&app, req).await;
     assert_eq!(resp.status().as_u16(), 200);
 
-    let cookies: Vec<_> = resp.response().cookies().collect();
+    let cookies: Vec<_> = resp.response().cookies_0_18().collect();
     let op = cookies
         .iter()
         .find(|c| c.name() == "axiam_op_session")
         .expect("axiam_op_session");
-    assert_eq!(op.same_site(), Some(actix_web::cookie::SameSite::Lax));
+    assert_eq!(op.same_site(), Some(actix_web::cookie_0_18::SameSite::Lax));
     assert_eq!(op.path(), Some("/oauth2/authorize"));
     assert!(op.http_only().unwrap_or(false));
     assert!(!op.value().is_empty());
@@ -1056,7 +1056,7 @@ async fn t0_6_a_browser_login_sets_the_op_session_cookie_with_its_intended_attri
             .unwrap_or_else(|| panic!("{name} must still be set"));
         assert_eq!(
             c.same_site(),
-            Some(actix_web::cookie::SameSite::Strict),
+            Some(actix_web::cookie_0_18::SameSite::Strict),
             "{name} must remain SameSite=Strict"
         );
     }
@@ -1101,7 +1101,7 @@ async fn logging_out_clears_the_op_session_cookie_and_the_session_it_names() {
         }))
         .to_request();
     let login = test::call_service(&app, req).await;
-    let cookies: Vec<_> = login.response().cookies().collect();
+    let cookies: Vec<_> = login.response().cookies_0_18().collect();
     let op_cookie = cookies
         .iter()
         .find(|c| c.name() == "axiam_op_session")
@@ -1134,7 +1134,7 @@ async fn logging_out_clears_the_op_session_cookie_and_the_session_it_names() {
     assert_eq!(out.status().as_u16(), 204);
     let removal = out
         .response()
-        .cookies()
+        .cookies_0_18()
         .find(|c| c.name() == "axiam_op_session")
         .expect("logout must clear the OP cookie");
     assert_eq!(removal.value(), "");
@@ -1268,7 +1268,7 @@ async fn an_op_session_stops_authorizing_once_its_account_is_suspended_or_remove
         );
         let removal = resp
             .response()
-            .cookies()
+            .cookies_0_18()
             .find(|c| c.name() == "axiam_op_session")
             .unwrap_or_else(|| panic!("{status:?}: the cookie must be cleared"));
         assert_eq!(removal.value(), "");
@@ -1438,7 +1438,7 @@ async fn a_sign_in_never_adopts_an_op_cookie_the_browser_already_holds() {
     };
     let minted_by = |resp: &actix_web::dev::ServiceResponse| {
         resp.response()
-            .cookies()
+            .cookies_0_18()
             .find(|c| c.name() == "axiam_op_session")
             .map(|c| c.value().to_owned())
             .expect("a browser login must set axiam_op_session")
@@ -1515,7 +1515,7 @@ async fn a_password_step_that_still_owes_a_second_factor_sets_no_op_session() {
     assert_eq!(resp.status().as_u16(), 202, "a second factor is owed");
     assert!(
         resp.response()
-            .cookies()
+            .cookies_0_18()
             .all(|c| c.name() != "axiam_op_session"),
         "the password step alone must not establish an OP session"
     );

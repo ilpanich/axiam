@@ -488,7 +488,10 @@ async fn post_with_failing_audit(uri: &str, tag: &str) -> (Fixture, Vec<Value>) 
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri(uri)
         .insert_header(("Authorization", format!("Bearer {token}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(json!({}))
         .to_request();

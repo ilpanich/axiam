@@ -422,11 +422,11 @@ mod tests {
     /// `LazyLock` so the ~100ms keygen happens once for the whole module
     /// rather than per test.
     static TEST_LEAF_RSA_PKCS8_PEM: LazyLock<String> = LazyLock::new(|| {
-        use rsa::RsaPrivateKey;
+        use rsa::PrivateKey;
         use rsa::pkcs8::{EncodePrivateKey, LineEnding};
 
-        let mut rng = rand_core::OsRng;
-        RsaPrivateKey::new(&mut rng, 2048)
+        let mut rng = rand::rng();
+        PrivateKey::new(&mut rng, 2048)
             .expect("generate throwaway test RSA key")
             .to_pkcs8_pem(LineEnding::LF)
             .expect("encode throwaway test key as PKCS#8 PEM")

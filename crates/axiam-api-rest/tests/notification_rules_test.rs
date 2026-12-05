@@ -139,7 +139,10 @@ async fn create_list_get_update_delete_roundtrip() {
     let req = test::TestRequest::post()
         .uri("/api/v1/notification-rules")
         .insert_header(("Authorization", format!("Bearer {token}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(valid_body())
         .to_request();
@@ -154,7 +157,10 @@ async fn create_list_get_update_delete_roundtrip() {
     let req = test::TestRequest::get()
         .uri("/api/v1/notification-rules")
         .insert_header(("Authorization", format!("Bearer {token}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .to_request();
     let resp = test::call_service(&app, req).await;
@@ -166,7 +172,10 @@ async fn create_list_get_update_delete_roundtrip() {
     let req = test::TestRequest::get()
         .uri(&format!("/api/v1/notification-rules/{id}"))
         .insert_header(("Authorization", format!("Bearer {token}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .to_request();
     let resp = test::call_service(&app, req).await;
@@ -176,7 +185,10 @@ async fn create_list_get_update_delete_roundtrip() {
     let req = test::TestRequest::put()
         .uri(&format!("/api/v1/notification-rules/{id}"))
         .insert_header(("Authorization", format!("Bearer {token}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(json!({ "name": "Renamed", "enabled": false }))
         .to_request();
@@ -190,7 +202,10 @@ async fn create_list_get_update_delete_roundtrip() {
     let req = test::TestRequest::delete()
         .uri(&format!("/api/v1/notification-rules/{id}"))
         .insert_header(("Authorization", format!("Bearer {token}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .to_request();
     let resp = test::call_service(&app, req).await;
@@ -200,7 +215,10 @@ async fn create_list_get_update_delete_roundtrip() {
     let req = test::TestRequest::get()
         .uri(&format!("/api/v1/notification-rules/{id}"))
         .insert_header(("Authorization", format!("Bearer {token}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .to_request();
     let resp = test::call_service(&app, req).await;
@@ -227,7 +245,10 @@ async fn create_rejects_invalid_payloads() {
         let req = test::TestRequest::post()
             .uri("/api/v1/notification-rules")
             .insert_header(("Authorization", format!("Bearer {token}")))
-            .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+            .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+                "axiam_csrf",
+                CSRF_TOKEN,
+            ))
             .insert_header(("X-CSRF-Token", CSRF_TOKEN))
             .set_json(&body)
             .to_request();
@@ -251,7 +272,10 @@ async fn update_validates_fields() {
     let req = test::TestRequest::post()
         .uri("/api/v1/notification-rules")
         .insert_header(("Authorization", format!("Bearer {token}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(valid_body())
         .to_request();
@@ -262,7 +286,10 @@ async fn update_validates_fields() {
     let req = test::TestRequest::put()
         .uri(&format!("/api/v1/notification-rules/{id}"))
         .insert_header(("Authorization", format!("Bearer {token}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(json!({ "events": [] }))
         .to_request();
@@ -273,7 +300,10 @@ async fn update_validates_fields() {
     let req = test::TestRequest::put()
         .uri(&format!("/api/v1/notification-rules/{id}"))
         .insert_header(("Authorization", format!("Bearer {token}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(json!({ "recipient_emails": ["nope"] }))
         .to_request();
@@ -291,7 +321,10 @@ async fn get_missing_rule_returns_404() {
     let req = test::TestRequest::get()
         .uri(&format!("/api/v1/notification-rules/{}", Uuid::new_v4()))
         .insert_header(("Authorization", format!("Bearer {token}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .to_request();
     let resp = test::call_service(&app, req).await;
@@ -325,7 +358,10 @@ async fn the_notification_window_defaults_and_is_bounded() {
         test::TestRequest::post()
             .uri("/api/v1/notification-rules")
             .insert_header(("Authorization", format!("Bearer {token}")))
-            .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+            .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+                "axiam_csrf",
+                CSRF_TOKEN,
+            ))
             .insert_header(("X-CSRF-Token", CSRF_TOKEN))
             .set_json(body)
             .to_request()
@@ -360,7 +396,10 @@ async fn the_notification_window_defaults_and_is_bounded() {
         test::TestRequest::put()
             .uri(&format!("/api/v1/notification-rules/{id}"))
             .insert_header(("Authorization", format!("Bearer {token}")))
-            .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+            .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+                "axiam_csrf",
+                CSRF_TOKEN,
+            ))
             .insert_header(("X-CSRF-Token", CSRF_TOKEN))
             .set_json(body)
             .to_request()
@@ -378,7 +417,10 @@ async fn the_notification_window_defaults_and_is_bounded() {
     let req = test::TestRequest::get()
         .uri(&format!("/api/v1/notification-rules/{id}"))
         .insert_header(("Authorization", format!("Bearer {token}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .to_request();
     let fetched: Value = test::read_body_json(test::call_service(&app, req).await).await;

@@ -128,7 +128,10 @@ async fn list_own_mfa_methods_is_ok() {
     let req = test::TestRequest::get()
         .uri(&format!("/api/v1/users/{user_id}/mfa-methods"))
         .insert_header(("Authorization", format!("Bearer {token}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .to_request();
     let resp = test::call_service(&app, req).await;
@@ -160,7 +163,10 @@ async fn list_other_user_mfa_methods_takes_permission_branch() {
     let req = test::TestRequest::get()
         .uri(&format!("/api/v1/users/{}/mfa-methods", other.id))
         .insert_header(("Authorization", format!("Bearer {token}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .to_request();
     let resp = test::call_service(&app, req).await;
@@ -179,7 +185,10 @@ async fn delete_mfa_method_is_idempotent() {
     let req = test::TestRequest::delete()
         .uri(&format!("/api/v1/users/{user_id}/mfa-methods/totp"))
         .insert_header(("Authorization", format!("Bearer {token}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .to_request();
     let resp = test::call_service(&app, req).await;
@@ -208,7 +217,10 @@ async fn delete_other_user_mfa_method_takes_permission_branch() {
     let req = test::TestRequest::delete()
         .uri(&format!("/api/v1/users/{}/mfa-methods/totp", other.id))
         .insert_header(("Authorization", format!("Bearer {token}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .to_request();
     let resp = test::call_service(&app, req).await;
@@ -282,7 +294,10 @@ async fn reset_mfa_removes_passkeys_as_well_as_totp() {
     let req = test::TestRequest::get()
         .uri(&format!("/api/v1/users/{user_id}/mfa-methods"))
         .insert_header(("Authorization", format!("Bearer {token}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .to_request();
     let body: Value = test::read_body_json(test::call_service(&app, req).await).await;
@@ -291,7 +306,10 @@ async fn reset_mfa_removes_passkeys_as_well_as_totp() {
     let req = test::TestRequest::post()
         .uri(&format!("/api/v1/users/{user_id}/reset-mfa"))
         .insert_header(("Authorization", format!("Bearer {token}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .to_request();
     assert_eq!(test::call_service(&app, req).await.status().as_u16(), 204);
@@ -301,7 +319,10 @@ async fn reset_mfa_removes_passkeys_as_well_as_totp() {
     let req = test::TestRequest::get()
         .uri(&format!("/api/v1/users/{user_id}/mfa-methods"))
         .insert_header(("Authorization", format!("Bearer {token}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .to_request();
     let body: Value = test::read_body_json(test::call_service(&app, req).await).await;
@@ -367,7 +388,10 @@ async fn self_reset_is_refused_under_an_enforcing_tenant() {
     let req = test::TestRequest::post()
         .uri(&format!("/api/v1/users/{user_id}/reset-mfa"))
         .insert_header(("Authorization", format!("Bearer {token}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .to_request();
     let resp = test::call_service(&app, req).await;
@@ -386,7 +410,10 @@ async fn self_reset_is_refused_under_an_enforcing_tenant() {
     let req = test::TestRequest::get()
         .uri(&format!("/api/v1/users/{user_id}/mfa-methods"))
         .insert_header(("Authorization", format!("Bearer {token}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .to_request();
     let body: Value = test::read_body_json(test::call_service(&app, req).await).await;
@@ -407,7 +434,10 @@ async fn self_reset_still_works_where_mfa_is_optional() {
     let req = test::TestRequest::post()
         .uri(&format!("/api/v1/users/{user_id}/reset-mfa"))
         .insert_header(("Authorization", format!("Bearer {token}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .to_request();
     assert_eq!(test::call_service(&app, req).await.status().as_u16(), 204);
@@ -440,7 +470,10 @@ async fn admin_reset_ignores_the_enforcement_flag() {
     let req = test::TestRequest::post()
         .uri(&format!("/api/v1/users/{}/reset-mfa", target.id))
         .insert_header(("Authorization", format!("Bearer {token}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .to_request();
     assert_eq!(

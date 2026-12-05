@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use actix_web::cookie::Cookie;
+use actix_web::cookie_0_18::Cookie;
 use actix_web::{App, test, web};
 use axiam_api_rest::authz::AuthzChecker;
 use axiam_api_rest::extractors::scim_token::{ScimTokenPrincipal, ScimTokenResolver};
@@ -275,7 +275,7 @@ impl Fixture {
             .peer_addr("203.0.113.9:5000".parse().unwrap())
             .insert_header(("Authorization", authorization));
         if with_cookie {
-            req = req.cookie(self.cookie());
+            req = req.cookie_0_18(self.cookie());
         }
         let status = test::call_service(&app, req.to_request())
             .await

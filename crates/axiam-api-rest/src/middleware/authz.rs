@@ -282,7 +282,7 @@ where
         }
 
         // 2. Check for credential presence (cookie OR Authorization header).
-        let has_cookie = req.cookie(COOKIE_ACCESS).is_some();
+        let has_cookie = req.cookie_0_18(COOKIE_ACCESS).is_some();
         let has_bearer = req.headers().contains_key("Authorization");
 
         if !has_cookie && !has_bearer {

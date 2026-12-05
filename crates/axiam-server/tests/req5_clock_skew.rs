@@ -18,7 +18,7 @@ use axiam_federation::oidc::{OidcDiscoveryDocument, OidcFederationService};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey;
 use rsa::pkcs1::EncodeRsaPrivateKey;
 use rsa::traits::PublicKeyParts;
 use serde_json::json;
@@ -40,14 +40,14 @@ struct TestKeys {
 
 impl TestKeys {
     fn generate() -> Self {
-        let mut rng = rand_core::OsRng;
-        let pk = RsaPrivateKey::new(&mut rng, 2048).expect("RSA key");
+        let mut rng = rand::rng();
+        let pk = PrivateKey::new(&mut rng, 2048).expect("RSA key");
         let pem = pk
             .to_pkcs1_pem(rsa::pkcs8::LineEnding::LF)
             .expect("RSA PEM")
             .to_string();
-        let n = URL_SAFE_NO_PAD.encode(pk.n().to_bytes_be());
-        let e = URL_SAFE_NO_PAD.encode(pk.e().to_bytes_be());
+        let n = URL_SAFE_NO_PAD.encode(pk.n().to_be_bytes_trimmed_vartime());
+        let e = URL_SAFE_NO_PAD.encode(pk.e().to_be_bytes_trimmed_vartime());
         let jwk = json!({
             "kty": "RSA", "use": "sig", "alg": "RS256",
             "kid": "skew-test-kid", "n": n, "e": e

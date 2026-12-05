@@ -550,7 +550,7 @@ pub(crate) struct BrowserBinding {
     /// What goes in `federation_login_state.browser_binding_hash`.
     pub hash: String,
     /// The `Set-Cookie` for the start response.
-    pub cookie: actix_web::cookie::Cookie<'static>,
+    pub cookie: actix_web::cookie_0_18::Cookie<'static>,
 }
 
 /// Bind a sign-in that is starting to the browser starting it (#837).
@@ -581,19 +581,19 @@ pub(crate) fn browser_binding_for_start(
 ) -> BrowserBinding {
     let name = browser_binding_cookie_name(cookie_secure);
     let value = req
-        .cookie(name)
+        .cookie_0_18(name)
         .map(|c| c.value().to_owned())
         .filter(|v| is_well_formed_binding(v))
         .unwrap_or_else(random_base64url);
-    let cookie = actix_web::cookie::Cookie::build(name, value.clone())
+    let cookie = actix_web::cookie_0_18::Cookie::build((name, value.clone()))
         .http_only(true)
         .secure(cookie_secure)
-        .same_site(actix_web::cookie::SameSite::Strict)
+        .same_site(actix_web::cookie_0_18::SameSite::Strict)
         .path("/")
-        .max_age(actix_web::cookie::time::Duration::seconds(
+        .max_age(actix_web::cookie_0_18::time::Duration::seconds(
             BROWSER_BINDING_MAX_AGE_SECS,
         ))
-        .finish();
+        .build();
     BrowserBinding {
         hash: hash_handoff_code(&value),
         cookie,
@@ -629,7 +629,7 @@ pub(crate) fn require_browser_binding(
     use subtle::ConstantTimeEq;
 
     let presented = req
-        .cookie(browser_binding_cookie_name(cookie_secure))
+        .cookie_0_18(browser_binding_cookie_name(cookie_secure))
         .map(|c| c.value().to_owned())
         .filter(|v| is_well_formed_binding(v));
     let matches = match (presented, stored_hash) {
@@ -645,7 +645,7 @@ pub(crate) fn require_browser_binding(
     }
     warn!(
         cookie_present = req
-            .cookie(browser_binding_cookie_name(cookie_secure))
+            .cookie_0_18(browser_binding_cookie_name(cookie_secure))
             .is_some(),
         row_bound = stored_hash.is_some(),
         "refused a federated sign-in completion from a browser that did not start it (#837)"
@@ -1016,7 +1016,7 @@ pub async fn oauth2_start_public<C: Connection + Clone>(
         .await?;
 
     Ok(HttpResponse::Ok()
-        .cookie(binding.cookie)
+        .cookie_0_18(binding.cookie)
         .json(OAuth2StartResponse {
             authorize_url: auth_url.url,
             state,

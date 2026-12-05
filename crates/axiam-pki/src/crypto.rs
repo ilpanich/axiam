@@ -13,9 +13,9 @@ use aes_gcm::{Aes256Gcm, Key, KeyInit, Nonce};
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::certificate::KeyAlgorithm;
 use rcgen::{KeyPair, PKCS_RSA_SHA256};
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey;
 use rsa::pkcs8::der::Encode as _;
-use rsa::pkcs8::{EncodePrivateKey, PrivateKeyInfo};
+use rsa::pkcs8::{EncodePrivateKey, PrivateKeyInfoRef};
 use sha2::{Digest, Sha256};
 
 /// Modulus size, in bits, of the RSA keys AXIAM issues.
@@ -78,8 +78,11 @@ pub(crate) fn generate_keypair(algorithm: &KeyAlgorithm) -> AxiamResult<KeyPair>
 
 /// Generate an RSA-4096 key pair and load it into rcgen for signing.
 fn generate_rsa_keypair() -> AxiamResult<KeyPair> {
-    let mut rng = rand_core::OsRng;
-    let private_key = RsaPrivateKey::new(&mut rng, RSA_MODULUS_BITS)
+    // The OS generator directly, not `rand::rng()`: this is a long-lived
+    // certificate key. `SysRng` is fallible in rand_core 0.10; `UnwrapErr`
+    // panics on an OS RNG failure, which is what rand_core 0.6's `OsRng` did.
+    let mut rng = rand::rand_core::UnwrapErr(rand::rngs::SysRng);
+    let private_key = PrivateKey::new(&mut rng, RSA_MODULUS_BITS)
         .map_err(|e| AxiamError::Certificate(format!("RSA-4096 keygen failed: {e}")))?;
 
     // PKCS#8 PEM rather than DER purely to keep the hand-off inside rcgen's own
@@ -116,17 +119,17 @@ fn generate_rsa_keypair() -> AxiamResult<KeyPair> {
 /// every reader that takes the longer form (ring, rcgen, OpenSSL 3.2+,
 /// `jsonwebtoken`) also takes the shorter one.
 ///
-/// The structure is built with the `pkcs8` crate's `PrivateKeyInfo::new`, which
+/// The structure is built with the `pkcs8` crate's `PrivateKeyInfoRef::new`, which
 /// encodes `version` 0 and no attribute; nothing is assembled by hand.
 pub(crate) fn private_key_pem(key_pair: &KeyPair) -> AxiamResult<String> {
     let der = zeroize::Zeroizing::new(key_pair.serialize_der());
     if !key_pair.is_compatible(&rcgen::PKCS_ED25519) {
         return Ok(key_pair.serialize_pem());
     }
-    let info = PrivateKeyInfo::try_from(der.as_slice())
+    let info = PrivateKeyInfoRef::try_from(der.as_slice())
         .map_err(|e| AxiamError::Certificate(format!("Ed25519 key is not PKCS#8: {e}")))?;
     // `new` builds a version-0 structure: no `[1] publicKey` attribute.
-    let v1 = PrivateKeyInfo::new(info.algorithm, info.private_key);
+    let v1 = PrivateKeyInfoRef::new(info.algorithm, info.private_key);
     let v1_der =
         zeroize::Zeroizing::new(v1.to_der().map_err(|e| {
             AxiamError::Certificate(format!("Ed25519 key re-encoding failed: {e}"))
@@ -221,10 +224,10 @@ mod tests {
             "version INTEGER 0, Ed25519 OID, then the seed"
         );
         // And the same fact through a DER parser rather than a byte prefix.
-        let info = PrivateKeyInfo::try_from(der.as_slice()).expect("parses as PKCS#8");
+        let info = PrivateKeyInfoRef::try_from(der.as_slice()).expect("parses as PKCS#8");
         assert!(info.public_key.is_none(), "no [1] publicKey attribute");
         assert_eq!(
-            info.private_key.len(),
+            info.private_key.as_bytes().len(),
             34,
             "OCTET STRING wrapping 32 octets"
         );

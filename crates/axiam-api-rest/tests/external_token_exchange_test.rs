@@ -64,7 +64,7 @@ use axiam_oauth2::token_exchange::{
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey;
 use rsa::pkcs1::EncodeRsaPrivateKey;
 use rsa::traits::PublicKeyParts;
 use serde_json::{Value, json};
@@ -96,8 +96,8 @@ struct IdpKeys {
 
 impl IdpKeys {
     fn generate() -> Self {
-        let mut rng = rand_core::OsRng;
-        let key = RsaPrivateKey::new(&mut rng, 2048).expect("RSA key");
+        let mut rng = rand::rng();
+        let key = PrivateKey::new(&mut rng, 2048).expect("RSA key");
         let private_key_pem = key
             .to_pkcs1_pem(rsa::pkcs8::LineEnding::LF)
             .expect("PEM")
@@ -105,8 +105,8 @@ impl IdpKeys {
         Self {
             jwk: json!({
                 "kty": "RSA", "use": "sig", "alg": "RS256", "kid": KID,
-                "n": URL_SAFE_NO_PAD.encode(key.n().to_bytes_be()),
-                "e": URL_SAFE_NO_PAD.encode(key.e().to_bytes_be()),
+                "n": URL_SAFE_NO_PAD.encode(key.n().to_be_bytes_trimmed_vartime()),
+                "e": URL_SAFE_NO_PAD.encode(key.e().to_be_bytes_trimmed_vartime()),
             }),
             private_key_pem,
         }

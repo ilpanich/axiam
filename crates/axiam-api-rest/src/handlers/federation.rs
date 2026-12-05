@@ -2357,20 +2357,20 @@ pub(crate) async fn issue_sso_session<C: Connection + Clone>(
         tenant_id,
         &state.auth_config,
     ) {
-        response.cookie(cookie);
+        response.cookie_0_18(cookie);
     }
     Ok(response
-        .cookie(crate::middleware::csrf::access_cookie(
+        .cookie_0_18(crate::middleware::csrf::access_cookie(
             &auth_out.access_token,
             state.auth_config.access_token_lifetime_secs,
             state.auth_config.cookie_secure,
         ))
-        .cookie(crate::middleware::csrf::refresh_cookie(
+        .cookie_0_18(crate::middleware::csrf::refresh_cookie(
             &auth_out.refresh_token,
             state.auth_config.refresh_token_lifetime_secs,
             state.auth_config.cookie_secure,
         ))
-        .cookie(crate::middleware::csrf::csrf_cookie(
+        .cookie_0_18(crate::middleware::csrf::csrf_cookie(
             &csrf_token,
             // Session lifetime, not access-token lifetime — see the note in
             // `handlers::auth`'s login response.
@@ -2526,7 +2526,7 @@ pub async fn oidc_start_public<C: Connection + Clone>(
         .await?;
 
     Ok(HttpResponse::Ok()
-        .cookie(binding.cookie)
+        .cookie_0_18(binding.cookie)
         .json(OidcStartResponse {
             authorize_url: auth_url.url,
             state,
@@ -2770,7 +2770,7 @@ pub async fn saml_login_public<C: Connection + Clone>(
         .await?;
 
     Ok(HttpResponse::Ok()
-        .cookie(binding.cookie)
+        .cookie_0_18(binding.cookie)
         .json(SamlLoginResponse {
             binding: result.binding,
             sso_url: result.url,

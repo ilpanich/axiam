@@ -1140,7 +1140,7 @@ fn extract_or_cache_user_info(req: &ServiceRequest) -> Option<(Uuid, Uuid, Uuid,
     // constraint against that request's own proof; the rate-limit key reads
     // `sender_constrained` and keys such a token on `(ip, principal)`. A request
     // with no proof is still refused there.
-    let cookie = req.cookie(axiam_auth::carrier::ACCESS_COOKIE);
+    let cookie = req.cookie_0_18(axiam_auth::carrier::ACCESS_COOKIE);
     let authorization = req
         .headers()
         .get("Authorization")

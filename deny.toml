@@ -49,12 +49,14 @@ unmaintained = "all"
 #   notice, no CVE. Review: 2026-09-04. Drop when it leaves Cargo.lock.
 ignore = [
     # RUSTSEC-2023-0071: Marvin Attack — potential RSA key recovery through timing sidechannels.
-    # Affects rsa 0.9.x via pgp 0.19.x (axiam-pki) and jsonwebtoken 10.x (surrealdb-core).
-    # Solution: No fixed upgrade is available upstream (rsa crate has no patched release).
+    # Fixed in rsa 0.10.0, and AXIAM's own direct rsa dependencies (axiam-pki RSA-4096 keygen,
+    # test keys in axiam-api-rest/axiam-server) are on 0.10. rsa 0.9.10 stays in the graph only
+    # because pgp 0.21.1 (latest; axiam-pki), jsonwebtoken 11 (rust_crypto) and surrealdb-core's
+    # jsonwebtoken 10 still require it, so there is no upgrade path for those edges.
     # Mitigated: AXIAM uses RSA only in PGP asymmetric encryption (not a decryption oracle context).
     # JWT signing uses Ed25519 (not RSA). Timing side-channel requires a local/remote oracle.
-    # Review date: 2026-06-04. Re-evaluate when pgp or rsa upstream publishes a fix.
-    { id = "RUSTSEC-2023-0071", reason = "No upstream fix; RSA in PGP encryption path only (not decryption oracle); JWT uses Ed25519. Review: 2026-06-04" },
+    # Review date: 2027-03-05. DROP when pgp and jsonwebtoken move to rsa 0.10.
+    { id = "RUSTSEC-2023-0071", reason = "rsa 0.9.10 only via pgp 0.21.1, jsonwebtoken 11 and surrealdb-core's jsonwebtoken 10, none of which has an rsa 0.10 release; AXIAM's direct rsa deps are on 0.10. RSA in PGP encryption path only (not decryption oracle); JWT uses Ed25519. Review: 2027-03-05" },
     # RUSTSEC-2025-0141: bincode v2.0.1 is unmaintained (team disbanded after harassment incident).
     # Pulled in transitively by surrealdb-core v3.x; no direct AXIAM dependency; no upstream fix.
     # Risk: maintenance only — no known exploitable CVE. Tracked for re-evaluation when surrealdb
@@ -141,7 +143,6 @@ ignore = [
     # jsonwebtoken moving to the crypto-bigint 0.7 generation).
     { id = "RUSTSEC-2026-0542", reason = "humantime 2.4.0 unmaintained; no CVE and no successor release. Transitive only, via surrealdb-core (object_store) and surrealdb-rpc; AXIAM never calls it. Drop when SurrealDB moves off humantime. Review: 2027-02-18" },
     { id = "RUSTSEC-2026-0543", reason = "chrono 0.4.45 unmaintained; no CVE and no successor release. A direct dependency of every workspace crate and also pulled by surrealdb, samael and revision, so it cannot be dropped here; a migration (e.g. to jiff or time) is a separate decision. Review: 2027-02-18" },
-    { id = "RUSTSEC-2026-0594", reason = "cookie 0.16.2: private-cookie nonces can repeat in processes that fork. Only via actix-web 4 (newest, 4.20.0, still pins cookie 0.16), so no upgrade path. The flaw is in the private (encrypted) cookie jar behind cookie's `private` feature; AXIAM does not enable actix-web `secure-cookies`, the dependency graph enables only `percent-encode`, so the affected code is not compiled in, and AXIAM does not fork. Drop when actix-web moves to cookie >=0.18.3. Review: 2027-02-23" },
     { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3: the AVX-512 backend can miscompute scalar multiplication on an attacker-chosen point. Patched only in 5.1.0, while ed25519-dalek 2 (jsonwebtoken, pgp), opaque-ke 4, voprf and x25519-dalek all require ^4, so no upgrade path. On 4.0.0-4.1.3 the AVX-512 backend is selected only under cfg(nightly), which its build.rs sets only on a nightly rustc; every AXIAM build uses stable (CI, docker/ rust:1.100), so the affected code is not compiled in, and the serial/AVX2 backends are unaffected. Do not build AXIAM on nightly while this stands. Drop when the graph reaches curve25519-dalek >=5.1.0. Review: 2027-03-04" },
     { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5.5 via elliptic-curve 0.13 / cx448 0.1.1 (pgp 0.21.0, jsonwebtoken 11, p256/p384/p521/k256, voprf); no release on >=0.7.6. The one secret-key path (Apple client-secret ES256, reachable from the public OIDC callback, oidc.rs:502) now signs with ring (axiam-federation/src/apple.rs:141-157, pinned by a test). Remaining uses are public-key only: AXIAM generates no Ed448/X448/EC PGP key (axiam-pki/src/pgp.rs:256-260) and imports none, ES256/ES384 is verify-only, OPAQUE is Ristretto255. Review: 2026-12-23" },
 ]

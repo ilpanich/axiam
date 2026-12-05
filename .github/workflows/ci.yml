@@ -284,7 +284,8 @@ jobs:
       # would trip its `-D advisory-not-detected` gate. See the header comment in
       # deny.toml for why that gate is set.
       #
-      #   RUSTSEC-2023-0071 — Marvin attack (rsa); no upstream fix, PGP-encryption path only.
+      #   RUSTSEC-2023-0071 — Marvin attack (rsa 0.9); AXIAM's own rsa is 0.10, but pgp and
+      #     jsonwebtoken still pull 0.9 with no upgrade path. PGP-encryption path only.
       #   RUSTSEC-2025-0141 — bincode unmaintained; transitive via surrealdb-core, no CVE.
       #   RUSTSEC-2023-0089 — atomic-polyfill unmaintained. AUDIT-ONLY: 1.0.3 sits in Cargo.lock
       #     but is not in the resolved graph at all — `cargo tree -i atomic-polyfill --target all
@@ -319,11 +320,6 @@ jobs:
       #     unmaintained (no CVE, no successor release). humantime is transitive via SurrealDB;
       #     chrono is a direct dependency of every crate. cargo-audit only warns on these, but
       #     cargo-deny fails, so both lists carry them. Reasons and review date: deny.toml.
-      #   RUSTSEC-2026-0594 — cookie 0.16.2, private-cookie nonces can repeat across fork().
-      #     Pulled only by actix-web 4 (newest 4.20.0 still pins cookie 0.16), so no upgrade
-      #     path. The flaw is in the private (encrypted) jar behind cookie's `private` feature;
-      #     AXIAM does not enable actix-web `secure-cookies` and the graph enables only
-      #     `percent-encode`, so the code is not compiled in. Reason and review date: deny.toml.
       #   RUSTSEC-2026-0620 — curve25519-dalek 4.1.3, AVX-512 backend miscomputes scalar mults.
       #     Fixed only in 5.1.0; ed25519-dalek 2, opaque-ke 4, voprf and x25519-dalek all pin
       #     ^4, so no upgrade path. On 4.1.3 the AVX-512 backend exists only under
@@ -332,7 +328,7 @@ jobs:
       - name: cargo audit
         uses: actions-rust-lang/audit@72c09e02f132669d52284a3323acdb503cfc1a24  # v1
         with:
-          ignore: RUSTSEC-2023-0071,RUSTSEC-2025-0141,RUSTSEC-2023-0089,RUSTSEC-2026-0258,RUSTSEC-2026-0387,RUSTSEC-2026-0542,RUSTSEC-2026-0543,RUSTSEC-2026-0594,RUSTSEC-2026-0620
+          ignore: RUSTSEC-2023-0071,RUSTSEC-2025-0141,RUSTSEC-2023-0089,RUSTSEC-2026-0258,RUSTSEC-2026-0387,RUSTSEC-2026-0542,RUSTSEC-2026-0543,RUSTSEC-2026-0620
 
       # axiam-opaque-wasm is outside the workspace and carries its own
       # lockfile, which the step above never reads. That lockfile is what

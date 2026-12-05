@@ -151,7 +151,7 @@ fn bearer_value(req: &HttpRequest) -> Option<String> {
 /// Whether the request carries a non-blank `axiam_access` cookie, the
 /// carrier the shared rule reads first (`axiam_auth::carrier`).
 fn has_access_cookie(req: &HttpRequest) -> bool {
-    req.cookie(axiam_auth::carrier::ACCESS_COOKIE)
+    req.cookie_0_18(axiam_auth::carrier::ACCESS_COOKIE)
         .is_some_and(|c| !c.value().trim().is_empty())
 }
 

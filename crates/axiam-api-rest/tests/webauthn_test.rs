@@ -203,7 +203,10 @@ async fn start_registration_requires_auth() {
 
     let req = test::TestRequest::post()
         .uri("/api/v1/auth/webauthn/register/start")
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .to_request();
@@ -221,7 +224,10 @@ async fn start_registration_succeeds_with_valid_token() {
     let req = test::TestRequest::post()
         .uri("/api/v1/auth/webauthn/register/start")
         .insert_header(("Authorization", format!("Bearer {token}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .to_request();
@@ -244,7 +250,10 @@ async fn finish_registration_requires_auth() {
 
     let req = test::TestRequest::post()
         .uri("/api/v1/auth/webauthn/register/finish")
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(json!({
             "state_token": "not.a.jwt",
@@ -267,7 +276,10 @@ async fn finish_registration_rejects_garbage_state_token() {
     let req = test::TestRequest::post()
         .uri("/api/v1/auth/webauthn/register/finish")
         .insert_header(("Authorization", format!("Bearer {token}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(json!({
             "state_token": "not.a.jwt",
@@ -296,7 +308,10 @@ async fn finish_registration_rejects_cross_tenant_state_token() {
     let start_req = test::TestRequest::post()
         .uri("/api/v1/auth/webauthn/register/start")
         .insert_header(("Authorization", format!("Bearer {token_a}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .to_request();
@@ -322,7 +337,10 @@ async fn finish_registration_rejects_cross_tenant_state_token() {
     let finish_req = test::TestRequest::post()
         .uri("/api/v1/auth/webauthn/register/finish")
         .insert_header(("Authorization", format!("Bearer {token_b}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(json!({
             "state_token": state_token,
@@ -347,7 +365,10 @@ async fn start_authentication_rejects_garbage_challenge_token() {
 
     let req = test::TestRequest::post()
         .uri("/api/v1/auth/webauthn/authenticate/start")
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(json!({ "challenge_token": "not.a.jwt" }))
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
@@ -401,7 +422,10 @@ async fn start_authentication_with_real_challenge_but_no_credentials_errors() {
     // token must fail (WebauthnNoCredentials).
     let start_req = test::TestRequest::post()
         .uri("/api/v1/auth/webauthn/authenticate/start")
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(json!({ "challenge_token": challenge_token }))
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
@@ -422,7 +446,10 @@ async fn finish_authentication_rejects_two_segment_token() {
 
     let req = test::TestRequest::post()
         .uri("/api/v1/auth/webauthn/authenticate/finish")
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(json!({
             "state_token": "only.two",
@@ -442,7 +469,10 @@ async fn finish_authentication_rejects_non_base64_payload() {
 
     let req = test::TestRequest::post()
         .uri("/api/v1/auth/webauthn/authenticate/finish")
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(json!({
             "state_token": "header.not!!valid!!base64.signature",
@@ -463,7 +493,10 @@ async fn finish_authentication_rejects_non_json_payload() {
     let state_token = fake_state_token(b"not json at all");
     let req = test::TestRequest::post()
         .uri("/api/v1/auth/webauthn/authenticate/finish")
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(json!({
             "state_token": state_token,
@@ -484,7 +517,10 @@ async fn finish_authentication_rejects_invalid_tenant_uuid() {
     let state_token = fake_state_token(br#"{"tenant_id": "not-a-uuid"}"#);
     let req = test::TestRequest::post()
         .uri("/api/v1/auth/webauthn/authenticate/finish")
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(json!({
             "state_token": state_token,
@@ -510,7 +546,10 @@ async fn finish_authentication_peek_succeeds_but_service_rejects_invalid_jwt() {
     let state_token = fake_state_token(payload.as_bytes());
     let req = test::TestRequest::post()
         .uri("/api/v1/auth/webauthn/authenticate/finish")
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(json!({
             "state_token": state_token,

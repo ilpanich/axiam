@@ -32,7 +32,7 @@
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
-use actix_web::cookie::SameSite;
+use actix_web::cookie_0_18::SameSite;
 use actix_web::{App, test, web};
 use axiam_api_rest::RateLimitConfig;
 use axiam_api_rest::authz::{AllowAllAuthzChecker, AuthzChecker};

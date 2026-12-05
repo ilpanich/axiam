@@ -263,7 +263,7 @@ macro_rules! sign_in {
         let status = resp.status().as_u16();
         let cookie = |name: &str| {
             resp.response()
-                .cookies()
+                .cookies_0_18()
                 .find(|c| c.name() == name)
                 .map(|c| c.value().to_owned())
         };

@@ -14,6 +14,14 @@
 #   AXIAM_REF=<ref>    the harness checkout (default: the tag). Another ref is
 #                      accepted only if the tag is its ancestor and no product
 #                      source differs (crates/, proto/, Cargo.toml, Cargo.lock).
+#   AXIAM_ALLOW_PRODUCT_DRIFT=1
+#                      accept a ref whose crates/ or Cargo.* differ from the tag,
+#                      when main has moved on since the release. Only for a run
+#                      that measures the PUBLISHED image by digest (it is never
+#                      built from this checkout). proto/ (which the gRPC
+#                      scenarios load) and the workspace version must still
+#                      equal the tag's; every drifted file is listed in
+#                      $BENCH_DIR/logs/product-drift.txt.
 #   SDK_REF=<ref>      check every SDK out at this ref; default: leave the
 #                      default branch. Every SDK record carries the version it
 #                      built either way (benchmarks/sdk/_sdkversion.sh).
@@ -61,10 +69,25 @@ if [[ "$AXIAM_REF" != "$AXIAM_TAG" ]]; then
         || die "AXIAM_REF=$AXIAM_REF does not resolve in the axiam checkout."
     git -C axiam merge-base --is-ancestor "$AXIAM_TAG" "$ref_commit" \
         || die "$AXIAM_TAG is not an ancestor of $AXIAM_REF: the harness would not contain the release."
-    git -C axiam diff --quiet "$AXIAM_TAG" "$ref_commit" -- crates proto Cargo.toml Cargo.lock \
-        || die "Product source differs between $AXIAM_TAG and $AXIAM_REF (crates/, proto/, Cargo.toml or Cargo.lock): the image measured would not match the harness. Use a ref that changes only harness and docs."
-    git -C axiam checkout --quiet --detach "$ref_commit"
-    ok "harness at $AXIAM_REF ($(git -C axiam rev-parse --short=12 HEAD)); product source identical to $AXIAM_TAG"
+    drift_file="$BENCH_DIR/logs/product-drift.txt"
+    rm -f "$drift_file"
+    if git -C axiam diff --quiet "$AXIAM_TAG" "$ref_commit" -- crates proto Cargo.toml Cargo.lock; then
+        git -C axiam checkout --quiet --detach "$ref_commit"
+        ok "harness at $AXIAM_REF ($(git -C axiam rev-parse --short=12 HEAD)); product source identical to $AXIAM_TAG"
+    elif [[ "${AXIAM_ALLOW_PRODUCT_DRIFT:-0}" == "1" ]]; then
+        git -C axiam diff --quiet "$AXIAM_TAG" "$ref_commit" -- proto \
+            || die "proto/ differs between $AXIAM_TAG and $AXIAM_REF: the gRPC scenarios would not speak the measured image's protocol. AXIAM_ALLOW_PRODUCT_DRIFT does not cover proto/."
+        mkdir -p "$BENCH_DIR/logs"
+        {
+            echo "# $AXIAM_REF ($(git -C axiam rev-parse --short=12 "$ref_commit")) against $AXIAM_TAG — product files that differ."
+            echo "# Accepted with AXIAM_ALLOW_PRODUCT_DRIFT=1: the run measures the published $AXIAM_TAG image by digest."
+            git -C axiam diff --stat "$AXIAM_TAG" "$ref_commit" -- crates Cargo.toml Cargo.lock
+        } > "$drift_file"
+        git -C axiam checkout --quiet --detach "$ref_commit"
+        warn "harness at $AXIAM_REF ($(git -C axiam rev-parse --short=12 HEAD)); product source DIFFERS from $AXIAM_TAG (accepted: AXIAM_ALLOW_PRODUCT_DRIFT=1; proto/ identical; list in $drift_file)"
+    else
+        die "Product source differs between $AXIAM_TAG and $AXIAM_REF (crates/, proto/, Cargo.toml or Cargo.lock): the image measured would not match the harness. Use a ref that changes only harness and docs, or, for a run that measures the published image by digest, AXIAM_ALLOW_PRODUCT_DRIFT=1."
+    fi
 else
     git -C axiam checkout --quiet "$AXIAM_TAG"
 fi

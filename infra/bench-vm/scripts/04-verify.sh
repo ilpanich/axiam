@@ -132,6 +132,10 @@ if [[ -d "$AX/.git" ]]; then
          && git -C "$AX" merge-base --is-ancestor "$want" "$head" \
          && git -C "$AX" diff --quiet "$want" "$head" -- crates proto Cargo.toml Cargo.lock; then
         row PASS "axiam checkout" "harness $AXIAM_REF @ $(git -C "$AX" rev-parse --short=12 HEAD); product source = $AXIAM_TAG"
+    elif [[ -n "$want" && "$AXIAM_REF" != "$AXIAM_TAG" && "${AXIAM_ALLOW_PRODUCT_DRIFT:-0}" == "1" ]] \
+         && git -C "$AX" merge-base --is-ancestor "$want" "$head" \
+         && git -C "$AX" diff --quiet "$want" "$head" -- proto; then
+        row WARN "axiam checkout" "harness $AXIAM_REF @ $(git -C "$AX" rev-parse --short=12 HEAD); crates/Cargo.* differ from $AXIAM_TAG (AXIAM_ALLOW_PRODUCT_DRIFT=1, published image by digest; logs/product-drift.txt)"
     else
         row FAIL "axiam checkout" "HEAD is not $AXIAM_TAG, nor a harness-only descendant of it (03-checkouts.sh)"
     fi

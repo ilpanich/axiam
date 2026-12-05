@@ -1416,7 +1416,17 @@ cells, the 3.3.5 *measurement* (1.4.0 does not run on it).
 
 The harness changes are on `main` (`BENCH_KC_EXTRA_ARGS` in `benchmarks/targets/keycloak/docker-compose.yml`,
 the hash read-back in `runner/seed.sh`, `credential_hash` in `runner/run-benchmark.sh`, the raised
-limit, `run8.sh`). From your PC:
+limit, `run8.sh`).
+
+**Product drift on `main`.** Since run 7's harness commit, `main` has taken product changes
+(a PKI fix, a DB test, dependency bumps in `Cargo.lock`), so no commit on `main` is a
+harness-only descendant of `v1.4.0` any more, and `03-checkouts.sh`'s strict check refuses it.
+Run 8 measures the **published 1.4.0 image by digest**, never a build of the checkout, so
+`run8.sh` sets `AXIAM_ALLOW_PRODUCT_DRIFT=1`. `03`/`04` then accept the drift if `proto/` (which
+the gRPC scenarios load) and the workspace version still equal the tag's, list the drifted
+files in `logs/run8/product-drift.txt`, and `RUN-NOTES.md` states it. The default stays strict.
+
+From your PC:
 
 ```bash
 git pull

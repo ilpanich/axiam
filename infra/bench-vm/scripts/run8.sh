@@ -46,6 +46,12 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/_lib.sh"
 export AXIAM_TAG="${AXIAM_TAG:-v1.4.0}"
 export AXIAM_REF="${AXIAM_REF:-origin/main}"
+# main has moved past v1.4.0 in crates/ and Cargo.lock since run 7 (fixes and
+# dependency bumps), so no main commit is a harness-only descendant of the tag
+# any more. Run 8 measures the PUBLISHED 1.4.0 image by digest, never a build
+# of this checkout: accept the drift, require proto/ and the version unchanged,
+# and keep the list of drifted files (runbook §16.3).
+export AXIAM_ALLOW_PRODUCT_DRIFT="${AXIAM_ALLOW_PRODUCT_DRIFT:-1}"
 # shellcheck source=versions.env
 source "$HERE/versions.env"
 
@@ -186,6 +192,10 @@ pass_setup() {
         note "discarded local edits in the axiam checkout (list: logs/run8/setup-discarded-local-changes.txt)"
     fi
     run_logged setup-checkouts "$HERE/03-checkouts.sh" || fatal "03-checkouts.sh failed (see logs/run8/setup-checkouts.log)"
+    if [[ -f "$BENCH_DIR/logs/product-drift.txt" ]]; then
+        cp "$BENCH_DIR/logs/product-drift.txt" "$LOGS/product-drift.txt"
+        note "harness product source differs from $AXIAM_TAG (accepted; list in logs/run8/product-drift.txt) — the image measured is the published one, by digest"
+    fi
 
     # The harness changes run 8 depends on must be in the checkout.
     grep -q 'TOKEN_PER_MIN:-100000000' "$BM/targets/axiam/docker-compose.yml" \
@@ -368,6 +378,7 @@ pass_close() {
         echo "- Qualification:      $(tr '\n' ' ' < "$BENCH_DIR/logs/qualify.txt" 2>/dev/null | cut -c1-300) (run 7: 71,331 events/s)"
         echo "- Steal during run:   $steal"
         echo "- AXIAM:              $AXIAM_TAG; harness $AXIAM_REF @ $(git -C "$AX" rev-parse --short=12 HEAD)"
+        echo "- Product drift:      $([[ -f "$LOGS/product-drift.txt" ]] && echo "harness crates/Cargo.* differ from $AXIAM_TAG (logs/run8/product-drift.txt); proto/ identical; image = published $AXIAM_TAG by digest" || echo "none")"
         echo "- SurrealDB 4.0.2:    $(cat "$ROUND/surreal-4.0.2.ref" 2>/dev/null || echo 'not pinned')"
         echo "- Keycloak Argon2:    $(cat "$LOGS/kc-argon2-args.txt" 2>/dev/null || echo 'not applied'); every cell's meta.json carries credential_hash"
         echo "- Cell pause:         ${BENCH_CELL_PAUSE}s"

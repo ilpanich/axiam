@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use actix_web::cookie::Cookie;
+use actix_web::cookie_0_18::Cookie;
 use actix_web::dev::Service as _;
 use actix_web::{App, HttpMessage, HttpResponse, test, web};
 use axiam_audit::middleware::{AuditMiddleware, ClientIpRule};
@@ -751,7 +751,7 @@ async fn middleware_authenticates_via_access_cookie() {
     // No Authorization header — the middleware must fall back to the cookie.
     let req = test::TestRequest::get()
         .uri("/api/secure")
-        .cookie(Cookie::new("axiam_access", token))
+        .cookie_0_18(Cookie::new("axiam_access", token))
         .to_request();
     let _ = test::call_service(&app, req).await;
 
@@ -998,7 +998,7 @@ async fn assert_cookie_wins_over_header(header: &str) {
     let req = test::TestRequest::get()
         .uri("/api/secure")
         .insert_header(("Authorization", header))
-        .cookie(Cookie::new("axiam_access", token))
+        .cookie_0_18(Cookie::new("axiam_access", token))
         .to_request();
     let resp = test::call_service(&app, req).await;
     assert!(resp.status().is_success());

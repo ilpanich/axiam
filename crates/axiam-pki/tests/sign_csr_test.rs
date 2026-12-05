@@ -448,8 +448,8 @@ async fn an_ordinary_organisation_attribute_is_still_signed_and_dropped() {
 /// An RSA CSR of the requested modulus size. Built the way production builds
 /// RSA keys, because rcgen's signer cannot generate them.
 fn rsa_csr(bits: usize, common_name: &str) -> String {
-    let mut rng = rand_core::OsRng;
-    let private_key = rsa::RsaPrivateKey::new(&mut rng, bits).expect("RSA keygen");
+    let mut rng = rand::rng();
+    let private_key = rsa::PrivateKey::new(&mut rng, bits).expect("RSA keygen");
     let pkcs8 = private_key
         .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
         .expect("PKCS#8");

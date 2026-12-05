@@ -60,7 +60,7 @@ use axiam_federation::oidc::OidcFederationService;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey;
 use rsa::pkcs1::EncodeRsaPrivateKey;
 use rsa::traits::PublicKeyParts;
 use serde_json::json;
@@ -158,14 +158,14 @@ struct TestKeys {
 
 impl TestKeys {
     fn generate(kid: &str) -> Self {
-        let mut rng = rand_core::OsRng;
-        let private_key = RsaPrivateKey::new(&mut rng, 2048).expect("generate RSA key");
+        let mut rng = rand::rng();
+        let private_key = PrivateKey::new(&mut rng, 2048).expect("generate RSA key");
         let private_key_pem = private_key
             .to_pkcs1_pem(rsa::pkcs8::LineEnding::LF)
             .expect("RSA private key to PEM")
             .to_string();
-        let n = URL_SAFE_NO_PAD.encode(private_key.n().to_bytes_be());
-        let e = URL_SAFE_NO_PAD.encode(private_key.e().to_bytes_be());
+        let n = URL_SAFE_NO_PAD.encode(private_key.n().to_be_bytes_trimmed_vartime());
+        let e = URL_SAFE_NO_PAD.encode(private_key.e().to_be_bytes_trimmed_vartime());
         Self {
             private_key_pem,
             jwk_json: json!({
@@ -439,7 +439,7 @@ async fn run_oidc_sso_for(
     // #837 — carried to the callback, as a browser would.
     let binding = start_resp
         .response()
-        .cookies()
+        .cookies_0_18()
         .find(|c| c.name() == "axiam_fed_bind" || c.name() == "__Host-axiam_fed_bind")
         .map(|c| c.into_owned())
         .expect("oidc/start sets the browser-binding cookie");
@@ -481,7 +481,7 @@ async fn run_oidc_sso_for(
     let callback_req = test::TestRequest::post()
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/auth/federation/oidc/callback")
-        .cookie(binding)
+        .cookie_0_18(binding)
         .set_json(json!({ "state": oidc_state, "code": "mock-authorization-code" }))
         .to_request();
     let resp = test::call_service(&app, callback_req).await;
@@ -490,7 +490,7 @@ async fn run_oidc_sso_for(
         status: resp.status().as_u16(),
         has_access_cookie: resp
             .response()
-            .cookies()
+            .cookies_0_18()
             .any(|c| c.name() == "axiam_access"),
         sessions: session_count(&db).await,
         payloads: login_calls(&seen),
@@ -734,8 +734,11 @@ mod saml {
         let app = app_for!(auth, state);
         let req = test::TestRequest::post()
             .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
-            .cookie(actix_web::cookie::Cookie::new("axiam_fed_bind", BINDING))
-            .cookie(actix_web::cookie::Cookie::new(
+            .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+                "axiam_fed_bind",
+                BINDING,
+            ))
+            .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
                 "__Host-axiam_fed_bind",
                 BINDING,
             ))
@@ -749,7 +752,7 @@ mod saml {
         let status = resp.status().as_u16();
         let has_access_cookie = resp
             .response()
-            .cookies()
+            .cookies_0_18()
             .any(|c| c.name() == "axiam_access");
         let body =
             serde_json::from_slice(&test::read_body(resp).await).unwrap_or(serde_json::Value::Null);
@@ -843,8 +846,11 @@ mod saml {
         );
         let req = test::TestRequest::post()
             .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
-            .cookie(actix_web::cookie::Cookie::new("axiam_fed_bind", BINDING))
-            .cookie(actix_web::cookie::Cookie::new(
+            .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+                "axiam_fed_bind",
+                BINDING,
+            ))
+            .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
                 "__Host-axiam_fed_bind",
                 BINDING,
             ))

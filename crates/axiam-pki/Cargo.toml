@@ -22,7 +22,7 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 aes-gcm = { workspace = true }
 rand = { workspace = true }
-# Required: pgp/rsa crate uses rand_core 0.6 CryptoRng; do not upgrade until upstream
+# Required: pgp uses rand_core 0.6 CryptoRng (rsa 0.10 does not; it takes `rand`); do not upgrade until pgp does
 rand_core = { version = "0.6", features = ["getrandom"] }
 # RSA-4096 certificate key generation. rcgen delegates to *ring*, which
 # implements RSA signing but deliberately implements no RSA key *generation*, so
@@ -30,7 +30,11 @@ rand_core = { version = "0.6", features = ["getrandom"] }
 # missing half: the key is generated here and handed to rcgen as PKCS#8 DER
 # (see `crypto::generate_keypair`). Already in Cargo.lock via `pgp`, so this
 # promotes an existing dependency edge rather than adding a crate.
-rsa = { version = "0.9", features = ["pem"] }
+# 0.10 (not 0.9): RUSTSEC-2023-0071 / GHSA-c38w-74pg-36hr (Marvin) is fixed
+# there. 0.10 has no `pem` feature of its own; PEM output comes from `pkcs8`'s.
+# `pgp` and `jsonwebtoken` still pull rsa 0.9 in for their own use.
+rsa = "0.10"
+pkcs8 = { version = "0.11", features = ["pem"] }
 base64 = { workspace = true }
 pgp = { workspace = true }
 zeroize = { workspace = true }
@@ -60,8 +64,7 @@ wiremock = "0.6"
 # would otherwise accept as `Rsa4096`. rcgen's signer cannot generate RSA keys
 # (see `crypto::generate_rsa_keypair`), so the test has to make one the same
 # way production does.
-rsa = { version = "0.9", features = ["pem"] }
-rand_core = { version = "0.6", features = ["getrandom"] }
+rsa = "0.10"
 
 criterion = { version = "0.8.2", features = ["html_reports"] }
 surrealdb = { workspace = true, features = ["kv-mem"] }

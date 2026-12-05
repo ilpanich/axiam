@@ -127,8 +127,8 @@ fn extract_cookie_value<B>(
     name: &str,
 ) -> Option<String> {
     resp.response()
-        .cookies()
-        .find(|c: &actix_web::cookie::Cookie| c.name() == name)
+        .cookies_0_18()
+        .find(|c: &actix_web::cookie_0_18::Cookie| c.name() == name)
         .map(|c| c.value().to_owned())
 }
 

@@ -153,8 +153,8 @@ fn extract_cookie_value<B>(
     name: &str,
 ) -> Option<String> {
     resp.response()
-        .cookies()
-        .find(|c: &actix_web::cookie::Cookie| c.name() == name)
+        .cookies_0_18()
+        .find(|c: &actix_web::cookie_0_18::Cookie| c.name() == name)
         .map(|c| c.value().to_owned())
 }
 
@@ -1106,16 +1106,16 @@ async fn mfa_setup_full_flow_sets_cookies() {
 fn op_session_copies<B>(resp: &actix_web::dev::ServiceResponse<B>) -> Vec<(String, bool)> {
     let cookies: Vec<_> = resp
         .response()
-        .cookies()
-        .filter(|c: &actix_web::cookie::Cookie| c.name() == "axiam_op_session")
-        .map(actix_web::cookie::Cookie::into_owned)
+        .cookies_0_18()
+        .filter(|c: &actix_web::cookie_0_18::Cookie| c.name() == "axiam_op_session")
+        .map(actix_web::cookie_0_18::Cookie::into_owned)
         .collect();
     cookies
         .iter()
         .map(|c| {
             let same_attributes = c.http_only() == Some(true)
                 && c.secure() == Some(true)
-                && c.same_site() == Some(actix_web::cookie::SameSite::Lax)
+                && c.same_site() == Some(actix_web::cookie_0_18::SameSite::Lax)
                 && c.max_age().is_some()
                 && c.max_age() == cookies[0].max_age()
                 && !c.value().is_empty()

@@ -217,11 +217,11 @@ fn fixed_binding() -> (&'static str, String) {
 /// Both spellings of the cookie, so the helper holds whatever `cookie_secure`
 /// the test configuration chose.
 fn with_binding(req: test::TestRequest, value: &str) -> test::TestRequest {
-    req.cookie(actix_web::cookie::Cookie::new(
+    req.cookie_0_18(actix_web::cookie_0_18::Cookie::new(
         "axiam_fed_bind",
         value.to_owned(),
     ))
-    .cookie(actix_web::cookie::Cookie::new(
+    .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
         "__Host-axiam_fed_bind",
         value.to_owned(),
     ))

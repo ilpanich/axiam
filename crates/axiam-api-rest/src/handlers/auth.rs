@@ -343,7 +343,7 @@ pub async fn cookie_response_from_output<C: Connection + Clone>(
         tenant_id,
         config,
     ) {
-        response.cookie(cookie);
+        response.cookie_0_18(cookie);
     }
     Ok(response
         // W3 (plan §4.0): the OP browser session, set on every browser login
@@ -363,17 +363,17 @@ pub async fn cookie_response_from_output<C: Connection + Clone>(
         //
         // (Set above, through `op_session_cookies`, which is where the paths
         // are chosen.)
-        .cookie(access_cookie(
+        .cookie_0_18(access_cookie(
             &out.access_token,
             config.access_token_lifetime_secs,
             config.cookie_secure,
         ))
-        .cookie(refresh_cookie(
+        .cookie_0_18(refresh_cookie(
             &out.refresh_token,
             config.refresh_token_lifetime_secs,
             config.cookie_secure,
         ))
-        .cookie(csrf_cookie(
+        .cookie_0_18(csrf_cookie(
             &csrf_token,
             // The CSRF cookie's lifetime tracks the SESSION (the refresh
             // token), not the access token.
@@ -720,9 +720,9 @@ pub async fn logout<C: Connection + Clone>(
     let cookie_secure = state.auth_config.cookie_secure;
     let mut response = HttpResponse::NoContent();
     response
-        .cookie(clear_access_cookie(cookie_secure))
-        .cookie(clear_refresh_cookie(cookie_secure))
-        .cookie(clear_csrf_cookie(cookie_secure));
+        .cookie_0_18(clear_access_cookie(cookie_secure))
+        .cookie_0_18(clear_refresh_cookie(cookie_secure))
+        .cookie_0_18(clear_csrf_cookie(cookie_secure));
     // W3: the fourth cookie. The session row is gone, so the OP cookie could
     // not resolve to a principal anyway — but leaving a live-looking credential
     // in the browser after an explicit logout is how a user ends up at a login
@@ -731,7 +731,7 @@ pub async fn logout<C: Connection + Clone>(
     // T23.1.8 (D-11): every copy the sign-in minted — the bare one and the
     // session's own tenant's — through the list that minted them.
     for cookie in clear_op_session_cookies(session_tenant, &state.auth_config) {
-        response.cookie(cookie);
+        response.cookie_0_18(cookie);
     }
     Ok(response.finish())
 }
@@ -756,7 +756,7 @@ pub async fn refresh<C: Connection + Clone>(
 
     // Refresh token must come from the httpOnly cookie.
     let raw_refresh_token = req
-        .cookie("axiam_refresh")
+        .cookie_0_18("axiam_refresh")
         .map(|c| c.value().to_owned())
         .ok_or_else(|| AxiamError::AuthenticationFailed {
             reason: "missing refresh token cookie".into(),
@@ -807,17 +807,17 @@ pub async fn refresh<C: Connection + Clone>(
     // Issue a new CSRF token on every refresh rotation (D-02).
     let csrf_token = generate_csrf_token();
     Ok(HttpResponse::Ok()
-        .cookie(access_cookie(
+        .cookie_0_18(access_cookie(
             &out.access_token,
             state.auth_config.access_token_lifetime_secs,
             state.auth_config.cookie_secure,
         ))
-        .cookie(refresh_cookie(
+        .cookie_0_18(refresh_cookie(
             &out.refresh_token,
             state.auth_config.refresh_token_lifetime_secs,
             state.auth_config.cookie_secure,
         ))
-        .cookie(csrf_cookie(
+        .cookie_0_18(csrf_cookie(
             &csrf_token,
             // See the matching note on the login response: the CSRF cookie
             // tracks the session, not the access token, or the refresh it

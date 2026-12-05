@@ -73,7 +73,7 @@
 //! and the OP cookie. Refusals are logged as the fixed reason and the tenant
 //! (and the SP's record id once known).
 
-use actix_web::cookie::{Cookie, SameSite};
+use actix_web::cookie_0_18::{Cookie, SameSite};
 use actix_web::http::StatusCode;
 use actix_web::{HttpRequest, HttpResponse, web};
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
@@ -325,7 +325,7 @@ pub(crate) fn post_form_page(
         .insert_header(("Cache-Control", "no-store"))
         .insert_header(("Pragma", "no-cache"));
     for cookie in cookies {
-        builder.cookie(cookie);
+        builder.cookie_0_18(cookie);
     }
     builder.body(body)
 }
@@ -364,13 +364,15 @@ fn binding_cookie(
     value: String,
     max_age_secs: i64,
 ) -> Cookie<'static> {
-    Cookie::build(name, value)
+    Cookie::build((name, value))
         .http_only(true)
         .secure(true)
         .same_site(SameSite::Lax)
         .path(axiam_oauth2::login_hop::saml_sso_path(tenant_id))
-        .max_age(actix_web::cookie::time::Duration::seconds(max_age_secs))
-        .finish()
+        .max_age(actix_web::cookie_0_18::time::Duration::seconds(
+            max_age_secs,
+        ))
+        .build()
 }
 
 fn clear_binding_cookie(tenant_id: Uuid, handle_hash: &str) -> Cookie<'static> {
@@ -899,7 +901,7 @@ async fn hold<C: Connection + Clone>(
         .insert_header((actix_web::http::header::LOCATION, location))
         .insert_header(("Cache-Control", "no-store"))
         .insert_header(("Referrer-Policy", "no-referrer"))
-        .cookie(binding_cookie(
+        .cookie_0_18(binding_cookie(
             tenant_id,
             binding_cookie_name(&handle_hash),
             binding,
@@ -1033,7 +1035,7 @@ pub async fn sso_continue<C: Connection + Clone>(
 
     // The browser that started this request, and no other.
     let bound = req
-        .cookie(&binding_cookie_name(&handle_hash))
+        .cookie_0_18(&binding_cookie_name(&handle_hash))
         .map(|c| sha256_hex(c.value()))
         .is_some_and(|h| bool::from(h.as_bytes().ct_eq(pending.binding_hash.as_bytes())));
     if !bound {
@@ -1092,7 +1094,7 @@ pub async fn sso_continue<C: Connection + Clone>(
 
     // The session, from the OP cookie, through the tenant-keyed lookup only.
     let presented = req
-        .cookie(crate::middleware::csrf::COOKIE_OP_SESSION)
+        .cookie_0_18(crate::middleware::csrf::COOKIE_OP_SESSION)
         .is_some();
     let resolved = resolve_session(&state, &req, tenant_id).await;
     let fresh = resolved
@@ -1142,7 +1144,9 @@ pub async fn sso_continue<C: Connection + Clone>(
         .insert_header(("Cache-Control", "no-store"))
         .insert_header(("Referrer-Policy", "no-referrer"));
     if stale {
-        builder.cookie(crate::middleware::csrf::clear_presented_saml_op_session_cookie(tenant_id));
+        builder.cookie_0_18(
+            crate::middleware::csrf::clear_presented_saml_op_session_cookie(tenant_id),
+        );
     }
     builder.finish()
 }
@@ -1162,7 +1166,7 @@ async fn resolve_session<C: Connection + Clone>(
     req: &HttpRequest,
     tenant_id: Uuid,
 ) -> Option<(Session, User)> {
-    let cookie = req.cookie(crate::middleware::csrf::COOKIE_OP_SESSION)?;
+    let cookie = req.cookie_0_18(crate::middleware::csrf::COOKIE_OP_SESSION)?;
     let digest = axiam_auth::token::hash_browser_session_token(cookie.value());
     let session = match state
         .session_repo

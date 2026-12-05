@@ -59,7 +59,7 @@
 //! `NameID`, a `SessionIndex` and the OP cookie are never logged; refusals are the
 //! fixed reason and the tenant.
 
-use actix_web::cookie::Cookie;
+use actix_web::cookie_0_18::Cookie;
 use actix_web::http::StatusCode;
 use actix_web::{HttpRequest, HttpResponse, web};
 use axiam_core::error::AxiamError;
@@ -166,7 +166,7 @@ fn deliver<C: Connection + Clone>(
                 .insert_header(("Cache-Control", "no-store"))
                 .insert_header(("Referrer-Policy", "no-referrer"));
             for cookie in cookies {
-                builder.cookie(cookie);
+                builder.cookie_0_18(cookie);
             }
             builder.finish()
         }
@@ -633,7 +633,7 @@ async fn end_sessions<C: Connection + Clone>(
             clear_cookies(state, tenant_id)
         };
         for cookie in cookies {
-            let _ = page.add_cookie(&cookie);
+            let _ = page.add_cookie_0_18(&cookie);
         }
         return Err(Box::new(page));
     }
@@ -1036,7 +1036,7 @@ pub async fn sso_logout<C: Connection + Clone>(
         return refusal_page(StatusCode::FORBIDDEN, "idp_logout_cross_site", tenant_id);
     }
 
-    let session = match req.cookie(crate::middleware::csrf::COOKIE_OP_SESSION) {
+    let session = match req.cookie_0_18(crate::middleware::csrf::COOKIE_OP_SESSION) {
         Some(cookie) => {
             let digest = axiam_auth::token::hash_browser_session_token(cookie.value());
             match state

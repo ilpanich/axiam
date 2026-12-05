@@ -622,8 +622,9 @@ pub struct Browser {
 
 impl Browser {
     fn keep(&mut self, resp: &actix_web::dev::ServiceResponse) {
-        for c in resp.response().cookies() {
-            if c.value().is_empty() || c.max_age() == Some(actix_web::cookie::time::Duration::ZERO)
+        for c in resp.response().cookies_0_18() {
+            if c.value().is_empty()
+                || c.max_age() == Some(actix_web::cookie_0_18::time::Duration::ZERO)
             {
                 self.jar.remove(c.name());
             } else {
@@ -704,7 +705,7 @@ impl Browser {
         let resp = test::call_service(app, req).await;
         assert_eq!(resp.status().as_u16(), 200, "the sign-in must succeed");
         let saml_path = format!("/saml/v2/{}/sso", w.tenant_id);
-        for c in resp.response().cookies() {
+        for c in resp.response().cookies_0_18() {
             if c.name() == "axiam_op_session" && c.path() == Some(saml_path.as_str()) {
                 self.jar.insert(c.name().to_owned(), c.value().to_owned());
             }

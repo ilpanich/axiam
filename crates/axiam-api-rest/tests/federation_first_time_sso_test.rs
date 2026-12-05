@@ -65,7 +65,7 @@ use axiam_federation::oidc::OidcFederationService;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey;
 use rsa::pkcs1::EncodeRsaPrivateKey;
 use rsa::traits::PublicKeyParts;
 use serde_json::json;
@@ -94,16 +94,16 @@ struct TestKeys {
 
 impl TestKeys {
     fn generate(kid: &str) -> Self {
-        let mut rng = rand_core::OsRng;
-        let private_key = RsaPrivateKey::new(&mut rng, 2048).expect("generate RSA key");
+        let mut rng = rand::rng();
+        let private_key = PrivateKey::new(&mut rng, 2048).expect("generate RSA key");
 
         let private_key_pem = private_key
             .to_pkcs1_pem(rsa::pkcs8::LineEnding::LF)
             .expect("RSA private key to PEM")
             .to_string();
 
-        let n = URL_SAFE_NO_PAD.encode(private_key.n().to_bytes_be());
-        let e = URL_SAFE_NO_PAD.encode(private_key.e().to_bytes_be());
+        let n = URL_SAFE_NO_PAD.encode(private_key.n().to_be_bytes_trimmed_vartime());
+        let e = URL_SAFE_NO_PAD.encode(private_key.e().to_be_bytes_trimmed_vartime());
 
         let jwk_json = json!({
             "kty": "RSA",
@@ -375,7 +375,7 @@ async fn first_time_oidc_sso_sets_cookies_and_me_succeeds() {
     // carry the cookie back, as a browser (or an SDK's cookie jar) does.
     let binding = start_resp
         .response()
-        .cookies()
+        .cookies_0_18()
         .find(|c| c.name() == "axiam_fed_bind" || c.name() == "__Host-axiam_fed_bind")
         .map(|c| c.into_owned())
         .expect("oidc/start must set the browser-binding cookie");
@@ -422,7 +422,7 @@ async fn first_time_oidc_sso_sets_cookies_and_me_succeeds() {
     let callback_req = test::TestRequest::post()
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/auth/federation/oidc/callback")
-        .cookie(binding)
+        .cookie_0_18(binding)
         .set_json(json!({
             "state": state,
             "code": "mock-authorization-code",
@@ -439,19 +439,19 @@ async fn first_time_oidc_sso_sets_cookies_and_me_succeeds() {
     // carries only user_id/session_id/expires_in/redirect_uri).
     let access_cookie = callback_resp
         .response()
-        .cookies()
+        .cookies_0_18()
         .find(|c| c.name() == "axiam_access")
         .map(|c| c.value().to_owned())
         .expect("axiam_access cookie must be set");
     let refresh_cookie = callback_resp
         .response()
-        .cookies()
+        .cookies_0_18()
         .find(|c| c.name() == "axiam_refresh")
         .map(|c| c.value().to_owned())
         .expect("axiam_refresh cookie must be set");
     let csrf_cookie = callback_resp
         .response()
-        .cookies()
+        .cookies_0_18()
         .find(|c| c.name() == "axiam_csrf")
         .map(|c| c.value().to_owned())
         .expect("axiam_csrf cookie must be set");
@@ -464,9 +464,9 @@ async fn first_time_oidc_sso_sets_cookies_and_me_succeeds() {
     // identical but for `Path`. Asserted without formatting the value.
     let ops: Vec<_> = callback_resp
         .response()
-        .cookies()
+        .cookies_0_18()
         .filter(|c| c.name() == "axiam_op_session")
-        .map(actix_web::cookie::Cookie::into_owned)
+        .map(actix_web::cookie_0_18::Cookie::into_owned)
         .collect();
     let paths: Vec<&str> = ops.iter().filter_map(|c| c.path()).collect();
     let tenant_path = format!("/t/{tenant_id}/oauth2/authorize");
@@ -483,7 +483,7 @@ async fn first_time_oidc_sso_sets_cookies_and_me_succeeds() {
         assert!(c.value() == ops[0].value() && !c.value().is_empty());
         assert!(c.http_only().unwrap_or(false));
         assert!(c.secure().unwrap_or(false));
-        assert_eq!(c.same_site(), Some(actix_web::cookie::SameSite::Lax));
+        assert_eq!(c.same_site(), Some(actix_web::cookie_0_18::SameSite::Lax));
         assert_eq!(c.max_age(), ops[0].max_age());
         assert!(c.max_age().is_some());
     }
@@ -1043,7 +1043,7 @@ async fn outcome_of(
     let status = resp.status().as_u16();
     let sets_session = resp
         .response()
-        .cookies()
+        .cookies_0_18()
         .any(|c| c.name() == "axiam_access");
     let body =
         serde_json::from_slice(&test::read_body(resp).await).unwrap_or(serde_json::Value::Null);
@@ -1156,7 +1156,7 @@ async fn run_oidc_callback(suspended: bool, signer: IdTokenSigner) -> CallbackOu
     assert_eq!(start_resp.status().as_u16(), 200);
     let binding = start_resp
         .response()
-        .cookies()
+        .cookies_0_18()
         .find(|c| c.name() == "axiam_fed_bind" || c.name() == "__Host-axiam_fed_bind")
         .map(|c| c.into_owned())
         .unwrap();
@@ -1205,7 +1205,7 @@ async fn run_oidc_callback(suspended: bool, signer: IdTokenSigner) -> CallbackOu
         test::TestRequest::post()
             .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
             .uri("/api/v1/auth/federation/oidc/callback")
-            .cookie(binding)
+            .cookie_0_18(binding)
             .set_json(json!({ "state": start["state"], "code": "mock-authorization-code" }))
             .to_request(),
     )
@@ -1310,7 +1310,7 @@ async fn run_oauth2_callback(suspended: bool, provider_accepts_code: bool) -> Ca
     assert_eq!(start_resp.status().as_u16(), 200);
     let binding = start_resp
         .response()
-        .cookies()
+        .cookies_0_18()
         .find(|c| c.name() == "axiam_fed_bind" || c.name() == "__Host-axiam_fed_bind")
         .map(|c| c.into_owned())
         .unwrap();
@@ -1325,7 +1325,7 @@ async fn run_oauth2_callback(suspended: bool, provider_accepts_code: bool) -> Ca
         test::TestRequest::post()
             .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
             .uri("/api/v1/auth/federation/oauth2/callback")
-            .cookie(binding)
+            .cookie_0_18(binding)
             .set_json(json!({ "state": start["state"], "code": "provider-code" }))
             .to_request(),
     )

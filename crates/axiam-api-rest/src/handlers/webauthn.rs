@@ -177,20 +177,20 @@ fn webauthn_session_response(
         tenant_id,
         config,
     ) {
-        response.cookie(cookie);
+        response.cookie_0_18(cookie);
     }
     response
-        .cookie(access_cookie(
+        .cookie_0_18(access_cookie(
             &out.access_token,
             config.access_token_lifetime_secs,
             config.cookie_secure,
         ))
-        .cookie(refresh_cookie(
+        .cookie_0_18(refresh_cookie(
             &out.refresh_token,
             config.refresh_token_lifetime_secs,
             config.cookie_secure,
         ))
-        .cookie(csrf_cookie(
+        .cookie_0_18(csrf_cookie(
             &csrf_token,
             // Session lifetime, not access-token lifetime — see the note in
             // `handlers::auth`'s login response.
@@ -1437,7 +1437,7 @@ mod tests {
         let tenant = Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap();
         let res = webauthn_session_response(&config, tenant, out());
         let ops: Vec<_> = res
-            .cookies()
+            .cookies_0_18()
             .filter(|c| c.name() == "axiam_op_session")
             .collect();
         assert_eq!(
@@ -1458,10 +1458,10 @@ mod tests {
             assert!(c.value() == "op-session-value", "both name the session");
             assert!(c.http_only().unwrap_or(false));
             assert!(c.secure().unwrap_or(false));
-            assert_eq!(c.same_site(), Some(actix_web::cookie::SameSite::Lax));
+            assert_eq!(c.same_site(), Some(actix_web::cookie_0_18::SameSite::Lax));
             assert_eq!(
                 c.max_age(),
-                Some(actix_web::cookie::time::Duration::seconds(
+                Some(actix_web::cookie_0_18::time::Duration::seconds(
                     config.refresh_token_lifetime_secs as i64
                 ))
             );

@@ -23,7 +23,9 @@ uuid = { version = "1", features = ["v4", "v7"] }
 chrono = "0.4"
 serde_json = "1"
 futures = "0.3"
-actix-web = "4"
+# No default features: the default `cookies` is cookie 0.16 (GHSA-8wcq-xq25-7fhm).
+# Matches the workspace pin; this tool only needs `App`, `test` and `web`.
+actix-web = { version = "4.21", default-features = false, features = ["macros", "cookies-0_18"] }
 anyhow = "1"
 
 [profile.release]

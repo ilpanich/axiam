@@ -307,7 +307,10 @@ macro_rules! authed {
             .uri($uri)
             .peer_addr(TEST_PEER.parse::<std::net::SocketAddr>().unwrap())
             .insert_header(("Authorization", format!("Bearer {}", $token)))
-            .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+            .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+                "axiam_csrf",
+                CSRF_TOKEN,
+            ))
             .insert_header(("X-CSRF-Token", CSRF_TOKEN))
     };
 }
@@ -712,7 +715,10 @@ async fn token_pre_issue_enriches_a_client_credentials_token_over_http() {
         test::TestRequest::post()
             .uri(&format!("/oauth2/token?tenant_id={}", env.tenant_id))
             .peer_addr(TEST_PEER.parse::<std::net::SocketAddr>().unwrap())
-            .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+            .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+                "axiam_csrf",
+                CSRF_TOKEN,
+            ))
             .insert_header(("X-CSRF-Token", CSRF_TOKEN))
             .set_form([
                 ("grant_type", "client_credentials"),

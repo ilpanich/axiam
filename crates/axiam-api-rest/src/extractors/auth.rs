@@ -1022,7 +1022,7 @@ pub(crate) fn parse_validated_claims(req: &HttpRequest) -> Result<ValidatedClaim
     // One carrier rule shared with the audit middleware (#751): the
     // `axiam_access` cookie first (browser clients), then `Authorization`
     // with a `Bearer` or `DPoP` scheme (RFC 9449 §7.1) for service clients.
-    let cookie = req.cookie(axiam_auth::carrier::ACCESS_COOKIE);
+    let cookie = req.cookie_0_18(axiam_auth::carrier::ACCESS_COOKIE);
     let authorization = req
         .headers()
         .get("Authorization")

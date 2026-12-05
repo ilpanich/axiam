@@ -13,7 +13,7 @@ use std::pin::Pin;
 
 use actix_web::Error;
 use actix_web::body::EitherBody;
-use actix_web::cookie::{Cookie, SameSite, time::Duration};
+use actix_web::cookie_0_18::{Cookie, SameSite, time::Duration};
 use actix_web::dev::{Service, ServiceRequest, ServiceResponse, Transform};
 use actix_web::http::Method;
 use axiam_auth::config::AuthConfig;
@@ -251,9 +251,9 @@ where
         // bearer header is exactly the shape a cross-site attacker would craft
         // to escape this exemption — the browser supplies the cookie, the
         // attacker supplies the header — so it stays subject to validation.
-        let has_session_cookie = req.cookie(COOKIE_ACCESS).is_some()
-            || req.cookie(COOKIE_REFRESH).is_some()
-            || req.cookie(COOKIE_CSRF).is_some();
+        let has_session_cookie = req.cookie_0_18(COOKIE_ACCESS).is_some()
+            || req.cookie_0_18(COOKIE_REFRESH).is_some()
+            || req.cookie_0_18(COOKIE_CSRF).is_some();
         let auth_header = req
             .headers()
             .get(actix_web::http::header::AUTHORIZATION)
@@ -267,7 +267,7 @@ where
         }
 
         // Extract CSRF cookie and header.
-        let cookie_value = req.cookie(COOKIE_CSRF).map(|c| c.value().to_owned());
+        let cookie_value = req.cookie_0_18(COOKIE_CSRF).map(|c| c.value().to_owned());
 
         let header_value = req
             .headers()
@@ -321,13 +321,13 @@ pub fn generate_csrf_token() -> String {
 ///
 /// `cookie_secure` should be read from `AuthConfig::cookie_secure` (D-18).
 pub fn access_cookie(token: &str, max_age_secs: u64, cookie_secure: bool) -> Cookie<'static> {
-    Cookie::build(COOKIE_ACCESS, token.to_owned())
+    Cookie::build((COOKIE_ACCESS, token.to_owned()))
         .http_only(true)
         .secure(cookie_secure)
         .same_site(SameSite::Strict)
         .path("/")
         .max_age(Duration::seconds(max_age_secs as i64))
-        .finish()
+        .build()
 }
 
 /// Build the `axiam_refresh` httpOnly cookie (per D-06).
@@ -336,13 +336,13 @@ pub fn access_cookie(token: &str, max_age_secs: u64, cookie_secure: bool) -> Coo
 ///
 /// `cookie_secure` should be read from `AuthConfig::cookie_secure` (D-18).
 pub fn refresh_cookie(token: &str, max_age_secs: u64, cookie_secure: bool) -> Cookie<'static> {
-    Cookie::build(COOKIE_REFRESH, token.to_owned())
+    Cookie::build((COOKIE_REFRESH, token.to_owned()))
         .http_only(true)
         .secure(cookie_secure)
         .same_site(SameSite::Strict)
         .path("/api/v1/auth/refresh")
         .max_age(Duration::seconds(max_age_secs as i64))
-        .finish()
+        .build()
 }
 
 /// Build the `axiam_csrf` JS-readable cookie (per D-07, D-09).
@@ -354,13 +354,13 @@ pub fn refresh_cookie(token: &str, max_age_secs: u64, cookie_secure: bool) -> Co
 ///
 /// `cookie_secure` should be read from `AuthConfig::cookie_secure` (D-18).
 pub fn csrf_cookie(token: &str, max_age_secs: u64, cookie_secure: bool) -> Cookie<'static> {
-    Cookie::build(COOKIE_CSRF, token.to_owned())
+    Cookie::build((COOKIE_CSRF, token.to_owned()))
         .http_only(false)
         .secure(cookie_secure)
         .same_site(SameSite::Strict)
         .path("/")
         .max_age(Duration::seconds(max_age_secs as i64))
-        .finish()
+        .build()
 }
 
 /// Build the `axiam_op_session` cookie — the OP browser session (W3, plan §4.0).
@@ -440,13 +440,13 @@ pub fn op_session_cookie(token: &str, max_age_secs: u64) -> Cookie<'static> {
 /// somewhere the list does not say, and a removal built from the list would
 /// then never reach it.
 fn op_session_cookie_at(token: &str, max_age_secs: u64, path: String) -> Cookie<'static> {
-    Cookie::build(COOKIE_OP_SESSION, token.to_owned())
+    Cookie::build((COOKIE_OP_SESSION, token.to_owned()))
         .http_only(true)
         .secure(true)
         .same_site(SameSite::Lax)
         .path(path)
         .max_age(Duration::seconds(max_age_secs as i64))
-        .finish()
+        .build()
 }
 
 /// The authorization endpoint at the deployment root — the bare cookie's path.

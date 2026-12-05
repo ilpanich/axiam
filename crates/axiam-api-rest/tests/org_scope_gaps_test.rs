@@ -266,7 +266,7 @@ async fn login_at_org_scope(
 
     let mut access = None;
     let mut csrf = None;
-    for cookie in resp.response().cookies() {
+    for cookie in resp.response().cookies_0_18() {
         match cookie.name() {
             "axiam_access" => access = Some(cookie.value().to_string()),
             "axiam_csrf" => csrf = Some(cookie.value().to_string()),

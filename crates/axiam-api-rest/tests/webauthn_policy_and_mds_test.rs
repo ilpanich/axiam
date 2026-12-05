@@ -219,7 +219,10 @@ async fn put_policy_rejects_require_fido_certified_with_mode_none() {
             "/api/v1/tenants/{tenant_id}/webauthn/attestation-policy"
         ))
         .insert_header(("Authorization", format!("Bearer {token}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(json!({
             "mode": "none",
@@ -256,7 +259,10 @@ async fn put_then_get_policy_round_trips_and_is_cross_tenant_isolated() {
             "/api/v1/tenants/{tenant_a}/webauthn/attestation-policy"
         ))
         .insert_header(("Authorization", format!("Bearer {token_a}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(json!({
             "mode": "direct_required",
@@ -397,7 +403,10 @@ async fn mds_refresh_refuses_when_disabled_by_default() {
     let req = test::TestRequest::post()
         .uri("/api/v1/mds/refresh")
         .insert_header(("Authorization", format!("Bearer {token}")))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .to_request();
     let resp = test::call_service(&app, req).await;

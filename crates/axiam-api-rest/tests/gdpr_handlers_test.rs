@@ -206,7 +206,10 @@ async fn export_requires_auth() {
 
     let req = test::TestRequest::post()
         .uri("/api/v1/account/export")
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(json!({}))
         .to_request();
@@ -226,7 +229,10 @@ async fn export_self_service_succeeds() {
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/account/export")
         .insert_header((header, bearer))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(json!({}))
         .to_request();
@@ -249,7 +255,10 @@ async fn export_duplicate_pending_request_is_conflict() {
             .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
             .uri("/api/v1/account/export")
             .insert_header((header, bearer))
-            .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+            .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+                "axiam_csrf",
+                CSRF_TOKEN,
+            ))
             .insert_header(("X-CSRF-Token", CSRF_TOKEN))
             .set_json(json!({}))
             .to_request()
@@ -289,7 +298,10 @@ async fn export_on_behalf_of_other_user_denied_without_permission() {
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/account/export")
         .insert_header((header, bearer))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(json!({ "user_id": other.id }))
         .to_request();
@@ -320,7 +332,10 @@ async fn export_on_behalf_of_other_user_succeeds_with_permission() {
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/account/export")
         .insert_header((header, bearer))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(json!({ "user_id": other.id }))
         .to_request();
@@ -575,7 +590,10 @@ async fn delete_requires_auth() {
 
     let req = test::TestRequest::post()
         .uri("/api/v1/account/delete")
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(json!({}))
         .to_request();
@@ -595,7 +613,10 @@ async fn delete_self_service_succeeds() {
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/account/delete")
         .insert_header((header, bearer))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(json!({}))
         .to_request();
@@ -628,7 +649,10 @@ async fn delete_on_behalf_of_other_user_denied_without_permission() {
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/account/delete")
         .insert_header((header, bearer))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(json!({ "user_id": other.id }))
         .to_request();
@@ -813,7 +837,10 @@ async fn request_own_erasure(
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri("/api/v1/account/delete")
         .insert_header((header, bearer))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(json!({}))
         .to_request();
@@ -874,7 +901,10 @@ async fn erasure_honours_the_configured_window() {
     let req = test::TestRequest::put()
         .uri(&format!("/api/v1/organizations/{}/settings", f.org_id))
         .insert_header((header, bearer))
-        .cookie(actix_web::cookie::Cookie::new("axiam_csrf", CSRF_TOKEN))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            CSRF_TOKEN,
+        ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(&settings)
         .to_request();

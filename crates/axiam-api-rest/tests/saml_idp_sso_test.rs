@@ -448,8 +448,9 @@ struct Browser {
 
 impl Browser {
     fn keep(&mut self, resp: &actix_web::dev::ServiceResponse) {
-        for c in resp.response().cookies() {
-            if c.value().is_empty() || c.max_age() == Some(actix_web::cookie::time::Duration::ZERO)
+        for c in resp.response().cookies_0_18() {
+            if c.value().is_empty()
+                || c.max_age() == Some(actix_web::cookie_0_18::time::Duration::ZERO)
             {
                 self.jar.remove(c.name());
             } else {
@@ -548,12 +549,12 @@ impl Browser {
         let saml_path = format!("/saml/v2/{}/sso", w.tenant_id);
         assert!(
             resp.response()
-                .cookies()
+                .cookies_0_18()
                 .any(|c| c.name() == "axiam_op_session" && c.path() == Some(saml_path.as_str())),
             "a sign-in mints the OP cookie at the tenant's SAML SSO path"
         );
         // Only the OP cookie: the API cookies are no part of a SAML browser.
-        for c in resp.response().cookies() {
+        for c in resp.response().cookies_0_18() {
             if c.name() == "axiam_op_session" {
                 self.jar.insert(c.name().to_owned(), c.value().to_owned());
             }
@@ -694,7 +695,7 @@ fn header(resp: &actix_web::dev::ServiceResponse, name: &str) -> String {
 
 fn sets_binding_cookie(resp: &actix_web::dev::ServiceResponse) -> bool {
     resp.response()
-        .cookies()
+        .cookies_0_18()
         .any(|c| c.name().starts_with("axiam_saml_req_") && !c.value().is_empty())
 }
 
@@ -864,7 +865,7 @@ async fn redirect_binding_end_to_end_through_the_login_hop() {
     assert!(
         issued
             .response()
-            .cookies()
+            .cookies_0_18()
             .any(|c| c.name().starts_with("axiam_saml_req_") && c.value().is_empty()),
         "the binding cookie is cleared"
     );
@@ -1640,7 +1641,7 @@ async fn the_op_cookie_never_resolves_across_tenants_in_either_direction() {
         );
         assert!(
             resp.response()
-                .cookies()
+                .cookies_0_18()
                 .any(|c| c.name() == "axiam_op_session"
                     && c.value().is_empty()
                     && c.path() == Some(sso_path(request_tenant).as_str())),

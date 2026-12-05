@@ -721,6 +721,9 @@ prod-up-security:
     export AXIAM_BACKEND_ORIGIN="https://axiam-server:8090"
     export AXIAM_BACKEND_SNI="axiam-server"
     export AXIAM_BACKEND_CA="/etc/axiam/server-tls-trust/ca.pem"
+    # Read X-Forwarded-For only from the stack's own network (the frontend and
+    # the edge via the gateway); every other peer is keyed on its own address.
+    export AXIAM_TRUSTED_PROXIES="${AXIAM_TRUSTED_PROXIES:-${AXIAM_NETWORK_SUBNET:-172.28.80.0/24}}"
     exec "{{ just_executable() }}" --justfile "{{ justfile() }}" prod-up
 
 # A6: (re)generate the private CA + broker certificate for the AMQPS listener.

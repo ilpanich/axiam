@@ -264,6 +264,11 @@ services:
       # Read via std::env::var directly, NOT through the AXIAM__-prefixed config
       # layer, but the name is the same either way.
       AXIAM__RATE_LIMIT__TRUSTED_HOPS: "${AXIAM__RATE_LIMIT__TRUSTED_HOPS:-0}"
+      # Which peers' X-Forwarded-For is read at all (T-212). Empty (the default
+      # here): every peer's, which a server with native TLS on warns about at
+      # boot. `just prod-up-security` sets AXIAM_TRUSTED_PROXIES to the pinned
+      # network subnet (see `networks:` below); `none` means no proxy in front.
+      AXIAM__RATE_LIMIT__TRUSTED_PROXIES: "${AXIAM_TRUSTED_PROXIES:-}"
       # -- Direct TLS (opt-in) -----------------------------------------------
       #
       # Off by default, which keeps this file working for anyone terminating TLS
@@ -515,3 +520,11 @@ volumes:
 networks:
   axiam-network:
     driver: bridge
+    # Pinned so the server can name its proxies: the frontend container and
+    # the edge on this host (a published loopback port reaches the server from
+    # this network's gateway) are the only peers, and both sit in this subnet.
+    # AXIAM__RATE_LIMIT__TRUSTED_PROXIES is set from it by `just prod-up-security`.
+    # Override AXIAM_NETWORK_SUBNET if the range collides with one on your host.
+    ipam:
+      config:
+        - subnet: "${AXIAM_NETWORK_SUBNET:-172.28.80.0/24}"

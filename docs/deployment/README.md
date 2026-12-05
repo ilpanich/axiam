@@ -135,13 +135,15 @@ OPAQUE for the tenants whose clients support it, and, where devices connect,
 issue them certificates and require mTLS (`AXIAM_TLS_CLIENT_AUTH=required` on
 the native listener).
 
-With native TLS on, the server also logs a `WARN` at boot while
-`AXIAM__RATE_LIMIT__TRUSTED_PROXIES` is empty: every peer's `X-Forwarded-For` is
-read. The listeners are bound to the loopback, so the only peers are the
-frontend and the edge, but a high-security deployment should list them anyway —
-the compose network's subnet, from `docker network inspect docker_axiam-network`
-— in `docker/profiles/prod-security.env` (a commented line is there), or `none`
-with no proxy in front. See [Deriving `TRUSTED_HOPS`](#deriving-trusted_hops).
+With native TLS on, the server reads `X-Forwarded-For` only from the proxies
+listed in `AXIAM__RATE_LIMIT__TRUSTED_PROXIES` and logs a `WARN` at boot when that
+list is empty. The compose network has a pinned subnet (`AXIAM_NETWORK_SUBNET`,
+default `172.28.80.0/24`), and `just prod-up-security` sets the list to it: the
+frontend and the edge on this host, which reaches the published loopback port
+through the network's gateway, are trusted; any other peer is keyed on its own
+address. Override with `AXIAM_TRUSTED_PROXIES` (for example `none` with no proxy
+in front), and change `AXIAM_NETWORK_SUBNET` if the range collides with one on
+your host. See [Deriving `TRUSTED_HOPS`](#deriving-trusted_hops).
 
 #### The edge: TLS 1.3 and post-quantum key exchange
 

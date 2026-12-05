@@ -21,6 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cost and a post-quantum TLS 1.3 edge (hybrid `X25519MLKEM768` on Caddy ≥ 2.10
   or nginx with OpenSSL ≥ 3.5); AXIAM's own rustls endpoints do not offer
   ML-KEM.
+- The production compose network has a pinned subnet (`AXIAM_NETWORK_SUBNET`,
+  default `172.28.80.0/24`), and `AXIAM__RATE_LIMIT__TRUSTED_PROXIES` is wired
+  through `AXIAM_TRUSTED_PROXIES` (empty by default, as before).
+  `just prod-up-security` sets it to that subnet, so with native TLS on only
+  the frontend and the edge are read for `X-Forwarded-For` and the boot
+  warning (T-212) is gone.
 
 ### Changed
 

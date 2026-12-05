@@ -441,7 +441,7 @@ function MemoryCapChart() {
   );
 }
 
-/** Open upstream issues in the pinned SurrealDB 4.0.1 build (runs 6 to 7). */
+/** Upstream issues in the pinned SurrealDB 4.0.1 build (runs 6 to 7): #7667 closed 2026-11-29 without a linked fix, #7716 open. */
 const SURREALDB_BUG_URL = "https://github.com/surrealdb/surrealdb/issues/7667";
 const SURREALDB_EVENT_BUG_URL = "https://github.com/surrealdb/surrealdb/issues/7716";
 
@@ -491,7 +491,7 @@ const FINDINGS = [
   },
   {
     title: "Keycloak still wins login and refresh — hashing and refresh rotation are where AXIAM is next",
-    body: "Password login: Keycloak 95 against AXIAM 57/s (151 against 109 at 4 CPUs), both at their CPU cap on Argon2id. The OAuth2 refresh grant, measured like for like for the first time: Keycloak 810 against 413/s (1,614 against 756). AXIAM's refresh rotation consumes one row and creates another; no cache helps a write, the server idles at 0.27 cores and SurrealDB is pegged — the path surrealdb/surrealdb#7667 taxes.",
+    body: "Password login: Keycloak 95 against AXIAM 57/s (151 against 109 at 4 CPUs), both at their CPU cap on Argon2id — with different, OWASP-equivalent parameters (see the caveats; run 8 gives Keycloak AXIAM's). The OAuth2 refresh grant, measured like for like for the first time: Keycloak 810 against 413/s (1,614 against 756). AXIAM's refresh rotation consumes one row and creates another; no cache helps a write, the server idles at 0.27 cores and SurrealDB is pegged — the path surrealdb/surrealdb#7667 taxes.",
   },
   {
     title: "The WebSocket datastore engine is worth another 20–40% and most of the tail",
@@ -504,6 +504,10 @@ const FINDINGS = [
 ];
 
 const CAVEATS = [
+  {
+    title: "Password login compares two Argon2id configurations, not one",
+    body: "Both products hash with Argon2id (v1.3, one lane, 32-byte output) but at different costs. AXIAM uses 19,456 KiB of memory and 2 passes, fixed in its code — the first configuration OWASP lists. Keycloak 26.8.1 ships 7,168 KiB and 5 passes, and the benchmark leaves that default in place. OWASP's Password Storage Cheat Sheet lists both among its equivalent minimum configurations: \"an equal level of defense\", trading memory for CPU. AXIAM's setting is therefore not the more secure one, only the more memory-hard: 2.7× the memory per hash, 2.5× fewer passes, about 9% more memory processed in total (38,912 against 35,840 KiB × passes). How much of the 1.67× login gap that explains is not known yet. Run 8 measures Keycloak with AXIAM's parameters on the same VM, and checks them against the stored credential.",
+  },
   {
     title: "Two AXIAM cells are lower bounds, not measurements of AXIAM",
     body: "Token issuance (≥16,890/s) and introspection (≥15,967/s) hit the harness's rate limit (about 16,667/s per endpoint) in every pass that runs AXIAM's shipped caches. They failed the validity gate on 429s, and every multiple quoted against them is a floor. The caches-off pass, which never reached the limit, is valid: 2,545 and 2,458/s at 2 CPUs.",
@@ -532,8 +536,8 @@ const CAVEATS = [
 
 const NEXT = [
   "Re-run token issuance and introspection with the harness's rate limit raised (100,000,000/min), to measure AXIAM rather than the limit",
-  "The cells AXIAM now loses: refresh rotation (database writes) and password login (Argon2id cost per login against Keycloak's)",
-  "Re-run the database-bound cells once surrealdb/surrealdb#7667 is fixed in a SurrealDB release",
+  "The cells AXIAM now loses: refresh rotation (database writes) and password login — first, Keycloak with AXIAM's Argon2id parameters (m=19,456 KiB, t=2), to separate the parameters from the implementation",
+  "AXIAM 1.4.0 on SurrealDB 4.0.2 (released 2026-12-04) beside 4.0.1, with caches on and off, on the same VM — surrealdb/surrealdb#7667 was closed without a linked fix, so only a measurement tells",
   "Find why AXIAM 1.4.0 fails password login on a SurrealDB 3.3.5 server under load",
   "The WebSocket engine's reconnect record, before it can become the default",
   "The deferred passes: production rate-limit table, minimal profile, new-feature cells",
@@ -571,7 +575,7 @@ const WHY_AXIAM = [
 ];
 
 const WHY_AXIAM_CONS =
-  "AXIAM is young: a fraction of Keycloak's protocol surface, extension ecosystem, hosting options and community. In run 7 Keycloak is faster at password login and at the OAuth2 refresh grant (about 2× on refresh), and its whole-stack CPU per userinfo is lower; AXIAM's full stack carries SurrealDB and RabbitMQ, and by working set Zitadel's stack is smaller at rest; SurrealDB is a decade younger than PostgreSQL, with a 4.0 regression still open on AXIAM's write paths. Choosing AXIAM today means choosing a young system whose read-path efficiency, machine-first design and measurement culture you value over incumbent breadth.";
+  "AXIAM is young: a fraction of Keycloak's protocol surface, extension ecosystem, hosting options and community. In run 7 Keycloak is faster at password login and at the OAuth2 refresh grant (about 2× on refresh), and its whole-stack CPU per userinfo is lower; AXIAM's full stack carries SurrealDB and RabbitMQ, and by working set Zitadel's stack is smaller at rest; SurrealDB is a decade younger than PostgreSQL, and its 4.0 regression on AXIAM's write paths is not yet shown fixed in a release. Choosing AXIAM today means choosing a young system whose read-path efficiency, machine-first design and measurement culture you value over incumbent breadth.";
 
 
 /* ---- page -------------------------------------------------------------- */
@@ -628,11 +632,16 @@ export default function Benchmarks() {
         }}
       >
         <div style={{ fontSize: 15, fontWeight: 700, color: "#ffd98a", marginBottom: 6 }}>
-          Known upstream bugs in SurrealDB 4.0.1 — still open
+          Known upstream bugs in SurrealDB 4.0.1 — and what 4.0.2 changes
         </div>
         <p style={{ margin: "0 0 10px", fontSize: 14, lineHeight: 1.65, color: "#e2e8f0" }}>
-          Both issues are open, with no fix merged upstream, and both report
-          4.0.x as a regression from 3.3.x.{" "}
+          Both issues report 4.0.x as a regression from 3.3.x, and both were
+          open during runs 6 to 7. Since then, #7667 was{" "}
+          <strong>closed upstream on 29 November 2026, without a linked fix</strong>
+          , and SurrealDB 4.0.2 shipped on 4 December; none of its changes
+          names either issue, and #7716 is still open. Whether 4.0.2 changes
+          AXIAM's figures is not known yet: run 8 measures it on the same VM,
+          beside 4.0.1.{" "}
           <a
             href={SURREALDB_BUG_URL}
             target="_blank"
@@ -669,10 +678,10 @@ export default function Benchmarks() {
           leads. On 1.4.0 the cost could not be re-measured: the
           unsupported 3.3.5 pairing failed password login under load.{" "}
           <strong>
-            The database-bound cells will be re-measured once a fixed SurrealDB
-            release ships
+            Run 8 re-measures the database-bound cells on SurrealDB 4.0.2
           </strong>
-          , and this page will be updated with the result.
+          , with AXIAM's caches on and off, and this page will be updated with
+          the result.
         </p>
         <p
           style={{
@@ -689,8 +698,9 @@ export default function Benchmarks() {
           <strong>Our reading:</strong> the 4.0.1 figures carry the server
           regression on top of AXIAM's own cost. On 1.3.1 that regression was
           13–38% of throughput (run 6c); on 1.4.0 it is concentrated on the
-          write paths. We expect a further gain there once SurrealDB fixes the
-          4.0 regressions tracked in #7667 and #7716. Until then, the 4.0.1
+          write paths. We expect a further gain there once a SurrealDB release
+          carries a fix for #7667; whether 4.0.2 is that release is measured,
+          not assumed. Until then, the 4.0.1
           figures are what a supported deployment gets, since AXIAM requires
           SurrealDB 4.0.
         </p>

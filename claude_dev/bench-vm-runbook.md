@@ -1337,3 +1337,127 @@ And one product finding for the next round: **AXIAM 1.4.0 on a SurrealDB 3.3.5 s
 its dry run but failed password login under load, and every later cell that needs a login could
 not mint one. The archive does not record the status codes; capture the server log of that pass
 next time (`docker compose logs bench-axiam-server`) before tearing the stack down.
+
+## 16. Run 8 — run 7's follow-ups, on the same running VM
+
+Written 2026-12-05. **The VM that ran run 7 is still up: do not snapshot, reboot or recreate it.**
+Every run-8 figure is then compared with run 7's on the same instance, which is the point of the
+round; `05-qualify.sh` re-measures the host first and its sysbench figure must match run 7's
+71,331 events/s (a spread of a few percent is noise; much more and the host is not the same,
+say so in the notes). **The whole round is `infra/bench-vm/scripts/run8.sh`**, about **10 hours**
+at `REPEAT=3`, nothing else typed on the VM.
+
+### 16.1 Why these passes, and only these
+
+Run 7 left four open questions; each pass answers one, and nothing is re-measured that run 7
+already measured validly on this host.
+
+1. **Token issuance and introspection were lower bounds** (§15.7): the harness's neutralized
+   limit (1,000,000/min) answered the excess 429. The limit is now 100,000,000/min; `rl`
+   measures the two cells at p0/p2/p3 (2/2), p0 at 4/4 and p0 on the WebSocket engine — the
+   passes where run 7 hit the limit.
+2. **SurrealDB 4.0.2 was released on 2026-12-04.** surrealdb/surrealdb#7667 (the per-write CPU
+   regression) was **closed on 2026-11-29 without a linked pull request or commit**, and none of
+   4.0.2's commits names #7667 or #7716 (#7716 is still open). Whether 4.0.2 carries a fix is
+   therefore unknown and only a measurement says. `surreal402` runs AXIAM 1.4.0's CORE set plus
+   the refresh grant on 4.0.2 with shipped caches (2/2, 4/4) and with caches off (2/2): the
+   caches-off cells and the write paths (refresh grant, token refresh) are where #7667 shows.
+   4.0.2 is not yet pinned: `preflight` pulls `surrealdb/surrealdb:v4.0.2`, checks the binary
+   reports 4.0.2, records the digest in `results/provenance/images.txt` and uses that digest for
+   the whole pass. Add it to a pins file afterwards.
+3. **Is AXIAM's slower password login its Argon2id parameters?** Both products hash with
+   Argon2id (v1.3, p=1, 32-byte output) but not with the same cost: AXIAM uses m=19,456 KiB, t=2
+   (`production_params()` in `crates/axiam-auth/src/password.rs`, fixed, OWASP's first-listed
+   configuration); Keycloak 26.8.1 ships m=7,168 KiB, t=5 (`Argon2Parameters` in
+   `keycloak-crypto-default`; the benchmark sets no realm password policy, so these apply). OWASP
+   lists both as equivalent minimum configurations, trading memory for iterations. `kc-argon2`
+   runs Keycloak's login with **AXIAM's** parameters, beside a same-day control with its shipped
+   ones, at 2/2 and 4/4. The parameters are applied as SPI options through the new
+   `BENCH_KC_EXTRA_ARGS` passthrough of the Keycloak target, and **proved**, not assumed: the
+   seed reads the bench user's stored credential back (`credentialData`: algorithm, iterations,
+   memory, parallelism) and, with `BENCH_KC_EXPECT_ARGON2=19456/2/1`, refuses to seed anything
+   else; every cell's `meta.json` records it as `credential_hash`. `run8.sh` tries Keycloak 26's
+   `--spi-password-hashing--argon2--memory=…` spelling first and the older single-dash one if
+   that does not hash as asked; if neither does, the pass is skipped with the reason.
+   The opposite experiment (AXIAM with Keycloak's parameters) needs a product build — AXIAM's
+   parameters are not configurable — and is not part of this round.
+4. **Why AXIAM 1.4.0 fails password login on SurrealDB 3.3.5 under load.** `diag335` is a
+   diagnosis, not a measurement: one login cell on 3.3.5, then one more login after the load,
+   then the server's and SurrealDB's logs (`logs/run8/diag335-*.log`, with a status-code count).
+   The logs stay in `~/bench/logs/run8/`, never in the packed results (they can name the bench
+   user, which the pack's leak check refuses).
+
+Plus a **same-day control** (`control`): AXIAM on run 7's SurrealDB 4.0.1 with shipped caches —
+login, userinfo, token refresh and the refresh grant at 2/2, login at 4/4 — so a 4.0.2 delta and
+the Keycloak login comparison are read against the same day's figures, not only run 7's.
+
+### 16.2 The passes
+
+| Pass | What | Tree (`results/run8/…`) | Cells / repeat | Estimate |
+|---|---|---|---|---|
+| `setup` | run 7's `results/` moved to `~/bench/archive/results-run7-*` (kept, untouched); `03` at `origin/main`; checks the harness has the raised limit and the Keycloak passthrough; `04`; `05` | — | — | 20 min |
+| `preflight` | certificates, run 7's pins (`run7-pins.env`), SurrealDB 4.0.2 by tag → digest, provenance, steal log | `results/provenance/` | — | 15 min |
+| `control` | AXIAM, SurrealDB 4.0.1, shipped caches: 4 cells at 2/2, login at 4/4 | `control-4.0.1-caps-{2x2,4x4}` | 5 | 55 min |
+| `rl` | AXIAM token issuance + introspection, limit raised: p0/p2/p3 2/2, p0 4/4, p0 WS 2/2 | `axiam-rl-raised-{caps-2x2,caps-4x4,ws-caps-2x2}` | 10 | 1.7 h |
+| `kc-argon2` | Keycloak login, shipped params and AXIAM's, 2/2 and 4/4, each verified by the seed | `keycloak-argon2-{shipped,axiam-params}-caps-{2x2,4x4}` | 4 | 1 h |
+| `surreal402` | AXIAM 1.4.0 on SurrealDB 4.0.2: CORE + refresh grant, shipped 2/2 and 4/4, caches off 2/2 | `axiam-surreal-4.0.2-{caps-2x2,strict-caps-2x2,caps-4x4}` | 36 | 5.7 h |
+| `diag335` | AXIAM 1.4.0 on SurrealDB 3.3.5: one login cell + logs | `axiam-surreal-3.3.5-diag` (+ `logs/run8/diag335-*`) | 1 | 15 min |
+| `close` | steal log off, provenance `-after`, pack, `results/RUN-NOTES.md` | — | — | 10 min |
+
+Same rules as run 7 (§15.3): restart-safe (`~/bench/run8/state/`), every optional pass gated by
+its own dry run and skipped with the reason if it fails, `run8.sh --list` / `--redo PASS` /
+`PASSES="rl kc-argon2"`. The cell pause stays at run 7's VM value, 10 s.
+
+**Not repeated, on purpose**: the run of record, Zitadel and authentik (unchanged images, run 7
+measured them on this host), the SDK pass, the resting footprints, TLS/mTLS beyond the two `rl`
+cells, the 3.3.5 *measurement* (1.4.0 does not run on it).
+
+### 16.3 Before starting
+
+The harness changes are on `main` (`BENCH_KC_EXTRA_ARGS` in `benchmarks/targets/keycloak/docker-compose.yml`,
+the hash read-back in `runner/seed.sh`, `credential_hash` in `runner/run-benchmark.sh`, the raised
+limit, `run8.sh`). From your PC:
+
+```bash
+git pull
+```
+
+```bash
+./run.sh push && ./run.sh ssh
+```
+
+On the VM (the registry logins from run 7 are still valid unless you logged out; if you did,
+`docker login ghcr.io && docker login` again):
+
+```bash
+tmux new -s bench
+```
+
+```bash
+~/bench-vm/scripts/run8.sh
+```
+
+Progress: `tail -f ~/bench/logs/run8/run8.log` or `~/bench-vm/scripts/run8.sh --list`. When it
+prints `Run 8 complete`, from your PC:
+
+```bash
+./run.sh fetch ~/axiam-results-run8
+```
+
+Then §11 as usual (logouts, snapshot if wanted, `./run.sh destroy`).
+
+### 16.4 Reading run 8 — what the report must say
+
+1. **Same host**: quote run 8's sysbench beside run 7's, and the control cells beside run 7's
+   same cells. Only if both agree are run 8's figures compared with run 7's directly.
+2. **Rate limit**: token issuance and introspection are now measurements, not floors — or, if
+   any cell still shows `bench_throttled > 0`, say which limit it met.
+3. **SurrealDB 4.0.2 against 4.0.1**, per cell, with caches on and off. A fix for #7667 shows
+   first in the caches-off cells and the refresh paths; if they do not move, say 4.0.2 does not
+   change AXIAM's figures, whatever the issue's state.
+4. **Argon2id**: Keycloak login at shipped parameters against AXIAM's, quoting each cell's
+   `credential_hash`. If Keycloak with AXIAM's parameters falls to AXIAM's login rate, the gap was
+   the parameters; if it stays ahead, the remainder is the implementation (the hash library, the
+   session write) and the report says so. Never call either configuration "more secure": OWASP
+   rates them equivalent.
+5. **3.3.5**: the status codes and the first server error, as found; no throughput figure.

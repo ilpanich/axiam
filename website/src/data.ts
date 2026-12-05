@@ -1759,7 +1759,7 @@ export const BENCH_SCENARIOS: BenchScenario[] = [
       { target: "authentik", value: 1, display: "(1)" },
     ],
     takeaway:
-      "Keycloak wins login this run: 95 against 57 logins/s, at a lower p95 (584 vs 907 ms), and at 4 CPUs 151 against 109. Both hash with Argon2id, each with its own parameters; AXIAM spends 29.8 server cpu·ms per login against Keycloak's 21.1 (44.0 against 21.8 whole-stack), with its server at 1.7 of 2 cores and SurrealDB at 0.7 — the hash, not the caches or the database, sets this cell. AXIAM's server holds 64 MiB during the burst against Keycloak's 698. Zitadel (default bcrypt cost) and authentik stay over the gate.",
+      "Keycloak wins login this run: 95 against 57 logins/s, at a lower p95 (584 vs 907 ms), and at 4 CPUs 151 against 109. Both hash with Argon2id, with different parameters OWASP rates equivalent: AXIAM m=19,456 KiB, t=2, p=1 (OWASP's first-listed setting, more memory-hard), Keycloak's shipped default m=7,168 KiB, t=5, p=1 (more passes) — not a more secure AXIAM, a different memory/CPU trade-off. AXIAM spends 29.8 server cpu·ms per login against Keycloak's 21.1 (44.0 against 21.8 whole-stack), with its server at 1.7 of 2 cores and SurrealDB at 0.7 — the hash, not the caches or the database, sets this cell; run 8 gives Keycloak AXIAM's parameters to tell the parameters from the implementation. AXIAM's server holds 64 MiB during the burst against Keycloak's 698. Zitadel (default bcrypt cost) and authentik stay over the gate.",
     note: "2 of 4 targets excluded by the validity gate",
   },
   {

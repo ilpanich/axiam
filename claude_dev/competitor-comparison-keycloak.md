@@ -52,7 +52,9 @@ both sides, p0-plaintext, median-of-3; `benchmarks/PUBLIC_BENCH_ANALYSIS.md`
   against 57 logins/s (151 against 109 at 4 CPUs); the refresh grant, measured
   like for like for the first time, 810 against 413 req/s (1,614 against 756).
   AXIAM's refresh rotation is a database write path its caches cannot help;
-  its login cost is its Argon2id hash (29.8 against 21.1 server cpu·ms).
+  its login cost is its Argon2id hash (29.8 against 21.1 server cpu·ms), at
+  different, OWASP-equivalent parameters: AXIAM m=19,456 KiB t=2 p=1, Keycloak's
+  shipped m=7,168 KiB t=5 p=1. Run 8 measures Keycloak with AXIAM's parameters.
 - **The caches carry the read-path lead.** With AXIAM's caches off (labelled
   pass), Keycloak still leads introspection (2,849 against 2,458) and REST
   userinfo (6,182 against 4,007). AXIAM's caches trade a 5 s cross-replica

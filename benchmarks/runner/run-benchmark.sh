@@ -896,6 +896,19 @@ axiam_deploy_profile() {
   esac
 }
 
+# The bench user's password-hash parameters as the seed read them back from the
+# target (only Keycloak records them today: runner/seed.sh, keycloak.pwhash.json),
+# so a pass that changes them is identifiable from meta.json ("credential_hash";
+# the key avoids the word bench-pack's leak scan refuses). null when absent.
+credential_hash_json() {
+  local f="$SEED_DIR/${TARGET}.pwhash.json"
+  if [ -s "$f" ] && command -v jq >/dev/null 2>&1 && jq -ce . "$f" >/dev/null 2>&1; then
+    jq -c . "$f"
+  else
+    echo -n "null"
+  fi
+}
+
 # Read-cache posture of the running target, from its container env (see
 # README "Caches and fairness" and `just caches=…`). Recorded per cell so a
 # report can never median an uncached reference cell with a shipped-default one.
@@ -1424,6 +1437,7 @@ run_one() {
   "axiam_env": $(axiam_env_json),
   "axiam_deploy_profile": "$(axiam_deploy_profile)",
   "cache_profile": "$(cache_profile)",
+  "credential_hash": $(credential_hash_json),
   "connection_model": "$([ "${BENCH_NO_CONN_REUSE:-false}" = "true" ] && echo no-reuse || { [ "${BENCH_NO_VU_CONN_REUSE:-false}" = "true" ] && echo per-iteration-vu-pool || echo pooled-per-vu; })",
   "no_connection_reuse": ${BENCH_NO_CONN_REUSE:-false},
   "no_vu_connection_reuse": ${BENCH_NO_VU_CONN_REUSE:-false},

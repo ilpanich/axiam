@@ -28,6 +28,7 @@ infra/bench-vm/
     ├── 04-verify.sh          read-only PASS/WARN/FAIL table; exit status = number of FAILs
     ├── 05-qualify.sh         sysbench consistency and steal under load; go / watch / recreate
     ├── run7.sh               run 7 end to end, unattended, restart-safe (runbook §15)
+    ├── run8.sh               run 8: run 7's follow-ups on the same running VM (runbook §16)
     └── run7-pins.env         run 7's image pins: every image but AXIAM's, at run 6's digests
 ```
 
@@ -62,7 +63,8 @@ infra/bench-vm/
 3. **The run — until run 7.** Runs 6–6c were typed pass by pass. Run 7's `run7.sh` drives the
    whole round from a VM booted from the snapshot: it runs `03`–`05` itself, gates on the dry
    run, logs every pass to `~/bench/logs/run7/`, records each finished pass so a restart resumes,
-   and skips an optional pass with its reason instead of stopping (runbook §15).
+   and skips an optional pass with its reason instead of stopping (runbook §15). Run 8's
+   `run8.sh` reuses that pattern for the follow-ups on the same, still-running VM (runbook §16).
 4. **The snapshot as a resource.** OpenStack has no Tofu resource that images a running
    instance, so `run.sh snapshot` calls the OpenStack CLI.
 

@@ -795,6 +795,32 @@ seed_keycloak() {
     exit 1
   fi
 
+  # The password hash the bench user actually got: algorithm, iterations and
+  # Argon2 memory/parallelism, from the credential's credentialData (no salt,
+  # no hash: those live in secretData, which is never read here). Written
+  # beside the seed env and copied into every cell's meta.json as
+  # "credential_hash", so a run that overrides Keycloak's Argon2 parameters
+  # (BENCH_KC_EXTRA_ARGS) proves it from the metadata alone.
+  local pwhash
+  pwhash=$(kc_get "/admin/realms/$REALM/users/$KC_USER_ID/credentials" \
+    | jq -c '[.[] | select(.type=="password")][0].credentialData // "{}" | fromjson
+             | {algorithm, iterations: .hashIterations,
+                memory_kib: (.additionalParameters.memory[0] // null),
+                parallelism: (.additionalParameters.parallelism[0] // null),
+                type: (.additionalParameters.type[0] // null)}')
+  printf '%s\n' "$pwhash" > "$SEED_DIR/keycloak.pwhash.json"
+  echo "[seed/keycloak] bench user password hash: $pwhash"
+  # BENCH_KC_EXPECT_ARGON2="<memory KiB>/<iterations>/<parallelism>" fails the
+  # seed unless the stored hash used exactly those parameters.
+  if [ -n "${BENCH_KC_EXPECT_ARGON2:-}" ]; then
+    local got
+    got=$(echo "$pwhash" | jq -r '"\(.memory_kib)/\(.iterations)/\(.parallelism)"')
+    if [ "$(echo "$pwhash" | jq -r .algorithm)" != "argon2" ] || [ "$got" != "$BENCH_KC_EXPECT_ARGON2" ]; then
+      echo "[seed/keycloak] password hash is $pwhash, expected argon2 $BENCH_KC_EXPECT_ARGON2 (BENCH_KC_EXPECT_ARGON2) — the Argon2 options did not take effect" >&2
+      exit 1
+    fi
+  fi
+
   write_seed
 }
 

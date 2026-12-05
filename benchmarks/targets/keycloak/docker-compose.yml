@@ -49,6 +49,14 @@ services:
             export KC_TRUSTSTORE_PATHS=/certs/ca.crt
           fi
         fi
+        # Extra startup options, space-separated, empty by default. Run 8's
+        # Argon2id pass sets --spi-password-hashing--argon2--memory=19456 and
+        # friends; the seed records the hash parameters the bench user actually
+        # got and, with BENCH_KC_EXPECT_ARGON2 set, refuses a mismatch.
+        if [ -n "$${BENCH_KC_EXTRA_ARGS:-}" ]; then
+          read -r -a EXTRA <<< "$${BENCH_KC_EXTRA_ARGS}"
+          ARGS+=("$${EXTRA[@]}")
+        fi
         exec /opt/keycloak/bin/kc.sh "$${ARGS[@]}"
     environment:
       # CREDENTIALS. No literal: KC_ADMIN_PASSWORD and BENCH_KC_DB_PASSWORD are
@@ -71,6 +79,7 @@ services:
       BENCH_TLS_MIN: "${BENCH_TLS_MIN:-}"
       BENCH_REQUIRE_CLIENT_CERT: "${BENCH_REQUIRE_CLIENT_CERT:-false}"
       BENCH_KC_HTTP_ENABLED: "${BENCH_KC_HTTP_ENABLED:-true}"
+      BENCH_KC_EXTRA_ARGS: "${BENCH_KC_EXTRA_ARGS:-}"
     ports:
       - "${BENCH_BIND_ADDR:-127.0.0.1}:${BENCH_APP_PORT:-8090}:8080"
       - "${BENCH_BIND_ADDR:-127.0.0.1}:${BENCH_TLS_PORT:-8443}:8443"

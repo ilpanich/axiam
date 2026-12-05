@@ -18,6 +18,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Benchmark harness: the neutralized AXIAM REST rate limits are
   100,000,000/min (were 1,000,000, which run 7's token issuance and
   introspection reached); `run7.sh` pauses 10 s between cells instead of 60.
+- Benchmark run 8 is prepared (`infra/bench-vm/scripts/run8.sh`, runbook §16):
+  run 7's follow-ups on the same VM — token issuance and introspection with the
+  raised limit, AXIAM on SurrealDB 4.0.2 beside 4.0.1, Keycloak login with
+  AXIAM's Argon2id parameters, and a SurrealDB 3.3.5 login diagnosis. The
+  Keycloak target takes extra startup options (`BENCH_KC_EXTRA_ARGS`); the seed
+  reads the bench user's stored hash parameters back, refuses a mismatch with
+  `BENCH_KC_EXPECT_ARGON2`, and every cell's `meta.json` records them as
+  `credential_hash`. The website and the analysis state both products' Argon2id
+  parameters (OWASP-equivalent, AXIAM's the more memory-hard) and that
+  surrealdb/surrealdb#7667 was closed without a linked fix.
 
 ### Added
 

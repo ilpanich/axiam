@@ -1672,14 +1672,14 @@ export const PHASES: Phase[] = [
 ];
 
 /**
- * Benchmark scenarios, transcribed from the run-6 report (`report.md` of the
- * 2026-11-20/21 run): AXIAM 1.3.0 — the published release image, pulled by
+ * Benchmark scenarios, transcribed from the run-7 report (`report.md` of the
+ * 2026-12-03/05 run): AXIAM 1.4.0 — the published release image, pulled by
  * digest — on SurrealDB v4.0.1, vs Keycloak 26.8.1, Zitadel v4.19.5 and
- * authentik 2026.8.5, on a qualified 16-vCPU AMD EPYC Genoa cloud VM. All
- * figures are the p0-plaintext profile of the capped matrix, **median of 3
- * runs** (per-cell throughput spread ±0.3–4.5% on AXIAM cells). Valid cells
- * are charted; a parenthesised value failed the validity gate and is shown
- * only so the target is not silently missing.
+ * authentik 2026.8.5, every non-AXIAM image pinned to run 6's digests, on a
+ * qualified 16-vCPU AMD EPYC Genoa cloud VM. p0-plaintext, every server and
+ * database at 2 CPUs, every target with its SHIPPED read caches, median of 3.
+ * A parenthesised value failed the validity gate; a value prefixed "≥" is a
+ * lower bound set by the harness's own rate limit, not by the product.
  */
 export const BENCH_SCENARIOS: BenchScenario[] = [
   {
@@ -1687,151 +1687,164 @@ export const BENCH_SCENARIOS: BenchScenario[] = [
     title: "Machine-to-machine token issuance",
     unit: "throughput · requests/s · plaintext · median of 3",
     bars: [
-      { target: "AXIAM", value: 1610, display: "1,610", axiam: true },
-      { target: "Zitadel", value: 425, display: "425" },
-      { target: "Keycloak", value: 411, display: "411" },
-      { target: "authentik", value: 5, display: "(5)" },
+      { target: "AXIAM", value: 16890, display: "≥16,890", axiam: true },
+      { target: "Keycloak", value: 777, display: "777" },
+      { target: "Zitadel", value: 577, display: "577" },
+      { target: "authentik", value: 6, display: "(6)" },
     ],
     takeaway:
-      "AXIAM issues 3.9× the tokens/s of Keycloak and 3.8× those of Zitadel, at a 15 ms p50 against their 99–109 ms, and holds within 2% under TLS 1.3 and mutual TLS. The lead is half what run 5 measured (7.9×): AXIAM's server used 0.70 of its 2 cores while SurrealDB sat at its 2-core cap, so this cell now measures the database tier, not the token service.",
-    note: "SurrealDB 4.0.1 costs 26% here (run 6c)",
+      "AXIAM 1.4.0 served 16,890 tokens/s at a 3.1 ms p95 — and ran into the benchmark's own rate limit. The harness \"neutralizes\" AXIAM's limiter at 1,000,000 requests/min (about 16,667/s); 1.4.0's record caches took token issuance past it, and 34% of requests were answered 429. The cell therefore failed the validity gate, and the figure is a lower bound set by the harness: at least 21.7× Keycloak and 29× Zitadel. With every cache off, the same 1.4.0 issues 2,545 tokens/s, 3.3× Keycloak. The limit is raised for the next run.",
+    note: "lower bound — capped by the harness's rate limit",
   },
   {
     id: "introspection",
     title: "Token introspection (RFC 7662)",
     unit: "throughput · requests/s · plaintext · median of 3",
     bars: [
-      { target: "Keycloak", value: 1940, display: "1,940" },
-      { target: "AXIAM", value: 1582, display: "1,582", axiam: true },
-      { target: "Zitadel", value: 827, display: "827" },
+      { target: "AXIAM", value: 15967, display: "≥15,967", axiam: true },
+      { target: "Keycloak", value: 2849, display: "2,849" },
+      { target: "Zitadel", value: 1118, display: "1,118" },
       { target: "authentik", value: 19, display: "(19)" },
     ],
     takeaway:
-      "Keycloak wins this cell: 1,940 against AXIAM's 1,582 req/s, with a lower p50 (5.4 vs 15.2 ms) though a higher p95 (85 vs 69 ms). AXIAM led by 2.4× in run 5. Its server was at 0.67 cores with SurrealDB pegged, and server-only AXIAM still spends the least CPU per request (0.42 cpu·ms against Keycloak's 1.04) — but throughput is what a client sees, and on throughput this is a loss.",
-    note: "SurrealDB 4.0.1 costs 13% here (run 6c)",
+      "The cell Keycloak won in run 6 is AXIAM's again by a wide margin: at least 15,967 introspections/s at an 8 ms p95, 5.6× Keycloak and 14× Zitadel — and, as with token issuance, the harness's rate limit is the ceiling (1 of 3 runs valid; the rest crossed the 1% error gate on 429s). With caches off, 1.4.0 introspects 2,458/s, still behind Keycloak's 2,849: the win is the caches, on top of the query work.",
+    note: "lower bound — capped by the harness's rate limit",
   },
   {
     id: "jwks",
     title: "JWKS fetch (RFC 7517)",
     unit: "throughput · requests/s · plaintext · median of 3",
     bars: [
-      { target: "AXIAM", value: 43640, display: "43,640", axiam: true },
-      { target: "Keycloak", value: 5529, display: "5,529" },
-      { target: "Zitadel", value: 2031, display: "2,031" },
-      { target: "authentik", value: 24, display: "(24)" },
+      { target: "AXIAM", value: 55220, display: "55,220", axiam: true },
+      { target: "Keycloak", value: 9700, display: "9,700" },
+      { target: "Zitadel", value: 2696, display: "2,696" },
+      { target: "authentik", value: 34, display: "34" },
     ],
     takeaway:
-      "The one cell that never touches the database, and the clearest read of AXIAM's own code path: 43,640 req/s at a 1.8 ms p95 — 7.9× Keycloak and 21× Zitadel, and 64% above run 5. The server used 1.31 of its 2 cores, so the ceiling is still above what was measured; k6 itself used 7.5 cores here.",
+      "The database-free cell: 55,220 req/s at a 1.4 ms p95, 5.7× Keycloak and 20× Zitadel, with the server at 1.4 of its 2 cores and the load generator still the limit. authentik produced its first valid cells in this series here and at 4 CPUs — at a 1.9 s p95.",
   },
   {
     id: "userinfo",
     title: "OIDC userinfo — REST",
     unit: "throughput · requests/s · plaintext · median of 3",
     bars: [
-      { target: "Keycloak", value: 3862, display: "3,862" },
-      { target: "AXIAM", value: 1411, display: "1,411", axiam: true },
-      { target: "Zitadel", value: 859, display: "859" },
-      { target: "authentik", value: 20, display: "(20)" },
+      { target: "AXIAM", value: 8365, display: "8,365", axiam: true },
+      { target: "Keycloak", value: 6182, display: "6,182" },
+      { target: "Zitadel", value: 1192, display: "1,192" },
+      { target: "authentik", value: 26, display: "(26)" },
     ],
     takeaway:
-      "Keycloak serves 2.7× AXIAM's userinfo reads (3,862 vs 1,411 req/s); AXIAM still leads Zitadel by 1.6×. Keycloak answers this endpoint without touching PostgreSQL (0.01 cores), whereas AXIAM reads SurrealDB on every call and SurrealDB is pegged. Server-only, AXIAM costs 0.42 cpu·ms per request against Keycloak's 0.52, so the gap is the database round trip, not the server.",
-    note: "SurrealDB 4.0.1 costs 37% here (run 6c) · Zitadel token via client_credentials",
+      "AXIAM leads again — 1.35× Keycloak and 7× Zitadel — where run 6 had Keycloak 2.7× ahead. Keycloak still has the lower p50 (1.5 vs 2.6 ms); AXIAM the lower p95 (47 vs 75 ms). With caches off, 1.4.0 serves 4,007/s, behind Keycloak: as with introspection, the lead is the caches. On the opt-in WebSocket database engine the same cell reaches 10,395/s at a 5 ms p95.",
+    note: "Zitadel: token minted via client_credentials in setup()",
   },
   {
     id: "userinfo_grpc",
     title: "OIDC userinfo — gRPC",
     unit: "throughput · requests/s · plaintext · median of 3",
     bars: [
-      { target: "AXIAM", value: 3078, display: "3,078", axiam: true },
-      { target: "Zitadel", value: 245, display: "245" },
+      { target: "AXIAM", value: 7704, display: "7,704", axiam: true },
+      { target: "Zitadel", value: 247, display: "247" },
     ],
     takeaway:
-      "3,078 identity reads/s at a 59 ms p95 — 2.2× AXIAM's own REST path and 12.6× Zitadel's gRPC userinfo, which runs 71% below Zitadel's REST cell (its gRPC surface is a management API, which is fair). Keycloak and authentik expose no gRPC equivalent. Run 5 measured 12,307/s here; the same pegged database explains the fall.",
-    note: "SurrealDB 4.0.1 costs 31% here (run 6c)",
+      "7,704 identity reads/s at a 23 ms p95 — 31× Zitadel's gRPC userinfo, which holds the same flat 200 ms floor as in run 6. Keycloak and authentik expose no gRPC equivalent. 2.5× run 6's figure on a faster host; on the WebSocket engine 10,755/s at 6 ms p95.",
   },
   {
     id: "password_login",
     title: "Password login (real hashing)",
     unit: "throughput · requests/s · plaintext · median of 3",
     bars: [
-      { target: "AXIAM", value: 49, display: "49", axiam: true },
-      { target: "Keycloak", value: 47, display: "47" },
+      { target: "Keycloak", value: 95, display: "95" },
+      { target: "AXIAM", value: 57, display: "57", axiam: true },
       { target: "Zitadel", value: 2, display: "(2)" },
       { target: "authentik", value: 1, display: "(1)" },
     ],
     takeaway:
-      "A draw on throughput, with AXIAM's tail tighter (p95 1,046 vs 1,213 ms). Both servers are CPU-bound on password hashing at their 2-core cap; AXIAM's server holds 73 MiB against Keycloak's 708. New this run: Keycloak is valid at every profile. Parenthesised numbers failed the validity gate — Zitadel's default bcrypt cost puts it at a ~29 s p50, and authentik's cell is protocol-variant and over the gate.",
+      "Keycloak wins login this run: 95 against 57 logins/s, at a lower p95 (584 vs 907 ms), and at 4 CPUs 151 against 109. Both hash with Argon2id, each with its own parameters; AXIAM spends 29.8 server cpu·ms per login against Keycloak's 21.1 (44.0 against 21.8 whole-stack), with its server at 1.7 of 2 cores and SurrealDB at 0.7 — the hash, not the caches or the database, sets this cell. AXIAM's server holds 64 MiB during the burst against Keycloak's 698. Zitadel (default bcrypt cost) and authentik stay over the gate.",
     note: "2 of 4 targets excluded by the validity gate",
+  },
+  {
+    id: "refresh_grant",
+    title: "OAuth2 refresh-token grant (like for like)",
+    unit: "throughput · requests/s · plaintext · median of 3",
+    bars: [
+      { target: "Keycloak", value: 810, display: "810" },
+      { target: "AXIAM", value: 413, display: "413", axiam: true },
+      { target: "Zitadel", value: 2, display: "(2)" },
+      { target: "authentik", value: 3, display: "(3)" },
+    ],
+    takeaway:
+      "New this run, and the first like-for-like refresh comparison: every target answers grant_type=refresh_token with the same client credentials; AXIAM's first refresh token comes from the authorization-code flow with PKCE, Keycloak's from its password grant. Keycloak serves 2× AXIAM (810 vs 413/s; 1,614 vs 756 at 4 CPUs). AXIAM's rotation is a database write path the caches cannot help: its server idles at 0.27 cores while SurrealDB is pegged. Zitadel and authentik issue no refresh token non-interactively (fallback-op, excluded).",
   },
   {
     id: "token_refresh",
     title: "Session / token refresh",
     unit: "throughput · requests/s · plaintext · median of 3",
     bars: [
-      { target: "Keycloak", value: 435, display: "435" },
-      { target: "AXIAM", value: 347, display: "347", axiam: true },
+      { target: "Keycloak", value: 828, display: "828" },
+      { target: "AXIAM", value: 420, display: "420", axiam: true },
     ],
     takeaway:
-      "Informational, not a like-for-like race. AXIAM supports the OAuth2 refresh-token grant, but the harness obtains user tokens through a password login, and AXIAM's token endpoint has no password (ROPC) grant. So AXIAM's cell measures session-cookie refresh (CSRF double-submit, single-use rotation), while Keycloak's measures the OAuth2 refresh-token grant. Keycloak is ahead this run; AXIAM's server sat at 0.27 cores with SurrealDB pegged, and session refresh is three database round trips. Zitadel's and authentik's cells are fallback operations and are excluded.",
-    note: "protocol-variant · SurrealDB 4.0.1 costs 32% here (run 6c)",
+      "Informational, not a like-for-like race. AXIAM supports the OAuth2 refresh-token grant (measured above), but this cell obtains user tokens through a password login, and AXIAM's token endpoint has no password (ROPC) grant. So AXIAM's cell measures session-cookie refresh (CSRF double-submit, single-use rotation), while Keycloak's measures the OAuth2 refresh-token grant. The two AXIAM paths cost the same (420 vs 413/s): both are bound by SurrealDB writes. Zitadel's and authentik's cells are fallback operations and are excluded.",
+    note: "protocol-variant",
   },
 ];
 
 /**
- * Whole-stack efficiency, head-to-head (p0-plaintext, median-of-3, run 6).
+ * Whole-stack efficiency, head-to-head (run 7, p0-plaintext, 2/2, shipped
+ * caches, median-of-3) — valid cells only: AXIAM's token-issuance and
+ * introspection cells are limiter-bound and carry no efficiency figure.
  * `req/s per core` is higher-is-better; `cpu·ms/req` is lower-is-better.
- * AXIAM's whole-stack figures carry a pegged SurrealDB and the RabbitMQ
- * audit broker; the server-only breakdown is in `BENCH_CPU_PER_REQ`.
  */
 export const BENCH_EFFICIENCY: BenchEfficiencyRow[] = [
-  { scenario: "Client credentials", perCore: ["545", "192", "111"], cpuMs: ["1.84", "5.21", "8.99"] },
-  { scenario: "Token introspection", perCore: ["538", "771", "212"], cpuMs: ["1.86", "1.30", "4.72"] },
-  { scenario: "JWKS fetch", perCore: ["20,277", "2,734", "668"], cpuMs: ["0.05", "0.37", "1.50"] },
-  { scenario: "OIDC userinfo", perCore: ["498", "1,915", "292"], cpuMs: ["2.01", "0.52", "3.42"] },
+  { scenario: "JWKS fetch", perCore: ["22,341", "4,786", "936"], cpuMs: ["0.05", "0.21", "1.07"] },
+  { scenario: "OIDC userinfo", perCore: ["2,264", "3,068", "—"], cpuMs: ["0.44", "0.33", "—"] },
+  { scenario: "OAuth2 refresh grant", perCore: ["163", "395", "—"], cpuMs: ["6.13", "2.53", "—"] },
+  { scenario: "Password login", perCore: ["23", "46", "—"], cpuMs: ["44.0", "21.8", "—"] },
 ];
 
 /**
- * AXIAM-only authorization decisions (no head-to-head — no other target
- * exposes an equivalent endpoint). Each check is a full RBAC evaluation
- * against live data, decision cache off. Batch bars are checks/s: batch
- * operations/s × the batch size of 5, at the shipped `coalesced` strategy.
+ * AXIAM-only authorization decisions (run 7, p0, 2/2): each check is a full
+ * RBAC evaluation against live data. Batch bars are checks/s (operations × 5).
+ * Shipped = decision, session-validation and record caches on (5 s);
+ * caches off = `caches=strict`, every request doing its full database work.
  */
 export const BENCH_AUTHZ: BenchScenario = {
   id: "authz",
   title: "Authorization decisions (AXIAM-only)",
-  unit: "decisions/s · plaintext · median of 3 · decision cache OFF",
+  unit: "decisions/s · plaintext · median of 3 · 2 CPUs",
   bars: [
-    { target: "REST · single", value: 492, display: "492", axiam: true },
-    { target: "gRPC · single", value: 645, display: "645", axiam: true },
-    { target: "REST · batch", value: 2425, display: "2,425", axiam: true },
-    { target: "gRPC · batch", value: 3100, display: "3,100", axiam: true },
+    { target: "REST · single", value: 8266, display: "8,266", axiam: true },
+    { target: "gRPC · single", value: 7769, display: "7,769", axiam: true },
+    { target: "REST · batch", value: 41295, display: "41,295", axiam: true },
+    { target: "gRPC · batch", value: 37635, display: "37,635", axiam: true },
+    { target: "REST · single, caches off", value: 1353, display: "1,353", axiam: true },
+    { target: "gRPC · single, caches off", value: 1633, display: "1,633", axiam: true },
   ],
   takeaway:
-    "gRPC delivers 31% more single checks than REST at a lower p95 (100 vs 153 ms), and a batch of five turns 485 REST operations/s into 2,425 checks/s — 4.9× singles, the same amplification run 5 measured. The absolute figures are half or less of run 5's (1,032 / 1,268 / 5,130 / 4,640): on every authorization cell SurrealDB used 2.02 of its 2 cores while AXIAM's server used 0.38–0.43. These are database-tier numbers; the cache-on sensitivity pass was not part of this run.",
-  note: "AXIAM-only · SurrealDB 4.0.1 costs 15–38% here (run 6c)",
+    "The largest change of 1.4.0. With its shipped caches AXIAM answers 8,266 REST and 7,769 gRPC single checks/s, and a batch of five turns 8,259 operations/s into 41,295 checks/s — at 4 CPUs 15,098 single and 71,465 batched. Run 6 measured 492 and 645 single checks/s on SurrealDB-bound 1.3.0. With the caches off, the one-round-trip query alone gives 1,353 / 1,633 (2.7× / 2.5× run 6, on a faster host whose competitors moved 1.3–1.9×). The p95 fell from 153 ms to 47 ms (REST) and 21 ms (gRPC).",
+  note: "AXIAM-only — no competitor exposes an equivalent decision endpoint",
 };
 
 /**
- * Resource usage during the tests (run 6) — p0-plaintext, median-of-3,
- * every server container capped identically at 2 CPUs / 2,048 MiB.
- * Values are `[AXIAM, Keycloak, Zitadel]`; `null` is no valid cell.
+ * Resource usage during the tests (run 7, p0-plaintext, 2/2, median-of-3),
+ * every server capped identically at 2 CPUs / 2,048 MiB. `[AXIAM, Keycloak,
+ * Zitadel]`; `null` is no valid cell.
  */
 
 /** Average RSS of the *server* container in MiB, by scenario. */
 export const BENCH_MEMORY_AVG: BenchResourceRow[] = [
-  { scenario: "JWKS fetch", values: [54, 784, 133] },
-  { scenario: "Client credentials", values: [57, 782, 129] },
-  { scenario: "Token introspection", values: [58, 941, 130] },
-  { scenario: "Token refresh", values: [57, 877, null] },
-  { scenario: "OIDC userinfo", values: [57, 878, 127] },
-  { scenario: "Password login", values: [73, 708, null] },
-  { scenario: "Authorization check / batch", values: [57, null, null], marker: "†" },
+  { scenario: "JWKS fetch", values: [49, 1139, 135] },
+  { scenario: "OIDC userinfo", values: [52, 865, 127] },
+  { scenario: "OAuth2 refresh grant", values: [51, 796, null] },
+  { scenario: "Session / token refresh", values: [51, 866, null] },
+  { scenario: "Password login", values: [64, 698, null] },
+  { scenario: "Authorization check / batch", values: [52, null, null], marker: "†" },
 ];
 
 /** The highest per-scenario server average observed anywhere in the run, in MiB. */
 export const BENCH_MEMORY_WORST: BenchResourceRow = {
   scenario: "Highest scenario average, whole run",
-  values: [75, 941, 137],
+  values: [66, 1139, 136],
 };
 
 /** The identical per-server container memory cap, in MiB. */
@@ -1839,159 +1852,149 @@ export const BENCH_MEMORY_CAP = 2048;
 
 /**
  * Whole-stack memory, in MiB: the range of per-cell averages under load
- * (valid cells, all profiles), and the median RSS / cgroup working set at
- * rest on a freshly started stack. authentik has no valid cell under load.
+ * (valid cells, all profiles, run 7), and the median RSS / cgroup working set
+ * at rest on a freshly started stack.
  */
 export const BENCH_STACK_MEMORY: [string, string, string, string, string][] = [
-  ["AXIAM", "287–415", "373", "216", "server + SurrealDB + RabbitMQ"],
-  ["Keycloak", "853–1,107", "1,074", "934", "server + PostgreSQL"],
-  ["Zitadel", "263–412", "593", "172", "server + PostgreSQL"],
-  ["authentik", "—", "1,668", "819", "server + worker + PostgreSQL"],
+  ["AXIAM", "351–466", "332", "208", "server + SurrealDB + RabbitMQ"],
+  ["Keycloak", "851–1,243", "1,047", "909", "server + PostgreSQL"],
+  ["Zitadel", "279–467", "581", "172", "server + PostgreSQL"],
+  ["authentik", "1,181–1,261", "1,660", "1,071", "server + worker + PostgreSQL"],
 ];
 
 /** CPU-milliseconds per request, whole stack unless noted (lower is better). */
 export const BENCH_CPU_PER_REQ: BenchResourceRow[] = [
-  { scenario: "Client credentials", values: [1.84, 5.21, 8.99] },
-  { scenario: "Client credentials (server only)", values: [0.44, 4.89, 4.61] },
-  { scenario: "Token introspection", values: [1.86, 1.3, 4.72] },
-  { scenario: "Token introspection (server only)", values: [0.42, 1.04, 2.31] },
-  { scenario: "JWKS fetch", values: [0.05, 0.37, 1.5] },
-  { scenario: "OIDC userinfo", values: [2.01, 0.52, 3.42] },
-  { scenario: "OIDC userinfo (server only)", values: [0.42, 0.52, 1.05] },
+  { scenario: "JWKS fetch", values: [0.05, 0.21, 1.07] },
+  { scenario: "JWKS fetch (server only)", values: [0.03, 0.21, 0.31] },
+  { scenario: "OIDC userinfo", values: [0.44, 0.33, null] },
+  { scenario: "OIDC userinfo (server only)", values: [0.16, 0.32, null] },
+  { scenario: "OAuth2 refresh grant", values: [6.13, 2.53, null] },
+  { scenario: "OAuth2 refresh grant (server only)", values: [0.66, 2.47, null] },
 ];
 
 /** Requests per second per GiB of whole-stack RAM (higher is better). */
 export const BENCH_RPS_PER_GIB: BenchResourceRow[] = [
-  { scenario: "Client credentials", values: [4554, 456, 1240] },
-  { scenario: "Token introspection", values: [3913, 1798, 2122] },
-  { scenario: "OIDC userinfo", values: [3630, 3777, 2205] },
-  { scenario: "JWKS fetch", values: [140970, 6493, 7908] },
+  { scenario: "OIDC userinfo", values: [20831, 6222, null] },
+  { scenario: "OAuth2 refresh grant", values: [983, 847, null] },
+  { scenario: "JWKS fetch", values: [133177, 7988, 9850] },
 ];
 
 /**
  * Security cost of TLS 1.3 (p2) and native, in-process mutual TLS (p3) on
  * AXIAM, as a throughput delta against the plaintext (p0) cell of the same
- * scenario — run 6, median-of-3, valid cells only. Negative is a cost.
+ * scenario — run 7, median-of-3, valid cells only. Negative is a cost.
  */
 export const BENCH_TLS_COST: { scenario: string; tls: string; mtls: string }[] = [
-  { scenario: "Client credentials", tls: "−0.9%", mtls: "−1.9%" },
-  { scenario: "Token introspection", tls: "−1.4%", mtls: "+0.4%" },
-  { scenario: "OIDC userinfo — REST / gRPC", tls: "+1.0% / −0.1%", mtls: "+0.6% / −0.4%" },
-  { scenario: "Authz check — REST / gRPC", tls: "−1.2% / −1.4%", mtls: "+0.8% / 0.0%" },
-  { scenario: "Authz batch — REST / gRPC", tls: "+0.8% / +2.1%", mtls: "+1.9% / +1.3%" },
-  { scenario: "Session refresh", tls: "+0.3%", mtls: "−2.0%" },
-  { scenario: "Password login", tls: "0.0%", mtls: "0.0%" },
-  { scenario: "JWKS fetch", tls: "−16.0%", mtls: "−12.7%" },
+  { scenario: "OIDC userinfo — REST / gRPC", tls: "−2.4% / −0.6%", mtls: "−3.1% / 0.0%" },
+  { scenario: "Authz check — REST / gRPC", tls: "+1.2% / −2.6%", mtls: "−2.8% / −2.5%" },
+  { scenario: "Authz batch — REST / gRPC", tls: "−3.9% / +2.6%", mtls: "−7.1% / −0.4%" },
+  { scenario: "OAuth2 refresh grant", tls: "−1.2%", mtls: "0.0%" },
+  { scenario: "Session refresh", tls: "+1.2%", mtls: "−6.9%" },
+  { scenario: "Password login", tls: "+1.8%", mtls: "+1.8%" },
+  { scenario: "JWKS fetch", tls: "−12.1%", mtls: "−12.5%" },
 ];
 
 /**
- * SDK client benchmarks — run 6. All eleven official SDKs (1.3.1) ran the
- * same four operations against the same seeded AXIAM at plaintext, **three
- * passes each, medianed**, with a matched-concurrency k6 wire baseline
- * (authorization-check p95 71.1 ms at 16 VUs) measured on the same host.
+ * SDK client benchmarks — run 7. All eleven official SDKs ran the same four
+ * operations against AXIAM 1.4.0 (shipped caches, 2/2) at plaintext, three
+ * passes each, medianed, with a matched-concurrency k6 wire baseline
+ * (authorization-check p95 2.16 ms at 16 VUs) on the same host.
  */
 export const BENCH_SDK_LATENCY: BenchSdkRow[] = [
-  { sdk: "C++", login: "327.1", refresh: "10.4", checkP50: "18.4", checkP95: "72.0", thr: "465", overhead: "+0.8" },
-  { sdk: "Go", login: "332.9", refresh: "11.1", checkP50: "18.7", checkP95: "71.8", thr: "462", overhead: "+0.7" },
-  { sdk: "Java", login: "326.6", refresh: "11.2", checkP50: "18.7", checkP95: "71.8", thr: "456", overhead: "+0.7" },
-  { sdk: "Kotlin", login: "324.6", refresh: "10.5", checkP50: "18.9", checkP95: "71.9", thr: "453", overhead: "+0.7" },
-  { sdk: "C#", login: "336.0", refresh: "12.1", checkP50: "19.4", checkP95: "73.3", thr: "436", overhead: "+2.2" },
-  { sdk: "Swift", login: "323.8", refresh: "10.3", checkP50: "18.7", checkP95: "71.6", thr: "434", overhead: "+0.5", best: true },
-  { sdk: "Rust", login: "329.4", refresh: "10.9", checkP50: "20.3", checkP95: "73.8", thr: "424", overhead: "+2.7" },
-  { sdk: "TypeScript", login: "331.7", refresh: "11.5", checkP50: "21.7", checkP95: "74.3", thr: "414", overhead: "+3.2" },
-  { sdk: "Python", login: "327.0", refresh: "11.4", checkP50: "39.3", checkP95: "92.4", thr: "344", overhead: "+21.2", flag: "slowest concurrent SDK — being profiled" },
-  { sdk: "C", login: "49.0", refresh: "11.5", checkP50: "5.6", checkP95: "7.0", thr: "176", overhead: "—", serial: true },
-  { sdk: "PHP", login: "52.8", refresh: "10.4", checkP50: "6.6", checkP95: "8.2", thr: "150", overhead: "—", serial: true },
+  { sdk: "Rust", login: "303.0", refresh: "9.3", checkP50: "1.17", checkP95: "1.97", thr: "7,562", overhead: "(−0.2)", best: true },
+  { sdk: "C#", login: "303.2", refresh: "11.0", checkP50: "1.26", checkP95: "2.35", thr: "7,378", overhead: "+0.2" },
+  { sdk: "C++", login: "301.3", refresh: "9.6", checkP50: "1.20", checkP95: "1.98", thr: "6,746", overhead: "(−0.2)" },
+  { sdk: "Java", login: "304.5", refresh: "9.5", checkP50: "1.61", checkP95: "3.45", thr: "6,516", overhead: "+1.3" },
+  { sdk: "Kotlin", login: "304.6", refresh: "8.9", checkP50: "1.50", checkP95: "3.37", thr: "5,985", overhead: "+1.2" },
+  { sdk: "Go", login: "305.0", refresh: "9.0", checkP50: "1.76", checkP95: "3.51", thr: "5,275", overhead: "+1.4" },
+  { sdk: "Swift", login: "306.9", refresh: "9.2", checkP50: "1.93", checkP95: "3.03", thr: "5,143", overhead: "+0.9" },
+  { sdk: "TypeScript", login: "307.2", refresh: "10.4", checkP50: "6.01", checkP95: "9.04", thr: "2,474", overhead: "+6.9", flag: "event-loop bound at this rate" },
+  { sdk: "Python", login: "311.3", refresh: "10.3", checkP50: "22.31", checkP95: "51.06", thr: "652", overhead: "+48.9", flag: "slowest concurrent SDK — being profiled" },
+  { sdk: "C", login: "47.6", refresh: "9.5", checkP50: "0.67", checkP95: "0.90", thr: "1,439", overhead: "—", serial: true },
+  { sdk: "PHP", login: "48.4", refresh: "8.8", checkP50: "0.92", checkP95: "1.21", thr: "1,056", overhead: "—", serial: true },
 ];
 
-/**
- * Each SDK's own client-side process cost over its whole bench (median of
- * the three passes) — half the story for IoT and sidecar deployments where
- * the client, not the server, is the constrained side.
- */
+/** Each SDK's own client-side process cost over its whole bench (median of three passes). */
 export const BENCH_SDK_FOOTPRINT: BenchSdkFootprintRow[] = [
-  { sdk: "C", runtime: "gcc 13, C11", cpu: 2.7, rss: 10, serial: true },
-  { sdk: "C++", runtime: "g++ 13, C++17", cpu: 3.0, rss: 15 },
-  { sdk: "Go", runtime: "go 1.27", cpu: 4.4, rss: 35 },
-  { sdk: "Swift", runtime: "swift 6.4", cpu: 7.9, rss: 54 },
-  { sdk: "PHP", runtime: "php 8.3", cpu: 8.7, rss: 39, serial: true },
-  { sdk: "C#", runtime: ".NET 10", cpu: 13.9, rss: 91 },
-  { sdk: "TypeScript", runtime: "node 22", cpu: 14.5, rss: 127 },
-  { sdk: "Kotlin", runtime: "JVM 21", cpu: 19.4, rss: 623 },
-  { sdk: "Rust", runtime: "rustc 1.99", cpu: 22.1, rss: 23 },
-  { sdk: "Java", runtime: "JVM 21", cpu: 24.0, rss: 335 },
-  { sdk: "Python", runtime: "python 3.12, uvloop", cpu: 62.1, rss: 89 },
+  { sdk: "C", runtime: "gcc 13, C11", cpu: 2.0, rss: 10, serial: true },
+  { sdk: "C++", runtime: "g++ 13, C++17", cpu: 2.4, rss: 15 },
+  { sdk: "Go", runtime: "go 1.27", cpu: 4.6, rss: 34 },
+  { sdk: "PHP", runtime: "php 8.3", cpu: 5.6, rss: 39, serial: true },
+  { sdk: "Swift", runtime: "swift 6.4", cpu: 6.4, rss: 54 },
+  { sdk: "C#", runtime: ".NET 10", cpu: 11.6, rss: 93 },
+  { sdk: "TypeScript", runtime: "node 22", cpu: 11.6, rss: 161 },
+  { sdk: "Rust", runtime: "rustc 1.99", cpu: 17.9, rss: 23 },
+  { sdk: "Kotlin", runtime: "JVM 21", cpu: 18.4, rss: 695 },
+  { sdk: "Java", runtime: "JVM 21", cpu: 19.5, rss: 381 },
+  { sdk: "Python", runtime: "python 3.12, uvloop", cpu: 48.3, rss: 83 },
 ];
 
 /**
- * Run 6b (2026-11-21/22, same VM) — the p0-plaintext comparison with every
- * server and every database capped at 4 CPU instead of 2 (memory unchanged,
- * RabbitMQ unchanged), median of 3. The 2/2 baseline is run 6 for the
- * competitors (the same images, by digest) and run 6b's control pass for
- * AXIAM (1.3.1 at 2/2), so AXIAM's factor is a cap effect only. Authorization
- * batch rows are checks/s (operations × 5). Values `[AXIAM, Keycloak, Zitadel]`.
+ * Run 7, same host: 2 CPUs → 4 CPUs per server and per database for every
+ * target (memory unchanged), p0, shipped caches, median of 3. Authorization
+ * batch rows are checks/s (operations × 5). `[AXIAM, Keycloak, Zitadel]`.
  */
 export const BENCH_CAPS: BenchCapsRow[] = [
   {
     scenario: "Client credentials",
     cells: [
-      { from: "1,448", to: "3,234", factor: "2.23×", bound: "SurrealDB" },
-      { from: "411", to: "934", factor: "2.27×", bound: "server" },
-      { from: "425", to: "704", factor: "1.66×", bound: "none ≥ 95%" },
+      { from: "≥16,890", to: "≥16,804", factor: "—", bound: "harness rate limit" },
+      { from: "777", to: "1,593", factor: "2.05×", bound: "server" },
+      { from: "577", to: "877", factor: "1.52×", bound: "none ≥ 95%" },
     ],
   },
   {
     scenario: "Token introspection",
     cells: [
-      { from: "1,438", to: "3,272", factor: "2.28×", bound: "SurrealDB" },
-      { from: "1,940", to: "3,952", factor: "2.04×", bound: "server" },
-      { from: "827", to: "1,522", factor: "1.84×", bound: "none ≥ 95%" },
+      { from: "≥15,967", to: "≥16,770", factor: "—", bound: "harness rate limit" },
+      { from: "2,849", to: "5,452", factor: "1.91×", bound: "server" },
+      { from: "1,118", to: "2,033", factor: "1.82×", bound: "none ≥ 95%" },
     ],
   },
   {
     scenario: "OIDC userinfo — REST",
     cells: [
-      { from: "1,320", to: "2,963", factor: "2.24×", bound: "SurrealDB" },
-      { from: "3,862", to: "7,807", factor: "2.02×", bound: "server" },
-      { from: "859", to: "1,677", factor: "1.95×", bound: "PostgreSQL" },
+      { from: "8,365", to: "14,863", factor: "1.78×", bound: "SurrealDB" },
+      { from: "6,182", to: "12,658", factor: "2.05×", bound: "server" },
+      { from: "1,192", to: "2,235", factor: "1.88×", bound: "PostgreSQL" },
     ],
   },
   {
     scenario: "OIDC userinfo — gRPC",
     cells: [
-      { from: "2,795", to: "6,369", factor: "2.28×", bound: "SurrealDB" },
+      { from: "7,704", to: "14,141", factor: "1.84×", bound: "none ≥ 95%" },
       null,
-      { from: "245", to: "226", factor: "0.92×", bound: "none — 200 ms floor" },
+      { from: "247", to: "245", factor: "0.99×", bound: "none — 200 ms floor" },
     ],
   },
   {
     scenario: "JWKS fetch",
     cells: [
-      { from: "41,523", to: "43,232", factor: "1.04×", bound: "load generator" },
-      { from: "5,529", to: "10,832", factor: "1.96×", bound: "server" },
-      { from: "2,031", to: "3,953", factor: "1.95×", bound: "PostgreSQL" },
+      { from: "55,220", to: "49,987", factor: "0.91×", bound: "load generator" },
+      { from: "9,700", to: "17,863", factor: "1.84×", bound: "server" },
+      { from: "2,696", to: "4,913", factor: "1.82×", bound: "PostgreSQL" },
     ],
   },
   {
     scenario: "Password login",
     cells: [
-      { from: "46", to: "93", factor: "2.02×", bound: "none ≥ 95% (server 3.7)" },
-      { from: "47", to: "98", factor: "2.09×", bound: "server" },
+      { from: "57", to: "109", factor: "1.91×", bound: "none ≥ 95% (server 3.4)" },
+      { from: "95", to: "151", factor: "1.59×", bound: "server" },
       null,
     ],
   },
   {
-    scenario: "Session / token refresh",
+    scenario: "OAuth2 refresh grant",
     cells: [
-      { from: "305", to: "707", factor: "2.32×", bound: "SurrealDB" },
-      { from: "435", to: "943", factor: "2.17×", bound: "server" },
+      { from: "413", to: "756", factor: "1.83×", bound: "SurrealDB" },
+      { from: "810", to: "1,614", factor: "1.99×", bound: "server" },
       null,
     ],
   },
   {
     scenario: "Authz check — REST / gRPC",
     cells: [
-      { from: "451 / 572", to: "1,007 / 1,320", factor: "2.23× / 2.31×", bound: "SurrealDB" },
+      { from: "8,266 / 7,769", to: "15,098 / 13,568", factor: "1.83× / 1.75×", bound: "SurrealDB / none" },
       null,
       null,
     ],
@@ -1999,7 +2002,7 @@ export const BENCH_CAPS: BenchCapsRow[] = [
   {
     scenario: "Authz batch — REST / gRPC (checks/s)",
     cells: [
-      { from: "2,225 / 2,885", to: "4,870 / 6,145", factor: "2.19× / 2.13×", bound: "SurrealDB" },
+      { from: "41,295 / 37,635", to: "71,465 / 60,580", factor: "1.73× / 1.61×", bound: "SurrealDB / none" },
       null,
       null,
     ],
@@ -2007,12 +2010,33 @@ export const BENCH_CAPS: BenchCapsRow[] = [
 ];
 
 /**
- * Run 6c (2026-11-23/24, same VM as runs 6 and 6b) — the same AXIAM 1.3.1
- * image against a SurrealDB **3.3.5** server (unsupported, benchmark-only),
- * compared cell by cell with run 6b's AXIAM 1.3.1 on 4.0.1 at equal caps.
- * All three profiles were measured (33/33 valid per pass); this table compares
- * p0-plaintext only, against run 6b's p0 cells. Median of 3. "costs" is
- * how much lower 4.0.1's throughput is than 3.3.5's: 1 − thr(4.0.1)/thr(3.3.5).
+ * What 1.4.0 changed, AXIAM at 2/2, p0, median of 3. "1.3.1" is run 6b's
+ * control pass (a different VM instance); "caches off" and "shipped" are run 7
+ * (`caches=strict` and the default), so caches-off → shipped is a same-host
+ * comparison and 1.3.1 → caches-off crosses hosts (competitors moved 1.3–1.9×
+ * on the same cells between those instances). "WS engine" is shipped caches on
+ * the opt-in WebSocket datastore engine. `≥` = capped by the harness rate limit.
+ */
+export const BENCH_RELEASE: { scenario: string; v131: string; strict: string; shipped: string; ws: string }[] = [
+  { scenario: "Client credentials", v131: "1,448", strict: "2,545", shipped: "≥16,890", ws: "≥16,654" },
+  { scenario: "Token introspection", v131: "1,438", strict: "2,458", shipped: "≥15,967", ws: "15,829" },
+  { scenario: "OIDC userinfo — REST", v131: "1,320", strict: "4,007", shipped: "8,365", ws: "10,395" },
+  { scenario: "OIDC userinfo — gRPC", v131: "2,795", strict: "4,220", shipped: "7,704", ws: "10,755" },
+  { scenario: "Authz check — REST", v131: "451", strict: "1,353", shipped: "8,266", ws: "10,142" },
+  { scenario: "Authz check — gRPC", v131: "572", strict: "1,633", shipped: "7,769", ws: "10,489" },
+  { scenario: "Authz batch — REST (ops/s)", v131: "445", strict: "658", shipped: "8,259", ws: "9,921" },
+  { scenario: "OAuth2 refresh grant", v131: "—", strict: "325", shipped: "413", ws: "420" },
+  { scenario: "Session refresh", v131: "305", strict: "393", shipped: "420", ws: "431" },
+  { scenario: "Password login", v131: "46", strict: "56", shipped: "57", ws: "54" },
+];
+
+/**
+ * Run 6c (2026-11-23/24) — AXIAM 1.3.1 against a SurrealDB **3.3.5** server
+ * (unsupported, benchmark-only), compared at p0-plaintext with run 6b's AXIAM
+ * 1.3.1 on 4.0.1 at equal caps. Median of 3. "costs" is how much lower
+ * 4.0.1's throughput is than 3.3.5's: 1 − thr(4.0.1)/thr(3.3.5). Kept because
+ * it is the only measurement of the SurrealDB 4.0 regression: AXIAM 1.4.0 no
+ * longer completes the matrix on a 3.3.5 server (run 7).
  */
 export const BENCH_SURREAL: BenchSurrealRow[] = [
   { scenario: "Client credentials", caps2: "1,448 → 1,970 · 1.36× · 26%", caps4: "3,234 → 3,853 · 1.19× · 16%", dbCost: "1.40 → 1.04" },

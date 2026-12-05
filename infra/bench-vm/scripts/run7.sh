@@ -79,6 +79,13 @@ STATE="$ROUND/state"
 LOGS="$BENCH_DIR/logs/run7"
 REPEAT="${REPEAT:-3}"
 mkdir -p "$STATE" "$LOGS"
+# The harness pauses between cells (BENCH_CELL_PAUSE, default 60 s) so a
+# laptop cools down and the previous cell's caches and background work settle.
+# On the VM there is nothing to cool (steal and clock are logged, run 7 saw
+# none), so only the settling remains: 10 s covers AXIAM's 5 s cache TTL and
+# the batched audit writer's drain, and saves about 8 h on a full round.
+# Changed after run 7 (runbook §15.7); export BENCH_CELL_PAUSE=60 to match it.
+export BENCH_CELL_PAUSE="${BENCH_CELL_PAUSE:-10}"
 
 ALL_PASSES="setup preflight dryrun resting matrix strict-2x2 caps-4x4 strict-4x4 sdk ws-2x2 zitadel-on surreal335 close"
 OPTIONAL_PASSES="strict-2x2 caps-4x4 strict-4x4 sdk ws-2x2 zitadel-on surreal335"

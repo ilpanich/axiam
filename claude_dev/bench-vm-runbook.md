@@ -1315,3 +1315,25 @@ The archive (`results-<date>.tar.xz`, the latest one) and `~/bench/logs/` — bo
 `./run.sh fetch`. `results/RUN-NOTES.md` is written by `run7.sh` (host, qualification, steal, tag
 and harness commit, pinned versions, every pass done or skipped with its reason); add only what
 the files cannot say: start and end, interruptions, anything you re-ran by hand.
+
+### 15.7 After run 7 — what it found about the harness, and what changed
+
+Run 7 ran 2026-12-03 15:37 to 2026-12-05 06:19 UTC, every pass completed, steal 0.00%. Two harness
+lessons, both acted on:
+
+1. **The neutralized rate limit became a ceiling.** `benchmarks/targets/axiam/docker-compose.yml`
+   neutralized AXIAM's REST limits at 1,000,000/min (about 16,667/s per endpoint). With its
+   1.4.0 caches AXIAM issued and introspected tokens faster than that; the excess was answered
+   429 and those cells failed the 1% error gate (`bench_throttled` = `bench_failed`). The
+   neutralized REST defaults are now **100,000,000/min**. The gRPC per-second limits
+   (1,000,000/s and above) were not reached and are unchanged.
+2. **The inter-cell pause.** `BENCH_CELL_PAUSE` defaults to 60 s in the harness: it was added to
+   let the laptop cool and the previous cell's caches settle. On the VM there is nothing to cool,
+   so `run7.sh` now exports **`BENCH_CELL_PAUSE=10`** (still above AXIAM's 5 s cache TTL and the
+   audit writer's drain), saving about 8 hours on a full round. Runs up to 7 used 60 s; say which
+   in the notes of any run compared with them (`export BENCH_CELL_PAUSE=60` reproduces run 7).
+
+And one product finding for the next round: **AXIAM 1.4.0 on a SurrealDB 3.3.5 server** passed
+its dry run but failed password login under load, and every later cell that needs a login could
+not mint one. The archive does not record the status codes; capture the server log of that pass
+next time (`docker compose logs bench-axiam-server`) before tearing the stack down.

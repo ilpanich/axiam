@@ -595,24 +595,26 @@ export const CONFIGURATION_PAGES: DocPage[] = [
       },
       {
         type: "warn",
-        text: "These recommendations come from the current (still temporary) benchmark results on laptop-class hardware. They are good starting points, not guarantees — validate against your own traffic, and re-check this section as the benchmark improves.",
+        text: "The throughput figures below come from benchmark run 7 (AXIAM 1.4.0, SurrealDB 4.0.1, a 16-vCPU AMD EPYC Genoa cloud VM, 2026-12); the rate-limit posture guidance from the earlier production-posture passes. They are good starting points, not guarantees — validate against your own traffic, and re-check this section as the benchmark improves.",
       },
       { type: "h", id: "sizing-throughput", text: "What a given envelope sustains" },
       {
         type: "p",
-        text: "Measured per-path ceilings, useful for sizing both hardware and limits. Post rate-limit fix, database CPU is the main ceiling: authorization checks, introspection, token issuance and userinfo all gain 42–90% from a second pair of DB cores. Logins scale with server CPU at fixed Argon2id cost, and JWKS is limited by the load generator rather than by the server.",
+        text: "Measured per-path throughput (run 7, plaintext, median of three), useful for sizing both hardware and limits. With the shipped read caches, AXIAM's token issuance and introspection outran the benchmark's own rate limit (about 16,667 req/s), so those figures are lower bounds. Doubling server and database cores roughly doubles every path. Logins scale with server CPU at fixed Argon2id cost; refresh is bound by database writes, which no cache helps.",
       },
       {
         type: "table",
-        headers: ["Envelope (server / DB)", "Token issuance", "Introspection", "Authz checks REST / gRPC", "Userinfo REST / gRPC", "Logins"],
+        headers: ["Envelope (server / DB), caches", "Token issuance", "Introspection", "Authz checks REST / gRPC", "Userinfo REST / gRPC", "Logins"],
         rows: [
-          ["2 cores / 2 cores", "~2,700/s", "~4,400/s", "~750 / ~890/s", "~4,500 / ~12,700/s", "~69/s"],
-          ["2 cores / 4 cores", "~4,500/s", "~6,200/s", "~1,430 / ~1,680/s", "~7,200/s (server-bound) / ~12,700/s", "~69/s"],
+          ["2 / 2 cores, shipped caches", "≥16,890/s", "≥15,967/s", "8,266 / 7,769/s", "8,365 / 7,704/s", "57/s"],
+          ["2 / 2 cores, caches off", "2,545/s", "2,458/s", "1,353 / 1,633/s", "4,007 / 4,220/s", "56/s"],
+          ["4 / 4 cores, shipped caches", "≥16,804/s", "≥16,770/s", "15,098 / 13,568/s", "14,863 / 14,141/s", "109/s"],
+          ["4 / 4 cores, caches off", "4,938/s", "4,973/s", "2,583 / 3,301/s", "7,373 / 8,551/s", "105/s"],
         ],
       },
       {
         type: "p",
-        text: "The optional decision cache sits on top of these: at a ~100% hit rate it lifts gRPC checks to ~11,600/s, but REST checks gain only ~5% because their per-request session-cookie validation is a database read the cache does not cover. Size for the cache-off numbers and treat the cache as headroom.",
+        text: "Since 1.4.0 the decision, session-validation and record caches ship on (5 s TTL); the benchmark's workload hits them hard, so real traffic with many distinct subjects and resources lands between the two rows. Size for the caches-off rows and treat the caches as headroom; a deployment that turns them off for strict cross-replica revocation gets exactly those rows.",
       },
       { type: "h", id: "sizing-knobs", text: "Recommended values per scenario" },
       {
@@ -637,7 +639,7 @@ export const CONFIGURATION_PAGES: DocPage[] = [
             "AXIAM__RATE_LIMIT__TOKEN_PER_MIN",
             "120",
             "keep 120",
-            "per-client peak RPS × 60 × 2 (a 2-core server sustains ~163k issuances/min total)",
+            "per-client peak RPS × 60 × 2 (2 server and 2 database cores issue about 150,000/min with caches off, at least 1,000,000/min with the shipped caches)",
             "budget per tenant SLA",
           ],
           [
@@ -679,7 +681,7 @@ export const CONFIGURATION_PAGES: DocPage[] = [
             "AXIAM__AUTHZ__BATCH_STRATEGY",
             "coalesced",
             "default",
-            "default — `coalesced` measured 744 batch ops/s ≈ 3,721 checks/s, about 5× single checks; a full-matrix re-measurement is queued",
+            "default — `coalesced` measured 8,259 batch ops/s = 41,295 checks/s at 2 cores with the shipped caches, 5× single checks (658 ops/s = 3,290 checks/s, 2.4×, with the caches off; benchmark run 7)",
             "default",
           ],
           [

@@ -11,21 +11,18 @@
 > **Sourcing note.** Claims about Zitadel cite `github.com/zitadel/zitadel`:
 > release pages, protobuf definitions, `cmd/defaults.yaml` and the
 > documentation sources under `apps/docs/content/`, which zitadel.com/docs is
-> built from. **Performance figures come from the seventh benchmark draft**
-> (`benchmarks/PUBLIC_BENCH_ANALYSIS.md`, runs 6, 6b and 6c, G-10), which
-> measured **Zitadel v4.19.5** (the feature claims in this document stay at
-> v4.19.4, the baseline's release) against AXIAM **1.3.0** (run 6) and
-> **1.3.1** (run 6b) on **SurrealDB 4.0.1**, on one 16-vCPU AMD EPYC Genoa cloud
-> VM, 2026-11-20 to 2026-11-24 (§0). Head-to-head figures come from **run 6
-> (every server and database at 2 CPUs) and run 6b pass B (4 CPUs) only**, and
-> every figure below names its run. **Run 6 is not comparable with run 5** (host,
-> datastore and release all changed), so the run-5 multiples (about 6.5×
-> client credentials, 4.8× introspection) are replaced, not kept. Run 6c
-> (SurrealDB 3.3.5, unsupported, benchmark-only) enters this document only as
-> the size of the SurrealDB 4.0.1 regression (§4 of the draft, cited in §4 item
-> 4 of this document), never in a comparison with Zitadel. Rows of the
-> draft that failed its validity gate, which for Zitadel are password login and
-> the fallback refresh operation, support no claim in this document.
+> built from. **Performance figures come from the eighth benchmark draft**
+> (`benchmarks/PUBLIC_BENCH_ANALYSIS.md`, run 7, 2026-12-03/05), which measured
+> **Zitadel v4.19.5** (the feature claims in this document stay at v4.19.4, the
+> baseline's release) against AXIAM **1.4.0** on **SurrealDB 4.0.1**, every
+> target with its shipped read caches (Zitadel's object caches ship off; a
+> labelled pass turns them on), on a 16-vCPU AMD EPYC Genoa cloud VM with the
+> competitor images pinned to run 6's digests. Every figure names its pass.
+> Two AXIAM figures (token issuance, introspection) are **lower bounds**
+> capped by the benchmark's own rate limit. Run 7 is a faster VM instance than
+> run 6, so the previous revision's run-6 figures are replaced, not kept. Rows
+> of the draft that failed its validity gate, which for Zitadel are password
+> login, the fallback refresh and the refresh grant, support no claim here.
 
 ## 1. Overview
 
@@ -73,10 +70,10 @@ ahead on the polish of a mature hosted product.
 | Extension model | Reactors (external AMQP actors, any SDK language), HMAC-signed webhooks | Actions v2: signed webhook/call targets on request, response, function and event | [Z17] |
 | APIs | REST, gRPC, AMQP | gRPC, connectRPC and REST for every resource (management-oriented) | [Z1] |
 | Rate limiting | **On by default**, posture presets | No built-in limiter; lockout off by default (`MaxPasswordAttempts: 0`) | [Z18] |
-| Server RSS (run 6, AXIAM 1.3.0, Zitadel v4.19.5, 2 CPUs, SurrealDB 4.0.1) | 54–75 MiB | 127–137 MiB | `benchmarks/PUBLIC_BENCH_ANALYSIS.md` §7 |
-| Whole-stack RSS at rest, freshly started (run 6, container method, median of 6–8 samples), **two views that disagree** | **373** MiB resident set (server 92 + SurrealDB 119 + RabbitMQ 162); cgroup working set 216 MiB | 593 MiB resident set (server 167 + PostgreSQL 427); cgroup working set **172** MiB | idem §7 |
-| Whole-stack memory under load (run 6, p0, 2 CPUs, MiB) | client credentials 359, introspection 414, JWKS 312 | client credentials 352, introspection 399, JWKS 263 | idem §10.1 |
-| Resting footprint, minimal profile (**not re-measured in run 6**) | *Measured 2026-10-05 (G-8, T23.8.3, native server binary, SurrealDB 3.2.5): **207.3 MiB** minimal (server + SurrealDB, no broker), 330.9 MiB full; a different method, not comparable cell for cell with the container figures above (§5 of the draft, Appendix A)* | — | idem Appendix A |
+| Server RSS (run 7, AXIAM 1.4.0, Zitadel v4.19.5, 2 CPUs, SurrealDB 4.0.1) | 49–66 MiB | 127–136 MiB | `benchmarks/PUBLIC_BENCH_ANALYSIS.md` §7 |
+| Whole-stack RSS at rest, freshly started (run 7, container method, median), **two views that disagree** | **332** MiB resident set; cgroup working set 208 MiB | 581 MiB resident set; cgroup working set **172** MiB | idem §7 |
+| Whole-stack memory under load (run 7, p0, 2 CPUs, MiB) | userinfo 420, JWKS 425 (token issuance and introspection harness-limited, not tabled) | userinfo 459, JWKS 279, client credentials 386, introspection 458 | idem §7, §10.1 |
+| Resting footprint, minimal profile (**not re-measured in runs 6–7**) | *Measured 2026-10-05 (G-8, T23.8.3, native server binary, SurrealDB 3.2.5): **207.3 MiB** minimal (server + SurrealDB, no broker), 330.9 MiB full; a different method, not comparable cell for cell with the container figures above (§5 of the draft, Appendix A)* | — | idem Appendix A |
 | Licence | Apache-2.0 | AGPL-3.0 (since v3) | [Z4] |
 
 ## 3. AXIAM gaps, by priority
@@ -106,8 +103,10 @@ ahead on the polish of a mature hosted product.
    container method, and the answer depends on the measure: **by resident set
    AXIAM's full stack is smaller (373 MiB against Zitadel's 593 MiB), by cgroup
    working set Zitadel's is (172 MiB against 216 MiB)**, because PostgreSQL's
-   shared buffers count in its resident set (draft §7). The minimal profile was
-   not re-measured in run 6, so the cell is not claimed either way for it.*
+   shared buffers count in its resident set. Run 7 repeated it (332 against
+   581 MiB resident, 208 against 172 MiB working set, draft §7). The minimal
+   profile was not re-measured in runs 6–7, so the cell is not claimed either
+   way for it.*
 4. **RFC 7592 client management** — **closed (2026-10-03, G-4).** Zitadel
    added it next to RFC 7591 in v4.17.0 [Z9]. AXIAM now serves `GET`/`PUT`/`DELETE
    /oauth2/register/{client_id}` behind a per-client registration access
@@ -142,22 +141,21 @@ ahead on the polish of a mature hosted product.
 3. **Certificates and IoT.** AXIAM includes a per-organization CA,
    per-tenant issuance and in-process mTLS for devices (`crates/axiam-pki/`).
    Zitadel has no certificate-based client or user authentication [Z6].
-4. **Data-plane performance.** Run 6 (AXIAM 1.3.0, Zitadel v4.19.5, SurrealDB
-   4.0.1, 2 CPUs per server and database, `benchmarks/PUBLIC_BENCH_ANALYSIS.md`
-   §1): machine-to-machine token issuance **3.8×** Zitadel's at 2 CPUs (1,610
-   against 425 req/s, p50 14.9 against 109.2 ms) and **4.6×** at 4 CPUs (run 6b
-   pass B, 3,234 against 704); introspection 1,582 against 827 req/s at 2 CPUs
-   and 3,272 against 1,522 at 4; JWKS **21×** (43,640 against 2,031 req/s);
-   REST userinfo 1.6–1.8× (1,411 against 859 and 2,963 against 1,677). AXIAM's
-   gRPC userinfo served 3,078 req/s at 2 CPUs and 6,369 at 4 CPUs — **12.6×
-   and 28×** Zitadel's gRPC userinfo, which held 245 and 226 req/s at a flat
-   200 ms p50 at both cap levels with neither of its containers busy, a fixed
-   floor the draft does not explain and does not quote as a product ceiling
-   (§1, §8). Zitadel's gRPC is a management API; AXIAM's is a data plane. These
-   are **database-bound** figures for AXIAM (SurrealDB at its cap, §5), not its
-   server's limit, and the SurrealDB 4.0.1 server costs AXIAM 13–38% of its
-   throughput at 2 CPUs and 8–37% at 4 (run 6c, §4). Zitadel's password login
-   and refresh cells failed the draft's validity gate and make no claim here.
+4. **Data-plane performance.** Run 7 (AXIAM 1.4.0, Zitadel v4.19.5, SurrealDB
+   4.0.1, 2 CPUs per server and database, shipped caches,
+   `benchmarks/PUBLIC_BENCH_ANALYSIS.md` §1): machine-to-machine token issuance
+   **at least 29×** Zitadel's (≥ 16,890 against 577 req/s, capped by the
+   harness), introspection **at least 14×** (≥ 15,967 against 1,118), JWKS
+   **20×** (55,220 against 2,696), REST userinfo **7×** (8,365 against 1,192);
+   at 4 CPUs userinfo 14,863 against 2,235. AXIAM's gRPC userinfo served 7,704
+   req/s — **31×** Zitadel's gRPC userinfo, which held 247 req/s at the same
+   flat 200 ms p50 as in run 6, with neither of its containers busy and
+   unchanged at 4 CPUs or with its caches on: a fixed floor the draft does not
+   explain and does not quote as a product ceiling. Zitadel's gRPC is a
+   management API; AXIAM's is a data plane. With its object caches on
+   (labelled pass), Zitadel's JWKS rises to 8,517 and its userinfo to 1,812
+   req/s — still below AXIAM's shipped figures. Zitadel's password login and
+   refresh cells failed the draft's validity gate and make no claim here.
 5. **Safe defaults.** AXIAM enables rate limiting by default. Zitadel ships
    no limiter and leaves lockout disabled (`MaxPasswordAttempts: 0`) [Z18].
    Zitadel's 4.16–4.19 line also fixed several critical account-takeover
@@ -174,6 +172,7 @@ ahead on the polish of a mature hosted product.
 
 | Date | Change | Sources |
 |---|---|---|
+| 2026-12-05 | Performance statements rewritten from the eighth benchmark draft (run 7, AXIAM 1.4.0 against Zitadel v4.19.5, SurrealDB 4.0.1, shipped caches, 2026-12-03/05): the header, the *Server RSS*, at-rest and under-load rows, §3 item 3 and §4 item 4. New: the labelled pass with Zitadel's object caches on. | — |
 | 2026-11-26 | G-10 (benchmark currency, #561) closed for this comparison: the performance statements are rewritten from the seventh benchmark draft (`benchmarks/PUBLIC_BENCH_ANALYSIS.md`), which measured **Zitadel v4.19.5** against AXIAM **1.3.0** (run 6, 2 CPUs, 2026-11-20/21) and **1.3.1** (run 6b pass B, 4 CPUs, 2026-11-21/22) on **SurrealDB 4.0.1**, on one 16-vCPU AMD EPYC Genoa cloud VM; run 6c (2026-11-23/24, SurrealDB 3.3.5, unsupported, benchmark-only) is cited only as the size of the SurrealDB 4.0.1 regression. The run-5 figures (about 6.5× client credentials, 4.8× introspection, a 12 307/s gRPC userinfo path against 191–201/s, server RSS 88–119 against 138–154 MiB, whole-stack RSS 375–533 against 281–457 MiB) are **replaced, not kept**: run 6 is not comparable with run 5. The resting footprint is stated both ways (resident set: AXIAM smaller; cgroup working set: Zitadel smaller); the 207 MiB minimal-profile figure stays labelled as the 2026-10-05 measurement because it was not re-measured. Zitadel's login and fallback refresh cells failed the draft's validity gate and are not used. The header, the three RSS rows and §4 item 4 changed; the feature claims did not. | — |
 | 2026-10-09 | Outbound SCIM limit restated (1.0.0, #550, documentation only): the per-target breaker shipped — a target with five consecutive failures is not called again until its backoff has passed — so an unresponsive downstream no longer holds a replica's other targets back for every queued reference; more than one delivery in flight per replica is deferred to 1.0.x. | — |
 | 2026-10-06 | W6 comparison refresh (G-10, G-11). **G-10 (benchmark currency)**: the run-5 figures stay as they are, because they are still run 5's against Zitadel v4.16.2; the header, the RSS row and §4 item 4 now say that run 6 re-measures Zitadel v4.19.4, Keycloak 26.8.0 and authentik 2026.8.3 against AXIAM `1.0.0-beta18` on the same G-box with the run-5 caps, and that numbers follow. **G-11 (RADIUS)**: decided (D-77) to decline a native RADIUS front end for now; the G-11 spike's search found no Zitadel RADIUS feature, so no row here changes, and AXIAM publishes no CRL today (T-102 reopened), see [the record](radius-eap-tls-spike-2026-10-06.md). **Not-do statement:** outbound SCIM delivers one attempt at a time per replica, so a slow downstream can stall that replica's provisioning until #550 (P23W5-07) is decided. This comparison has no CIBA row. | [Z16] |

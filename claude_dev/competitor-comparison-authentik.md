@@ -189,40 +189,34 @@ not authentik's.
    several security-relevant features (mTLS, RADIUS EAP-TLS, account lockdown,
    password history, SSF) sit behind the enterprise licence [A3].
 
-**Performance: no comparison is made, and the reason is now measured, not
-awaited.** Authentik 2026.8.5 was run as a fourth benchmark target
-(`benchmarks/targets/authentik/`, G-10) in the seventh benchmark draft
-(`benchmarks/PUBLIC_BENCH_ANALYSIS.md`): run 6 (2026-11-20/21, AXIAM 1.3.0,
-SurrealDB 4.0.1, every server and database at 2 CPUs) and run 6b pass B (4
-CPUs), on one 16-vCPU AMD EPYC Genoa cloud VM. **None of its cells passed the
-validity gate** (0/3 repeats valid on every run-6 cell; at 4 CPUs two cells
-were 1/3, still invalid), with its PostgreSQL pegged at 2 CPUs and above the
-2 s p95 gate at 4 (draft §8). Its token-issuance cell, for example, is marked
-invalid at 5 req/s in run 6 (draft §1), and a row that failed the gate is
-never part of a claim, so **no throughput or latency comparison with AXIAM is
-made, or implied, in either direction**. The draft records that, with its
-worker carrying the server cap, the authentik stack had 6 CPU / 5 GiB at 2
-CPUs against Keycloak's 4 / 3, and it does not attribute the failure to
-that envelope or to the product (§8).
+**Performance: no head-to-head comparison is made.** Authentik 2026.8.5 is the
+fourth target of the benchmark (`benchmarks/targets/authentik/`, G-10). In the
+eighth draft (`benchmarks/PUBLIC_BENCH_ANALYSIS.md`, run 7, 2026-12-03/05,
+AXIAM 1.4.0, SurrealDB 4.0.1, the authentik image pinned to run 6's digest,
+every target with its shipped caches) it produced its **first valid cells of
+the series**: JWKS 34 req/s at 2 CPUs, and introspection and userinfo 38 req/s
+each at 4 CPUs, all at p95s near 1.7–1.9 s, with its PostgreSQL the busiest
+container (draft §1, §8). Its login (protocol-variant), token-issuance and
+refresh cells remained invalid at both cap levels (runs 6–6c had no valid
+authentik cell at all). Three valid low-throughput cells against AXIAM's
+figures on the same endpoints (JWKS 55,220; introspection ≥ 16,770 and
+userinfo 14,863 at 4 CPUs) are not a comparison the draft draws, and **this
+document makes no throughput or latency claim about authentik in either
+direction**. With its worker carrying the server cap, the authentik stack has
+6 CPU / 5 GiB at 2 CPUs against Keycloak's 4 / 3; the draft does not
+attribute the result to that envelope or to the product.
 
-**The one valid figure is the resting footprint** (draft §7, run 6, whole stack
-freshly started, median of 6–8 samples): **1,668 MiB** resident set (1,682 MiB
-with the fixture), made up of server 983 MiB + worker 347 MiB + PostgreSQL
-338 MiB, against **373 MiB** for AXIAM's whole stack (398 MiB with the
-fixture). By cgroup working set, fresh, authentik is 819 MiB against AXIAM's
-216 MiB. Both are resting figures, not a performance result, and they cover
-authentik's server, worker and PostgreSQL only (no Redis, per the draft's
-target definition).
-
-What the draft plans next for authentik is in its §13 item 7: **a larger
-envelope for it, or an explanation** of why it produced no valid cell. Until
-that round measures a valid cell, this document makes no performance claim
-about authentik.
+**The resting footprint** (draft §7, run 7, whole stack freshly started,
+median): **1,660 MiB** resident set against **332 MiB** for AXIAM's whole
+stack; by cgroup working set 1,071 MiB against 208 MiB. Both are resting
+figures, not a performance result, and they cover authentik's server, worker
+and PostgreSQL only (no Redis, per the draft's target definition).
 
 ## 5. Change log
 
 | Date | Change | Sources |
 |---|---|---|
+| 2026-12-05 | §4 performance paragraphs rewritten from the eighth benchmark draft (run 7, 2026-12-03/05): authentik's first valid cells (JWKS at 2 CPUs; introspection and userinfo at 4 CPUs) are recorded, still with no comparison drawn; the resting footprint is run 7's. | — |
 | 2026-11-26 | G-10 (benchmark currency, #561) closed for this comparison, **short of the issue's acceptance text**. The issue asked for authentik 2026.8 as a fourth target "so that the authentik comparison can make a performance statement"; the target was added and measured (authentik **2026.8.5**, not the 2026.8.3 the issue named; AXIAM **1.3.0** in run 6 and **1.3.1** in run 6b, SurrealDB **4.0.1**, one 16-vCPU AMD EPYC Genoa cloud VM, 2026-11-20 to 2026-11-22; run 6c, SurrealDB 3.3.5, did not enter this comparison), but **no authentik cell passed the validity gate**, so the comparison still cannot make a performance statement. The "run 6 will measure it" paragraph of §4 is replaced by that finding; the only figure added is the resting footprint, **1,668 MiB whole stack** (server 983, worker 347, PostgreSQL 338; seventh draft §7) against AXIAM's 373 MiB. The draft's next round plans a larger envelope or an explanation (§13 item 7). No other row changed. | [A2] |
 | 2026-10-13 | RADIUS: the FreeRADIUS-backend route ships as a recipe (1.0.1, W6.2, D3; maintainer decision D-2): the "outposts" row now reads *recipe, not native*, and gap item 6 says what the recipe does and does not do. The "no CRL is published" caveat of the 2026-10-06 entry is removed: the CRL has been published since 1.0.0. | — |
 | 2026-10-09 | Outbound SCIM limit restated (1.0.0, #550, documentation only): the per-target breaker shipped — a target with five consecutive failures is not called again until its backoff has passed — so an unresponsive downstream no longer holds a replica's other targets back for every queued reference; more than one delivery in flight per replica is deferred to 1.0.x. | — |

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Benchmark run 7 (AXIAM 1.4.0, 2026-12-03/05) is published: the eighth draft of
+  `benchmarks/PUBLIC_BENCH_ANALYSIS.md`, the website's Benchmarks page and
+  sizing table, and the performance passages of the three competitor
+  comparisons. AXIAM leads every read path against the same pinned
+  competitors (token issuance and introspection as lower bounds capped by the
+  harness); Keycloak leads password login and the OAuth2 refresh grant.
+- Benchmark harness: the neutralized AXIAM REST rate limits are
+  100,000,000/min (were 1,000,000, which run 7's token issuance and
+  introspection reached); `run7.sh` pauses 10 s between cells instead of 60.
+
 ### Added
 
 - `infra/bench-vm/`: the benchmark VM as code. An OpenTofu module provisions an

@@ -223,21 +223,24 @@ services:
       #
       # Each var is pass-through-or-neutralize: if the operator exported the real
       # AXIAM__… name (e.g. via `just rl=prod … bench-up`) that value wins;
-      # otherwise it defaults to 1,000,000 (effectively unlimited; well within
-      # u32 and RateLimitConfig::validate's >=1 floor). A raw `docker compose up`
+      # otherwise it defaults to 100,000,000 (effectively unlimited; well within
+      # u32 and RateLimitConfig::validate's >=1 floor). It was 1,000,000 (about
+      # 16,667 req/s) until run 7, where AXIAM 1.4.0's token and introspection
+      # endpoints reached it and the excess was answered 429: a harness ceiling
+      # measured instead of the product (PUBLIC_BENCH_ANALYSIS.md, run 7). A raw `docker compose up`
       # is therefore neutralized too. AXIAM_BENCH_RL_POSTURE is a non-functional
       # label the server ignores — runner/run-benchmark.sh reads it back via
       # `docker inspect` to stamp each meta.json so report.py can refuse to
       # compare mixed postures.
       AXIAM_BENCH_RL_POSTURE: "${AXIAM_BENCH_RL_POSTURE:-neutralized}"
-      AXIAM__RATE_LIMIT__LOGIN_PER_MIN: "${AXIAM__RATE_LIMIT__LOGIN_PER_MIN:-1000000}"
-      AXIAM__RATE_LIMIT__REGISTER_PER_MIN: "${AXIAM__RATE_LIMIT__REGISTER_PER_MIN:-1000000}"
-      AXIAM__RATE_LIMIT__TOKEN_PER_MIN: "${AXIAM__RATE_LIMIT__TOKEN_PER_MIN:-1000000}"
-      AXIAM__RATE_LIMIT__PASSWORD_RESET_PER_MIN: "${AXIAM__RATE_LIMIT__PASSWORD_RESET_PER_MIN:-1000000}"
-      AXIAM__RATE_LIMIT__MFA_PER_MIN: "${AXIAM__RATE_LIMIT__MFA_PER_MIN:-1000000}"
-      AXIAM__RATE_LIMIT__INTROSPECT_PER_MIN: "${AXIAM__RATE_LIMIT__INTROSPECT_PER_MIN:-1000000}"
-      AXIAM__RATE_LIMIT__REVOKE_PER_MIN: "${AXIAM__RATE_LIMIT__REVOKE_PER_MIN:-1000000}"
-      AXIAM__RATE_LIMIT__AUTHZ_CHECK_PER_MIN: "${AXIAM__RATE_LIMIT__AUTHZ_CHECK_PER_MIN:-1000000}"
+      AXIAM__RATE_LIMIT__LOGIN_PER_MIN: "${AXIAM__RATE_LIMIT__LOGIN_PER_MIN:-100000000}"
+      AXIAM__RATE_LIMIT__REGISTER_PER_MIN: "${AXIAM__RATE_LIMIT__REGISTER_PER_MIN:-100000000}"
+      AXIAM__RATE_LIMIT__TOKEN_PER_MIN: "${AXIAM__RATE_LIMIT__TOKEN_PER_MIN:-100000000}"
+      AXIAM__RATE_LIMIT__PASSWORD_RESET_PER_MIN: "${AXIAM__RATE_LIMIT__PASSWORD_RESET_PER_MIN:-100000000}"
+      AXIAM__RATE_LIMIT__MFA_PER_MIN: "${AXIAM__RATE_LIMIT__MFA_PER_MIN:-100000000}"
+      AXIAM__RATE_LIMIT__INTROSPECT_PER_MIN: "${AXIAM__RATE_LIMIT__INTROSPECT_PER_MIN:-100000000}"
+      AXIAM__RATE_LIMIT__REVOKE_PER_MIN: "${AXIAM__RATE_LIMIT__REVOKE_PER_MIN:-100000000}"
+      AXIAM__RATE_LIMIT__AUTHZ_CHECK_PER_MIN: "${AXIAM__RATE_LIMIT__AUTHZ_CHECK_PER_MIN:-100000000}"
       # The eight families above were the whole neutralized posture until the
       # alpha25 dry run, and that was a silent hole: RateLimitConfig has SIXTEEN
       # per-family knobs, and every family this block forgot stayed at its
@@ -265,14 +268,14 @@ services:
       # block could forget — it is neutralized here from its first release,
       # under the rule rather than after tripping over it. No scenario drives
       # it yet, which is why `rl_prod_check.py` lists it as "not checked".
-      AXIAM__RATE_LIMIT__TOKEN_EXCHANGE_PER_MIN: "${AXIAM__RATE_LIMIT__TOKEN_EXCHANGE_PER_MIN:-1000000}"
-      AXIAM__RATE_LIMIT__END_SESSION_PER_MIN: "${AXIAM__RATE_LIMIT__END_SESSION_PER_MIN:-1000000}"
-      AXIAM__RATE_LIMIT__PAR_PER_MIN: "${AXIAM__RATE_LIMIT__PAR_PER_MIN:-1000000}"
-      AXIAM__RATE_LIMIT__UMA_PERM_PER_MIN: "${AXIAM__RATE_LIMIT__UMA_PERM_PER_MIN:-1000000}"
-      AXIAM__RATE_LIMIT__UMA_TICKET_PER_MIN: "${AXIAM__RATE_LIMIT__UMA_TICKET_PER_MIN:-1000000}"
-      AXIAM__RATE_LIMIT__DEVICE_AUTHORIZATION_PER_MIN: "${AXIAM__RATE_LIMIT__DEVICE_AUTHORIZATION_PER_MIN:-1000000}"
-      AXIAM__RATE_LIMIT__SCIM_PER_MIN: "${AXIAM__RATE_LIMIT__SCIM_PER_MIN:-1000000}"
-      AXIAM__RATE_LIMIT__WEBAUTHN_PER_MIN: "${AXIAM__RATE_LIMIT__WEBAUTHN_PER_MIN:-1000000}"
+      AXIAM__RATE_LIMIT__TOKEN_EXCHANGE_PER_MIN: "${AXIAM__RATE_LIMIT__TOKEN_EXCHANGE_PER_MIN:-100000000}"
+      AXIAM__RATE_LIMIT__END_SESSION_PER_MIN: "${AXIAM__RATE_LIMIT__END_SESSION_PER_MIN:-100000000}"
+      AXIAM__RATE_LIMIT__PAR_PER_MIN: "${AXIAM__RATE_LIMIT__PAR_PER_MIN:-100000000}"
+      AXIAM__RATE_LIMIT__UMA_PERM_PER_MIN: "${AXIAM__RATE_LIMIT__UMA_PERM_PER_MIN:-100000000}"
+      AXIAM__RATE_LIMIT__UMA_TICKET_PER_MIN: "${AXIAM__RATE_LIMIT__UMA_TICKET_PER_MIN:-100000000}"
+      AXIAM__RATE_LIMIT__DEVICE_AUTHORIZATION_PER_MIN: "${AXIAM__RATE_LIMIT__DEVICE_AUTHORIZATION_PER_MIN:-100000000}"
+      AXIAM__RATE_LIMIT__SCIM_PER_MIN: "${AXIAM__RATE_LIMIT__SCIM_PER_MIN:-100000000}"
+      AXIAM__RATE_LIMIT__WEBAUTHN_PER_MIN: "${AXIAM__RATE_LIMIT__WEBAUTHN_PER_MIN:-100000000}"
       # AXIAM__RATE_LIMIT__DEVICE_VERIFY_PER_MIN is DELIBERATELY ABSENT — do not
       # "complete" the list by adding it. `RateLimitConfig::validate` asserts the
       # OWASP user-code bound, `charset^len / (rate x lifetime) > 10^6`, and with

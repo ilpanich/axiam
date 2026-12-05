@@ -758,7 +758,7 @@
 <a href=#758 id=758 data-nosnippet>758</a>    }
 <a href=#759 id=759 data-nosnippet>759</a>
 <a href=#760 id=760 data-nosnippet>760</a>    <span class="comment">// The cookie, and whether it still names a live session in this tenant.
-<a href=#761 id=761 data-nosnippet>761</a>    </span><span class="kw">let </span>presented = http_req.cookie(<span class="kw">crate</span>::middleware::csrf::COOKIE_OP_SESSION);
+<a href=#761 id=761 data-nosnippet>761</a>    </span><span class="kw">let </span>presented = http_req.cookie_0_18(<span class="kw">crate</span>::middleware::csrf::COOKIE_OP_SESSION);
 <a href=#762 id=762 data-nosnippet>762</a>    <span class="kw">let </span>resolved = <span class="kw">match </span>presented.as_ref() {
 <a href=#763 id=763 data-nosnippet>763</a>        <span class="prelude-val">Some</span>(cookie) =&gt; {
 <a href=#764 id=764 data-nosnippet>764</a>            <span class="kw">let </span>digest = axiam_auth::token::hash_browser_session_token(cookie.value());
@@ -1183,7 +1183,7 @@
 <a href=#1183 id=1183 data-nosnippet>1183</a>        // a tenant path, the bare one otherwise — and only that copy. The
 <a href=#1184 id=1184 data-nosnippet>1184</a>        // others may hold a later sign-in into another tenant that is still
 <a href=#1185 id=1185 data-nosnippet>1185</a>        // good where it is scoped.
-<a href=#1186 id=1186 data-nosnippet>1186</a>        </span>builder.cookie(<span class="kw">crate</span>::middleware::csrf::clear_presented_op_session_cookie(
+<a href=#1186 id=1186 data-nosnippet>1186</a>        </span>builder.cookie_0_18(<span class="kw">crate</span>::middleware::csrf::clear_presented_op_session_cookie(
 <a href=#1187 id=1187 data-nosnippet>1187</a>            <span class="kw">crate</span>::middleware::tenant_path::binding_of(http_req).map(|b| b.tenant_id),
 <a href=#1188 id=1188 data-nosnippet>1188</a>        ));
 <a href=#1189 id=1189 data-nosnippet>1189</a>    }
@@ -4470,7 +4470,7 @@
 <a href=#4470 id=4470 data-nosnippet>4470</a>    <span class="kw">let </span>header_present = req
 <a href=#4471 id=4471 data-nosnippet>4471</a>        .headers()
 <a href=#4472 id=4472 data-nosnippet>4472</a>        .contains_key(actix_web::http::header::AUTHORIZATION);
-<a href=#4473 id=4473 data-nosnippet>4473</a>    <span class="kw">let </span>cookie_present = req.cookie(<span class="string">"axiam_access"</span>).is_some();
+<a href=#4473 id=4473 data-nosnippet>4473</a>    <span class="kw">let </span>cookie_present = req.cookie_0_18(<span class="string">"axiam_access"</span>).is_some();
 <a href=#4474 id=4474 data-nosnippet>4474</a>    <span class="kw">if </span>header_present || cookie_present {
 <a href=#4475 id=4475 data-nosnippet>4475</a>        <span class="kw">return </span>HttpResponse::BadRequest().json(OAuth2ErrorResponse {
 <a href=#4476 id=4476 data-nosnippet>4476</a>            error: <span class="string">"invalid_request"</span>.into(),
@@ -6717,7 +6717,7 @@
 <a href=#6717 id=6717 data-nosnippet>6717</a>        ));
 <a href=#6718 id=6718 data-nosnippet>6718</a>    };
 <a href=#6719 id=6719 data-nosnippet>6719</a>
-<a href=#6720 id=6720 data-nosnippet>6720</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(cookie) = req.cookie(<span class="kw">crate</span>::middleware::csrf::COOKIE_OP_SESSION) {
+<a href=#6720 id=6720 data-nosnippet>6720</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(cookie) = req.cookie_0_18(<span class="kw">crate</span>::middleware::csrf::COOKIE_OP_SESSION) {
 <a href=#6721 id=6721 data-nosnippet>6721</a>        <span class="kw">let </span>digest = axiam_auth::token::hash_browser_session_token(cookie.value());
 <a href=#6722 id=6722 data-nosnippet>6722</a>        <span class="kw">match </span>state
 <a href=#6723 id=6723 data-nosnippet>6723</a>            .session_repo
@@ -6836,7 +6836,7 @@
 <a href=#6836 id=6836 data-nosnippet>6836</a>    tenant_id: Uuid,
 <a href=#6837 id=6837 data-nosnippet>6837</a>) {
 <a href=#6838 id=6838 data-nosnippet>6838</a>    <span class="kw">for </span>cookie <span class="kw">in </span>logout_cookies(config, tenant_id) {
-<a href=#6839 id=6839 data-nosnippet>6839</a>        response.cookie(cookie);
+<a href=#6839 id=6839 data-nosnippet>6839</a>        response.cookie_0_18(cookie);
 <a href=#6840 id=6840 data-nosnippet>6840</a>    }
 <a href=#6841 id=6841 data-nosnippet>6841</a>}
 <a href=#6842 id=6842 data-nosnippet>6842</a>
@@ -6847,7 +6847,7 @@
 <a href=#6847 id=6847 data-nosnippet>6847</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>logout_cookies(
 <a href=#6848 id=6848 data-nosnippet>6848</a>    config: <span class="kw-2">&amp;</span>axiam_auth::config::AuthConfig,
 <a href=#6849 id=6849 data-nosnippet>6849</a>    tenant_id: Uuid,
-<a href=#6850 id=6850 data-nosnippet>6850</a>) -&gt; Vec&lt;actix_web::cookie::Cookie&lt;<span class="lifetime">'static</span>&gt;&gt; {
+<a href=#6850 id=6850 data-nosnippet>6850</a>) -&gt; Vec&lt;actix_web::cookie_0_18::Cookie&lt;<span class="lifetime">'static</span>&gt;&gt; {
 <a href=#6851 id=6851 data-nosnippet>6851</a>    <span class="kw">let </span><span class="kw-2">mut </span>cookies = api_logout_cookies(config);
 <a href=#6852 id=6852 data-nosnippet>6852</a>    cookies.extend(<span class="kw">crate</span>::middleware::csrf::clear_op_session_cookies(
 <a href=#6853 id=6853 data-nosnippet>6853</a>        tenant_id, config,
@@ -6860,7 +6860,7 @@
 <a href=#6860 id=6860 data-nosnippet>6860</a>/// credential its retry needs (F4-R12-07).
 <a href=#6861 id=6861 data-nosnippet>6861</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>api_logout_cookies(
 <a href=#6862 id=6862 data-nosnippet>6862</a>    config: <span class="kw-2">&amp;</span>axiam_auth::config::AuthConfig,
-<a href=#6863 id=6863 data-nosnippet>6863</a>) -&gt; Vec&lt;actix_web::cookie::Cookie&lt;<span class="lifetime">'static</span>&gt;&gt; {
+<a href=#6863 id=6863 data-nosnippet>6863</a>) -&gt; Vec&lt;actix_web::cookie_0_18::Cookie&lt;<span class="lifetime">'static</span>&gt;&gt; {
 <a href=#6864 id=6864 data-nosnippet>6864</a>    <span class="kw">let </span>cookie_secure = config.cookie_secure;
 <a href=#6865 id=6865 data-nosnippet>6865</a>    <span class="macro">vec!</span>[
 <a href=#6866 id=6866 data-nosnippet>6866</a>        <span class="kw">crate</span>::middleware::csrf::clear_access_cookie(cookie_secure),
@@ -6925,7 +6925,7 @@
 <a href=#6925 id=6925 data-nosnippet>6925</a>        .content_type(<span class="string">"text/html; charset=utf-8"</span>);
 <a href=#6926 id=6926 data-nosnippet>6926</a>    <span class="kw">if </span>keep_op_session {
 <a href=#6927 id=6927 data-nosnippet>6927</a>        <span class="kw">for </span>cookie <span class="kw">in </span>api_logout_cookies(config) {
-<a href=#6928 id=6928 data-nosnippet>6928</a>            response.cookie(cookie);
+<a href=#6928 id=6928 data-nosnippet>6928</a>            response.cookie_0_18(cookie);
 <a href=#6929 id=6929 data-nosnippet>6929</a>        }
 <a href=#6930 id=6930 data-nosnippet>6930</a>    } <span class="kw">else </span>{
 <a href=#6931 id=6931 data-nosnippet>6931</a>        clear_logout_cookies(<span class="kw-2">&amp;mut </span>response, config, tenant_id);
@@ -7426,34 +7426,37 @@
 <a href=#7426 id=7426 data-nosnippet>7426</a>    <span class="kw">use </span>axiam_auth::config::AuthConfig;
 <a href=#7427 id=7427 data-nosnippet>7427</a>
 <a href=#7428 id=7428 data-nosnippet>7428</a>    <span class="kw">fn </span>cleared_cookie_names(response: <span class="kw-2">&amp;</span>HttpResponse) -&gt; Vec&lt;String&gt; {
-<a href=#7429 id=7429 data-nosnippet>7429</a>        response.cookies().map(|c| c.name().to_owned()).collect()
-<a href=#7430 id=7430 data-nosnippet>7430</a>    }
-<a href=#7431 id=7431 data-nosnippet>7431</a>
-<a href=#7432 id=7432 data-nosnippet>7432</a>    <span class="doccomment">/// F4-R12-07: a failed logout leaves the session live, so on the cookie
-<a href=#7433 id=7433 data-nosnippet>7433</a>    /// hop the OP-session cookie (its credential) survives the `500` page and
-<a href=#7434 id=7434 data-nosnippet>7434</a>    /// the retry reaches the session; the API cookies are cleared either way.
-<a href=#7435 id=7435 data-nosnippet>7435</a>    </span><span class="attr">#[test]
-<a href=#7436 id=7436 data-nosnippet>7436</a>    </span><span class="kw">fn </span>the_failure_page_keeps_the_op_session_cookie_only_when_asked() {
-<a href=#7437 id=7437 data-nosnippet>7437</a>        <span class="kw">let </span>config = AuthConfig::default();
-<a href=#7438 id=7438 data-nosnippet>7438</a>        <span class="kw">let </span>tenant = Uuid::new_v4();
-<a href=#7439 id=7439 data-nosnippet>7439</a>
-<a href=#7440 id=7440 data-nosnippet>7440</a>        <span class="kw">let </span>kept = logout_incomplete_page(<span class="kw-2">&amp;</span>config, tenant, <span class="bool-val">true</span>);
-<a href=#7441 id=7441 data-nosnippet>7441</a>        <span class="macro">assert_eq!</span>(
-<a href=#7442 id=7442 data-nosnippet>7442</a>            kept.status(),
-<a href=#7443 id=7443 data-nosnippet>7443</a>            actix_web::http::StatusCode::INTERNAL_SERVER_ERROR
-<a href=#7444 id=7444 data-nosnippet>7444</a>        );
-<a href=#7445 id=7445 data-nosnippet>7445</a>        <span class="kw">let </span>kept = cleared_cookie_names(<span class="kw-2">&amp;</span>kept);
-<a href=#7446 id=7446 data-nosnippet>7446</a>        <span class="macro">assert!</span>(!kept.is_empty(), <span class="string">"the API cookies are cleared"</span>);
-<a href=#7447 id=7447 data-nosnippet>7447</a>        <span class="macro">assert!</span>(!kept.iter().any(|n| n == COOKIE_OP_SESSION));
-<a href=#7448 id=7448 data-nosnippet>7448</a>
-<a href=#7449 id=7449 data-nosnippet>7449</a>        <span class="kw">let </span>cleared = logout_incomplete_page(<span class="kw-2">&amp;</span>config, tenant, <span class="bool-val">false</span>);
-<a href=#7450 id=7450 data-nosnippet>7450</a>        <span class="macro">assert_eq!</span>(
-<a href=#7451 id=7451 data-nosnippet>7451</a>            cleared.status(),
-<a href=#7452 id=7452 data-nosnippet>7452</a>            actix_web::http::StatusCode::INTERNAL_SERVER_ERROR
-<a href=#7453 id=7453 data-nosnippet>7453</a>        );
-<a href=#7454 id=7454 data-nosnippet>7454</a>        <span class="kw">let </span>cleared = cleared_cookie_names(<span class="kw-2">&amp;</span>cleared);
-<a href=#7455 id=7455 data-nosnippet>7455</a>        <span class="macro">assert!</span>(cleared.iter().any(|n| n == COOKIE_OP_SESSION));
-<a href=#7456 id=7456 data-nosnippet>7456</a>        <span class="macro">assert!</span>(kept.iter().all(|n| cleared.contains(n)));
-<a href=#7457 id=7457 data-nosnippet>7457</a>    }
-<a href=#7458 id=7458 data-nosnippet>7458</a>}
+<a href=#7429 id=7429 data-nosnippet>7429</a>        response
+<a href=#7430 id=7430 data-nosnippet>7430</a>            .cookies_0_18()
+<a href=#7431 id=7431 data-nosnippet>7431</a>            .map(|c| c.name().to_owned())
+<a href=#7432 id=7432 data-nosnippet>7432</a>            .collect()
+<a href=#7433 id=7433 data-nosnippet>7433</a>    }
+<a href=#7434 id=7434 data-nosnippet>7434</a>
+<a href=#7435 id=7435 data-nosnippet>7435</a>    <span class="doccomment">/// F4-R12-07: a failed logout leaves the session live, so on the cookie
+<a href=#7436 id=7436 data-nosnippet>7436</a>    /// hop the OP-session cookie (its credential) survives the `500` page and
+<a href=#7437 id=7437 data-nosnippet>7437</a>    /// the retry reaches the session; the API cookies are cleared either way.
+<a href=#7438 id=7438 data-nosnippet>7438</a>    </span><span class="attr">#[test]
+<a href=#7439 id=7439 data-nosnippet>7439</a>    </span><span class="kw">fn </span>the_failure_page_keeps_the_op_session_cookie_only_when_asked() {
+<a href=#7440 id=7440 data-nosnippet>7440</a>        <span class="kw">let </span>config = AuthConfig::default();
+<a href=#7441 id=7441 data-nosnippet>7441</a>        <span class="kw">let </span>tenant = Uuid::new_v4();
+<a href=#7442 id=7442 data-nosnippet>7442</a>
+<a href=#7443 id=7443 data-nosnippet>7443</a>        <span class="kw">let </span>kept = logout_incomplete_page(<span class="kw-2">&amp;</span>config, tenant, <span class="bool-val">true</span>);
+<a href=#7444 id=7444 data-nosnippet>7444</a>        <span class="macro">assert_eq!</span>(
+<a href=#7445 id=7445 data-nosnippet>7445</a>            kept.status(),
+<a href=#7446 id=7446 data-nosnippet>7446</a>            actix_web::http::StatusCode::INTERNAL_SERVER_ERROR
+<a href=#7447 id=7447 data-nosnippet>7447</a>        );
+<a href=#7448 id=7448 data-nosnippet>7448</a>        <span class="kw">let </span>kept = cleared_cookie_names(<span class="kw-2">&amp;</span>kept);
+<a href=#7449 id=7449 data-nosnippet>7449</a>        <span class="macro">assert!</span>(!kept.is_empty(), <span class="string">"the API cookies are cleared"</span>);
+<a href=#7450 id=7450 data-nosnippet>7450</a>        <span class="macro">assert!</span>(!kept.iter().any(|n| n == COOKIE_OP_SESSION));
+<a href=#7451 id=7451 data-nosnippet>7451</a>
+<a href=#7452 id=7452 data-nosnippet>7452</a>        <span class="kw">let </span>cleared = logout_incomplete_page(<span class="kw-2">&amp;</span>config, tenant, <span class="bool-val">false</span>);
+<a href=#7453 id=7453 data-nosnippet>7453</a>        <span class="macro">assert_eq!</span>(
+<a href=#7454 id=7454 data-nosnippet>7454</a>            cleared.status(),
+<a href=#7455 id=7455 data-nosnippet>7455</a>            actix_web::http::StatusCode::INTERNAL_SERVER_ERROR
+<a href=#7456 id=7456 data-nosnippet>7456</a>        );
+<a href=#7457 id=7457 data-nosnippet>7457</a>        <span class="kw">let </span>cleared = cleared_cookie_names(<span class="kw-2">&amp;</span>cleared);
+<a href=#7458 id=7458 data-nosnippet>7458</a>        <span class="macro">assert!</span>(cleared.iter().any(|n| n == COOKIE_OP_SESSION));
+<a href=#7459 id=7459 data-nosnippet>7459</a>        <span class="macro">assert!</span>(kept.iter().all(|n| cleared.contains(n)));
+<a href=#7460 id=7460 data-nosnippet>7460</a>    }
+<a href=#7461 id=7461 data-nosnippet>7461</a>}
 </code></pre></div></section></main></body></html>

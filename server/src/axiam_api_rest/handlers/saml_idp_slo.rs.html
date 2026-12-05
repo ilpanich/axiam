@@ -59,7 +59,7 @@
 <a href=#59 id=59 data-nosnippet>59</a>//! `NameID`, a `SessionIndex` and the OP cookie are never logged; refusals are the
 <a href=#60 id=60 data-nosnippet>60</a>//! fixed reason and the tenant.
 <a href=#61 id=61 data-nosnippet>61</a>
-<a href=#62 id=62 data-nosnippet>62</a></span><span class="kw">use </span>actix_web::cookie::Cookie;
+<a href=#62 id=62 data-nosnippet>62</a></span><span class="kw">use </span>actix_web::cookie_0_18::Cookie;
 <a href=#63 id=63 data-nosnippet>63</a><span class="kw">use </span>actix_web::http::StatusCode;
 <a href=#64 id=64 data-nosnippet>64</a><span class="kw">use </span>actix_web::{HttpRequest, HttpResponse, web};
 <a href=#65 id=65 data-nosnippet>65</a><span class="kw">use </span>axiam_core::error::AxiamError;
@@ -166,7 +166,7 @@
 <a href=#166 id=166 data-nosnippet>166</a>                .insert_header((<span class="string">"Cache-Control"</span>, <span class="string">"no-store"</span>))
 <a href=#167 id=167 data-nosnippet>167</a>                .insert_header((<span class="string">"Referrer-Policy"</span>, <span class="string">"no-referrer"</span>));
 <a href=#168 id=168 data-nosnippet>168</a>            <span class="kw">for </span>cookie <span class="kw">in </span>cookies {
-<a href=#169 id=169 data-nosnippet>169</a>                builder.cookie(cookie);
+<a href=#169 id=169 data-nosnippet>169</a>                builder.cookie_0_18(cookie);
 <a href=#170 id=170 data-nosnippet>170</a>            }
 <a href=#171 id=171 data-nosnippet>171</a>            builder.finish()
 <a href=#172 id=172 data-nosnippet>172</a>        }
@@ -633,7 +633,7 @@
 <a href=#633 id=633 data-nosnippet>633</a>            clear_cookies(state, tenant_id)
 <a href=#634 id=634 data-nosnippet>634</a>        };
 <a href=#635 id=635 data-nosnippet>635</a>        <span class="kw">for </span>cookie <span class="kw">in </span>cookies {
-<a href=#636 id=636 data-nosnippet>636</a>            <span class="kw">let _ </span>= page.add_cookie(<span class="kw-2">&amp;</span>cookie);
+<a href=#636 id=636 data-nosnippet>636</a>            <span class="kw">let _ </span>= page.add_cookie_0_18(<span class="kw-2">&amp;</span>cookie);
 <a href=#637 id=637 data-nosnippet>637</a>        }
 <a href=#638 id=638 data-nosnippet>638</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(Box::new(page));
 <a href=#639 id=639 data-nosnippet>639</a>    }
@@ -1036,7 +1036,7 @@
 <a href=#1036 id=1036 data-nosnippet>1036</a>        <span class="kw">return </span>refusal_page(StatusCode::FORBIDDEN, <span class="string">"idp_logout_cross_site"</span>, tenant_id);
 <a href=#1037 id=1037 data-nosnippet>1037</a>    }
 <a href=#1038 id=1038 data-nosnippet>1038</a>
-<a href=#1039 id=1039 data-nosnippet>1039</a>    <span class="kw">let </span>session = <span class="kw">match </span>req.cookie(<span class="kw">crate</span>::middleware::csrf::COOKIE_OP_SESSION) {
+<a href=#1039 id=1039 data-nosnippet>1039</a>    <span class="kw">let </span>session = <span class="kw">match </span>req.cookie_0_18(<span class="kw">crate</span>::middleware::csrf::COOKIE_OP_SESSION) {
 <a href=#1040 id=1040 data-nosnippet>1040</a>        <span class="prelude-val">Some</span>(cookie) =&gt; {
 <a href=#1041 id=1041 data-nosnippet>1041</a>            <span class="kw">let </span>digest = axiam_auth::token::hash_browser_session_token(cookie.value());
 <a href=#1042 id=1042 data-nosnippet>1042</a>            <span class="kw">match </span>state

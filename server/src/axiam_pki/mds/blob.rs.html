@@ -422,11 +422,11 @@
 <a href=#422 id=422 data-nosnippet>422</a>    /// `LazyLock` so the ~100ms keygen happens once for the whole module
 <a href=#423 id=423 data-nosnippet>423</a>    /// rather than per test.
 <a href=#424 id=424 data-nosnippet>424</a>    </span><span class="kw">static </span>TEST_LEAF_RSA_PKCS8_PEM: LazyLock&lt;String&gt; = LazyLock::new(|| {
-<a href=#425 id=425 data-nosnippet>425</a>        <span class="kw">use </span>rsa::RsaPrivateKey;
+<a href=#425 id=425 data-nosnippet>425</a>        <span class="kw">use </span>rsa::PrivateKey;
 <a href=#426 id=426 data-nosnippet>426</a>        <span class="kw">use </span>rsa::pkcs8::{EncodePrivateKey, LineEnding};
 <a href=#427 id=427 data-nosnippet>427</a>
-<a href=#428 id=428 data-nosnippet>428</a>        <span class="kw">let </span><span class="kw-2">mut </span>rng = rand_core::OsRng;
-<a href=#429 id=429 data-nosnippet>429</a>        RsaPrivateKey::new(<span class="kw-2">&amp;mut </span>rng, <span class="number">2048</span>)
+<a href=#428 id=428 data-nosnippet>428</a>        <span class="kw">let </span><span class="kw-2">mut </span>rng = rand::rng();
+<a href=#429 id=429 data-nosnippet>429</a>        PrivateKey::new(<span class="kw-2">&amp;mut </span>rng, <span class="number">2048</span>)
 <a href=#430 id=430 data-nosnippet>430</a>            .expect(<span class="string">"generate throwaway test RSA key"</span>)
 <a href=#431 id=431 data-nosnippet>431</a>            .to_pkcs8_pem(LineEnding::LF)
 <a href=#432 id=432 data-nosnippet>432</a>            .expect(<span class="string">"encode throwaway test key as PKCS#8 PEM"</span>)

@@ -1140,7 +1140,7 @@
 <a href=#1140 id=1140 data-nosnippet>1140</a>    // constraint against that request's own proof; the rate-limit key reads
 <a href=#1141 id=1141 data-nosnippet>1141</a>    // `sender_constrained` and keys such a token on `(ip, principal)`. A request
 <a href=#1142 id=1142 data-nosnippet>1142</a>    // with no proof is still refused there.
-<a href=#1143 id=1143 data-nosnippet>1143</a>    </span><span class="kw">let </span>cookie = req.cookie(axiam_auth::carrier::ACCESS_COOKIE);
+<a href=#1143 id=1143 data-nosnippet>1143</a>    </span><span class="kw">let </span>cookie = req.cookie_0_18(axiam_auth::carrier::ACCESS_COOKIE);
 <a href=#1144 id=1144 data-nosnippet>1144</a>    <span class="kw">let </span>authorization = req
 <a href=#1145 id=1145 data-nosnippet>1145</a>        .headers()
 <a href=#1146 id=1146 data-nosnippet>1146</a>        .get(<span class="string">"Authorization"</span>)

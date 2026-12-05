@@ -2357,20 +2357,20 @@
 <a href=#2357 id=2357 data-nosnippet>2357</a>        tenant_id,
 <a href=#2358 id=2358 data-nosnippet>2358</a>        <span class="kw-2">&amp;</span>state.auth_config,
 <a href=#2359 id=2359 data-nosnippet>2359</a>    ) {
-<a href=#2360 id=2360 data-nosnippet>2360</a>        response.cookie(cookie);
+<a href=#2360 id=2360 data-nosnippet>2360</a>        response.cookie_0_18(cookie);
 <a href=#2361 id=2361 data-nosnippet>2361</a>    }
 <a href=#2362 id=2362 data-nosnippet>2362</a>    <span class="prelude-val">Ok</span>(response
-<a href=#2363 id=2363 data-nosnippet>2363</a>        .cookie(<span class="kw">crate</span>::middleware::csrf::access_cookie(
+<a href=#2363 id=2363 data-nosnippet>2363</a>        .cookie_0_18(<span class="kw">crate</span>::middleware::csrf::access_cookie(
 <a href=#2364 id=2364 data-nosnippet>2364</a>            <span class="kw-2">&amp;</span>auth_out.access_token,
 <a href=#2365 id=2365 data-nosnippet>2365</a>            state.auth_config.access_token_lifetime_secs,
 <a href=#2366 id=2366 data-nosnippet>2366</a>            state.auth_config.cookie_secure,
 <a href=#2367 id=2367 data-nosnippet>2367</a>        ))
-<a href=#2368 id=2368 data-nosnippet>2368</a>        .cookie(<span class="kw">crate</span>::middleware::csrf::refresh_cookie(
+<a href=#2368 id=2368 data-nosnippet>2368</a>        .cookie_0_18(<span class="kw">crate</span>::middleware::csrf::refresh_cookie(
 <a href=#2369 id=2369 data-nosnippet>2369</a>            <span class="kw-2">&amp;</span>auth_out.refresh_token,
 <a href=#2370 id=2370 data-nosnippet>2370</a>            state.auth_config.refresh_token_lifetime_secs,
 <a href=#2371 id=2371 data-nosnippet>2371</a>            state.auth_config.cookie_secure,
 <a href=#2372 id=2372 data-nosnippet>2372</a>        ))
-<a href=#2373 id=2373 data-nosnippet>2373</a>        .cookie(<span class="kw">crate</span>::middleware::csrf::csrf_cookie(
+<a href=#2373 id=2373 data-nosnippet>2373</a>        .cookie_0_18(<span class="kw">crate</span>::middleware::csrf::csrf_cookie(
 <a href=#2374 id=2374 data-nosnippet>2374</a>            <span class="kw-2">&amp;</span>csrf_token,
 <a href=#2375 id=2375 data-nosnippet>2375</a>            <span class="comment">// Session lifetime, not access-token lifetime — see the note in
 <a href=#2376 id=2376 data-nosnippet>2376</a>            // `handlers::auth`'s login response.
@@ -2526,7 +2526,7 @@
 <a href=#2526 id=2526 data-nosnippet>2526</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
 <a href=#2527 id=2527 data-nosnippet>2527</a>
 <a href=#2528 id=2528 data-nosnippet>2528</a>    <span class="prelude-val">Ok</span>(HttpResponse::Ok()
-<a href=#2529 id=2529 data-nosnippet>2529</a>        .cookie(binding.cookie)
+<a href=#2529 id=2529 data-nosnippet>2529</a>        .cookie_0_18(binding.cookie)
 <a href=#2530 id=2530 data-nosnippet>2530</a>        .json(OidcStartResponse {
 <a href=#2531 id=2531 data-nosnippet>2531</a>            authorize_url: auth_url.url,
 <a href=#2532 id=2532 data-nosnippet>2532</a>            state,
@@ -2770,7 +2770,7 @@
 <a href=#2770 id=2770 data-nosnippet>2770</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
 <a href=#2771 id=2771 data-nosnippet>2771</a>
 <a href=#2772 id=2772 data-nosnippet>2772</a>    <span class="prelude-val">Ok</span>(HttpResponse::Ok()
-<a href=#2773 id=2773 data-nosnippet>2773</a>        .cookie(binding.cookie)
+<a href=#2773 id=2773 data-nosnippet>2773</a>        .cookie_0_18(binding.cookie)
 <a href=#2774 id=2774 data-nosnippet>2774</a>        .json(SamlLoginResponse {
 <a href=#2775 id=2775 data-nosnippet>2775</a>            binding: result.binding,
 <a href=#2776 id=2776 data-nosnippet>2776</a>            sso_url: result.url,

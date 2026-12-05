@@ -177,20 +177,20 @@
 <a href=#177 id=177 data-nosnippet>177</a>        tenant_id,
 <a href=#178 id=178 data-nosnippet>178</a>        config,
 <a href=#179 id=179 data-nosnippet>179</a>    ) {
-<a href=#180 id=180 data-nosnippet>180</a>        response.cookie(cookie);
+<a href=#180 id=180 data-nosnippet>180</a>        response.cookie_0_18(cookie);
 <a href=#181 id=181 data-nosnippet>181</a>    }
 <a href=#182 id=182 data-nosnippet>182</a>    response
-<a href=#183 id=183 data-nosnippet>183</a>        .cookie(access_cookie(
+<a href=#183 id=183 data-nosnippet>183</a>        .cookie_0_18(access_cookie(
 <a href=#184 id=184 data-nosnippet>184</a>            <span class="kw-2">&amp;</span>out.access_token,
 <a href=#185 id=185 data-nosnippet>185</a>            config.access_token_lifetime_secs,
 <a href=#186 id=186 data-nosnippet>186</a>            config.cookie_secure,
 <a href=#187 id=187 data-nosnippet>187</a>        ))
-<a href=#188 id=188 data-nosnippet>188</a>        .cookie(refresh_cookie(
+<a href=#188 id=188 data-nosnippet>188</a>        .cookie_0_18(refresh_cookie(
 <a href=#189 id=189 data-nosnippet>189</a>            <span class="kw-2">&amp;</span>out.refresh_token,
 <a href=#190 id=190 data-nosnippet>190</a>            config.refresh_token_lifetime_secs,
 <a href=#191 id=191 data-nosnippet>191</a>            config.cookie_secure,
 <a href=#192 id=192 data-nosnippet>192</a>        ))
-<a href=#193 id=193 data-nosnippet>193</a>        .cookie(csrf_cookie(
+<a href=#193 id=193 data-nosnippet>193</a>        .cookie_0_18(csrf_cookie(
 <a href=#194 id=194 data-nosnippet>194</a>            <span class="kw-2">&amp;</span>csrf_token,
 <a href=#195 id=195 data-nosnippet>195</a>            <span class="comment">// Session lifetime, not access-token lifetime — see the note in
 <a href=#196 id=196 data-nosnippet>196</a>            // `handlers::auth`'s login response.
@@ -1437,7 +1437,7 @@
 <a href=#1437 id=1437 data-nosnippet>1437</a>        <span class="kw">let </span>tenant = Uuid::parse_str(<span class="string">"11111111-2222-3333-4444-555555555555"</span>).unwrap();
 <a href=#1438 id=1438 data-nosnippet>1438</a>        <span class="kw">let </span>res = webauthn_session_response(<span class="kw-2">&amp;</span>config, tenant, out());
 <a href=#1439 id=1439 data-nosnippet>1439</a>        <span class="kw">let </span>ops: Vec&lt;<span class="kw">_</span>&gt; = res
-<a href=#1440 id=1440 data-nosnippet>1440</a>            .cookies()
+<a href=#1440 id=1440 data-nosnippet>1440</a>            .cookies_0_18()
 <a href=#1441 id=1441 data-nosnippet>1441</a>            .filter(|c| c.name() == <span class="string">"axiam_op_session"</span>)
 <a href=#1442 id=1442 data-nosnippet>1442</a>            .collect();
 <a href=#1443 id=1443 data-nosnippet>1443</a>        <span class="macro">assert_eq!</span>(
@@ -1458,10 +1458,10 @@
 <a href=#1458 id=1458 data-nosnippet>1458</a>            <span class="macro">assert!</span>(c.value() == <span class="string">"op-session-value"</span>, <span class="string">"both name the session"</span>);
 <a href=#1459 id=1459 data-nosnippet>1459</a>            <span class="macro">assert!</span>(c.http_only().unwrap_or(<span class="bool-val">false</span>));
 <a href=#1460 id=1460 data-nosnippet>1460</a>            <span class="macro">assert!</span>(c.secure().unwrap_or(<span class="bool-val">false</span>));
-<a href=#1461 id=1461 data-nosnippet>1461</a>            <span class="macro">assert_eq!</span>(c.same_site(), <span class="prelude-val">Some</span>(actix_web::cookie::SameSite::Lax));
+<a href=#1461 id=1461 data-nosnippet>1461</a>            <span class="macro">assert_eq!</span>(c.same_site(), <span class="prelude-val">Some</span>(actix_web::cookie_0_18::SameSite::Lax));
 <a href=#1462 id=1462 data-nosnippet>1462</a>            <span class="macro">assert_eq!</span>(
 <a href=#1463 id=1463 data-nosnippet>1463</a>                c.max_age(),
-<a href=#1464 id=1464 data-nosnippet>1464</a>                <span class="prelude-val">Some</span>(actix_web::cookie::time::Duration::seconds(
+<a href=#1464 id=1464 data-nosnippet>1464</a>                <span class="prelude-val">Some</span>(actix_web::cookie_0_18::time::Duration::seconds(
 <a href=#1465 id=1465 data-nosnippet>1465</a>                    config.refresh_token_lifetime_secs <span class="kw">as </span>i64
 <a href=#1466 id=1466 data-nosnippet>1466</a>                ))
 <a href=#1467 id=1467 data-nosnippet>1467</a>            );

@@ -550,7 +550,7 @@
 <a href=#550 id=550 data-nosnippet>550</a>    <span class="doccomment">/// What goes in `federation_login_state.browser_binding_hash`.
 <a href=#551 id=551 data-nosnippet>551</a>    </span><span class="kw">pub </span>hash: String,
 <a href=#552 id=552 data-nosnippet>552</a>    <span class="doccomment">/// The `Set-Cookie` for the start response.
-<a href=#553 id=553 data-nosnippet>553</a>    </span><span class="kw">pub </span>cookie: actix_web::cookie::Cookie&lt;<span class="lifetime">'static</span>&gt;,
+<a href=#553 id=553 data-nosnippet>553</a>    </span><span class="kw">pub </span>cookie: actix_web::cookie_0_18::Cookie&lt;<span class="lifetime">'static</span>&gt;,
 <a href=#554 id=554 data-nosnippet>554</a>}
 <a href=#555 id=555 data-nosnippet>555</a>
 <a href=#556 id=556 data-nosnippet>556</a><span class="doccomment">/// Bind a sign-in that is starting to the browser starting it (#837).
@@ -581,19 +581,19 @@
 <a href=#581 id=581 data-nosnippet>581</a>) -&gt; BrowserBinding {
 <a href=#582 id=582 data-nosnippet>582</a>    <span class="kw">let </span>name = browser_binding_cookie_name(cookie_secure);
 <a href=#583 id=583 data-nosnippet>583</a>    <span class="kw">let </span>value = req
-<a href=#584 id=584 data-nosnippet>584</a>        .cookie(name)
+<a href=#584 id=584 data-nosnippet>584</a>        .cookie_0_18(name)
 <a href=#585 id=585 data-nosnippet>585</a>        .map(|c| c.value().to_owned())
 <a href=#586 id=586 data-nosnippet>586</a>        .filter(|v| is_well_formed_binding(v))
 <a href=#587 id=587 data-nosnippet>587</a>        .unwrap_or_else(random_base64url);
-<a href=#588 id=588 data-nosnippet>588</a>    <span class="kw">let </span>cookie = actix_web::cookie::Cookie::build(name, value.clone())
+<a href=#588 id=588 data-nosnippet>588</a>    <span class="kw">let </span>cookie = actix_web::cookie_0_18::Cookie::build((name, value.clone()))
 <a href=#589 id=589 data-nosnippet>589</a>        .http_only(<span class="bool-val">true</span>)
 <a href=#590 id=590 data-nosnippet>590</a>        .secure(cookie_secure)
-<a href=#591 id=591 data-nosnippet>591</a>        .same_site(actix_web::cookie::SameSite::Strict)
+<a href=#591 id=591 data-nosnippet>591</a>        .same_site(actix_web::cookie_0_18::SameSite::Strict)
 <a href=#592 id=592 data-nosnippet>592</a>        .path(<span class="string">"/"</span>)
-<a href=#593 id=593 data-nosnippet>593</a>        .max_age(actix_web::cookie::time::Duration::seconds(
+<a href=#593 id=593 data-nosnippet>593</a>        .max_age(actix_web::cookie_0_18::time::Duration::seconds(
 <a href=#594 id=594 data-nosnippet>594</a>            BROWSER_BINDING_MAX_AGE_SECS,
 <a href=#595 id=595 data-nosnippet>595</a>        ))
-<a href=#596 id=596 data-nosnippet>596</a>        .finish();
+<a href=#596 id=596 data-nosnippet>596</a>        .build();
 <a href=#597 id=597 data-nosnippet>597</a>    BrowserBinding {
 <a href=#598 id=598 data-nosnippet>598</a>        hash: hash_handoff_code(<span class="kw-2">&amp;</span>value),
 <a href=#599 id=599 data-nosnippet>599</a>        cookie,
@@ -629,7 +629,7 @@
 <a href=#629 id=629 data-nosnippet>629</a>    <span class="kw">use </span>subtle::ConstantTimeEq;
 <a href=#630 id=630 data-nosnippet>630</a>
 <a href=#631 id=631 data-nosnippet>631</a>    <span class="kw">let </span>presented = req
-<a href=#632 id=632 data-nosnippet>632</a>        .cookie(browser_binding_cookie_name(cookie_secure))
+<a href=#632 id=632 data-nosnippet>632</a>        .cookie_0_18(browser_binding_cookie_name(cookie_secure))
 <a href=#633 id=633 data-nosnippet>633</a>        .map(|c| c.value().to_owned())
 <a href=#634 id=634 data-nosnippet>634</a>        .filter(|v| is_well_formed_binding(v));
 <a href=#635 id=635 data-nosnippet>635</a>    <span class="kw">let </span>matches = <span class="kw">match </span>(presented, stored_hash) {
@@ -645,7 +645,7 @@
 <a href=#645 id=645 data-nosnippet>645</a>    }
 <a href=#646 id=646 data-nosnippet>646</a>    <span class="macro">warn!</span>(
 <a href=#647 id=647 data-nosnippet>647</a>        cookie_present = req
-<a href=#648 id=648 data-nosnippet>648</a>            .cookie(browser_binding_cookie_name(cookie_secure))
+<a href=#648 id=648 data-nosnippet>648</a>            .cookie_0_18(browser_binding_cookie_name(cookie_secure))
 <a href=#649 id=649 data-nosnippet>649</a>            .is_some(),
 <a href=#650 id=650 data-nosnippet>650</a>        row_bound = stored_hash.is_some(),
 <a href=#651 id=651 data-nosnippet>651</a>        <span class="string">"refused a federated sign-in completion from a browser that did not start it (#837)"
@@ -1016,7 +1016,7 @@
 <a href=#1016 id=1016 data-nosnippet>1016</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
 <a href=#1017 id=1017 data-nosnippet>1017</a>
 <a href=#1018 id=1018 data-nosnippet>1018</a>    <span class="prelude-val">Ok</span>(HttpResponse::Ok()
-<a href=#1019 id=1019 data-nosnippet>1019</a>        .cookie(binding.cookie)
+<a href=#1019 id=1019 data-nosnippet>1019</a>        .cookie_0_18(binding.cookie)
 <a href=#1020 id=1020 data-nosnippet>1020</a>        .json(OAuth2StartResponse {
 <a href=#1021 id=1021 data-nosnippet>1021</a>            authorize_url: auth_url.url,
 <a href=#1022 id=1022 data-nosnippet>1022</a>            state,

@@ -1678,8 +1678,9 @@ export const PHASES: Phase[] = [
  * authentik 2026.8.5, every non-AXIAM image pinned to run 6's digests, on a
  * qualified 16-vCPU AMD EPYC Genoa cloud VM. p0-plaintext, every server and
  * database at 2 CPUs, every target with its SHIPPED read caches, median of 3.
- * A parenthesised value failed the validity gate; a value prefixed "≥" is a
- * lower bound set by the harness's own rate limit, not by the product.
+ * A parenthesised value failed the validity gate. AXIAM's token-issuance and
+ * introspection bars are run 8's (2026-12-05, same VM, harness rate limit
+ * raised): run 7 could only bound them from below. Competitor bars stay run 7's.
  */
 export const BENCH_SCENARIOS: BenchScenario[] = [
   {
@@ -1687,28 +1688,28 @@ export const BENCH_SCENARIOS: BenchScenario[] = [
     title: "Machine-to-machine token issuance",
     unit: "throughput · requests/s · plaintext · median of 3",
     bars: [
-      { target: "AXIAM", value: 16890, display: "≥16,890", axiam: true },
+      { target: "AXIAM", value: 25308, display: "25,308", axiam: true },
       { target: "Keycloak", value: 777, display: "777" },
       { target: "Zitadel", value: 577, display: "577" },
       { target: "authentik", value: 6, display: "(6)" },
     ],
     takeaway:
-      "AXIAM 1.4.0 served 16,890 tokens/s at a 3.1 ms p95 — and ran into the benchmark's own rate limit. The harness \"neutralizes\" AXIAM's limiter at 1,000,000 requests/min (about 16,667/s); 1.4.0's record caches took token issuance past it, and 34% of requests were answered 429. The cell therefore failed the validity gate, and the figure is a lower bound set by the harness: at least 21.7× Keycloak and 29× Zitadel. With every cache off, the same 1.4.0 issues 2,545 tokens/s, 3.3× Keycloak. The limit is raised for the next run.",
-    note: "lower bound — capped by the harness's rate limit",
+      "Measured, no longer a lower bound: in run 7 AXIAM 1.4.0 hit the harness's own rate limit (1,000,000 requests/min) at ≥16,890/s; run 8 raised the limit and the same image issued 25,308 tokens/s at a 2.7 ms p95, valid in 3 of 3 runs — 32.6× Keycloak and 44× Zitadel, with axiam-server itself the bottleneck. At 4 CPUs it reaches 34,181/s. With every cache off it issues 2,263–2,545/s (runs 8 and 7), still about 3× Keycloak.",
+    note: "AXIAM bar from run 8; competitors from run 7 (same VM, different day)",
   },
   {
     id: "introspection",
     title: "Token introspection (RFC 7662)",
     unit: "throughput · requests/s · plaintext · median of 3",
     bars: [
-      { target: "AXIAM", value: 15967, display: "≥15,967", axiam: true },
+      { target: "AXIAM", value: 17594, display: "17,594", axiam: true },
       { target: "Keycloak", value: 2849, display: "2,849" },
       { target: "Zitadel", value: 1118, display: "1,118" },
       { target: "authentik", value: 19, display: "(19)" },
     ],
     takeaway:
-      "The cell Keycloak won in run 6 is AXIAM's again by a wide margin: at least 15,967 introspections/s at an 8 ms p95, 5.6× Keycloak and 14× Zitadel — and, as with token issuance, the harness's rate limit is the ceiling (1 of 3 runs valid; the rest crossed the 1% error gate on 429s). With caches off, 1.4.0 introspects 2,458/s, still behind Keycloak's 2,849: the win is the caches, on top of the query work.",
-    note: "lower bound — capped by the harness's rate limit",
+      "The cell Keycloak won in run 6 is AXIAM's by a wide margin: with the harness's rate limit raised (run 8), 17,594 introspections/s at a 3.1 ms p95, valid in 3 of 3 runs — 6.2× Keycloak and 16× Zitadel; 28,817/s at 4 CPUs. With caches off, 1.4.0 introspects 2,323–2,458/s, behind Keycloak's 2,849: the win is the caches, on top of the query work.",
+    note: "AXIAM bar from run 8; competitors from run 7 (same VM, different day)",
   },
   {
     id: "jwks",
@@ -1759,7 +1760,7 @@ export const BENCH_SCENARIOS: BenchScenario[] = [
       { target: "authentik", value: 1, display: "(1)" },
     ],
     takeaway:
-      "Keycloak wins login this run: 95 against 57 logins/s, at a lower p95 (584 vs 907 ms), and at 4 CPUs 151 against 109. Both hash with Argon2id, with different parameters OWASP rates equivalent: AXIAM m=19,456 KiB, t=2, p=1 (OWASP's first-listed setting, more memory-hard), Keycloak's shipped default m=7,168 KiB, t=5, p=1 (more passes) — not a more secure AXIAM, a different memory/CPU trade-off. AXIAM spends 29.8 server cpu·ms per login against Keycloak's 21.1 (44.0 against 21.8 whole-stack), with its server at 1.7 of 2 cores and SurrealDB at 0.7 — the hash, not the caches or the database, sets this cell; run 8 gives Keycloak AXIAM's parameters to tell the parameters from the implementation. AXIAM's server holds 64 MiB during the burst against Keycloak's 698. Zitadel (default bcrypt cost) and authentik stay over the gate.",
+      "With its shipped hash parameters Keycloak wins login in run 7: 95 against 57 logins/s, at a lower p95 (584 vs 907 ms), and at 4 CPUs 151 against 109. Both hash with Argon2id, with different parameters OWASP rates equivalent: AXIAM m=19,456 KiB, t=2, p=1 (OWASP's first-listed setting, more memory-hard), Keycloak's shipped default m=7,168 KiB, t=5, p=1 (more passes) — not a more secure AXIAM, a different memory/CPU trade-off. AXIAM spends 29.8 server cpu·ms per login against Keycloak's 21.1 (44.0 against 21.8 whole-stack), with its server at 1.7 of 2 cores and SurrealDB at 0.7 — the hash, not the caches or the database, sets this cell. Run 8 gave Keycloak AXIAM's parameters: the gap closes. Same day, both cold, Keycloak with m=19,456/t=2/p=1 logs in 46/s against AXIAM's 52 at 2 CPUs (94 against 98 at 4), at 44.4 against 47.9 whole-stack cpu·ms per login; with its shipped parameters the same cold Keycloak does 65/s. The parameters, not the implementation, explain the gap (run 7's warm-JVM positions ran up to ~29% faster than Keycloak's first cell, so a warm Keycloak at equal parameters would sit about level with AXIAM). AXIAM's server holds 64 MiB during the burst against Keycloak's 698. Zitadel (default bcrypt cost) and authentik stay over the gate.",
     note: "2 of 4 targets excluded by the validity gate",
   },
   {
@@ -1938,7 +1939,7 @@ export const BENCH_CAPS: BenchCapsRow[] = [
   {
     scenario: "Client credentials",
     cells: [
-      { from: "≥16,890", to: "≥16,804", factor: "—", bound: "harness rate limit" },
+      { from: "25,308", to: "34,181", factor: "1.35×", bound: "server (run 8)" },
       { from: "777", to: "1,593", factor: "2.05×", bound: "server" },
       { from: "577", to: "877", factor: "1.52×", bound: "none ≥ 95%" },
     ],
@@ -1946,7 +1947,7 @@ export const BENCH_CAPS: BenchCapsRow[] = [
   {
     scenario: "Token introspection",
     cells: [
-      { from: "≥15,967", to: "≥16,770", factor: "—", bound: "harness rate limit" },
+      { from: "17,594", to: "28,817", factor: "1.64×", bound: "server (run 8)" },
       { from: "2,849", to: "5,452", factor: "1.91×", bound: "server" },
       { from: "1,118", to: "2,033", factor: "1.82×", bound: "none ≥ 95%" },
     ],
@@ -2015,11 +2016,12 @@ export const BENCH_CAPS: BenchCapsRow[] = [
  * (`caches=strict` and the default), so caches-off → shipped is a same-host
  * comparison and 1.3.1 → caches-off crosses hosts (competitors moved 1.3–1.9×
  * on the same cells between those instances). "WS engine" is shipped caches on
- * the opt-in WebSocket datastore engine. `≥` = capped by the harness rate limit.
+ * the opt-in WebSocket datastore engine. `†` = run 8 (same VM, harness rate limit
+ * raised): run 7 could only bound these two cells from below (≥16,890 / ≥15,967).
  */
 export const BENCH_RELEASE: { scenario: string; v131: string; strict: string; shipped: string; ws: string }[] = [
-  { scenario: "Client credentials", v131: "1,448", strict: "2,545", shipped: "≥16,890", ws: "≥16,654" },
-  { scenario: "Token introspection", v131: "1,438", strict: "2,458", shipped: "≥15,967", ws: "15,829" },
+  { scenario: "Client credentials", v131: "1,448", strict: "2,545", shipped: "25,308†", ws: "25,334†" },
+  { scenario: "Token introspection", v131: "1,438", strict: "2,458", shipped: "17,594†", ws: "17,610†" },
   { scenario: "OIDC userinfo — REST", v131: "1,320", strict: "4,007", shipped: "8,365", ws: "10,395" },
   { scenario: "OIDC userinfo — gRPC", v131: "2,795", strict: "4,220", shipped: "7,704", ws: "10,755" },
   { scenario: "Authz check — REST", v131: "451", strict: "1,353", shipped: "8,266", ws: "10,142" },

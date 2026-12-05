@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Production profiles for the Docker Compose stack: `just prod-up-performance`
+  and `just prod-up-security`, selected through `AXIAM_PROD_PROFILE` and
+  `docker/profiles/prod-{default,performance,security}.env`. The security
+  profile turns every read cache off, enables strict gRPC revocation, shortens
+  access tokens to 5 minutes and serves REST and gRPC over the server's own
+  TLS 1.3 listener, with the frontend proxying over https to it;
+  `scripts/gen-server-tls.sh` creates the internal Ed25519 CA and server
+  certificate it needs (only the CA is mounted into the frontend). Both start
+  Vault. `docs/deployment/README.md` documents the two profiles, their measured
+  cost and a post-quantum TLS 1.3 edge (hybrid `X25519MLKEM768` on Caddy ≥ 2.10
+  or nginx with OpenSSL ≥ 3.5); AXIAM's own rustls endpoints do not offer
+  ML-KEM.
+
+### Changed
+
+- The production Vault listener requires TLS 1.3 (`tls_min_version = "tls13"`,
+  was TLS 1.2).
+- Benchmark run 8 (2026-12-05, same VM as run 7) is published in
+  `benchmarks/PUBLIC_BENCH_ANALYSIS.md` §0b, the runbook (§16.5), the website and
+  the Keycloak and Zitadel comparisons: token issuance 25,308/s and
+  introspection 17,594/s at 2 CPUs with the harness's rate limit raised (no
+  longer lower bounds); Keycloak with AXIAM's Argon2id parameters logs in 46/s
+  against AXIAM's 52 (94 against 98 at 4 CPUs), so the login gap was the hash
+  parameters; SurrealDB 4.0.2 changes nothing measurable against a same-day
+  4.0.1 control; the SurrealDB 3.3.5 login failure did not reproduce in
+  isolation.
+- The website's Security page is re-verified against 1.4.1: the 1.4.0 fixes
+  (suspended-tenant enforcement, PKCE downgrade refusal, introspection and
+  audit-read scoping, the caches on by default and their cross-replica
+  revocation window, contracts 1.68–1.69), and the post-quantum edge.
+
 ## [1.4.1] - 2026-12-05
 
 ### Changed

@@ -306,7 +306,7 @@ export const OPERATE_PAGES: DocPage[] = [
       },
       {
         type: "warn",
-        text: "Both caches are process-local by default, and both carry the same multi-replica caveat: a revocation handled by one replica is not seen by the others until their entries expire. Enable them at the same TTL — a deployment that has accepted a five-second decision-staleness window gains nothing from a zero-second session-staleness window, and the reverse leaves the looser of the two setting your actual revocation latency.",
+        text: "Both caches are on by default since `1.4.0`, at a 5-second TTL, and both are process-local, so both carry the same multi-replica caveat: a revocation handled by one replica is not seen by the others until their entries expire (the decision cache's broadcast closes that for decisions). Keep them at the same TTL — a deployment that has accepted a five-second decision-staleness window gains nothing from a zero-second session-staleness window, and the reverse leaves the looser of the two setting your actual revocation latency.",
       },
       {
         type: "warn",

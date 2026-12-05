@@ -1471,3 +1471,27 @@ Then §11 as usual (logouts, snapshot if wanted, `./run.sh destroy`).
    session write) and the report says so. Never call either configuration "more secure": OWASP
    rates them equivalent.
 5. **3.3.5**: the status codes and the first server error, as found; no throughput figure.
+
+### 16.5 After run 8 — what it found (2026-12-05)
+
+Published in `benchmarks/PUBLIC_BENCH_ANALYSIS.md` §0b and on the website. Every cell valid, 3/3.
+
+1. **Same host, different day.** sysbench 70,937.6 events/s (spread 0.11%, steal 0.00%) against
+   run 7's 71,331 — the hardware agrees. The cells do not: every AXIAM cell is 8–11% below run 7,
+   JWKS (no database) included (55,220 → 49,113/s). By rule 1 of §16.4, run 8 is therefore compared
+   only within itself (4.0.2 against the same-day 4.0.1 control), never directly with run 7.
+2. **Rate limit**: no `bench_throttled`. Token issuance 25,308/s (p95 2.7 ms) and introspection
+   17,594/s (p95 3.1 ms) at 2/2, 34,181 and 28,817 at 4/4; p2 21,091 / 16,706, p3 15,731 / 16,484;
+   the WebSocket engine is level (25,334 / 17,610). axiam-server is the bottleneck, SurrealDB at 0.9
+   of 2 cores.
+3. **SurrealDB 4.0.2**: no measurable change against the same-day 4.0.1 control (login 52 / 52,
+   refresh grant 351 / 375, session refresh 347 / 374, userinfo 7,323 / 7,690 at 2/2; login 99 / 98
+   at 4/4); the caches-off pass moves with the day only. #7667's cost is still there.
+4. **Argon2id**: `credential_hash` confirms both configurations. Keycloak at shipped parameters
+   65/s (2/2) and 129/s (4/4); at AXIAM's, 46/s and 94/s, against AXIAM's 52 and 98 — the run-7 gap
+   was the parameters. Caveat for the next round: login is the first cell after each Keycloak
+   bring-up, and a cold JVM costs 22–29% on that cell (run 7's first repeat: 73.6 against 95.0/95.2
+   at 2/2; 139.9 against 150.8/177.2 at 4/4). Add a discarded warm-up cell before Keycloak's login.
+5. **3.3.5**: the isolated diagnostic did not reproduce run 7's failure — 8,749 logins at 54.67/s,
+   0% failures, `diag335-status-counts.txt` empty. The failure needs state from earlier cells;
+   reproduce it from run 7's cell order next time.

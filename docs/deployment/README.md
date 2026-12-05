@@ -87,6 +87,103 @@ Once up:
 Stop with `just prod-down` (keeps volumes) or `just prod-clean` (also removes
 volumes).
 
+### Production profiles: high performance and high security
+
+Two recipes start the same stack with a coherent set of settings for one goal
+each. Both keep everything `just prod-up` already guarantees — **Vault** as the
+secret provider with a narrowly scoped server token, **TLS 1.3 minimum** on
+every listener (the broker, Vault, and the server's own listeners whenever they
+terminate TLS), Argon2id at OWASP's parameters, EdDSA access tokens and
+single-use rotating refresh tokens — and differ in what they trade:
+
+```bash
+just prod-up-performance
+```
+
+```bash
+just prod-up-security
+```
+
+The settings live in [`docker/profiles/`](../../docker/profiles/)
+(`prod-performance.env`, `prod-security.env`), which the compose file loads as
+the server's `env_file` (`AXIAM_PROD_PROFILE`); plain `just prod-up` loads
+`prod-default.env`, which sets nothing. The same keys go into a Kubernetes
+ConfigMap unchanged.
+
+| Setting | High performance | High security | Why |
+|---|---|---|---|
+| Decision, session-validation and record caches | on, 5 s (`…_CACHE_ENABLED=true`, `…_TTL_SECS=5`) | **off** (`AXIAM__AUTHZ__DECISION_CACHE_ENABLED=false`, `AXIAM__AUTH__SESSION_VALIDATION_CACHE_TTL_SECS=0`, `AXIAM__DB__RECORD_CACHE_TTL_SECS=0`) | The caches carry the read-path throughput. Off, a revoked session, a disabled user or a narrowed grant is refused on the very next request on **every** replica; on, the other replicas see it within 5 s. |
+| Cross-replica cache invalidation | on (`AXIAM__AUTHZ__DECISION_CACHE_BROADCAST_ENABLED=true`) | — (no cache to invalidate) | Brings the cross-replica window for authorization changes down to the broker's delivery time. |
+| gRPC session check | per token lifetime (default) | **per request** (`AXIAM__GRPC__STRICT_REVOCATION=true`) | Off, a revoked session keeps passing gRPC until its access token expires. |
+| Access-token lifetime | 15 min (default) | **5 min** (`AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS=300`) | Bounds a leaked bearer token; clients refresh three times as often. |
+| Server listeners (REST `:8090`, gRPC `:50051`) | plaintext on the loopback, behind the edge | **TLS 1.3 in the server process** (`AXIAM_TLS_ENABLED=true`, `AXIAM__GRPC_TLS_CERT_PATH`/`_KEY_PATH`); the frontend's nginx verifies it | No credential, token or cookie crosses the Docker network in clear. The recipe creates an Ed25519 private CA and leaf with [`scripts/gen-server-tls.sh`](../../scripts/gen-server-tls.sh) unless you bring your own into `docker/.secrets/server-tls/`. |
+| Datastore engine | `http` (`ws` is a commented opt-in) | `http` | The WebSocket engine measured +20–40% on reads (benchmark run 7) but lacks the HTTP engine's reconnect record. |
+| Rate-limit profile | `internet` | `internet` | `gateway`/`mesh` re-key machine endpoints by `client_id`, safe only behind an edge that authenticates callers (see [Rate limiting](#rate-limiting)). |
+
+**What each costs, measured** (benchmark runs 7 and 8, 2 server + 2 database
+cores, `benchmarks/PUBLIC_BENCH_ANALYSIS.md`): with the caches on, token
+issuance runs at about 25,000/s, authorization checks at 7,000–8,300/s and REST
+userinfo at 7,300–8,400/s; with them off, about 2,300–2,500/s, 1,200–1,350/s and
+3,500–4,000/s. Password login is the same in both (about 52–57/s at 2 cores; the
+Argon2id hash dominates). Size a high-security deployment for the second set of
+figures.
+
+**What the recipes cannot set for you**, because they are per-tenant policy
+rather than server configuration: in the high-security posture also require MFA
+(TOTP or WebAuthn) for every user, set a WebAuthn attestation policy, enable
+OPAQUE for the tenants whose clients support it, and, where devices connect,
+issue them certificates and require mTLS (`AXIAM_TLS_CLIENT_AUTH=required` on
+the native listener).
+
+With native TLS on, the server also logs a `WARN` at boot while
+`AXIAM__RATE_LIMIT__TRUSTED_PROXIES` is empty: every peer's `X-Forwarded-For` is
+read. The listeners are bound to the loopback, so the only peers are the
+frontend and the edge, but a high-security deployment should list them anyway —
+the compose network's subnet, from `docker network inspect docker_axiam-network`
+— in `docker/profiles/prod-security.env` (a commented line is there), or `none`
+with no proxy in front. See [Deriving `TRUSTED_HOPS`](#deriving-trusted_hops).
+
+#### The edge: TLS 1.3 and post-quantum key exchange
+
+Both profiles expect a TLS edge in front of the stack (the listeners are bound to
+the loopback). Require **TLS 1.3**, and offer the hybrid post-quantum key
+exchange **X25519MLKEM768** (ML-KEM-768, FIPS 203, combined with X25519), which
+protects today's traffic against later decryption by a quantum computer
+("harvest now, decrypt later"). Clients that do not support it fall back to
+X25519.
+
+Caddy 2.10 or later (built with Go 1.24+) offers X25519MLKEM768 by default; pin
+both the version floor and the groups so a configuration change cannot regress
+them:
+
+```caddy
+tls {
+    protocols tls1.3
+    curves x25519mlkem768 x25519
+}
+```
+
+nginx linked against OpenSSL 3.5 or later:
+
+```nginx
+ssl_protocols TLSv1.3;
+ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1;
+```
+
+Two limits, stated plainly:
+
+- **AXIAM's own TLS endpoints are not post-quantum yet.** The server's REST and
+  gRPC listeners, and its clients to Vault, the broker and identity providers,
+  use rustls with the `ring` crypto provider, which offers X25519, P-256 and
+  P-384 but no ML-KEM group. In the high-security profile the hop from the edge
+  to the server is therefore TLS 1.3 with classical key exchange; keep it on the
+  host or a private network. Terminate internet-facing traffic, including devices
+  using mTLS, at a post-quantum-capable edge where you can.
+- **Post-quantum applies to key exchange only.** Certificate signatures, AXIAM's
+  EdDSA (Ed25519) access tokens and its X.509 PKI remain classical: no
+  post-quantum signature scheme is deployable across the browser PKI today.
+
+
 The stack has one volume the server writes to besides the datastore's:
 `gdpr-audit-dlq`, the audit dead-letter file (`AXIAM__GDPR_AUDIT_DLQ_FILE`). It
 holds audit rows the datastore refused, so `just prod-clean` deletes the only

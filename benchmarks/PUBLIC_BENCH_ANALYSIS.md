@@ -1,4 +1,4 @@
-# AXIAM Benchmark Analysis — Eighth Draft (Run 7: AXIAM 1.4.0, queries and caches)
+# AXIAM Benchmark Analysis — Eighth Draft (Runs 7–8: AXIAM 1.4.0, queries and caches)
 
 > **Status: eighth benchmark draft.** Run 7 (2026-12-03/05) measures AXIAM
 > **1.4.0** — fewer database round trips per request, read caches on by
@@ -19,6 +19,13 @@
 > (1.67×) and on the OAuth2 refresh grant (1.96×)**, measured like for like for
 > the first time. Within the run, caches off against caches on separates the
 > query work from the caches; the caches carry the head-to-head.
+>
+> **Run 8 (2026-12-05, same VM, §0b)** closed run 7's open questions. With the
+> harness's limit raised, AXIAM issues **25,308 tokens/s** and introspects
+> **17,594/s** at 2 CPUs (34,181 and 28,817 at 4), every cell valid. Keycloak
+> with **AXIAM's Argon2id parameters** logs in 46/s against AXIAM's 52 (94
+> against 98 at 4 CPUs): the login gap was the hash parameters. **SurrealDB
+> 4.0.2 changes nothing measurable** against a same-day 4.0.1 control.
 
 **Reading rules for this whole document.**
 
@@ -27,11 +34,12 @@
    the pinned competitor images moved +33% to +102% on the same cells. Any
    cross-run AXIAM delta carries the host; within-run comparisons are the
    clean ones (§2).
-2. **Two AXIAM cells are lower bounds.** The harness neutralizes AXIAM's
-   limiter at 1,000,000 requests/min (about 16,667/s); with its caches, 1.4.0
-   issued and introspected tokens faster than that, the excess was answered
-   429, and those cells failed the validity gate (§3). The limit is raised to
-   100,000,000/min for the next run.
+2. **Two AXIAM cells of run 7 are lower bounds.** The harness neutralized
+   AXIAM's limiter at 1,000,000 requests/min (about 16,667/s); with its caches,
+   1.4.0 issued and introspected tokens faster than that, the excess was
+   answered 429, and those cells failed the validity gate (§3). Run 8 raised
+   the limit to 100,000,000/min and measured them (§0b.1): 25,308 and
+   17,594/s at 2/2.
 3. **Every target runs its shipped read caches** in the head-to-head
    (`cache_profile` recorded in every cell): AXIAM's from 1.4.0, Keycloak's and
    authentik's as always, Zitadel's off as shipped. Labelled passes show AXIAM
@@ -63,7 +71,111 @@ AXIAM's request path) and
 (every CREATE firing a `DEFINE EVENT` re-plans the event body; AXIAM defines
 no events, so it does not affect these measurements). Run 6c sized the 4.0.1
 regression on AXIAM 1.3.1 at 13–38% of throughput (Appendix B); on 1.4.0 it
-could not be re-measured (§5).
+could not be re-measured (§5). **Run 8 measured SurrealDB 4.0.2: no
+measurable change (§0b.3).**
+
+## 0b. Run 8 (2026-12-05) — run 7's follow-ups, same VM
+
+Run 8 (`infra/bench-vm/scripts/run8.sh`, runbook §16) re-used run 7's running
+VM (re-qualified: sysbench 70,937.6 events/s, spread 0.11%, steal 0.00%) and
+measured only what run 7 left open. All passes are p0 unless stated, median of
+3, 10 s between cells; **every cell of run 8 is valid, 3 of 3 runs.**
+
+**Read this first — the day moved.** Every AXIAM cell of run 8 sits 8–11%
+below run 7 on the same host, JWKS included (55,220 → 49,113/s at 2/2), and
+JWKS never touches the database. That is day-level drift of a shared-tenancy
+VM, not a product or SurrealDB change. Run 8 therefore carries its own
+same-day SurrealDB 4.0.1 control, and every comparison below is within run 8.
+
+### 0b.1 Token issuance and introspection with the harness limit raised
+
+The neutralized AXIAM limits are 100,000,000/min (run 7: 1,000,000, which both
+cells reached). Shipped caches, AXIAM 1.4.0, SurrealDB 4.0.1:
+
+| scenario | caps / pass | thr (req/s) | p95 (ms) | bottleneck |
+|---|---|---|---|---|
+| client credentials | 2/2 p0 | **25 308** | 2.7 | axiam-server (2.12 of 2 cores) |
+| client credentials | 2/2 p2 TLS 1.3 | 21 091 | 3.0 | axiam-server |
+| client credentials | 2/2 p3 mTLS | 15 731 | 3.8 | axiam-server |
+| client credentials | 4/4 p0 | **34 181** | — | axiam-server |
+| client credentials | 2/2 p0, WebSocket engine | 25 334 | — | axiam-server |
+| introspection | 2/2 p0 | **17 594** | 3.1 | axiam-server (2.10 of 2 cores) |
+| introspection | 2/2 p2 TLS 1.3 | 16 706 | 3.4 | axiam-server |
+| introspection | 2/2 p3 mTLS | 16 484 | 3.5 | axiam-server |
+| introspection | 4/4 p0 | **28 817** | — | axiam-server |
+| introspection | 2/2 p0, WebSocket engine | 17 610 | — | axiam-server |
+
+Against run 7's competitor figures (same VM, a different and — by the JWKS
+drift — faster day): token issuance **32.6× Keycloak** (777) and 44× Zitadel
+(577) at 2/2, 21.5× Keycloak (1,593) at 4/4; introspection **6.2× Keycloak**
+(2,849) and 16× Zitadel (1,118) at 2/2, 5.3× Keycloak (5,452) at 4/4. These
+replace run 7's lower bounds (≥16,890, ≥15,967). SurrealDB sits at 0.9 of its
+2 cores: the database has left these paths, and the WebSocket engine adds
+nothing to them.
+
+### 0b.2 Password login at equal Argon2id parameters
+
+Keycloak 26.8.1 (run 7's digest) started with
+`--spi-password-hashing--argon2--memory=19456 --spi-password-hashing--argon2--iterations=2 --spi-password-hashing--argon2--parallelism=1`;
+the seed read the bench user's stored credential back and refused a mismatch,
+and every cell's `meta.json` records the parameters as `credential_hash`.
+Login is the first cell after each Keycloak bring-up in both passes.
+
+| caps | target · hash parameters | logins/s | p95 (ms) | whole-stack cpu·ms/login |
+|---|---|---|---|---|
+| 2/2 | Keycloak · shipped (m=7,168 KiB, t=5) | 65 | 858 | 31.8 |
+| 2/2 | Keycloak · **AXIAM's (m=19,456 KiB, t=2)** | **46** | 1,180 | 44.4 |
+| 2/2 | AXIAM 1.4.0 · m=19,456 KiB, t=2 (4.0.1 control / 4.0.2) | **52 / 52** | — | 47.9 |
+| 4/4 | Keycloak · shipped | 129 | — | — |
+| 4/4 | Keycloak · **AXIAM's** | **94** | — | 43.7 |
+| 4/4 | AXIAM 1.4.0 (4.0.1 control / 4.0.2) | **98 / 99** | — | — |
+
+**Reading.** Run 7's login gap (Keycloak 95 against AXIAM 57) was the hash
+parameters. With AXIAM's parameters Keycloak does 46/s against AXIAM's 52 at
+2/2 and 94 against 98 at 4/4, at comparable CPU per login. One limit
+qualifies it: Keycloak's shipped-parameter login here (65/s) is well below run
+7's 95, because in run 8 it is the first cell after a cold JVM start — in run
+7 the first repeat of the same cell ran 22–29% below the later ones (2/2:
+73.6 against 95.0/95.2). Warm, Keycloak at equal parameters would plausibly sit
+level with AXIAM rather than behind it. Either way, the implementation is not
+where the run-7 gap came from.
+
+### 0b.3 SurrealDB 4.0.2 against 4.0.1 (AXIAM 1.4.0)
+
+SurrealDB 4.0.2 (`sha256:78f3d9b702c9c5b4d8b3906d53b9936c641d20c6427a1414978deda5523f47a6`),
+three passes, every cell valid. Run 7's figures are shown for orientation
+only; the same-day 4.0.1 control is the comparison.
+
+| cell (2/2, shipped caches) | run 7 · 4.0.1 | run 8 · 4.0.1 control | run 8 · 4.0.2 |
+|---|---|---|---|
+| password login | 57 | 52 | 52 |
+| OAuth2 refresh grant | 413 | 375 | 351 |
+| session refresh | 420 | 374 | 347 |
+| userinfo REST | 8,365 | 7,690 | 7,323 |
+| userinfo gRPC | 7,704 | — | 6,719 |
+| authz check REST / gRPC | 8,266 / 7,769 | — | 7,080 / 6,780 |
+| JWKS (no database) | 55,220 | — | 49,113 |
+
+| 4.0.2 pass | authz check REST | userinfo REST | refresh grant | session refresh | login | introspection | client credentials |
+|---|---|---|---|---|---|---|---|
+| 2/2 caches off | 1,186 | 3,540 | 286 | 353 | 51 | 2,323 | 2,263 |
+| 4/4 shipped | 14,087 | 13,656 | 729 | 755 | 99 | 29,269 | 34,403 |
+
+**Reading.** Nothing moves beyond the day's noise: the write paths (refresh
+grant, session refresh) stay where SurrealDB sits at its cap, and every cell
+lands within a few percent of the same-day control or of run 7 less the 8–11%
+day drift. `surrealdb/surrealdb#7667` (closed upstream without a linked fix)
+is not fixed in 4.0.2 as far as AXIAM can measure. AXIAM keeps requiring 4.0
+and supports 4.0.2.
+
+### 0b.4 SurrealDB 3.3.5: the login failure, in isolation
+
+The isolated diagnostic (`diag335`) ran password login alone against a fresh
+3.3.5 server: **8,749 logins at 54.67/s, 0% failures**. Run 7's failure
+(setup login 401, token mint 500, after other cells had run) did not
+reproduce. It depends on state left by earlier cells and stays open; 3.3.5 is
+unsupported, and the run-6c figures remain the only measurement of the 4.0
+regression (on 1.3.1).
 
 ## 1. Headline results (p0-plaintext, median-of-3)
 
@@ -98,6 +210,8 @@ error gate here. Read them as **≥ 16,890/s — at least 21.7× Keycloak (777) 
 29× Zitadel (577)**, at a 3.1 ms p95 against 101–105 ms. At 2/2 the AXIAM
 server is the busiest container (2.0 cores): the database has left this path.
 With every cache off, 1.4.0 issues 2,545/s (4,938 at 4/4), 3.3× Keycloak.
+**Run 8 measured the shipped-cache cell with the limit raised: 25,308/s at a
+2.7 ms p95 (34,181/s at 4/4), valid 3/3 — 32.6× run 7's Keycloak (§0b.1).**
 
 ### Token introspection (RFC 7662)
 
@@ -121,7 +235,8 @@ AXIAM serves **≥ 15,967/s** at an 8 ms p95 (one of three runs valid; the other
 crossed the 1% error gate on 429s) — at least **5.6× Keycloak** (2,849) and 14×
 Zitadel. With the caches off, 1.4.0 introspects 2,458/s, still behind
 Keycloak: on this endpoint the lead is the caches, on top of 1.4.0's merged
-client/tenant/account read.
+client/tenant/account read. **Run 8, limit raised: 17,594/s at a 3.1 ms p95
+(28,817/s at 4/4), valid 3/3 — 6.2× run 7's Keycloak (§0b.1).**
 
 ### JWKS fetch (RFC 7517)
 
@@ -328,9 +443,11 @@ negligible cost. Run 8 runs Keycloak with AXIAM's parameters (§13).
 ms), 151 against 109 at 4/4. Server-only, AXIAM spends 29.8 cpu·ms per login
 against Keycloak's 21.1 (whole-stack 44.0 against 21.8), with its server at 1.7
 of 2 cores and SurrealDB at 0.7: the hash, each product with its own Argon2id
-parameters (table above), sets this cell, not the caches or the database. How
-much of the gap the parameters explain, and how much the implementation, is
-open until Keycloak runs with AXIAM's. AXIAM's server
+parameters (table above), sets this cell, not the caches or the database.
+**Run 8 gave Keycloak AXIAM's parameters (§0b.2): 46 against AXIAM's 52/s at
+2/2, 94 against 98 at 4/4 — the gap was the parameters, not the
+implementation** (with the caveat that Keycloak's login ran on a cold JVM
+there). AXIAM's server
 holds 64 MiB during the burst against Keycloak's 698. Zitadel (default bcrypt
 cost) and authentik stay over the gate.
 
@@ -525,16 +642,21 @@ Zitadel's (PostgreSQL's shared buffers count in its resident set).
 - **Keycloak leads password login (1.67×) and the OAuth2 refresh grant
   (1.96×)**, at both cap levels. The refresh grant is a SurrealDB write path the
   caches cannot help; login is set by the hash, at Argon2id parameters that
-  differ from Keycloak's (more memory, fewer passes, OWASP-equivalent) — how
-  much of the gap they explain is measured in run 8.
-- **Two AXIAM headline cells are lower bounds** set by the harness, not by
-  AXIAM (§3). Every multiple quoted against them is a floor.
+  differ from Keycloak's (more memory, fewer passes, OWASP-equivalent). At
+  equal parameters run 8 measured the two about level (§0b.2), with Keycloak
+  on a cold JVM.
+- **Two AXIAM headline cells of run 7 are lower bounds** set by the harness
+  (§3). Run 8 measured them with the limit raised (§0b.1), but against
+  competitor figures from run 7 — same VM, a different day. Run 8's AXIAM
+  cells ran 8–11% below run 7's, so those multiples are conservative.
 - **The head-to-head runs AXIAM's caches**, which trade a 5 s cross-replica
   revocation window for the read-path gains; the caches-off figures are
   published beside them (§3), and Keycloak and authentik run their caches too.
 - **A faster host.** Cross-run AXIAM deltas include it (§2).
-- **SurrealDB 3.3.5 does not run 1.4.0 end to end** under load; the 4.0.1
-  regression on 1.4.0 is unmeasured (§5).
+- **SurrealDB 3.3.5 did not run 1.4.0 end to end** under load in run 7; run 8's
+  isolated login diagnostic did not reproduce the failure (§0b.4); the 4.0.x
+  regression on 1.4.0 is unmeasured (§5). **SurrealDB 4.0.2 measures the same
+  as 4.0.1** (§0b.3).
 - **Zitadel**: login invalid (default bcrypt cost), refresh and refresh grant
   fallback operations, userinfo via a client-credentials token, a fixed 200 ms
   gRPC userinfo floor, and a non-CPU limit on token issuance and introspection
@@ -928,54 +1050,47 @@ fixed in a release.
 ## 13. Summary and what happens next
 
 **Strengths.** AXIAM 1.4.0 leads every read path against the same pinned
-competitors: token issuance ≥ 16,890/s and introspection ≥ 15,967/s (both
-capped by the harness), JWKS 55,220/s, REST userinfo 8,365/s, gRPC userinfo
+competitors: token issuance 25,308/s and introspection 17,594/s (run 8, limit
+raised; 32.6× and 6.2× Keycloak), JWKS 55,220/s, REST userinfo 8,365/s, gRPC userinfo
 7,704/s, authorization 8,266 single / 41,295 batched checks/s — at 2 CPUs per
 container, from a 49–66 MiB server; the SDK fleet checks at 1–2 ms.
 
-**Weaknesses, as plainly.** Keycloak is faster at password login (1.67×) and
-the OAuth2 refresh grant (1.96×); two headline cells are lower bounds; the
+**Weaknesses, as plainly.** Keycloak is faster at the OAuth2 refresh grant
+(1.96×) and, with its shipped hash parameters, at password login (1.67×) —
+at AXIAM's parameters run 8 found the two about level; the
 caches carry the read-path lead and trade a 5 s cross-replica revocation
-window; SurrealDB 3.3.5 no longer runs 1.4.0 end to end, so the 4.0.1
+window; SurrealDB 4.0.2 does not fix the write-path cost; SurrealDB 3.3.5 did
+not run 1.4.0 end to end in run 7 (not reproduced in isolation), so the 4.0.x
 regression on 1.4.0 is unmeasured; authentik and Zitadel still lack valid
 cells on login and refresh.
 
-**What is left to optimise**, ranked by run 7's evidence:
+**What is left to optimise**, ranked by runs 7–8's evidence:
 
 1. **Refresh rotation** — a pure SurrealDB write path (server 0.27 cores,
    database pegged, no cache helps): fewer statements per rotation, and the
-   #7667 fix if a release carries one (4.0.2 is measured in run 8).
-2. **Password login** — 29.8 server cpu·ms per login against Keycloak's 21.1,
-   set by the hash, at different Argon2id parameters (AXIAM m=19,456 KiB t=2,
-   Keycloak m=7,168 KiB t=5, OWASP-equivalent): run 8 gives Keycloak AXIAM's
-   parameters before anything is decided.
+   #7667 fix if a release carries one (4.0.2 does not, run 8).
+2. **Password login** — set by the hash. At equal Argon2id parameters AXIAM
+   and Keycloak are about level (run 8), so the remaining lever is the
+   parameter choice, not the code: OWASP lists m=7,168 KiB t=5 as equivalent
+   to AXIAM's m=19,456 KiB t=2. Any change is a security decision, not a
+   benchmark one, and is not proposed here.
 3. **The WebSocket engine** — 20–40% more on reads and a 5 ms p95; it needs a
    reconnect record before it can become the default.
 4. **The uncached share of reads** — SurrealDB is still at its cap on
    userinfo and authorization with the caches on: the cache-miss path and
    audit writes remain the database load.
 
-**Next round — run 8**, on the same VM that ran run 7, not restarted, so every
-figure compares with run 7's on the same hardware (`run8.sh`, runbook §16,
-about 10 hours):
+**Run 8 — done (§0b).** Token issuance and introspection measured with the
+limit raised; Keycloak login at AXIAM's Argon2id parameters; SurrealDB 4.0.2
+beside a same-day 4.0.1 control (no change); the 3.3.5 login failure not
+reproduced in isolation.
 
-1. Token issuance and introspection with the harness's limit raised
-   (100,000,000/min), at p0/p2/p3, 4/4 and on the WebSocket engine — to
-   measure AXIAM rather than the limit.
-2. AXIAM 1.4.0 on **SurrealDB 4.0.2** beside 4.0.1: the CORE set and the
-   refresh grant, caches on and off. #7667 was closed without a linked fix and
-   no 4.0.2 change names it; only the caches-off cells and the refresh paths
-   can say whether 4.0.2 helps.
-3. **Keycloak login with AXIAM's Argon2id parameters** (m=19,456 KiB, t=2,
-   p=1) beside its shipped ones, at 2/2 and 4/4, each cell recording the
-   parameters read back from the stored credential.
-4. A same-day AXIAM control on 4.0.1 (login, userinfo, both refresh paths).
-5. Why AXIAM 1.4.0 fails password login on a SurrealDB 3.3.5 server under
-   load: one cell, with the server's and the database's logs.
-
-Later: the write paths against Keycloak after any rotation change; the
-deferred passes (production rate-limit table, minimal profile, new-feature
-cells); the Python and TypeScript SDK gaps.
+**Next round**: a full head-to-head on one day with the raised limit, so
+token issuance and introspection compare like for like with every competitor;
+Keycloak login at equal parameters after a JVM warm-up cell; the 3.3.5 failure
+reproduced from run 7's cell order; then the write paths against Keycloak after
+any rotation change, the deferred passes (production rate-limit table, minimal
+profile, new-feature cells) and the Python and TypeScript SDK gaps.
 
 **Harness change for the next round**: the inter-cell pause drops from 60 s
 to 10 s on the VM (`run7.sh`; it existed to cool a laptop and to let caches

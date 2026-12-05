@@ -662,6 +662,33 @@
 > AXIAM's code; open in AXIAM's own request path are the three Low residuals of
 > the network write gate.
 >
+> **Website pass at `1.4.1` (2026-12-05; model 2.47.0).** The website's Security
+> section (`website/src/security.ts`) was brought up to `main` at `1.4.1` (version
+> prepared, untagged at the time of the pass) and its stamp moved. What the pass
+> covered: every change of `1.3.0` to `1.4.1` that touches a claim on the page —
+> the 2026-11-14 audit's fixes as `CHANGELOG.md` [1.4.0] *Security* and model
+> 2.47.0 record them (T-496 … T-529: typed access tokens, tenant suspension,
+> the organization-level guards on the system audit partition, the organization
+> baseline and the tenant audit export, the gRPC `UserService` permissions,
+> sealed internal queues and signed AMQP authorization responses, the SSRF
+> proxy bypass and metadata addresses, the mandatory SAML audience, PKCE
+> downgrade, PAR ownership and session-aware introspection, the client-minted
+> token at `/oauth2/authorize`, device login for an inactive account, OPAQUE and
+> credential-version retirement on a password change, the MFA enrolment and
+> lockout fixes, the production-parameter dummy hash, audit redaction, the
+> manifest hardening and contracts 1.68 and 1.69); the session-validation and
+> decision caches turning on by default at 5 s and the new record caches, which
+> made the page's "off by default" sentence false; and the `rsa` 0.10 and
+> `cookie` 0.18 dependency fixes of #903. Each was checked against the CHANGELOG,
+> `claude_dev/threat-model-stride.md` and, for defaults, the code
+> (`AuthConfig::require_access_token_typ`, `AuthzConfig::decision_cache_enabled`,
+> `DEFAULT_RECORD_CACHE_TTL_SECS`, `internal_queues.require_signature`,
+> `production_params()`). Claims those releases did not touch were not
+> re-derived. The section bodies of *this* document were **not** brought up in
+> the same pass, so for 1.4.0 the website is ahead of them; the counts are
+> regenerated from `Axiam.json` and unchanged by the pass (**529 threats, 498
+> mitigated / 21 open / 10 not applicable**).
+>
 > **Website pass at `1.3.0` (2026-11-08; model 2.46.0, unchanged since 1.2.1).** The
 > section bodies below and the website's Security section were brought up to the
 > `1.3.0` tag. What the pass covered: every change of `1.2.0` to `1.3.0` that

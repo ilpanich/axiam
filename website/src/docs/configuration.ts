@@ -595,20 +595,20 @@ export const CONFIGURATION_PAGES: DocPage[] = [
       },
       {
         type: "warn",
-        text: "The throughput figures below come from benchmark run 7 (AXIAM 1.4.0, SurrealDB 4.0.1, a 16-vCPU AMD EPYC Genoa cloud VM, 2026-12); the rate-limit posture guidance from the earlier production-posture passes. They are good starting points, not guarantees — validate against your own traffic, and re-check this section as the benchmark improves.",
+        text: "The throughput figures below come from benchmark runs 7 and 8 (AXIAM 1.4.0, SurrealDB 4.0.1, a 16-vCPU AMD EPYC Genoa cloud VM, 2026-12); the rate-limit posture guidance from the earlier production-posture passes. They are good starting points, not guarantees — validate against your own traffic, and re-check this section as the benchmark improves.",
       },
       { type: "h", id: "sizing-throughput", text: "What a given envelope sustains" },
       {
         type: "p",
-        text: "Measured per-path throughput (run 7, plaintext, median of three), useful for sizing both hardware and limits. With the shipped read caches, AXIAM's token issuance and introspection outran the benchmark's own rate limit (about 16,667 req/s), so those figures are lower bounds. Doubling server and database cores roughly doubles every path. Logins scale with server CPU at fixed Argon2id cost; refresh is bound by database writes, which no cache helps.",
+        text: "Measured per-path throughput (plaintext, median of three), useful for sizing both hardware and limits. Token issuance and introspection with the shipped caches come from run 8, which raised the benchmark's own rate limit after run 7 hit it; everything else from run 7, on the same machine. Doubling server and database cores roughly doubles the database-bound paths; with the caches on, token issuance and introspection are bound by the server's CPU and gain 35–65%. Logins scale with server CPU at fixed Argon2id cost; refresh is bound by database writes, which no cache helps.",
       },
       {
         type: "table",
         headers: ["Envelope (server / DB), caches", "Token issuance", "Introspection", "Authz checks REST / gRPC", "Userinfo REST / gRPC", "Logins"],
         rows: [
-          ["2 / 2 cores, shipped caches", "≥16,890/s", "≥15,967/s", "8,266 / 7,769/s", "8,365 / 7,704/s", "57/s"],
+          ["2 / 2 cores, shipped caches", "25,308/s", "17,594/s", "8,266 / 7,769/s", "8,365 / 7,704/s", "57/s"],
           ["2 / 2 cores, caches off", "2,545/s", "2,458/s", "1,353 / 1,633/s", "4,007 / 4,220/s", "56/s"],
-          ["4 / 4 cores, shipped caches", "≥16,804/s", "≥16,770/s", "15,098 / 13,568/s", "14,863 / 14,141/s", "109/s"],
+          ["4 / 4 cores, shipped caches", "34,181/s", "28,817/s", "15,098 / 13,568/s", "14,863 / 14,141/s", "109/s"],
           ["4 / 4 cores, caches off", "4,938/s", "4,973/s", "2,583 / 3,301/s", "7,373 / 8,551/s", "105/s"],
         ],
       },
@@ -639,7 +639,7 @@ export const CONFIGURATION_PAGES: DocPage[] = [
             "AXIAM__RATE_LIMIT__TOKEN_PER_MIN",
             "120",
             "keep 120",
-            "per-client peak RPS × 60 × 2 (2 server and 2 database cores issue about 150,000/min with caches off, at least 1,000,000/min with the shipped caches)",
+            "per-client peak RPS × 60 × 2 (2 server and 2 database cores issue about 150,000/min with caches off, about 1,500,000/min with the shipped caches)",
             "budget per tenant SLA",
           ],
           [
@@ -718,6 +718,33 @@ export const CONFIGURATION_PAGES: DocPage[] = [
       {
         type: "note",
         text: "Two rules of thumb the data supports: if your traffic is authorization-check-heavy, spend hardware on the database first (those paths gained 75–79% from a second pair of DB cores), then try the decision cache and measure its logged hit rate — it is transformative on gRPC checks and marginal on REST ones; if it's token-heavy, the limits — not the hardware — are what you'll hit first, so raise TOKEN_PER_MIN from your real per-client peak and — if and only if you have edge authentication per the caveat above — switch the key mode. The genuinely internet-exposed endpoints (login, register, password-reset, MFA) stay strict per-IP in every configuration, including under the gateway and mesh profiles.",
+      },
+      { type: "h", id: "prod-profiles", text: "Production profiles: high performance or high security" },
+      {
+        type: "p",
+        text: "Two recipes start the production Compose stack with a coherent set of settings for one goal each: `just prod-up-performance` and `just prod-up-security`. Both keep everything `just prod-up` guarantees — Vault as the secret provider with a scoped server token, TLS 1.3 minimum on every listener (broker, Vault, and the server's own when it terminates TLS), Argon2id at OWASP's parameters, EdDSA access tokens, single-use rotating refresh tokens — and differ in what they trade. The settings live in `docker/profiles/prod-performance.env` and `prod-security.env`; the same keys go into a Kubernetes ConfigMap unchanged.",
+      },
+      {
+        type: "table",
+        headers: ["Setting", "High performance", "High security"],
+        rows: [
+          ["Decision, session-validation and record caches", "on, 5 s — another replica sees a revocation within 5 s", "off — a revocation is refused on the next request on every replica"],
+          ["`AXIAM__AUTHZ__DECISION_CACHE_BROADCAST_ENABLED`", "true — cross-replica invalidation over the broker", "— (no cache)"],
+          ["`AXIAM__GRPC__STRICT_REVOCATION`", "false (default)", "true — gRPC checks the session per request"],
+          ["`AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS`", "900 (default)", "300"],
+          ["Server REST and gRPC listeners", "plaintext on the loopback, behind the edge", "TLS 1.3 in the server process (Ed25519 private CA generated by `scripts/gen-server-tls.sh`, or your own); the frontend verifies it"],
+          ["`AXIAM__DB__ENGINE`", "http (`ws` commented: +20–40% on reads, opt-in until its reconnect record)", "http"],
+          ["`AXIAM__RATE_LIMIT__PROFILE`", "internet", "internet"],
+          ["Measured at 2 + 2 cores", "tokens ~25,000/s, authz 7,000–8,300/s, userinfo 7,300–8,400/s", "tokens ~2,300–2,500/s, authz 1,200–1,350/s, userinfo 3,500–4,000/s"],
+        ],
+      },
+      {
+        type: "p",
+        text: "Put a TLS edge in front of either profile, require TLS 1.3, and offer the hybrid post-quantum key exchange X25519MLKEM768 (ML-KEM-768, FIPS 203, with X25519) against \"harvest now, decrypt later\": Caddy 2.10+ offers it by default (`tls { protocols tls1.3; curves x25519mlkem768 x25519 }` pins it), and nginx with OpenSSL 3.5+ takes `ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1;`. Clients without it fall back to X25519.",
+      },
+      {
+        type: "warn",
+        text: "AXIAM's own TLS endpoints are not post-quantum yet: its listeners and its clients to Vault, the broker and identity providers use rustls with the `ring` provider, which has no ML-KEM group, so the edge-to-server hop of the high-security profile is TLS 1.3 with classical key exchange — keep it on the host or a private network. Post-quantum covers key exchange only: certificates, Ed25519 access tokens and the X.509 PKI remain classical. Per-tenant policy the recipes cannot set — required MFA, a WebAuthn attestation policy, OPAQUE, device mTLS — completes the high-security posture; see docs/deployment/README.md, \"Production profiles\".",
       },
       { type: "h", id: "mds", text: "WebAuthn attestation metadata (FIDO MDS3)" },
       {

@@ -20,8 +20,10 @@
 > AMD EPYC Genoa cloud VM, with the competitor images pinned to run 6's
 > digests. Head-to-head figures come from the run of record (every server and
 > database at 2 CPUs) and the 4-CPU pass, and every figure names its pass. Two
-> AXIAM figures (token issuance, introspection) are **lower bounds** capped by
-> the benchmark's own rate limit (draft §3). Run 7 is a faster VM instance than
+> AXIAM figures (token issuance, introspection) come from **run 8** (2026-12-05,
+> same VM, the harness's rate limit raised; draft §0b), because run 7 could only
+> bound them from below; run 8 also measured Keycloak's login with AXIAM's
+> Argon2id parameters. Run 7 is a faster VM instance than
 > run 6, so the run-6 figures of the previous revision are replaced, not kept
 > beside the new ones.
 
@@ -42,19 +44,24 @@ where it does not. On identical caps, in run 7 (AXIAM 1.4.0 against Keycloak
 both sides, p0-plaintext, median-of-3; `benchmarks/PUBLIC_BENCH_ANALYSIS.md`
 §1):
 
-- **AXIAM leads every read path.** Token issuance **at least 21.7×**
-  Keycloak's (≥ 16,890 against 777 req/s, a lower bound set by the harness's
-  rate limit); introspection **at least 5.6×** (≥ 15,967 against 2,849); JWKS
+- **AXIAM leads every read path.** Token issuance **32.6×** Keycloak's
+  (25,308 against 777 req/s; AXIAM from run 8, the harness's limit raised);
+  introspection **6.2×** (17,594 against 2,849, likewise); JWKS
   **5.7×** (55,220 against 9,700); REST userinfo **1.35×** (8,365 against
   6,182 — Keycloak keeps the lower p50, 1.5 against 2.6 ms). At 4 CPUs:
-  userinfo 14,863 against 12,658, introspection ≥ 16,770 against 5,452.
-- **Keycloak leads password login and the OAuth2 refresh grant**: login 95
+  userinfo 14,863 against 12,658, introspection 28,817 against 5,452 and token
+  issuance 34,181 against 1,593 (AXIAM from run 8).
+- **Keycloak leads the OAuth2 refresh grant, and password login at its shipped
+  hash parameters**: login 95
   against 57 logins/s (151 against 109 at 4 CPUs); the refresh grant, measured
   like for like for the first time, 810 against 413 req/s (1,614 against 756).
   AXIAM's refresh rotation is a database write path its caches cannot help;
   its login cost is its Argon2id hash (29.8 against 21.1 server cpu·ms), at
   different, OWASP-equivalent parameters: AXIAM m=19,456 KiB t=2 p=1, Keycloak's
-  shipped m=7,168 KiB t=5 p=1. Run 8 measures Keycloak with AXIAM's parameters.
+  shipped m=7,168 KiB t=5 p=1. **At equal parameters the gap closes** (run 8):
+  Keycloak with AXIAM's parameters logs in 46/s against AXIAM's 52 (94 against
+  98 at 4 CPUs), at comparable CPU per login — measured on a cold JVM, which
+  cost Keycloak 22–29% on that cell in run 7, so read it as about level.
 - **The caches carry the read-path lead.** With AXIAM's caches off (labelled
   pass), Keycloak still leads introspection (2,849 against 2,458) and REST
   userinfo (6,182 against 4,007). AXIAM's caches trade a 5 s cross-replica
@@ -180,14 +187,16 @@ all shipped. They now appear in §2 as parity or advantage.
 
 1. **Efficiency is the product, with two measured exceptions.** Run 7 (AXIAM
    1.4.0, Keycloak 26.8.1, SurrealDB 4.0.1, 2 CPUs per server and database,
-   shipped caches, `benchmarks/PUBLIC_BENCH_ANALYSIS.md` §1): at least
-   **21.7×** Keycloak's token issuance and **5.6×** its introspection (both
-   capped by the harness), **5.7×** its JWKS reads, **1.35×** its REST
+   shipped caches, `benchmarks/PUBLIC_BENCH_ANALYSIS.md` §1): **32.6×**
+   Keycloak's token issuance and **6.2×** its introspection (AXIAM measured in
+   run 8 with the harness's limit raised, §0b), **5.7×** its JWKS reads, **1.35×** its REST
    userinfo, from a server that holds **49–66 MiB** against Keycloak's
    **698–1,139 MiB** (§7). For infrastructure that sits in front of every
    request, that is a cost and latency floor, not a vanity number. **The
    exceptions are password login and the OAuth2 refresh grant, where Keycloak
    wins** (1.67× and 1.96×): a hash cost and a database write path (§1, §13).
+   The login lead is Keycloak's lighter shipped hash parameters: with AXIAM's,
+   run 8 measured the two about level (§0b.2).
    **Keycloak 26.8 reports reduced memory usage [K15]; no run has observed a
    reduction** against the 710–853 MiB Keycloak 26.7.0 averaged in run 5 — on
    other hosts, so a direction, not a measurement of its release-note claim.
@@ -222,6 +231,7 @@ all shipped. They now appear in §2 as parity or advantage.
 
 | Date | Change | Sources |
 |---|---|---|
+| 2026-12-05 | Run 8 (same VM, 2026-12-05) folded in: AXIAM's token issuance and introspection are measurements with the harness's rate limit raised (25,308 and 17,594 req/s, 32.6× and 6.2× Keycloak; 34,181 and 28,817 at 4 CPUs), no longer lower bounds; Keycloak's login with AXIAM's Argon2id parameters (46 against AXIAM's 52 logins/s, 94 against 98 at 4 CPUs, cold JVM) shows the login gap was the hash parameters. Header, overview and §4 item 1 changed. | — |
 | 2026-12-05 | Performance statements rewritten from the eighth benchmark draft (run 7, AXIAM 1.4.0 against Keycloak 26.8.1, SurrealDB 4.0.1, shipped caches on both sides, 2026-12-03/05). AXIAM now leads every read path (token issuance and introspection as lower bounds capped by the harness); Keycloak leads password login and the OAuth2 refresh grant, measured like for like for the first time. The header, the overview, the *Server RSS* row and §4 item 1 changed; the feature claims and the `26.8.0` source pins did not. | — |
 | 2026-11-26 | G-10 (benchmark currency, #561) closed for this comparison: the performance statements are rewritten from the seventh benchmark draft (`benchmarks/PUBLIC_BENCH_ANALYSIS.md`), which measured **Keycloak 26.8.1** against AXIAM **1.3.0** (run 6, 2 CPUs, 2026-11-20/21) and **1.3.1** (run 6b pass B, 4 CPUs, 2026-11-21/22) on **SurrealDB 4.0.1**, on one 16-vCPU AMD EPYC Genoa cloud VM; run 6c (2026-11-23/24, SurrealDB 3.3.5, unsupported, benchmark-only) is cited only as the size of the SurrealDB 4.0.1 regression. The run-5 figures (about 8× client credentials, 2.4× introspection, 6–13× JWKS, a server RSS under 8% of Keycloak's, a 12 000+/s gRPC userinfo path) are **replaced, not kept**: run 6 is not comparable with run 5. New in the summary: Keycloak wins introspection and REST userinfo head to head. The header, the overview, the *Server RSS* row and §4 item 1 changed; the feature claims and the `26.8.0` source pins did not. | — |
 | 2026-11-01 | Release 1.2.0 closes the social-login gap (plan [`social-login-gap-plan-2026-10-30.md`](social-login-gap-plan-2026-10-30.md)): three rows are added in §2 and read *Yes* for AXIAM: native social sign-in with a provider ID token (G-A), the provider hint and per-client default provider (G-B), and refresh-token reuse detection that revokes the session by default (G-C, a behaviour change with an opt-out). The Keycloak cells restate the plan's §1.1 and §1.2 reading of Keycloak 26.8 and were not re-pinned to a source line in this pass, which is why only the hint row carries a source tag ([K17], the identity-broker tree) and the other two read *see change log*. The baseline version stays 26.8.0. | — |

@@ -39,8 +39,11 @@ listener "tcp" {
   tls_key_file  = "/vault/tls/server-key.pem"
   # TLS is not optional. The token AXIAM presents on every fetch is a bearer
   # credential for the OPAQUE setup key; over plaintext, anything on the Docker
-  # network can take it.
-  tls_min_version = "tls12"
+  # network can take it. TLS 1.3 minimum, like every other listener in the stack:
+  # every client of this listener (AXIAM's rustls, the host's curl in
+  # `just prod-up`, the vault CLI and the image's BusyBox 1.37 wget in the
+  # healthcheck) speaks TLS 1.3.
+  tls_min_version = "tls13"
 }
 
 # Raft needs to know how to reach itself; unlike the `file` backend these are

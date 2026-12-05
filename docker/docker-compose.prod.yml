@@ -166,6 +166,14 @@ services:
     # key separator (see config-0.15.19/src/env.rs:236). Env vars must use a
     # DOUBLE underscore after AXIAM (e.g. `AXIAM__DB__URL`), otherwise they
     # are silently ignored and in-code defaults win.
+    #
+    # Production profile (`just prod-up-performance` / `just prod-up-security`):
+    # the profile's settings come from docker/profiles/prod-<profile>.env and
+    # are layered UNDER the `environment:` block below, so a key set there wins.
+    # Plain `just prod-up` and a raw `docker compose up` load prod-default.env,
+    # which sets nothing. See docs/deployment/README.md, "Production profiles".
+    env_file:
+      - ./profiles/prod-${AXIAM_PROD_PROFILE:-default}.env
     environment:
       # SurrealDB v3 Rust SDK's Ws engine takes a bare `host:port`, NOT a URL.
       # Passing a websocket URL scheme makes the SDK try to resolve the scheme
@@ -364,6 +372,14 @@ services:
       AXIAM_BACKEND_ORIGIN: "${AXIAM_BACKEND_ORIGIN:-http://axiam-server:8090}"
       AXIAM_BACKEND_SNI: "${AXIAM_BACKEND_SNI:-axiam-server}"
       AXIAM_BACKEND_CA: "${AXIAM_BACKEND_CA:-/etc/ssl/certs/ca-certificates.crt}"
+    volumes:
+      # The trust anchor for the backend's own TLS: `just prod-up-security` sets
+      # AXIAM_BACKEND_CA=/etc/axiam/server-tls-trust/ca.pem so this nginx
+      # verifies the backend against the private CA scripts/gen-server-tls.sh
+      # created. Only the public CA certificate lives in this directory — the
+      # server's leaf key is never mounted here. Read-only and unconditional:
+      # an empty directory is harmless while the backend speaks plaintext.
+      - ./.secrets/server-tls-trust:/etc/axiam/server-tls-trust:ro
     ports:
       # Loopback only, for the same reason as axiam-server above: the edge
       # proxy on this host is the only thing that should reach it. Host port

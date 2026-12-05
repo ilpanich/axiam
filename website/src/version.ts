@@ -12,10 +12,10 @@
  * `claude_dev/threat-modeling-and-security.md`, which is the record of what that
  * verification covered.
  */
-export const SECURITY_VERIFIED_RELEASE = "1.3.0";
+export const SECURITY_VERIFIED_RELEASE = "1.4.1";
 
 /** Date of that verification pass, ISO 8601. */
-export const SECURITY_VERIFIED_DATE = "2026-11-08";
+export const SECURITY_VERIFIED_DATE = "2026-12-05";
 
 /**
  * The release a documentation page's claims were last verified against.

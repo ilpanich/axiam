@@ -531,7 +531,7 @@ prod-up:
     # docker-compose.prod.yml bind-mounts this into axiam-server unconditionally
     # (see the comment there). Created here so Docker does not create it as a
     # root-owned directory the certbot deploy hook then cannot write into.
-    mkdir -p "$SECRETS_DIR/server-tls"
+    mkdir -p "$SECRETS_DIR/server-tls" "$SECRETS_DIR/server-tls-trust"
 
     # Vault is mandatory in this stack, so it comes up first and gets
     # initialised, unsealed and seeded before the server is allowed to start.
@@ -679,12 +679,49 @@ prod-up:
     # docker/docker-compose.prod.yml and swap the two lines below.
     # docker compose -f docker/docker-compose.prod.yml up --build -d
     docker compose -f docker/docker-compose.prod.yml up -d
+    BACKEND_SCHEME="http"
+    [[ "${AXIAM_TLS_ENABLED:-false}" == "true" ]] && BACKEND_SCHEME="https"
+    echo "Profile:        ${AXIAM_PROD_PROFILE:-default} (docker/profiles/prod-${AXIAM_PROD_PROFILE:-default}.env)"
     echo "AXIAM Frontend: http://localhost:8081 (front it with Caddy for HTTPS)"
-    echo "AXIAM REST API: http://localhost:8090"
-    echo "AXIAM gRPC:     localhost:50051"
+    echo "AXIAM REST API: $BACKEND_SCHEME://localhost:8090"
+    echo "AXIAM gRPC:     localhost:50051$([[ "$BACKEND_SCHEME" == https ]] && echo ' (TLS 1.3)')"
     echo ""
     echo "For HTTPS cookie tests, in another terminal run:"
     echo "  sudo caddy reverse-proxy --from https://localhost --to :8081"
+
+# Production profile: HIGH PERFORMANCE. `prod-up` (Vault, TLS 1.3 to the
+# broker and Vault, a TLS 1.3 edge in front) with the read caches on and the
+# decision cache invalidated across replicas over RabbitMQ. Settings and their
+# measured cost: docker/profiles/prod-performance.env and
+# docs/deployment/README.md, "Production profiles". Front it with a TLS 1.3
+# edge offering the hybrid post-quantum group X25519MLKEM768 (same section).
+# Summary: production stack, high-performance profile (caches on), with Vault
+prod-up-performance:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export AXIAM_PROD_PROFILE=performance
+    exec "{{ just_executable() }}" --justfile "{{ justfile() }}" prod-up
+
+# Production profile: HIGH SECURITY. `prod-up` (Vault, TLS 1.3 to the broker and
+# Vault) with every read cache off (revocation is immediate on every replica),
+# per-request session checks on gRPC, 5-minute access tokens, and TLS 1.3
+# terminated in the server itself on REST and gRPC, so no hop inside the Docker
+# network is cleartext either: the server certificate comes from
+# scripts/gen-server-tls.sh (or bring your own into docker/.secrets/server-tls/),
+# and the frontend's nginx verifies it. Settings and their measured cost:
+# docker/profiles/prod-security.env and docs/deployment/README.md,
+# "Production profiles".
+# Summary: production stack, high-security profile (caches off, TLS 1.3 inside), with Vault
+prod-up-security:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bash scripts/gen-server-tls.sh
+    export AXIAM_PROD_PROFILE=security
+    export AXIAM_TLS_ENABLED=true
+    export AXIAM_BACKEND_ORIGIN="https://axiam-server:8090"
+    export AXIAM_BACKEND_SNI="axiam-server"
+    export AXIAM_BACKEND_CA="/etc/axiam/server-tls-trust/ca.pem"
+    exec "{{ just_executable() }}" --justfile "{{ justfile() }}" prod-up
 
 # A6: (re)generate the private CA + broker certificate for the AMQPS listener.
 # `prod-up` calls this automatically; run it directly to rotate (delete

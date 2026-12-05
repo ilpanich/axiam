@@ -205,6 +205,12 @@ jobs:
           format: lcov
           flag-name: rust-workspace
           parallel: true
+          # Coveralls is a report, not a gate: the gate is `--fail-under-lines`
+          # above. On 2026-12-05 (run 47574037140) Coveralls closed the parallel
+          # build on its own side before this upload arrived and answered 422
+          # "build is already closed", turning a run red whose tests and floor
+          # had all passed. A refused upload is still visible in this step's log.
+          fail-on-error: false
 
       # Runs after the upload (and after a failed gate too, hence `always()`),
       # BEFORE rust-cache's post step: that step tars `target/` — which holds
@@ -285,10 +291,15 @@ jobs:
           flag-name: frontend-vitest
           parallel: true
           base-path: frontend
+          # Report, not gate: the thresholds in vitest.config.ts are. See rust-coverage.
+          fail-on-error: false
 
   finish:
     name: "Coveralls: finalize parallel build"
     needs: [rust-coverage, frontend-coverage]
+    # Close the parallel build even when a coverage job failed, so Coveralls
+    # is not left holding an open build; skip it only for a cancelled run.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - name: Close parallel build

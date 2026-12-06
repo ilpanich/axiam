@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-06
+
 ### Security
 
 - **Post-quantum key exchange on AXIAM's own TLS endpoints.** The native REST
@@ -63,6 +65,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - SDK contract **1.71** (`sdks/CONTRACT.md` §34.15): `KeyAlgorithm` is an open
   enumeration to every SDK, and the two values are sent and decoded.
 
+- ECDSA P-384 and P-521 keys; accept P-521 in TLS
+
+- post-quantum key exchange from the frontend's nginx to the server
+
+- post-quantum key exchange (X25519MLKEM768) on AXIAM's TLS endpoints
+
 ### Changed
 
 - rcgen runs on its `aws_lc_rs` backend workspace-wide (ring has no P-521
@@ -83,6 +91,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   eleven SDK repositories must re-sync `CONTRACT.md`.
 - Benchmarks: TLS figures (`p2-tls13`, `p3-mtls`) from earlier runs were taken
   on `ring` with classical key exchange and are re-measured on the next run.
+
+- No P-521 leaf on the gRPC listener (BoringSSL gRPC clients cannot verify it)
+
+- ECDSA P-384/P-521, browser reach of each key algorithm; contract 1.71
+
+- post-quantum key exchange on AXIAM's own endpoints, stated precisely
+
+- §6.2 post-quantum key exchange (contract 1.70)
+
+- don't fail the run on a refused Coveralls upload
+
+- Drop the config-coverage exemption for DECISION_CACHE_BROADCAST_ENABLED
 
 ## [1.4.2] - 2026-12-05
 

@@ -113,6 +113,14 @@ Seven of them — Rust, TypeScript, Python, Java, C#, PHP, Go — implement the 
 CONTRACT §1–§11 surface including the gRPC and AMQP transports. Kotlin, Swift, C
 and C++ cover the REST surface (§1–§7, §9–§11, including §6.1 mTLS).
 
+All eleven are bound by **CONTRACT §6.2 (contract 1.70): post-quantum key exchange** —
+offer `X25519MLKEM768` first on every TLS transport where the stack can, keep X25519
+as fallback, never require it by default, never touch process-global TLS settings,
+expose `post_quantum_kex_available`. The server's listeners support the group, but
+rustls follows the *client's* group preference, so a connection is post-quantum only
+if the SDK asks. Re-sync `sdks/CONTRACT.md` downstream after changing §6.2, and keep
+its per-SDK posture table filled in.
+
 ## Public website & documentation site
 
 The public site lives in `website/` (React + Vite) and is published to
@@ -211,7 +219,7 @@ This applies to every orchestrator run and every spawned executor, on **every wa
 - Refresh tokens: Opaque, server-stored, single-use with rotation
 - MFA secrets: AES-256-GCM encrypted at rest
 - CA private keys: AES-256-GCM encrypted at rest (only for signing CAs)
-- Certificates: X.509 with RSA-4096 or Ed25519; private keys never stored (returned once)
+- Certificates: X.509 with RSA-4096, Ed25519, ECDSA P-384 or ECDSA P-521 (`KeyAlgorithm`); private keys never stored (returned once). P-384 for anything a browser validates (browsers refuse Ed25519 and P-521 TLS leaves); no P-256 (Chrome refuses P-256 CA keys from Chrome 164); no ML-DSA yet, issued or accepted
 - GnuPG: OpenPGP keys for audit signing and encrypted data exports
 - Webhook signatures: HMAC-SHA256
 - Audit logs: Append-only (no UPDATE/DELETE)

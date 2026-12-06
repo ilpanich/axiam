@@ -15,3 +15,5 @@ pub mod provisioning;
 pub mod repository;
 pub mod revocation_feed;
 pub mod secrets;
+#[cfg(feature = "tls")]
+pub mod tls;

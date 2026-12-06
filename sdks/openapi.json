@@ -10,7 +10,7 @@
       "name": "Apache-2.0"
     },
     "version": "1.4.2",
-    "x-axiam-spec-digest": "sha256:57f9652e5c9cdd505f6688a8f0745fc3095cf550da710ab9111b0895f2ec746d"
+    "x-axiam-spec-digest": "sha256:b405dda9cf39439fa7b201f114bda58ebc337850e5433d1ed74e3bf943313639"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -20985,10 +20985,12 @@
       },
       "KeyAlgorithm": {
         "type": "string",
-        "description": "The type of key algorithm used for a certificate.",
+        "description": "The type of key algorithm used for a certificate.\n\nWhich one to choose depends on who validates the chain:\n\n| Variant | AXIAM and the SDKs | Browsers (Chrome tested) | Signed with |\n|---|---|---|---|\n| `Rsa4096` | yes | yes | SHA-256 |\n| `Ed25519` | yes | **no**, as a leaf or a CA | Ed25519 |\n| `EcdsaP384` | yes | yes, as a leaf or a CA | SHA-384 |\n| `EcdsaP521` | yes | as a CA today; **no** as a TLS leaf | SHA-512 |\n\nFor a `Server` certificate a browser will see, issue `EcdsaP384` (or RSA)\nunder an `EcdsaP384` (or RSA) CA. P-521 is outside the Chrome and Mozilla\nroot-program policies, so a P-521 root works in Chrome only as a locally\ninstalled anchor and only for as long as Chrome keeps accepting it there.\nP-256 is deliberately absent: the Chrome Root Program refuses P-256 CA keys\nfrom Chrome 164 (2027-03-15).\n\n**An open set.** A client that decodes this from a response must tolerate a\nvalue it does not know (SDK contract §34.15).",
         "enum": [
           "Rsa4096",
-          "Ed25519"
+          "Ed25519",
+          "EcdsaP384",
+          "EcdsaP521"
         ]
       },
       "LinkDirectoryAccount": {

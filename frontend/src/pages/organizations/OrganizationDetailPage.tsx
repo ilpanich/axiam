@@ -1,6 +1,7 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { useParams, useNavigate, Link, useBlocker, type BlockerFunction } from "react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import type { KeyAlgorithm } from "@/services/certificates";
 import {
   tenantService,
   caCertService,
@@ -476,7 +477,7 @@ function CaCertificatesTab({ orgId }: { orgId: string }) {
   // Generate
   const [generateOpen, setGenerateOpen] = useState(false);
   const [subject, setSubject] = useState("");
-  const [keyAlgorithm, setKeyAlgorithm] = useState<"Rsa4096" | "Ed25519">(
+  const [keyAlgorithm, setKeyAlgorithm] = useState<KeyAlgorithm>(
     "Rsa4096"
   );
   const [validityDays, setValidityDays] = useState(365);
@@ -873,7 +874,7 @@ function CaCertificatesTab({ orgId }: { orgId: string }) {
             id="cert-key-algorithm"
             value={keyAlgorithm}
             onChange={(e) =>
-              setKeyAlgorithm(e.target.value as "Rsa4096" | "Ed25519")
+              setKeyAlgorithm(e.target.value as KeyAlgorithm)
             }
             className={cn(
               "flex h-10 w-full rounded-md px-3 py-2 text-sm",
@@ -884,6 +885,8 @@ function CaCertificatesTab({ orgId }: { orgId: string }) {
           >
             <option value="Rsa4096">RSA-4096</option>
             <option value="Ed25519">Ed25519</option>
+            <option value="EcdsaP384">ECDSA P-384</option>
+            <option value="EcdsaP521">ECDSA P-521</option>
           </select>
         </div>
         <div className="space-y-2">

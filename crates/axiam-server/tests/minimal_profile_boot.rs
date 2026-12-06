@@ -542,7 +542,7 @@ async fn the_server_boots_without_a_broker_and_serves_login_webhook_and_ssf_push
     config.pki_encryption_key = Some(sealing);
     let jwt_public_pem = config.auth.jwt_public_key_pem.clone();
     // Process-wide, once: what `main` installs before it calls `serve`.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    axiam_core::tls::install_process_default();
     axiam_auth::client_secret::install_from_config(&config.auth)
         .expect("the client-secret hasher installs");
     config
@@ -784,7 +784,7 @@ const AUDITED_BEFORE_THE_LOSS: usize = 20;
 async fn an_instance_that_loses_its_lease_stops_in_order_and_keeps_its_audit_rows() {
     let db = fresh_db().await;
     let mut config = minimal_config();
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    axiam_core::tls::install_process_default();
     axiam_auth::client_secret::install_from_config(&config.auth)
         .expect("the client-secret hasher installs");
     config
@@ -899,7 +899,7 @@ async fn an_instance_that_loses_its_lease_stops_in_order_and_keeps_its_audit_row
 async fn a_cleanup_tick_that_sleeps_past_the_bound_does_not_delay_the_exit_past_the_grace() {
     let db = fresh_db().await;
     let mut config = minimal_config();
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    axiam_core::tls::install_process_default();
     axiam_auth::client_secret::install_from_config(&config.auth)
         .expect("the client-secret hasher installs");
     config
@@ -995,7 +995,7 @@ fn boot_for_the_cut(
     tokio::sync::oneshot::Receiver<std::io::Result<()>>,
 ) {
     let mut config = minimal_config();
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    axiam_core::tls::install_process_default();
     axiam_auth::client_secret::install_from_config(&config.auth)
         .expect("the client-secret hasher installs");
     config
@@ -1485,7 +1485,7 @@ async fn a_retry_asleep_at_the_stop_leaves_a_delivery_abandoned_row() {
 
     let mut config = minimal_config();
     config.pki_encryption_key = Some(sealing);
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    axiam_core::tls::install_process_default();
     axiam_auth::client_secret::install_from_config(&config.auth)
         .expect("the client-secret hasher installs");
     config
@@ -1608,7 +1608,7 @@ async fn a_retry_asleep_at_the_stop_leaves_a_delivery_abandoned_row() {
 async fn a_dead_grpc_server_stops_the_instance_in_order_and_exits_non_zero() {
     let db = fresh_db().await;
     let mut config = minimal_config();
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    axiam_core::tls::install_process_default();
     axiam_auth::client_secret::install_from_config(&config.auth)
         .expect("the client-secret hasher installs");
     config

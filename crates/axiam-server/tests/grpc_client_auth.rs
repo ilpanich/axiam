@@ -174,8 +174,8 @@ fn server_config(
         .expect("the gRPC listener config must build")
 }
 
-fn ring() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(axiam_core::tls::crypto_provider())
 }
 
 // ---------------------------------------------------------------------------
@@ -245,7 +245,7 @@ fn client_config(pki: &Pki, shape: Shape<'_>) -> (Arc<ClientConfig>, Arc<Recordi
             CertifiedKey::from_der(
                 vec![l.der.clone()],
                 PrivateKeyDer::from_pem_slice(l.key_pem.as_bytes()).unwrap(),
-                &rustls::crypto::ring::default_provider(),
+                &axiam_core::tls::crypto_provider(),
             )
             .unwrap(),
         )),
@@ -259,7 +259,7 @@ fn client_config(pki: &Pki, shape: Shape<'_>) -> (Arc<ClientConfig>, Arc<Recordi
         Shape::Tls12Only => &[&rustls::version::TLS12],
         _ => &[&rustls::version::TLS13],
     };
-    let mut config = ClientConfig::builder_with_provider(ring())
+    let mut config = ClientConfig::builder_with_provider(provider())
         .with_protocol_versions(versions)
         .unwrap()
         .with_root_certificates(roots)
@@ -476,7 +476,7 @@ fn assert_unauthenticated(result: Result<String, String>, why: &str) {
 /// One-time process setup: tonic's client side resolves the process-default
 /// provider, and this binary links two (see tests/grpc_tls_crypto_provider.rs).
 fn init() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    axiam_core::tls::install_process_default();
 }
 
 // ---------------------------------------------------------------------------
@@ -484,12 +484,12 @@ fn init() {
 // ---------------------------------------------------------------------------
 
 /// The pre-S-8 gRPC `ServerConfig`, reconstructed from the code it replaced:
-/// ring, TLS 1.3 only, `with_no_client_auth()`, ALPN `h2`. The leaf is
+/// TLS 1.3 only, `with_no_client_auth()`, ALPN `h2`. The leaf is
 /// installed with `with_single_cert` rather than through the reloadable
 /// resolver, which decides *which* leaf is served and nothing about the
 /// handshake's shape.
 fn todays_config(pki: &Pki) -> ServerConfig {
-    let mut config = ServerConfig::builder_with_provider(ring())
+    let mut config = ServerConfig::builder_with_provider(provider())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .unwrap()
         .with_no_client_auth()

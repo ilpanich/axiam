@@ -87,13 +87,12 @@ fn build_tls_config(config: &AmqpConfig) -> Result<OwnedTLSConfig, AmqpError> {
 /// # Why a library does this at all
 ///
 /// rustls 0.23 refuses to pick a default provider when a process links more
-/// than one, and this workspace links two: `ring` (explicitly, for the REST
-/// listener) and `aws-lc-rs` (transitively — `rustls-platform-verifier`,
-/// `hyper-rustls`, `futures-rustls`). Any code that resolves the *default*
-/// provider then panics with "Could not automatically determine the
+/// than one, and this workspace links two: `aws-lc-rs` (the TLS provider since
+/// PQ-KEX) and `ring` (transitively — reqwest 0.12's `rustls-tls`). Any code
+/// that resolves the *default* provider then panics with "Could not automatically determine the
 /// process-level CryptoProvider from Rustls crate features".
 ///
-/// `axiam-server`'s `main()` already installs `ring` for exactly this reason,
+/// `axiam-server`'s `main()` already installs a default for exactly this reason,
 /// and until A6 that was enough, because the only rustls consumers were
 /// server-side listeners inside that binary. The `amqps://` client is not:
 /// lapin reaches rustls through `tcp-stream` → `rustls-connector` →
@@ -114,17 +113,16 @@ fn build_tls_config(config: &AmqpConfig) -> Result<OwnedTLSConfig, AmqpError> {
 /// `connect_timeout_ms` bound in [`AmqpManager::connect`] exists so that shape
 /// of fault is at least reported, whatever causes it next time.
 ///
-/// `ring`, to match `axiam-server` and `tls::build_rustls_server_config`.
-/// Idempotent — `Err` means someone (usually that `main()`) got there first,
+/// The provider is `axiam_core::tls::crypto_provider()` — the one
+/// `axiam-server` installs and both listeners use — so the broker link offers
+/// the hybrid `X25519MLKEM768` group first and falls back to X25519 (PQ-KEX).
+/// Idempotent — `false` means someone (usually that `main()`) got there first,
 /// which is the intended outcome and not a problem.
 fn ensure_crypto_provider() {
     use std::sync::Once;
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        if rustls::crypto::ring::default_provider()
-            .install_default()
-            .is_err()
-        {
+        if !axiam_core::tls::install_process_default() {
             tracing::debug!("rustls default CryptoProvider was already installed");
         }
     });

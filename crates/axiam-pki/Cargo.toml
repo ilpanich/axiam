@@ -35,6 +35,10 @@ rand_core = { version = "0.6", features = ["getrandom"] }
 # `pgp` and `jsonwebtoken` still pull rsa 0.9 in for their own use.
 rsa = "0.10"
 pkcs8 = { version = "0.11", features = ["pem"] }
+# ECDSA CSR self-signature verification (`ca::verify_ec_csr_signature`):
+# x509-parser 0.18's verifier knows neither P-521 nor SHA-512 over P-384.
+# Already linked as rcgen's and rustls' backend, so no crate is added.
+aws-lc-rs = "1"
 base64 = { workspace = true }
 pgp = { workspace = true }
 zeroize = { workspace = true }
@@ -53,6 +57,10 @@ pem = { workspace = true }
 
 [dev-dependencies]
 axiam-db = { workspace = true }
+# Test-only (tests/ecdsa_ca_test.rs): verify issued chains with the provider
+# every AXIAM TLS endpoint uses, and show ring's would refuse a P-521 one.
+axiam-core = { workspace = true, features = ["tls"] }
+rustls = { workspace = true, features = ["ring"] }
 # Test-only: a real HTTP server for the Vault CA key store's request paths, so
 # the URL, headers, body shape and status handling are exercised rather than
 # only the string that builds the URL. Already a dev-dependency of five other

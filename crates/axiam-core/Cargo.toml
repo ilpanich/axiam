@@ -22,6 +22,17 @@ zeroize.workspace = true
 # it first.
 sha2 = { workspace = true }
 base64 = { workspace = true }
+# `tls` feature only: the one rustls `CryptoProvider` every AXIAM TLS endpoint
+# is built with (aws-lc-rs, X25519MLKEM768 first — see `src/tls.rs`). Optional
+# so layer 0 stays free of TLS for every crate that does not ask for it.
+# `rustls-webpki` is already in Cargo.lock through rustls; it is named here for
+# the aws-lc-rs signature-verification algorithms `tls::SIGNATURE_VERIFICATION`
+# pins to the set the ring provider accepted.
+rustls = { workspace = true, optional = true }
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["aws-lc-rs", "std"], optional = true }
+
+[features]
+tls = ["dep:rustls", "dep:webpki"]
 
 [dev-dependencies]
 # Test-only. `axiam-core` defines async traits (ReactorGate) but deliberately
@@ -29,4 +40,6 @@ base64 = { workspace = true }
 # its own. A dev-dependency lets the type-erasure bridge be tested without
 # adding anything to the production dependency graph.
 tokio = { workspace = true, features = ["macros", "rt"] }
+# `tls` unit tests compare the pinned signature set with ring's.
+rustls = { workspace = true, features = ["ring"] }
 

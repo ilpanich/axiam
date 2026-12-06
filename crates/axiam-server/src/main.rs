@@ -111,19 +111,22 @@ async fn main() -> std::io::Result<()> {
     // e.g. via rustls-platform-verifier), so it cannot auto-select a default
     // provider and any code path that consults the process default panics with
     // "Could not automatically determine the process-level CryptoProvider".
-    // The REST listener sidesteps this by passing `ring::default_provider()`
-    // explicitly (see `tls::build_rustls_server_config`), but tonic's gRPC
-    // `ServerTlsConfig` (crates/axiam-api-grpc/src/server.rs) builds its rustls
-    // config from the process default — without this call every gRPC-over-TLS
-    // handshake panics on the tokio worker and the connection is dropped (0 bytes
-    // back), while REST TLS keeps working. Install `ring` (matching REST) once,
-    // before any listener is built. Idempotent: `Err` means a provider was
-    // already installed, which is fine.
-    if rustls::crypto::ring::default_provider()
-        .install_default()
-        .is_err()
-    {
+    // Both listeners pass their provider explicitly (`tls.rs`), but the
+    // outbound clients do not: lapin's connector and `ClientConfig::builder()`
+    // resolve the process default, and reqwest 0.12 and lettre take it when
+    // one is installed. Install AXIAM's one provider —
+    // `axiam_core::tls::crypto_provider()`, aws-lc-rs with X25519MLKEM768
+    // offered first (PQ-KEX) — once, before any listener or client is built,
+    // so every TLS connection this process makes or accepts uses it.
+    // Idempotent: `false` means a provider was already installed.
+    if !axiam_core::tls::install_process_default() {
         tracing::debug!("rustls default CryptoProvider was already installed");
+    }
+    if !axiam_core::tls::process_default_prefers_post_quantum() {
+        tracing::warn!(
+            "the process-default rustls CryptoProvider does not offer X25519MLKEM768 \
+             first; outbound TLS (HTTP, SMTP, AMQP) will use classical key exchange"
+        );
     }
 
     let mut config = load_config();

@@ -1023,6 +1023,117 @@ it. Rules 6–10 close that. The name is §1's.
       device or client-credentials token has a session for that rule, and a management
       call MUST NOT be refused client-side for want of a cookie.
 
+### §6.2 Post-quantum key exchange
+
+**Contract 1.70, normative unless marked informative. Additive to §6 and §6.1: nothing here
+relaxes certificate verification, and §6's prohibition of every TLS-bypass API is unchanged.**
+
+**What this protects, and what it does not.** A TLS session recorded today can be decrypted
+later by whoever breaks its ephemeral key agreement ("harvest now, decrypt later"). The hybrid
+group `X25519MLKEM768` (IANA `NamedGroup` `0x11EC`; ML-KEM-768, FIPS 203, combined with X25519)
+keeps the session secret unless *both* components are broken. It changes **key exchange
+only**. Certificates, their signatures, the `CertificateVerify` signature, AXIAM's EdDSA
+(Ed25519) JWTs and the PKI stay classical; nothing in this section touches them.
+
+**Why the client decides.** In AXIAM server releases after 1.4.2, every AXIAM TLS endpoint — the native
+REST listener and the gRPC listener, device mTLS included — supports `X25519MLKEM768`
+alongside X25519, P-256 and P-384. AXIAM's TLS library (rustls) selects the first group **in
+the client's preference order** that it supports; a server's own ordering decides nothing. A
+client that does not ask for the hybrid group therefore gets a classical session, from AXIAM
+and from most other servers. That is why the obligation sits with the SDKs. Brokers (AMQP) and
+reverse proxies in front of AXIAM are the operator's, and negotiate whatever they support; an
+SDK's obligation is to offer, not to obtain.
+
+#### Rules
+
+1. **Offer it, first, wherever the stack can.** On every TLS transport the SDK ships — REST,
+   gRPC and AMQP, with or without a §6.1 client certificate — the SDK MUST offer
+   `X25519MLKEM768` in TLS 1.3 handshakes whenever its TLS library and the runtime it runs on
+   support it. It MUST be the client's **first** preference. X25519 MUST remain offered as a
+   fallback, and P-256 SHOULD (some FIPS-mode or hardware peers offer nothing else). Where the
+   library lets the client send more than one key share, it SHOULD send an X25519 share beside
+   the hybrid one, so a classical-only server answers without a `HelloRetryRequest`.
+2. **Never require it by default.** The SDK MUST NOT, by default, fail a handshake because the
+   peer did not select the hybrid group. An opt-in "require post-quantum" setting is permitted
+   but not required; if offered it is off by default, and its failure is `NetworkError` naming
+   the negotiated group, never a silent downgrade.
+3. **Configure only the SDK's own connections.** The SDK MUST NOT change process-global TLS
+   state to obtain the hybrid group: no JVM system property (`jdk.tls.namedGroups` and the
+   like), no global OpenSSL configuration or `OPENSSL_CONF`, no process-wide rustls
+   `CryptoProvider::install_default`, no `ServicePointManager`, no mutation of a shared
+   `http.DefaultTransport` or equivalent. It configures the contexts, sessions or channels it
+   creates itself. Where a caller hands the SDK its own HTTP client, channel or TLS context,
+   that object is the caller's: the SDK MUST NOT modify it, and the capability query reports
+   on it honestly (rule 4).
+4. **A capability query.** The SDK MUST expose a query, named per the table below, that
+   reports — for each TLS transport the SDK ships — whether that transport will offer
+   `X25519MLKEM768` in this runtime, as configured. Its answer is derived from the stack in
+   use, not hard-coded per release: an answer the SDK cannot establish is `false`. A
+   language-idiomatic record, struct or map with one boolean per shipped transport (`rest`,
+   `grpc`, `amqp`) conforms. It performs no network I/O.
+5. **The negotiated group, for diagnostics.** Where the TLS stack can report the group a
+   connection negotiated, the SDK SHOULD expose it (as the `NamedGroup` name, e.g.
+   `"X25519MLKEM768"`, `"x25519"`) for diagnostics — a debug accessor, a telemetry attribute
+   (§19) or a log field. It is not a secret and is not wrapped in `Sensitive<T>`.
+6. **Document the floor.** The SDK's README MUST state the minimum runtime and/or TLS library
+   version from which each transport offers the hybrid group, and what happens below it: the
+   handshake proceeds with classical key exchange, the capability query reports `false`, and
+   nothing fails. A row in the posture table below is the contract's index of that statement;
+   the README is the user's.
+
+#### Per-language naming map
+
+| Canonical | Rust | TypeScript | Python | Java | Kotlin | C# | PHP | Go | Swift | C | C++ |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `post_quantum_kex_available` | `post_quantum_kex_available` | `postQuantumKexAvailable` | `post_quantum_kex_available` | `postQuantumKexAvailable` | `postQuantumKexAvailable` | `PostQuantumKexAvailable` | `postQuantumKexAvailable` | `PostQuantumKexAvailable` | `postQuantumKexAvailable` | `axiam_post_quantum_kex_available` | `post_quantum_kex_available` |
+| `negotiated_key_exchange_group` (SHOULD, rule 5) | `negotiated_key_exchange_group` | `negotiatedKeyExchangeGroup` | `negotiated_key_exchange_group` | `negotiatedKeyExchangeGroup` | `negotiatedKeyExchangeGroup` | `NegotiatedKeyExchangeGroup` | `negotiatedKeyExchangeGroup` | `NegotiatedKeyExchangeGroup` | `negotiatedKeyExchangeGroup` | `axiam_client_negotiated_key_exchange_group` | `negotiated_key_exchange_group` |
+
+A language whose idiom is a property rather than a method (Swift, C#, Kotlin) may expose either;
+the name is what is binding.
+
+#### Required tests
+
+Each against a **local** TLS 1.3 server the test starts itself, presenting a certificate the
+SDK trusts through `with_custom_ca` (§6) — never a public endpoint, and never with
+verification relaxed. Per transport the SDK ships, where the transport can be pointed at a
+local TLS endpoint:
+
+1. **Hybrid-only server.** A server that accepts **only** `X25519MLKEM768`. Where the
+   capability query reports `true` for the transport, the handshake succeeds (and, where rule 5
+   is implemented, the negotiated group reads `X25519MLKEM768`). Where it reports `false`, the
+   handshake fails — which is what keeps the query honest.
+2. **X25519-only server.** A server that accepts only X25519. The handshake succeeds in every
+   runtime (and, where rule 5 is implemented, reads `x25519`).
+3. **No global state.** Where the language has process-global TLS state (JVM security
+   properties, a default OpenSSL configuration, a process-default rustls provider, a shared
+   default transport), a test asserts it is the same after the SDK has built a client and
+   completed handshake 1 as before.
+
+Recommended test servers (informative): OpenSSL ≥ 3.5,
+`openssl s_server -tls1_3 -groups X25519MLKEM768 -cert … -key … -accept 0` (and
+`-groups X25519` for test 2); or a small Go ≥ 1.24 program serving
+`tls.Config{MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}}`
+(`tls.X25519` for test 2). Either is a test-time dependency only.
+
+#### Per-SDK posture (informative)
+
+Filled in by each SDK's own conformance work for 1.70; as §10.4.1, an unrecorded row is not a
+supported answer, and "declines on transport X, because …" is.
+
+| SDK | TLS stack per transport (REST / gRPC / AMQP) | Offers `X25519MLKEM768` from | Below that floor |
+|---|---|---|---|
+| rust | _pending_ | _pending_ | _pending_ |
+| typescript | _pending_ | _pending_ | _pending_ |
+| python | _pending_ | _pending_ | _pending_ |
+| java | _pending_ | _pending_ | _pending_ |
+| kotlin | _pending_ | _pending_ | _pending_ |
+| csharp | _pending_ | _pending_ | _pending_ |
+| php | _pending_ | _pending_ | _pending_ |
+| go | _pending_ | _pending_ | _pending_ |
+| swift | _pending_ | _pending_ | _pending_ |
+| c | _pending_ | _pending_ | _pending_ |
+| cplusplus | _pending_ | _pending_ | _pending_ |
+
 ---
 
 ## §7 `Sensitive<T>` Requirement
@@ -5412,6 +5523,25 @@ C# is the one documented deviation from the `buf` codegen pipeline. The C# SDK u
 
 No SDK currently ships a dedicated `CHANGELOG.md`; breaking changes to this contract are
 recorded here until one exists.
+
+- **2026-12-06 (contract 1.71)** — **`KeyAlgorithm` gains `"EcdsaP384"` and `"EcdsaP521"`;
+  no operation added or removed.** The value appears in requests (`ca_certificates.generate`,
+  intermediates, `certificates.generate`) and in responses (every CA and certificate a list or get
+  returns, imported and CSR-signed ones included). Breaking for an SDK that decodes
+  `key_algorithm` as a closed enum: one P-384 certificate fails the whole list. Every SDK
+  re-vendors `openapi.json`, decodes `KeyAlgorithm` as an open enumeration (the §27.13 rule), and
+  — where §6.1 loads a client key — accepts P-384 and P-521 PKCS#8 keys where its TLS stack
+  can. Recorded in **§34.15**.
+
+- **2026-12-06 (contract 1.70)** — **no new operation and no REST, gRPC or AMQP schema
+  change; nothing on the wire is required to change.** Adds [§6.2](#§62-post-quantum-key-exchange):
+  on every TLS transport an SDK offers the hybrid post-quantum group `X25519MLKEM768` first
+  wherever its TLS library and runtime can, keeps X25519 (and P-256) as fallbacks, never
+  requires it by default, never changes process-global TLS settings to get it, exposes the
+  `post_quantum_kex_available` capability query, documents its floor in the README, and adds the
+  hybrid-only / X25519-only handshake tests (all eleven). Not breaking for callers: a peer
+  without ML-KEM negotiates a classical group exactly as before. Recorded in **§34.14**; the
+  server side (both listeners and every outbound client on aws-lc-rs) is in the AXIAM CHANGELOG.
 
 - **2026-11-26 (open issues #880–#883; contract 1.69)** — **no new operation and no REST,
   gRPC or AMQP schema change; the back-channel logout token gains a `kid`.** Recorded in
@@ -15774,6 +15904,61 @@ code changes for (e)–(h).
 **Conformance statements.** An SDK states conformance to contract 1.69 once (a) and (g), (h)
 where it ships `oidc_refresh`, and, for the seven AMQP SDKs, (b) to (f) are in place; nothing
 else in its conformance line changes.
+
+### §34.14 Contract 1.70 — post-quantum key exchange
+
+Contract 1.70 adds one section, [§6.2](#§62-post-quantum-key-exchange). **It adds no operation,
+removes none, and changes no REST, gRPC or AMQP schema**; `openapi.json`, the registry and
+`proto/` are unchanged. The server change that motivates it: AXIAM's native REST listener and
+gRPC listener (device mTLS included) and its outbound AMQP, LDAP, SMTP and HTTP clients moved
+from rustls' `ring` provider to `aws-lc-rs`, which supports `X25519MLKEM768`. Because rustls
+servers follow the client's group preference, a connection is post-quantum only if the client
+asks — hence a client-side rule.
+
+| Clause | Where | Level | SDKs it obliges |
+|---|---|---|---|
+| (a) Offer `X25519MLKEM768` first on every TLS transport where the stack can; X25519 (and P-256) stay; never required by default | §6.2 rules 1–2 | normative | all eleven |
+| (b) No process-global TLS changes; the SDK configures only its own connections | §6.2 rule 3 | normative | all eleven |
+| (c) The `post_quantum_kex_available` capability query, per transport; the negotiated group for diagnostics | §6.2 rules 4–5; naming map | MUST (query), SHOULD (group) | all eleven |
+| (d) README states the floor and the classical fallback | §6.2 rule 6 | normative | all eleven |
+| (e) Hybrid-only and X25519-only handshake tests; the global-state test | §6.2 "Required tests" | normative | all eleven |
+| (f) The per-SDK posture row | §6.2 "Per-SDK posture" | informative, MUST be filled | all eleven |
+
+**What stays classical, stated for SDK READMEs to quote:** certificates and their signatures,
+the TLS `CertificateVerify` signature, AXIAM's EdDSA (Ed25519) JWTs and the PKI. §6.2 protects
+the confidentiality of recorded sessions; it does not make authentication post-quantum.
+
+**Conformance statements.** An SDK states conformance to contract 1.70 once (a) to (e) are in
+place and its (f) row is filled in; a transport that cannot offer the group in any runtime the
+SDK supports conforms by recording that in its row and reporting `false` for it.
+
+### §34.15 Contract 1.71 — ECDSA P-384 and P-521 keys
+
+**The server change.** `KeyAlgorithm` (schema `KeyAlgorithm` in `openapi.json`) was
+`"Rsa4096" | "Ed25519"`; it is now `"Rsa4096" | "Ed25519" | "EcdsaP384" | "EcdsaP521"`. A CA of
+either new kind signs with SHA-384 (P-384) or SHA-512 (P-521); a leaf of either kind is
+`digitalSignature`-only. AXIAM's TLS listeners accept ECDSA P-521 signatures and certificates
+from peers (they already accepted P-256 and P-384), so a §6.1 device may hold a P-384 or P-521
+key under a P-384 or P-521 CA. ML-DSA is neither issued nor accepted. P-256 is not a value: a
+P-256 CSR or CA import is a `400` whose message names P-384.
+
+| Clause | Where | Level | SDKs it obliges |
+|---|---|---|---|
+| (a) Re-vendor `openapi.json` and `management-registry.json`; a generated `KeyAlgorithm` type gains both values | §27.8 | normative | all eleven |
+| (b) Decode `key_algorithm` (on `CaCertificate`, `GeneratedCaCertificate`, `Certificate`, `GeneratedCertificate` and every list of them) as an **open** enumeration: an unrecognised value does not fail the response, and its text is kept where the language has no natural carrier — §27.13 rule 2, which this extends from `CertificateType` to `KeyAlgorithm` | §27.13 | normative | all eleven |
+| (c) A request builder accepts the two new values; an SDK MUST NOT refuse them client-side, and MUST NOT send an unknown value it decoded (§34.4 R-22) | §27.4 | normative | all eleven |
+| (d) §6.1 client identities: a PEM PKCS#8 P-384 or P-521 private key loads and is presented, wherever the SDK's TLS stack can sign with it; where it cannot (for example a rustls build on the `ring` provider, which has no P-521 signer), construction fails with the §6.1 clear error naming the curve rather than failing at the handshake | §6.1 | MUST (P-384), SHOULD (P-521) | the eleven that ship §6.1 |
+| (e) Server certificates: an AXIAM listener whose own certificate is P-384 or P-521 under a P-384 or P-521 CA (trusted through `with_custom_ca`) is verified like any other; an SDK whose stack cannot verify a P-521 chain records it in its README | §6 | SHOULD | all eleven |
+| (f) Tests: decoding a `Certificate` and a list with `"EcdsaP384"`, `"EcdsaP521"` and an unknown value; where (d) applies, a P-384 and a P-521 client identity load | — | normative | all eleven |
+
+**Informative, for READMEs.** A browser validates a P-384 chain and an RSA chain; it does not
+validate Ed25519 (as leaf or CA) or a P-521 TLS leaf. `EcdsaP384` is therefore the value for a
+`Server` certificate a browser will see. This is a property of the certificate the SDK asks
+for, not of the SDK.
+
+**Conformance statements.** An SDK states conformance to contract 1.71 once (a), (b), (c) and
+(f) are in place and (d)/(e) are implemented or recorded as declined, with the reason, in its
+README.
 
 ## §35 Certificate revocation lists (informative)
 

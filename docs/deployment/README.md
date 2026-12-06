@@ -172,18 +172,38 @@ ssl_protocols TLSv1.3;
 ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1;
 ```
 
-Two limits, stated plainly:
+Two points, stated plainly:
 
-- **AXIAM's own TLS endpoints are not post-quantum yet.** The server's REST and
-  gRPC listeners, and its clients to Vault, the broker and identity providers,
-  use rustls with the `ring` crypto provider, which offers X25519, P-256 and
-  P-384 but no ML-KEM group. In the high-security profile the hop from the edge
-  to the server is therefore TLS 1.3 with classical key exchange; keep it on the
-  host or a private network. Terminate internet-facing traffic, including devices
-  using mTLS, at a post-quantum-capable edge where you can.
-- **Post-quantum applies to key exchange only.** Certificate signatures, AXIAM's
-  EdDSA (Ed25519) access tokens and its X.509 PKI remain classical: no
-  post-quantum signature scheme is deployable across the browser PKI today.
+- **AXIAM's own TLS endpoints support X25519MLKEM768 too — but the client
+  decides.** The native REST listener and the gRPC listener (device mTLS
+  included) use rustls with the `aws-lc-rs` provider and accept X25519MLKEM768,
+  X25519, P-256 and P-384, TLS 1.3 only. rustls selects the first group *in the
+  client's preference order* that it supports, so a hop is post-quantum only
+  when its client offers the hybrid group first; a client that does not gets
+  X25519 (or P-256/P-384) exactly as before, and nothing can be made to require
+  it. In the high-security profile (`just prod-up-security`) the hop from the
+  frontend's nginx to the server **is post-quantum**: the shipped frontend
+  image runs nginx on OpenSSL 3.5 (Alpine 3.24), and `docker/nginx.conf.template`
+  pins `proxy_ssl_conf_command Groups X25519MLKEM768:X25519:prime256v1;` in each
+  `location` that proxies to the server, so a base-image change cannot silently
+  drop it. If you build the frontend on another base, it needs OpenSSL ≥ 3.5:
+  an unknown group makes nginx refuse to start, in every profile, because the
+  variable `proxy_pass` makes nginx build that TLS context even for an
+  `http://` origin. Devices connecting directly with mTLS get
+  the hybrid group if their TLS stack offers it; the AXIAM SDKs do where their
+  runtime can (`sdks/CONTRACT.md` §6.2). AXIAM's outbound clients — Vault and
+  identity providers over HTTPS, the broker over AMQPS, LDAP directories, SMTP —
+  offer X25519MLKEM768 first and fall back to whatever the peer supports; an
+  LDAP directory that negotiates TLS 1.2 is classical, because the hybrid group
+  exists only in TLS 1.3.
+- **Post-quantum applies to key exchange only.** Certificates and their
+  signatures (including the handshake's `CertificateVerify`), AXIAM's EdDSA
+  (Ed25519) access tokens and its X.509 PKI remain classical: no post-quantum
+  signature scheme is deployable across the browser PKI today. The listeners
+  accept RSA, Ed25519 and ECDSA P-256/P-384/P-521 signatures from device
+  certificates (P-521 is new with the PKI's `EcdsaP521`); ML-DSA is neither
+  issued nor accepted. It protects the
+  confidentiality of recorded sessions, not authentication.
 
 
 The stack has one volume the server writes to besides the datastore's:

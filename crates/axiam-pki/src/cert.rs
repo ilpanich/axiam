@@ -892,20 +892,16 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
                             AxiamError::Certificate(format!("invalid CA certificate PEM: {e}"))
                         })?;
 
-                    // Parsed a second time, inside the task, because rcgen's
-                    // signing API needs its own representation. The answer that
-                    // matters — whether the signature verifies — was already
-                    // established above, on the same bytes; this is not a
-                    // second opinion about it.
-                    let mut request = rcgen::CertificateSigningRequestParams::from_pem(&csr_pem)
-                        .map_err(|e| AxiamError::Validation {
-                            message: format!("the certificate signing request was rejected: {e}"),
-                        })?;
+                    // Only the public key is taken from the request, read off
+                    // its SubjectPublicKeyInfo (see `csr_public_key` for why
+                    // not rcgen's CSR parser). Whether the signature verifies
+                    // was already established above, on the same bytes.
+                    let public_key = crate::ca::csr_public_key(&csr_pem)?;
                     // Everything the request asked to be, overwritten by what
                     // AXIAM has decided it is — the same leaf parameters
                     // `generate` builds, so the two paths issue the same shape
                     // of certificate for the same request.
-                    request.params = leaf_params(
+                    let params = leaf_params(
                         &subject,
                         not_before_ts,
                         not_after_ts,
@@ -923,7 +919,7 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
                     // paths at once — the KU/EKU profile (S-7) was made that
                     // way — not a side effect of how the key was made.
 
-                    let cert = request.signed_by(&ca_issuer).map_err(|e| {
+                    let cert = params.signed_by(&public_key, &ca_issuer).map_err(|e| {
                         AxiamError::Certificate(format!("certificate signing failed: {e}"))
                     })?;
                     let pem = cert.pem();

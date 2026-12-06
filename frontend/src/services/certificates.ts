@@ -3,7 +3,12 @@ import { fetchAllPages } from "@/services/_pagination";
 
 // ─── Backend enums (PascalCase — serde default, no rename) ──────────────────────
 
-export type KeyAlgorithm = "Rsa4096" | "Ed25519";
+/**
+ * `EcdsaP384` is the choice for a certificate a browser will validate: browsers
+ * accept neither Ed25519 nor a P-521 TLS leaf. The set is open on the wire; a
+ * value this console does not know is displayed as received.
+ */
+export type KeyAlgorithm = "Rsa4096" | "Ed25519" | "EcdsaP384" | "EcdsaP521";
 /**
  * `Server` (S-7) is the one type that carries `subjectAltName` and
  * `extendedKeyUsage: serverAuth`. It authenticates nobody: the server refuses

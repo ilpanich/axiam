@@ -119,6 +119,10 @@ async fn dialling_amqps_installs_the_process_crypto_provider() {
          rustls panics on lapin's IO thread, the connect future is never resolved, and the \
          caller waits forever with nothing in the log to explain it."
     );
+    assert!(
+        axiam_core::tls::process_default_prefers_post_quantum(),
+        "the provider the amqps:// dial installs must be AXIAM's, offering X25519MLKEM768 first"
+    );
 
     server.abort();
 }

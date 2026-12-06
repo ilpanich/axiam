@@ -492,6 +492,8 @@ function GenerateFields({
         >
           <option value="Rsa4096">RSA-4096</option>
           <option value="Ed25519">Ed25519</option>
+          <option value="EcdsaP384">ECDSA P-384</option>
+          <option value="EcdsaP521">ECDSA P-521</option>
         </select>
       </div>
 

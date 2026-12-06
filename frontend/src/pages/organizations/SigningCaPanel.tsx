@@ -20,8 +20,8 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { cn, formatDate } from "@/lib/utils";
 import { getApiErrorMessage } from "@/lib/apiError";
+import type { KeyAlgorithm } from "@/services/certificates";
 
-type KeyAlgorithm = "Rsa4096" | "Ed25519";
 
 function badgeStatus(
   status: CaCertificate["status"]
@@ -446,6 +446,8 @@ export function SigningCaPanel({
           >
             <option value="Ed25519">Ed25519</option>
             <option value="Rsa4096">RSA-4096</option>
+            <option value="EcdsaP384">ECDSA P-384</option>
+            <option value="EcdsaP521">ECDSA P-521</option>
           </select>
           <p className="text-xs text-muted-foreground">
             RSA needs a server configured with Vault&rsquo;s PKI engine — the

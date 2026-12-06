@@ -36,7 +36,7 @@
 //! from the [`tonic::transport::server::Connected`] implementation on whatever
 //! the incoming stream yields, and `tokio_rustls::server::TlsStream<T>`
 //! implements it (`tonic-0.14.6/src/transport/server/conn.rs:106`, under the
-//! `tls-connect-info` feature that `tls-ring` enables) with
+//! `tls-connect-info` feature that `tls-aws-lc` enables) with
 //! `ConnectInfo = TlsConnectInfo<T::ConnectInfo>`. So a stream of
 //! `TlsStream<TcpStream>` inserts exactly one extension,
 //! `TlsConnectInfo<TcpConnectInfo>` — the second arm the extractor already
@@ -309,7 +309,7 @@ mod tests {
     /// A throwaway self-signed leaf, generated at run time rather than written
     /// as a PEM literal (which static secret scanners flag).
     fn test_leaf() -> Arc<CertifiedKey> {
-        let provider = rustls::crypto::ring::default_provider();
+        let provider = axiam_core::tls::crypto_provider();
         let generated = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
             .expect("generate a self-signed test leaf");
         let cert = CertificateDer::from(generated.cert.der().to_vec());
@@ -351,7 +351,7 @@ mod tests {
     /// `axiam_server::tls::build_grpc_rustls_server_config` builds: TLS 1.3
     /// only, no client auth, ALPN `h2`, leaf behind a resolver.
     fn server_config(resolver: Arc<dyn ResolvesServerCert>) -> Arc<rustls::ServerConfig> {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(axiam_core::tls::crypto_provider());
         let mut config = rustls::ServerConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])
             .expect("TLS 1.3 must be configurable")
@@ -381,7 +381,7 @@ mod tests {
         fn new() -> Arc<Self> {
             Arc::new(Self {
                 seen: Mutex::new(None),
-                provider: Arc::new(rustls::crypto::ring::default_provider()),
+                provider: Arc::new(axiam_core::tls::crypto_provider()),
             })
         }
 
@@ -445,7 +445,7 @@ mod tests {
         verifier: Arc<RecordingVerifier>,
         versions: &[&'static rustls::SupportedProtocolVersion],
     ) -> Arc<rustls::ClientConfig> {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(axiam_core::tls::crypto_provider());
         let mut config = rustls::ClientConfig::builder_with_provider(provider)
             .with_protocol_versions(versions)
             .expect("client protocol versions must be configurable")

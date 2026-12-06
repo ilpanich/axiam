@@ -662,6 +662,74 @@
 > AXIAM's code; open in AXIAM's own request path are the three Low residuals of
 > the network write gate.
 >
+> **Post-quantum key exchange on AXIAM's own TLS endpoints (2026-12-06; unreleased,
+> after `1.4.2`; contract 1.70).** The native REST listener and the gRPC listener
+> (device mTLS included) and the outbound AMQP, LDAP, SMTP and HTTP clients moved
+> from rustls' `ring` provider to `aws-lc-rs`, through one constructor
+> (`axiam_core::tls::crypto_provider`, feature `tls`) that also becomes the
+> process default at startup. Key exchange is `X25519MLKEM768`, X25519, P-256,
+> P-384, in that order; the hybrid group protects recorded sessions against later
+> decryption ("harvest now, decrypt later") unless both ML-KEM-768 and X25519 are
+> broken. **What changed and what did not, precisely:** rustls servers select the
+> first group *in the client's order* that they support, so the listeners make the
+> hybrid group available and the client decides; a client without ML-KEM
+> negotiates X25519 or P-256/P-384 as before, and nothing requires the hybrid
+> group (no "require post-quantum" option was added). The shipped frontend
+> nginx (OpenSSL 3.5.x, Alpine 3.24) pins `proxy_ssl_conf_command Groups
+> X25519MLKEM768:X25519:prime256v1` towards the server, so the
+> frontend-to-server hop of `just prod-up-security` is post-quantum; verified
+> against an upstream accepting only X25519MLKEM768, with a negative control
+> (nginx limited to X25519) that fails the handshake. Outbound, AXIAM offers it
+> first and takes what the peer supports; an LDAP directory on TLS 1.2 stays
+> classical. Signatures are unchanged: certificates, `CertificateVerify`, the
+> Ed25519 JWTs and the PKI stay classical, and the signature algorithms accepted
+> from device certificates were pinned to the set `ring` accepted (aws-lc-rs would
+> otherwise add ECDSA P-521 and ML-DSA-44/65/87 to mTLS) — superseded the same
+> day by the ECDSA P-384/P-521 entry below, which admits P-521 and keeps ML-DSA
+> out. The server's *own* leaf key is now loaded by
+> aws-lc-rs, which also loads a P-521 key that `ring` refused — an operator
+> choice, not a client-reachable change. `ring` remains linked for non-TLS
+> crypto (the Apple ES256 signer in `axiam-federation`,
+> `axiam-auth`'s test authenticator) and as reqwest 0.12's fallback
+> when no process default is installed, which `axiam-server` never leaves the
+> case. Contract 1.70 (`sdks/CONTRACT.md` §6.2) has the eleven SDKs offer the
+> hybrid group first wherever their runtime can, because without a client that
+> asks, the server's support is unused. No threat id is added or changed by this
+> entry; the STRIDE model's T-entries for TLS remain accurate (they never
+> claimed post-quantum key exchange).
+>
+> **ECDSA P-384 and P-521 keys; P-521 accepted in TLS (2026-12-06; unreleased,
+> after `1.4.2`; contract 1.71).** `KeyAlgorithm` gains `EcdsaP384` and
+> `EcdsaP521` for CAs (generated, intermediate, imported) and leaves (generated,
+> CSR-signed); CAs sign with SHA-384 and SHA-512, EC leaves are
+> `digitalSignature`-only, and Vault custody maps them to `ec`/384 and `ec`/521.
+> The motive is browser reach: tested against Chrome for Testing 158, an Ed25519
+> TLS leaf and a P-521 TLS leaf both fail the handshake and NSS 3.98 cannot
+> import an Ed25519 root, so before this change no AXIAM CA could issue a server
+> certificate a browser accepts except under RSA. P-384 leaves and P-384 or P-521
+> roots (installed locally) load. P-256 is not added: the Chrome Root Program
+> refuses P-256 CA keys from Chrome 164 (2027-03-15); a P-256 import or CSR is a
+> `400` naming P-384. Attack surface widened, deliberately: (1) every TLS
+> endpoint's accepted signature set is now aws-lc-rs' minus ML-DSA, i.e. the
+> earlier `ring` set plus ECDSA P-521 (SHA-256/384/512) and SHA-512 over
+> P-256/P-384 — pre-authentication parsing of P-521 public keys and signatures
+> in aws-lc, a FIPS-validated implementation, for keys AXIAM itself now issues;
+> (2) the CSR path verifies EC self-signatures with aws-lc directly
+> (`ca::verify_ec_csr_signature`), because x509-parser 0.18 verifies neither
+> P-521 nor SHA-512 over P-384 — any other signature algorithm on an EC key is
+> refused, and a tampered P-521 CSR is refused in a test; (3) rcgen moves from
+> `ring` to its `aws_lc_rs` backend workspace-wide (ring has no P-521 signer),
+> so every X.509 key AXIAM generates or loads now goes through aws-lc. ML-DSA
+> stays out of both sets until its certificate profile and TLS code points are
+> final and AXIAM can issue it: accepting a signature AXIAM cannot produce would
+> widen the parser surface for no key AXIAM manages, and signatures are not what
+> harvest-now-decrypt-later threatens. Schema v122 widens the two
+> `key_algorithm` assertions with `OVERWRITE`, the first non-additive migration
+> since 1.1.0 (#729), so the migration gap refusal applies to it. Contract 1.71
+> (§34.15) makes `KeyAlgorithm` an open enumeration in every SDK, so a P-384
+> certificate does not fail a list in an SDK built before it. No threat id is
+> added; T-entries for certificate issuance remain accurate.
+>
 > **Website pass at `1.4.1` (2026-12-05; model 2.47.0).** The website's Security
 > section (`website/src/security.ts`) was brought up to `main` at `1.4.1` (version
 > prepared, untagged at the time of the pass) and its stamp moved. What the pass
@@ -3177,7 +3245,7 @@ writes to it, and the directory, not AXIAM, decides whether a password is right:
   optionally through a **tenant signing CA**, a path-length-zero intermediate
   signed by the organization CA whose revocation is scoped to exactly that
   tenant, so one tenant's compromised issuance no longer burns the estate-wide
-  trust anchor. Keys are RSA-4096 or Ed25519 from the platform CSPRNG. **Private
+  trust anchor. Keys are RSA-4096, Ed25519, ECDSA P-384 or ECDSA P-521 from the platform CSPRNG. **Private
   keys are never stored server-side** — returned exactly once at issuance,
   delivered only over TLS 1.3 — and issuance **refuses a certificate that would
   outlive its issuer**, quoting the achievable validity instead of silently
@@ -3187,7 +3255,7 @@ writes to it, and the directory, not AXIAM, decides whether a password is right:
   proof of possession. A leaf certificate can be issued from a CSR too — for a
   key born in an HSM, an offline ceremony or a device's own secure element and
   never seen by AXIAM: the request's signature is verified as proof of
-  possession, the key must be Ed25519 or RSA with a *measured* modulus of at
+  possession, the key must be Ed25519, ECDSA P-384/P-521 or RSA with a *measured* modulus of at
   least 4096 bits rather than the algorithm the caller states, a request asking
   for `subjectAltName`, `keyUsage` or `extendedKeyUsage` is refused by name
   rather than silently rewritten (Vault's `sign-verbatim` would otherwise honour
@@ -3472,6 +3540,14 @@ against the pinned upstream image.
 - **TLS 1.3 is the minimum** for all external communication; HSTS is emitted; the
   optional in-process TLS listener is TLS 1.3-only and fails fast rather than
   falling back to plaintext.
+- **Post-quantum key exchange where AXIAM terminates or originates TLS.** The
+  REST and gRPC listeners and the outbound clients (Vault, identity providers,
+  the broker, LDAP, SMTP) support the hybrid `X25519MLKEM768` group on TLS 1.3
+  through rustls' `aws-lc-rs` provider, next to X25519, P-256 and P-384. The
+  client's preference decides the group, so AXIAM's clients and its SDKs
+  (contract §6.2) offer it first, and a client without it falls back to X25519;
+  nothing requires it. Only key exchange is post-quantum: certificates,
+  handshake signatures, Ed25519 JWTs and the PKI stay classical.
 - **The backend can sit on the public origin, terminating its own TLS.** The
   documented topology routes by path at the edge — the SPA at `/`, and `/api`,
   `/oauth2` and `/.well-known` to the server over TLS 1.3 the server terminates —

@@ -973,6 +973,11 @@ fn key_params(algorithm: &KeyAlgorithm) -> (&'static str, u32) {
     match algorithm {
         KeyAlgorithm::Ed25519 => ("ed25519", 0),
         KeyAlgorithm::Rsa4096 => ("rsa", 4096),
+        // Vault's `signature_bits` is left at 0, which for a NIST curve means
+        // "the hash matching the curve": SHA-384 on P-384, SHA-512 on P-521 —
+        // what the database custodian signs with too.
+        KeyAlgorithm::EcdsaP384 => ("ec", 384),
+        KeyAlgorithm::EcdsaP521 => ("ec", 521),
     }
 }
 
@@ -1137,6 +1142,8 @@ mod tests {
     fn key_params_ask_vault_for_the_algorithm_the_row_will_record() {
         assert_eq!(key_params(&KeyAlgorithm::Ed25519), ("ed25519", 0));
         assert_eq!(key_params(&KeyAlgorithm::Rsa4096), ("rsa", 4096));
+        assert_eq!(key_params(&KeyAlgorithm::EcdsaP384), ("ec", 384));
+        assert_eq!(key_params(&KeyAlgorithm::EcdsaP521), ("ec", 521));
     }
 
     #[test]

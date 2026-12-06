@@ -15,6 +15,15 @@
 - **Run 7** (§15, added 2026-11-28): AXIAM **1.4.0** — the query optimisations, the read caches on
   by default and the 1.4.0 fixes — against the same pinned competitors and SurrealDB 4.0.1, on a VM
   booted from the snapshot. **Driven end to end by one script, `infra/bench-vm/scripts/run7.sh`.**
+- **Next run — re-measure `p2-tls13` and `p3-mtls`** (note added 2026-12-06): after `1.4.2` the
+  server's REST and gRPC listeners moved from rustls' `ring` provider to `aws-lc-rs` and support the
+  hybrid post-quantum `X25519MLKEM768` group (`CHANGELOG.md` [Unreleased]). Every TLS figure from
+  run 7 and earlier was taken on `ring` with classical key exchange and is not comparable to a run
+  on the new build. Which group a cell measures is decided by the **load generator's** TLS client
+  (rustls follows the client's preference): record it for each cell, and run each TLS profile
+  twice — the client's default, and the client pinned to X25519 — so the hybrid group's own cost
+  (a ~1.1 KB ClientHello share and ML-KEM encapsulation) is separated from the provider change.
+  `p0-plaintext` is unaffected.
 - **Relationship to the run-6 runbook**: this file covers *the machine*.
   [`run6-runbook.md`](run6-runbook.md) remains the reference for *the run* — what each cell
   measures, the labels, the reporting rules. Where this file says "run6 §12.x", the commands

@@ -237,20 +237,11 @@ fn status_str(s: &CertificateStatus) -> &'static str {
 }
 
 fn parse_key_algorithm(s: &str) -> Result<KeyAlgorithm, DbError> {
-    match s {
-        "Rsa4096" => Ok(KeyAlgorithm::Rsa4096),
-        "Ed25519" => Ok(KeyAlgorithm::Ed25519),
-        other => Err(DbError::Migration(format!(
-            "unknown key algorithm: {other}"
-        ))),
-    }
+    KeyAlgorithm::parse(s).ok_or_else(|| DbError::Migration(format!("unknown key algorithm: {s}")))
 }
 
 fn key_algorithm_str(k: &KeyAlgorithm) -> &'static str {
-    match k {
-        KeyAlgorithm::Rsa4096 => "Rsa4096",
-        KeyAlgorithm::Ed25519 => "Ed25519",
-    }
+    k.as_str()
 }
 
 fn parse_cert_type(s: &str) -> Result<CertificateType, DbError> {

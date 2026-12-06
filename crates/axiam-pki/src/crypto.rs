@@ -31,8 +31,9 @@ const RSA_MODULUS_BITS: usize = 4096;
 ///
 /// # Why RSA takes the long way round
 ///
-/// rcgen delegates its crypto to *ring*, and ring deliberately implements no
-/// RSA key **generation** — only signing and verification. `KeyPair::generate_for`
+/// rcgen delegated its crypto to *ring* when this was written, and ring
+/// deliberately implements no RSA key **generation** — only signing and
+/// verification. `KeyPair::generate_for`
 /// therefore answered every RSA-4096 request with
 /// `"There is no support for generating keys for the given algorithm"`, which
 /// reached the operator as a 500 on an algorithm the API advertises. Ring *can*
@@ -45,10 +46,10 @@ const RSA_MODULUS_BITS: usize = 4096;
 /// generated itself — same type, same `serialize_pem`, same signing path — so no
 /// caller needs to know which algorithm it asked for.
 ///
-/// Switching rcgen to its `aws_lc_rs` backend would also work and is the more
-/// usual answer, but it swaps the crypto provider under *every* algorithm and
-/// pulls a C toolchain (cmake, and NASM on Windows) into the build. This keeps
-/// the provider, the build, and the Ed25519 path exactly as they were.
+/// rcgen now runs on its `aws_lc_rs` backend (the only one with a P-521
+/// signer, for [`KeyAlgorithm::EcdsaP521`]), which could generate RSA keys
+/// itself. The `rsa` crate path is kept: it is tested, it is what every stored
+/// RSA key was made by, and moving it would be a change with no gain.
 ///
 /// # Cost
 ///
@@ -73,6 +74,14 @@ pub(crate) fn generate_keypair(algorithm: &KeyAlgorithm) -> AxiamResult<KeyPair>
         KeyAlgorithm::Ed25519 => KeyPair::generate_for(&rcgen::PKCS_ED25519)
             .map_err(|e| AxiamError::Certificate(format!("Ed25519 keygen failed: {e}"))),
         KeyAlgorithm::Rsa4096 => generate_rsa_keypair(),
+        // SHA-384 with P-384 and SHA-512 with P-521: the hash matched to the
+        // curve's strength, as RFC 5480 §4 recommends and as the Chrome and
+        // Mozilla root programs expect of a P-384 CA. P-521 needs rcgen's
+        // aws-lc backend; ring has no P-521 signer.
+        KeyAlgorithm::EcdsaP384 => KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384)
+            .map_err(|e| AxiamError::Certificate(format!("ECDSA P-384 keygen failed: {e}"))),
+        KeyAlgorithm::EcdsaP521 => KeyPair::generate_for(&rcgen::PKCS_ECDSA_P521_SHA512)
+            .map_err(|e| AxiamError::Certificate(format!("ECDSA P-521 keygen failed: {e}"))),
     }
 }
 

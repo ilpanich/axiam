@@ -12,10 +12,7 @@ use axiam_core::models::certificate::{
 };
 use axiam_core::repository::{CaCertificateRepository, PaginatedResult, Pagination};
 use chrono::{DateTime, Duration, Utc};
-use rcgen::{
-    BasicConstraints, CertificateParams, CertificateSigningRequestParams, DnType, IsCa, Issuer,
-    KeyPair, KeyUsagePurpose,
-};
+use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
@@ -686,24 +683,19 @@ impl<R: CaCertificateRepository> CaService<R> {
                         AxiamError::Certificate(format!("invalid parent CA certificate PEM: {e}"))
                     })?;
 
-                // `from_pem` verifies the request's own signature, which is the
-                // only proof that whoever sent it holds the matching private
-                // key. Without that check a caller could have a CA minted for
-                // somebody else's public key.
-                let mut request =
-                    CertificateSigningRequestParams::from_pem(&csr_pem).map_err(|e| {
-                        AxiamError::Validation {
-                            message: format!("the certificate signing request was rejected: {e}"),
-                        }
-                    })?;
+                // The request's own signature — the only proof that whoever
+                // sent it holds the matching private key — was verified by
+                // `inspect_csr` (through `csr_common_name`) on these bytes.
+                // Only the public key is taken from it.
+                let public_key = csr_public_key(&csr_pem)?;
                 // Everything the request asked to be, overwritten by what AXIAM
                 // has decided it is — the DN included, so the row and the
                 // certificate cannot disagree.
-                request.params = intermediate_params(&subject, not_before_ts, not_after_ts)?;
-                request.params.use_authority_key_identifier_extension = true;
-                request.params.crl_distribution_points = crl_points;
+                let mut params = intermediate_params(&subject, not_before_ts, not_after_ts)?;
+                params.use_authority_key_identifier_extension = true;
+                params.crl_distribution_points = crl_points;
 
-                let cert = request.signed_by(&issuer).map_err(|e| {
+                let cert = params.signed_by(&public_key, &issuer).map_err(|e| {
                     AxiamError::Certificate(format!("intermediate CA signing failed: {e}"))
                 })?;
                 let public_cert_pem = cert.pem();
@@ -1478,12 +1470,31 @@ pub(crate) fn inspect_csr(pem: &str) -> AxiamResult<CsrFacts> {
     // The whole point of the endpoint: this is the only evidence that whoever
     // sent the request holds the matching private key. Without it a caller
     // could have a certificate minted for somebody else's public key.
-    csr.verify_signature().map_err(|_| AxiamError::Validation {
-        message: "the certificate signing request's signature does not verify against the \
-                  public key it carries, so nothing proves the sender holds the matching \
-                  private key"
-            .into(),
-    })?;
+    //
+    // An ECDSA request is verified here rather than by x509-parser, which
+    // knows neither P-521 nor SHA-512 over P-384 (0.18) and would refuse
+    // every `EcdsaP521` request as a bad signature.
+    let ec_key = match ec_key_algorithm(&csr.certification_request_info.subject_pki) {
+        Some(Ok(alg)) => Some(alg),
+        Some(Err(refusal)) => {
+            return Err(AxiamError::Validation {
+                message: format!("the certificate signing request carries {refusal}"),
+            });
+        }
+        None => None,
+    };
+    let possession = match &ec_key {
+        Some(alg) => verify_ec_csr_signature(&csr, alg),
+        None => csr.verify_signature().is_ok(),
+    };
+    if !possession {
+        return Err(AxiamError::Validation {
+            message: "the certificate signing request's signature does not verify against the \
+                      public key it carries, so nothing proves the sender holds the matching \
+                      private key"
+                .into(),
+        });
+    }
 
     let subject = &csr.certification_request_info.subject;
     // R110W1-02 — the name is single-valued. A `vault_pki` CA sends this very
@@ -1539,6 +1550,12 @@ pub(crate) fn inspect_csr(pem: &str) -> AxiamResult<CsrFacts> {
 
     let spki = &csr.certification_request_info.subject_pki;
     let (key_algorithm, rsa_modulus_bits) = match spki.algorithm.algorithm.to_id_string().as_str() {
+        // RFC 5480 — id-ecPublicKey, on a curve `ec_key_algorithm` admitted
+        // above (and whose signature was verified there).
+        OID_EC_PUBLIC_KEY => (
+            ec_key.expect("an id-ecPublicKey SPKI was classified above"),
+            None,
+        ),
         // RFC 8410 §3 — id-Ed25519.
         "1.3.101.112" => (KeyAlgorithm::Ed25519, None),
         // RFC 8017 — rsaEncryption. The modulus is read here and checked by the
@@ -1560,7 +1577,7 @@ pub(crate) fn inspect_csr(pem: &str) -> AxiamResult<CsrFacts> {
             return Err(AxiamError::Validation {
                 message: format!(
                     "the certificate signing request carries a {other} public key; AXIAM signs \
-                     Ed25519 and RSA keys only"
+                     Ed25519, RSA and ECDSA P-384/P-521 keys only"
                 ),
             });
         }
@@ -1590,6 +1607,29 @@ pub(crate) fn inspect_csr(pem: &str) -> AxiamResult<CsrFacts> {
     })
 }
 
+/// A CSR's public key, as rcgen signs over it: its SubjectPublicKeyInfo,
+/// byte for byte.
+///
+/// Not `rcgen::CertificateSigningRequestParams::from_pem`, for two reasons.
+/// It names the key's algorithm after the request's **signature** OID, so a
+/// P-384 key whose request was signed with SHA-256 would be issued under a
+/// P-256 SubjectPublicKeyInfo (the first algorithm with that OID), and a P-521
+/// key would be issued as P-256 or P-384 — a certificate for a key nobody
+/// holds. And it re-verifies the signature with x509-parser, which cannot
+/// verify P-521 at all. [`inspect_csr`] has already verified possession on the
+/// same bytes; every caller reaches this only after it.
+pub(crate) fn csr_public_key(pem: &str) -> AxiamResult<rcgen::SubjectPublicKeyInfo> {
+    let refused = |what: String| AxiamError::Validation {
+        message: format!("the certificate signing request was rejected: {what}"),
+    };
+    let block = pem::parse(pem).map_err(|e| refused(e.to_string()))?;
+    let (_, csr) =
+        x509_parser::certification_request::X509CertificationRequest::from_der(block.contents())
+            .map_err(|e| refused(e.to_string()))?;
+    rcgen::SubjectPublicKeyInfo::from_der(csr.certification_request_info.subject_pki.raw)
+        .map_err(|e| refused(e.to_string()))
+}
+
 /// The common name a CSR asks for, with its signature verified.
 ///
 /// A thin reading of [`inspect_csr`], kept because the intermediate path wants
@@ -1597,6 +1637,82 @@ pub(crate) fn inspect_csr(pem: &str) -> AxiamResult<CsrFacts> {
 /// the point: two possession checks are two places for one to be forgotten.
 fn csr_common_name(pem: &str) -> AxiamResult<String> {
     Ok(inspect_csr(pem)?.common_name)
+}
+
+/// RFC 5480 `id-ecPublicKey`.
+const OID_EC_PUBLIC_KEY: &str = "1.2.840.10045.2.1";
+/// RFC 5480 `secp384r1`.
+const OID_SECP384R1: &str = "1.3.132.0.34";
+/// RFC 5480 `secp521r1`.
+const OID_SECP521R1: &str = "1.3.132.0.35";
+/// RFC 5480 `secp256r1` (`prime256v1`).
+const OID_SECP256R1: &str = "1.2.840.10045.3.1.7";
+
+/// The [`KeyAlgorithm`] of an elliptic-curve public key.
+///
+/// `None` when the key is not `id-ecPublicKey` at all. `Some(Err(..))` names,
+/// as a phrase that completes "carries …" or "has …", why an EC key on another
+/// curve is refused. P-256 is refused on purpose: [`KeyAlgorithm`] has no
+/// variant for it, and the Chrome Root Program stops accepting P-256 CA keys
+/// in Chrome 164 (2027-03-15), so AXIAM does not start issuing under them.
+pub(crate) fn ec_key_algorithm(
+    spki: &x509_parser::x509::SubjectPublicKeyInfo<'_>,
+) -> Option<Result<KeyAlgorithm, String>> {
+    if spki.algorithm.algorithm.to_id_string() != OID_EC_PUBLIC_KEY {
+        return None;
+    }
+    let curve = spki
+        .algorithm
+        .parameters
+        .as_ref()
+        .and_then(|p| p.as_oid().ok())
+        .map(|oid| oid.to_id_string());
+    // Every refusal names the algorithm and curve OIDs it found and what
+    // would have been accepted: "unsupported" alone leaves an operator
+    // guessing at a root they cannot open.
+    const ACCEPTED: &str = "AXIAM issues Ed25519, RSA and ECDSA on P-384 and P-521 only";
+    Some(match curve.as_deref() {
+        Some(OID_SECP384R1) => Ok(KeyAlgorithm::EcdsaP384),
+        Some(OID_SECP521R1) => Ok(KeyAlgorithm::EcdsaP521),
+        Some(OID_SECP256R1) => Err(format!(
+            "an ECDSA P-256 key ({OID_EC_PUBLIC_KEY}, curve {OID_SECP256R1}); {ACCEPTED} \
+             (use EcdsaP384)"
+        )),
+        Some(other) => Err(format!(
+            "an EC key ({OID_EC_PUBLIC_KEY}) on curve {other}; {ACCEPTED}"
+        )),
+        None => Err(format!(
+            "an EC key ({OID_EC_PUBLIC_KEY}) whose curve is not a named curve; {ACCEPTED}"
+        )),
+    })
+}
+
+/// Verify an ECDSA certificate signing request's self-signature with aws-lc.
+///
+/// Any of SHA-256, SHA-384 and SHA-512 (OpenSSL's `req` signs with SHA-256
+/// unless told otherwise, whatever the curve), DER-encoded `ECDSA-Sig-Value`
+/// as RFC 5480 specifies. Another signature algorithm on an EC key is `false`.
+fn verify_ec_csr_signature(
+    csr: &x509_parser::certification_request::X509CertificationRequest<'_>,
+    key_algorithm: &KeyAlgorithm,
+) -> bool {
+    use aws_lc_rs::signature::{self, EcdsaVerificationAlgorithm, UnparsedPublicKey};
+
+    let hash = csr.signature_algorithm.algorithm.to_id_string();
+    let verifier: &'static EcdsaVerificationAlgorithm = match (key_algorithm, hash.as_str()) {
+        // RFC 5758 §3.2 — ecdsa-with-SHA256 / SHA384 / SHA512.
+        (KeyAlgorithm::EcdsaP384, "1.2.840.10045.4.3.2") => &signature::ECDSA_P384_SHA256_ASN1,
+        (KeyAlgorithm::EcdsaP384, "1.2.840.10045.4.3.3") => &signature::ECDSA_P384_SHA384_ASN1,
+        (KeyAlgorithm::EcdsaP384, "1.2.840.10045.4.3.4") => &signature::ECDSA_P384_SHA512_ASN1,
+        (KeyAlgorithm::EcdsaP521, "1.2.840.10045.4.3.2") => &signature::ECDSA_P521_SHA256_ASN1,
+        (KeyAlgorithm::EcdsaP521, "1.2.840.10045.4.3.3") => &signature::ECDSA_P521_SHA384_ASN1,
+        (KeyAlgorithm::EcdsaP521, "1.2.840.10045.4.3.4") => &signature::ECDSA_P521_SHA512_ASN1,
+        _ => return false,
+    };
+    let info = &csr.certification_request_info;
+    UnparsedPublicKey::new(verifier, &info.subject_pki.subject_public_key.data)
+        .verify(info.raw, &csr.signature_value.data)
+        .is_ok()
 }
 
 /// What an imported certificate actually says about itself.
@@ -1618,9 +1734,10 @@ struct ParsedCa {
 /// 2. Its Basic Constraints say `CA:TRUE`. A leaf certificate imported as a CA
 ///    would be offered in the issuing-CA dropdown and rejected by every relying
 ///    party that checked the chain.
-/// 3. Its public key is one AXIAM can issue against. `KeyAlgorithm` has two
-///    variants, and a P-256 CA stored as "Ed25519" would mislead every reader
-///    of the row.
+/// 3. Its public key is one AXIAM can issue against: a [`KeyAlgorithm`]
+///    variant. A P-256 CA is refused rather than stored under a label that
+///    does not describe it (and the Chrome Root Program refuses P-256 CA keys
+///    from Chrome 164, 2027-03-15).
 fn parse_ca_certificate(pem: &str) -> AxiamResult<ParsedCa> {
     let (_, der) =
         x509_parser::pem::parse_x509_pem(pem.as_bytes()).map_err(|e| AxiamError::Validation {
@@ -1667,11 +1784,21 @@ fn parse_ca_certificate(pem: &str) -> AxiamResult<ParsedCa> {
         // RSA CA of another size is still RSA and still usable, and refusing it
         // would reject a perfectly good existing root over a label.
         "1.2.840.113549.1.1.1" => KeyAlgorithm::Rsa4096,
+        // RFC 5480 — id-ecPublicKey, on P-384 or P-521 only.
+        OID_EC_PUBLIC_KEY => match ec_key_algorithm(cert.public_key()) {
+            Some(Ok(alg)) => alg,
+            Some(Err(refusal)) => {
+                return Err(AxiamError::Validation {
+                    message: format!("the supplied CA has {refusal}"),
+                });
+            }
+            None => unreachable!("an id-ecPublicKey SPKI is always classified"),
+        },
         other => {
             return Err(AxiamError::Validation {
                 message: format!(
                     "the supplied CA uses public key algorithm {other}, which AXIAM cannot \
-                 issue against — only Ed25519 and RSA are supported"
+                 issue against — only Ed25519, RSA and ECDSA P-384/P-521 are supported"
                 ),
             });
         }

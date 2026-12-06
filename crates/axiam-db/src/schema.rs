@@ -638,6 +638,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "user_mfa_pending_secret",
         sql: SCHEMA_V121,
     },
+    Migration {
+        version: 122,
+        name: "key_algorithm_ecdsa_p384_p521",
+        sql: SCHEMA_V122,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -5995,9 +6000,65 @@ const SCHEMA_V121: &str = "\
 DEFINE FIELD IF NOT EXISTS mfa_pending_secret ON TABLE user TYPE option<string>;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v122 — ECDSA P-384 and P-521 keys (`KeyAlgorithm::EcdsaP384`,
+// `EcdsaP521`)
+// -----------------------------------------------------------------------
+//
+// The v1 assertions on `ca_certificate.key_algorithm` and
+// `certificate.key_algorithm` list two values; a row carrying a third is
+// refused by the datastore, after the key was generated and the certificate
+// signed. Both are restated with all four, `OVERWRITE` for the reason v67
+// gives: SurrealDB replaces a field definition rather than merging it. Every
+// existing row holds `Rsa4096` or `Ed25519` and satisfies the wider assertion;
+// nothing is rewritten.
+//
+// **The first migration since 1.1.0 that is not additive** (#729), and
+// deliberately so: an assertion cannot be widened by `IF NOT EXISTS`. The gap
+// refusal therefore applies to it, and that is the right answer: v122 run
+// *late*, after a later version had redefined either field, would undo that
+// definition. A datastore with v122 missing below a recorded version is
+// resolved by hand, as docs/deployment/README.md describes.
+const SCHEMA_V122: &str = "\
+DEFINE FIELD OVERWRITE key_algorithm ON TABLE ca_certificate TYPE string \
+    ASSERT $value IN ['Rsa4096', 'Ed25519', 'EcdsaP384', 'EcdsaP521'];
+DEFINE FIELD OVERWRITE key_algorithm ON TABLE certificate TYPE string \
+    ASSERT $value IN ['Rsa4096', 'Ed25519', 'EcdsaP384', 'EcdsaP521'];
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v122 widens the two `key_algorithm` assertions to the four
+    /// `KeyAlgorithm` values, still names the two every existing row carries,
+    /// and is DDL only.
+    #[test]
+    fn v122_admits_ecdsa_key_algorithms_and_backfills_nothing() {
+        use axiam_core::models::certificate::KeyAlgorithm;
+        let listed = KeyAlgorithm::ALL
+            .iter()
+            .map(|k| format!("'{}'", k.as_str()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        for table in ["ca_certificate", "certificate"] {
+            // `\` + newline in the literal swallows the newline and the
+            // indentation, so the statement reads as one line.
+            let statement = format!(
+                "DEFINE FIELD OVERWRITE key_algorithm ON TABLE {table} TYPE string \
+                 ASSERT $value IN [{listed}]"
+            );
+            assert!(
+                SCHEMA_V122.contains(&statement),
+                "v122 must restate {table}.key_algorithm with every KeyAlgorithm value"
+            );
+        }
+        assert!(SCHEMA_V122.contains("'Rsa4096', 'Ed25519'"));
+        for forbidden in ["UPDATE", "REMOVE", "DELETE", "DEFAULT"] {
+            assert!(!SCHEMA_V122.contains(forbidden), "v122 is DDL only");
+        }
+        assert!(!is_additive(SCHEMA_V122), "an OVERWRITE is not additive");
+    }
 
     /// SA-43 (h08-authn-recovery) — v121 is the one optional
     /// `mfa_pending_secret` column on `user`, additive, no `DEFAULT`, no
@@ -8285,8 +8346,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&121),
-            "v121 is the newest migration (SA-43, h08-authn-recovery — \
+            Some(&122),
+            "v122 is the newest migration (`ca_certificate.key_algorithm` and \
+             `certificate.key_algorithm` admit `EcdsaP384` and `EcdsaP521`, an OVERWRITE that \
+             rewrites no row); v121 was (SA-43, h08-authn-recovery — \
              `user.mfa_pending_secret`, the unconfirmed TOTP secret, optional, absent reading \
              as no enrolment in progress); v120 was (SA-09, N11 — `account_deletion.prior_status`, the \
              status an account had before an erasure request, optional, absent reading as \
@@ -8637,9 +8700,12 @@ mod tests {
     /// before it merges.
     #[test]
     fn every_migration_since_1_1_0_is_additive() {
+        // v122 is the reviewed exception: widening an assertion needs
+        // `OVERWRITE`, and refusing it late is the right answer (see its
+        // comment and `the_additive_rule_refuses_exactly_the_reviewed_migrations`).
         let newer: Vec<&Migration> = MIGRATIONS
             .iter()
-            .filter(|m| m.version > NEWEST_RELEASED_BEFORE_1_1_1)
+            .filter(|m| m.version > NEWEST_RELEASED_BEFORE_1_1_1 && m.version != 122)
             .collect();
         assert!(
             newer.iter().any(|m| m.version == 109),
@@ -8658,7 +8724,7 @@ mod tests {
     /// The rule read over the whole list gives the review's classes (#729):
     /// v1 … v14 plain `DEFINE`, the `UPDATE` backfills (24, 41 … 45, 53),
     /// v42's `REMOVE`, and every `OVERWRITE` (15, 16, 23, 46, 48, 52, 67, 81,
-    /// 82, 102) — the twice-overwritten fields among them. Old migrations do
+    /// 82, 102, 122) — the twice-overwritten fields among them. Old migrations do
     /// not change, so this set does not either.
     #[test]
     fn the_additive_rule_refuses_exactly_the_reviewed_migrations() {
@@ -8671,7 +8737,7 @@ mod tests {
             refused,
             [
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 23, 24, 35, 41, 42, 43, 44,
-                45, 46, 48, 52, 53, 67, 81, 82, 102
+                45, 46, 48, 52, 53, 67, 81, 82, 102, 122
             ]
         );
         // The #704 case stays applicable late.

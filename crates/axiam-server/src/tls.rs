@@ -2316,7 +2316,21 @@ mod tests {
     /// Generate a throwaway CA plus a server leaf (SAN `localhost`) and a client
     /// leaf (SAN `URI:spiffe://axiam/device-01`), all signed by the CA.
     fn gen_test_pki() -> TestPki {
-        let ca_key = KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+        gen_test_pki_with(
+            &rcgen::PKCS_ED25519,
+            &rcgen::PKCS_ED25519,
+            &rcgen::PKCS_ED25519,
+        )
+    }
+
+    /// [`gen_test_pki`] with the CA, server and client keys on the given
+    /// algorithms.
+    fn gen_test_pki_with(
+        ca_alg: &'static rcgen::SignatureAlgorithm,
+        server_alg: &'static rcgen::SignatureAlgorithm,
+        client_alg: &'static rcgen::SignatureAlgorithm,
+    ) -> TestPki {
+        let ca_key = KeyPair::generate_for(ca_alg).unwrap();
         let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
         ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
@@ -2324,13 +2338,13 @@ mod tests {
         let issuer = Issuer::from_params(&ca_params, &ca_key);
 
         // Server leaf: SAN localhost so the in-process client can verify it.
-        let server_key = KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+        let server_key = KeyPair::generate_for(server_alg).unwrap();
         let mut server_params = CertificateParams::new(vec!["localhost".to_string()]).unwrap();
         server_params.is_ca = IsCa::NoCa;
         let server_cert = server_params.signed_by(&server_key, &issuer).unwrap();
 
         // Client leaf: carries a URI SAN we assert on after extraction.
-        let client_key = KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+        let client_key = KeyPair::generate_for(client_alg).unwrap();
         let mut client_params = CertificateParams::new(Vec::<String>::new()).unwrap();
         client_params.is_ca = IsCa::NoCa;
         client_params
@@ -4452,6 +4466,58 @@ mod tests {
             &[b"h2"],
         ));
         assert!(drive_handshake(&mut foreign, &mut server).is_err());
+    }
+
+    /// ECDSA P-384 and P-521 chains (`KeyAlgorithm::EcdsaP384`/`EcdsaP521`):
+    /// device mTLS on the REST listener verifies a P-521 device under a P-521
+    /// CA, a P-384 device under a P-521 CA and a P-521 device under a P-384
+    /// CA, with the listener itself serving a P-521 or P-384 certificate; the
+    /// verified leaf reaches device authentication with its SAN.
+    #[test]
+    fn device_mtls_accepts_p384_and_p521_chains() {
+        for (ca, server, client) in [
+            (
+                &rcgen::PKCS_ECDSA_P521_SHA512,
+                &rcgen::PKCS_ECDSA_P521_SHA512,
+                &rcgen::PKCS_ECDSA_P521_SHA512,
+            ),
+            (
+                &rcgen::PKCS_ECDSA_P521_SHA512,
+                &rcgen::PKCS_ECDSA_P384_SHA384,
+                &rcgen::PKCS_ECDSA_P384_SHA384,
+            ),
+            (
+                &rcgen::PKCS_ECDSA_P384_SHA384,
+                &rcgen::PKCS_ECDSA_P384_SHA384,
+                &rcgen::PKCS_ECDSA_P521_SHA512,
+            ),
+        ] {
+            let pki = gen_test_pki_with(ca, server, client);
+            let mut server_conn = rest_server(&pki, ClientAuth::Required);
+            let mut client_conn = rustls::Connection::Client(single_group_client(
+                &pki.ca_pem,
+                Some((&pki.client_cert_pem, &pki.client_key_pem)),
+                vec![kx_group::X25519MLKEM768],
+                &[b"h2"],
+            ));
+            drive_handshake(&mut client_conn, &mut server_conn).unwrap_or_else(|e| {
+                panic!("CA {ca:?} / server {server:?} / client {client:?} must handshake: {e}")
+            });
+            let peer = server_conn
+                .peer_certificates()
+                .expect("verified client chain");
+            let verified = axiam_api_rest::VerifiedClientCert::from_der(
+                peer.first().unwrap().as_ref(),
+                CertTrust::ChainedToAnchor,
+            )
+            .expect("parse the verified leaf");
+            assert!(
+                verified
+                    .sans
+                    .iter()
+                    .any(|s| s == "URI:spiffe://axiam/device-01")
+            );
+        }
     }
 
     fn grpc_server(config: &Arc<ServerConfig>) -> rustls::Connection {

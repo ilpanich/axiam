@@ -24,12 +24,11 @@
 //!   rather than inherited from
 //!   `aws_lc_rs::default_provider()` so a change to rustls'
 //!   `prefer-post-quantum` feature cannot reorder it unnoticed.
-//! * **Signature verification** pinned to exactly the set the `ring` provider
-//!   accepted before this module existed ([`SIGNATURE_VERIFICATION`]). The
-//!   `aws-lc-rs` default would also accept ECDSA P-521 and ML-DSA-44/65/87 in
-//!   peer certificates and `CertificateVerify`; that is a change to which
-//!   device certificates pass mTLS, which is out of scope for a key-exchange
-//!   change and therefore not made here.
+//! * **Signature verification** pinned to the `aws-lc-rs` set **minus
+//!   ML-DSA** ([`SIGNATURE_VERIFICATION`]): RSA, Ed25519 and ECDSA on P-256,
+//!   P-384 and P-521. P-521 is accepted because AXIAM's PKI issues
+//!   `EcdsaP521` CAs and leaves; ML-DSA-44/65/87 is not, until AXIAM can issue
+//!   it (see the constant's documentation).
 //! * Everything else — cipher suites, key loading, randomness, HMAC — is the
 //!   `aws-lc-rs` default.
 //!
@@ -55,19 +54,33 @@ use webpki::aws_lc_rs as algs;
 /// every listener.
 pub const POST_QUANTUM_KX_GROUP: NamedGroup = NamedGroup::X25519MLKEM768;
 
-/// Signature algorithms accepted from a TLS peer: the `ring` provider's set,
-/// implemented by `aws-lc-rs`.
+/// Signature algorithms accepted from a TLS peer: the `aws-lc-rs` provider's
+/// set **without ML-DSA**.
 ///
-/// Mirrors `rustls::crypto::ring`'s `SUPPORTED_SIG_ALGS` (rustls 0.23.46)
-/// entry for entry and in the same order, so `supported_schemes()` — what a
-/// server advertises in `CertificateRequest` — is unchanged too. The unit
-/// tests compare the two.
+/// Mirrors `rustls::crypto::aws_lc_rs`'s `SUPPORTED_SIG_ALGS` (rustls 0.23.46)
+/// entry for entry and in the same order, minus `ML_DSA_44/65/87` and their
+/// three `SignatureScheme` mappings. Against the `ring` set this module first
+/// pinned, it adds ECDSA P-521 (with SHA-256/384/512) and SHA-512 over P-256
+/// and P-384 — what a chain under an `EcdsaP521` CA, or a peer with a P-521
+/// key, needs to verify — and nothing else. The unit tests compare it with
+/// both providers.
+///
+/// ML-DSA is held back until its TLS code points and certificate profile are
+/// final and AXIAM's PKI can issue it: accepting a signature algorithm AXIAM
+/// cannot itself produce widens the pre-authentication parser surface for no
+/// key AXIAM manages, and ML-DSA signatures protect nothing against
+/// harvest-now-decrypt-later (key exchange does that).
 pub static SIGNATURE_VERIFICATION: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
     all: &[
         algs::ECDSA_P256_SHA256,
         algs::ECDSA_P256_SHA384,
+        algs::ECDSA_P256_SHA512,
         algs::ECDSA_P384_SHA256,
         algs::ECDSA_P384_SHA384,
+        algs::ECDSA_P384_SHA512,
+        algs::ECDSA_P521_SHA256,
+        algs::ECDSA_P521_SHA384,
+        algs::ECDSA_P521_SHA512,
         algs::ED25519,
         algs::RSA_PSS_2048_8192_SHA256_LEGACY_KEY,
         algs::RSA_PSS_2048_8192_SHA384_LEGACY_KEY,
@@ -80,13 +93,31 @@ pub static SIGNATURE_VERIFICATION: WebPkiSupportedAlgorithms = WebPkiSupportedAl
         algs::RSA_PKCS1_2048_8192_SHA512_ABSENT_PARAMS,
     ],
     mapping: &[
+        // For TLS 1.2 the curve is not fixed by the SignatureScheme; for
+        // TLS 1.3 it is.
         (
             SignatureScheme::ECDSA_NISTP384_SHA384,
-            &[algs::ECDSA_P384_SHA384, algs::ECDSA_P256_SHA384],
+            &[
+                algs::ECDSA_P384_SHA384,
+                algs::ECDSA_P256_SHA384,
+                algs::ECDSA_P521_SHA384,
+            ],
         ),
         (
             SignatureScheme::ECDSA_NISTP256_SHA256,
-            &[algs::ECDSA_P256_SHA256, algs::ECDSA_P384_SHA256],
+            &[
+                algs::ECDSA_P256_SHA256,
+                algs::ECDSA_P384_SHA256,
+                algs::ECDSA_P521_SHA256,
+            ],
+        ),
+        (
+            SignatureScheme::ECDSA_NISTP521_SHA512,
+            &[
+                algs::ECDSA_P521_SHA512,
+                algs::ECDSA_P384_SHA512,
+                algs::ECDSA_P256_SHA512,
+            ],
         ),
         (SignatureScheme::ED25519, &[algs::ED25519]),
         (
@@ -201,31 +232,67 @@ mod tests {
         );
     }
 
+    fn alg_ids(
+        a: &[&dyn rustls::pki_types::SignatureVerificationAlgorithm],
+    ) -> Vec<(Vec<u8>, Vec<u8>)> {
+        a.iter()
+            .map(|a| {
+                (
+                    a.public_key_alg_id().as_ref().to_vec(),
+                    a.signature_alg_id().as_ref().to_vec(),
+                )
+            })
+            .collect()
+    }
+
     #[test]
-    fn signature_verification_set_is_rings() {
+    fn signature_verification_set_is_aws_lc_without_ml_dsa() {
+        let ml_dsa = [
+            SignatureScheme::ML_DSA_44,
+            SignatureScheme::ML_DSA_65,
+            SignatureScheme::ML_DSA_87,
+        ];
+        let aws = aws_lc_rs::default_provider().signature_verification_algorithms;
+        let ours = crypto_provider().signature_verification_algorithms;
+
+        let expected_schemes: Vec<_> = aws
+            .supported_schemes()
+            .into_iter()
+            .filter(|s| !ml_dsa.contains(s))
+            .collect();
+        assert_eq!(ours.supported_schemes(), expected_schemes);
+        // aws-lc's list ends with the three ML-DSA entries; everything before
+        // them is ours, in the same order.
+        assert_eq!(alg_ids(ours.all), alg_ids(&aws.all[..aws.all.len() - 3]));
+        for ((sa, la), (sb, lb)) in ours.mapping.iter().zip(aws.mapping) {
+            assert_eq!(sa, sb);
+            assert_eq!(alg_ids(la), alg_ids(lb));
+        }
+        for s in ml_dsa {
+            assert!(
+                !ours.supported_schemes().contains(&s),
+                "{s:?}: ML-DSA waits until AXIAM's PKI can issue it"
+            );
+        }
+    }
+
+    #[test]
+    fn signature_verification_is_rings_plus_p521_and_sha512() {
         let ring = rustls::crypto::ring::default_provider().signature_verification_algorithms;
         let ours = crypto_provider().signature_verification_algorithms;
-        assert_eq!(ours.supported_schemes(), ring.supported_schemes());
-        assert_eq!(ours.all.len(), ring.all.len());
-        for (a, b) in ours.all.iter().zip(ring.all) {
-            assert_eq!(a.public_key_alg_id(), b.public_key_alg_id());
-            assert_eq!(a.signature_alg_id(), b.signature_alg_id());
+        let ours_ids = alg_ids(ours.all);
+        for id in alg_ids(ring.all) {
+            assert!(ours_ids.contains(&id), "nothing ring accepted is dropped");
         }
-        for ((sa, la), (sb, lb)) in ours.mapping.iter().zip(ring.mapping) {
-            assert_eq!(sa, sb);
-            assert_eq!(la.len(), lb.len());
-        }
+        assert_eq!(ours.all.len(), ring.all.len() + 5);
         assert!(
-            !ours
-                .supported_schemes()
-                .contains(&SignatureScheme::ECDSA_NISTP521_SHA512),
-            "P-521 would widen what device certificates are accepted"
+            ours.supported_schemes()
+                .contains(&SignatureScheme::ECDSA_NISTP521_SHA512)
         );
         assert!(
-            !ours
+            !ring
                 .supported_schemes()
-                .contains(&SignatureScheme::ML_DSA_65),
-            "ML-DSA would widen what device certificates are accepted"
+                .contains(&SignatureScheme::ECDSA_NISTP521_SHA512)
         );
     }
 

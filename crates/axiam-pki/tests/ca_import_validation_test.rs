@@ -239,8 +239,8 @@ async fn a_matching_pair_imports_and_is_held_by_the_configured_custodian() {
 
 #[tokio::test]
 async fn a_ca_on_an_unsupported_curve_is_refused_by_algorithm_oid() {
-    // A perfectly valid, perfectly ordinary P-256 CA. AXIAM issues Ed25519 and
-    // RSA only, so this has to be refused — and the refusal names the OID,
+    // A perfectly valid, perfectly ordinary P-256 CA. AXIAM issues Ed25519,
+    // RSA and ECDSA on P-384/P-521 only, so this has to be refused — and the refusal names the OID,
     // because "unsupported algorithm" without saying which one leaves an
     // operator guessing at a root they cannot open.
     //
@@ -256,7 +256,7 @@ async fn a_ca_on_an_unsupported_curve_is_refused_by_algorithm_oid() {
         "the refusal must name the algorithm OID it found: {msg}"
     );
     assert!(
-        msg.contains("Ed25519") && msg.contains("RSA"),
+        msg.contains("Ed25519") && msg.contains("RSA") && msg.contains("P-384"),
         "and what it would have accepted: {msg}"
     );
 }

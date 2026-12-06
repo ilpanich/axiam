@@ -197,7 +197,13 @@ utoipa = { version = "6", features = ["actix_extras", "chrono", "uuid"] }
 utoipa-swagger-ui = { version = "10", features = ["actix-web"] }
 
 # PKI / X.509 / OpenPGP
-rcgen = "0.14"
+# `aws_lc_rs` instead of the default `ring` backend: ring cannot sign with a
+# P-521 key, and rcgen defines `PKCS_ECDSA_P521_SHA512` only on aws-lc
+# (`KeyAlgorithm::EcdsaP521`). aws-lc-rs is already linked as the TLS provider
+# (`axiam_core::tls`), so no crate and no C toolchain requirement is added.
+# Feature unification makes this every crate's rcgen, which is the intent: one
+# backend for every X.509 key AXIAM generates or loads.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
 x509-parser = { version = "0.18", features = ["verify"] }
 pgp = "0.21"
 pem = "4"

@@ -18,10 +18,67 @@ pub enum CertificateStatus {
 }
 
 /// The type of key algorithm used for a certificate.
+///
+/// Which one to choose depends on who validates the chain:
+///
+/// | Variant | AXIAM and the SDKs | Browsers (Chrome tested) | Signed with |
+/// |---|---|---|---|
+/// | `Rsa4096` | yes | yes | SHA-256 |
+/// | `Ed25519` | yes | **no**, as a leaf or a CA | Ed25519 |
+/// | `EcdsaP384` | yes | yes, as a leaf or a CA | SHA-384 |
+/// | `EcdsaP521` | yes | as a CA today; **no** as a TLS leaf | SHA-512 |
+///
+/// For a `Server` certificate a browser will see, issue `EcdsaP384` (or RSA)
+/// under an `EcdsaP384` (or RSA) CA. P-521 is outside the Chrome and Mozilla
+/// root-program policies, so a P-521 root works in Chrome only as a locally
+/// installed anchor and only for as long as Chrome keeps accepting it there.
+/// P-256 is deliberately absent: the Chrome Root Program refuses P-256 CA keys
+/// from Chrome 164 (2027-03-15).
+///
+/// **An open set.** A client that decodes this from a response must tolerate a
+/// value it does not know (SDK contract §34.15).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
 pub enum KeyAlgorithm {
     Rsa4096,
     Ed25519,
+    /// ECDSA on NIST P-384 (secp384r1), signing with SHA-384.
+    EcdsaP384,
+    /// ECDSA on NIST P-521 (secp521r1), signing with SHA-512.
+    EcdsaP521,
+}
+
+impl KeyAlgorithm {
+    /// The wire and storage name — what serde writes, and what the datastore's
+    /// `key_algorithm` assertion lists.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Rsa4096 => "Rsa4096",
+            Self::Ed25519 => "Ed25519",
+            Self::EcdsaP384 => "EcdsaP384",
+            Self::EcdsaP521 => "EcdsaP521",
+        }
+    }
+
+    /// The inverse of [`Self::as_str`].
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "Rsa4096" => Self::Rsa4096,
+            "Ed25519" => Self::Ed25519,
+            "EcdsaP384" => Self::EcdsaP384,
+            "EcdsaP521" => Self::EcdsaP521,
+            _ => return None,
+        })
+    }
+
+    /// Every variant, in declaration order.
+    pub const ALL: [Self; 4] = [
+        Self::Rsa4096,
+        Self::Ed25519,
+        Self::EcdsaP384,
+        Self::EcdsaP521,
+    ];
 }
 
 /// The purpose for which a certificate was issued.
@@ -84,7 +141,8 @@ pub enum SubjectAltName {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeafKeyUsage {
     DigitalSignature,
-    /// RSA only: an Ed25519 key cannot encipher anything.
+    /// RSA only: an Ed25519 or ECDSA key cannot encipher anything (TLS uses
+    /// ECDSA keys for signatures alone; key agreement is ephemeral).
     KeyEncipherment,
 }
 
@@ -129,9 +187,9 @@ impl LeafExtendedKeyUsage {
 ///
 /// | Type | Key | keyUsage | extendedKeyUsage |
 /// |---|---|---|---|
-/// | `User`, `Service`, `Device` | Ed25519 | digitalSignature | clientAuth |
+/// | `User`, `Service`, `Device` | Ed25519, ECDSA | digitalSignature | clientAuth |
 /// | `User`, `Service`, `Device` | RSA | digitalSignature, keyEncipherment | clientAuth |
-/// | `Server` | Ed25519 | digitalSignature | serverAuth |
+/// | `Server` | Ed25519, ECDSA | digitalSignature | serverAuth |
 /// | `Server` | RSA | digitalSignature, keyEncipherment | serverAuth |
 /// | `SamlSigning` | any | digitalSignature | documentSigning |
 ///

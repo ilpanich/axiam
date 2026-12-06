@@ -1,5 +1,6 @@
 import api from "@/lib/api";
 import { fetchAllPages } from "@/services/_pagination";
+import type { KeyAlgorithm } from "@/services/certificates";
 import {
   readOpaquePolicy,
   type OpaqueKsf,
@@ -78,7 +79,7 @@ export interface CaCertificate {
   subject: string;
   fingerprint: string;
   public_cert_pem: string;
-  key_algorithm: "Rsa4096" | "Ed25519";
+  key_algorithm: KeyAlgorithm;
   status: "Active" | "Revoked" | "Expired";
   not_before: string;
   not_after: string;
@@ -375,7 +376,7 @@ export type UpdateTenantPayload = Partial<CreateTenantPayload> & {
 
 export interface GenerateCaCertPayload {
   subject: string;
-  key_algorithm: "Rsa4096" | "Ed25519";
+  key_algorithm: KeyAlgorithm;
   validity_days: number;
 }
 
@@ -606,7 +607,7 @@ export interface GenerateSigningCaPayload {
   /** The organization CA that signs it — must be Active and hold a key. */
   parent_ca_id: string;
   subject: string;
-  key_algorithm: "Rsa4096" | "Ed25519";
+  key_algorithm: KeyAlgorithm;
   /** Capped server-side to the parent CA's own expiry. */
   validity_days: number;
 }

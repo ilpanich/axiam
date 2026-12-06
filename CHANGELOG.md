@@ -11,8 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Documentation of the 1.5.0 post-quantum key exchange: the website's Security
   section, the Deployment Guide and the security notes said the client SDKs
-  offer `X25519MLKEM768`. Contract §6.2 requires it, but no SDK release
-  implements it yet, so SDK connections negotiate X25519 until each does.
+  offer `X25519MLKEM768`, while no SDK release did. All eleven SDKs now
+  implement contract §6.2 in their next release; the pages say so, name the
+  per-SDK floor (`sdks/CONTRACT.md` §6.2 posture table, now filled in for every
+  SDK) and say that older SDK releases negotiate X25519. §6.2 now dates the
+  server side to `1.5.0` instead of "releases after 1.4.2".
   `docs/security-profiles.md` still named `ring` as the native listener's
   provider; it now names `aws-lc-rs` and lists the key exchange groups and the
   (classical) signature set.

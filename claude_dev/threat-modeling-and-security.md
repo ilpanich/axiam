@@ -3546,8 +3546,9 @@ against the pinned upstream image.
   through rustls' `aws-lc-rs` provider, next to X25519, P-256 and P-384. The
   client's preference decides the group, so AXIAM's clients offer it first, and
   a client without it falls back to X25519; nothing requires it. Contract §6.2
-  (1.70) requires the SDKs to offer it too, but no SDK release implements it
-  yet, so SDK connections negotiate X25519 until each does. Only key exchange is post-quantum: certificates,
+  (1.70) requires the SDKs to offer it too; all eleven implement it from their
+  first release carrying §6.2, with the per-SDK runtime floor recorded in the
+  §6.2 posture table, and older SDK releases negotiate X25519. Only key exchange is post-quantum: certificates,
   handshake signatures, Ed25519 JWTs and the PKI stay classical.
 - **The backend can sit on the public origin, terminating its own TLS.** The
   documented topology routes by path at the edge — the SPA at `/`, and `/api`,

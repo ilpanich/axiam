@@ -8,7 +8,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-axiam-core = { workspace = true }
+axiam-core = { workspace = true, features = ["tls"] }
 axiam-authz = { workspace = true }
 axiam-audit = { workspace = true }
 axiam-email = { workspace = true }
@@ -19,10 +19,11 @@ hkdf = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 lapin = { workspace = true }
-# A6: not for building a TLS config — lapin does that — but to install the
-# process-level `CryptoProvider` the `amqps://` handshake resolves. `ring`,
-# matching axiam-server. See `connection::ensure_crypto_provider`.
-rustls = { workspace = true, features = ["ring"] }
+# A6: not for building a TLS config — lapin does that — but to check the
+# process-level `CryptoProvider` the `amqps://` handshake resolves. The provider
+# itself is `axiam_core::tls::crypto_provider()` (PQ-KEX); see
+# `connection::ensure_crypto_provider`.
+rustls = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }

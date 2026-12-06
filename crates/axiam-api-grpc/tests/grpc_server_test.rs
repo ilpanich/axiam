@@ -66,10 +66,18 @@ const PUB_PEM: &str = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAcweT2rPwpUxad
 /// hands the listener in production — that function cannot be called from
 /// here, since `axiam-server` is layer 8 and this crate is layer 6.
 fn test_tls_config() -> Arc<rustls::ServerConfig> {
-    // Mirrors axiam-server's main(): both `ring` and `aws-lc-rs` are linked
-    // transitively, so nothing may resolve the process-default provider
-    // implicitly. Selecting one explicitly is what the production builder does.
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    test_tls_material().0
+}
+
+/// [`test_tls_config`] and the leaf it serves, for a client that must trust it.
+fn test_tls_material() -> (
+    Arc<rustls::ServerConfig>,
+    rustls::pki_types::CertificateDer<'static>,
+) {
+    // Both `ring` and `aws-lc-rs` are linked transitively, so nothing may
+    // resolve the process-default provider implicitly. The production builder
+    // passes AXIAM's provider explicitly; so does this one.
+    let provider = Arc::new(axiam_core::tls::crypto_provider());
     let generated = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
         .expect("generate self-signed test cert");
     let cert = rustls::pki_types::CertificateDer::from(generated.cert.der().to_vec());
@@ -80,10 +88,10 @@ fn test_tls_config() -> Arc<rustls::ServerConfig> {
         .with_protocol_versions(&[&rustls::version::TLS13])
         .expect("TLS 1.3 must be configurable")
         .with_no_client_auth()
-        .with_single_cert(vec![cert], key)
+        .with_single_cert(vec![cert.clone()], key)
         .expect("the generated pair must build a server config");
     config.alpn_protocols = vec![b"h2".to_vec()];
-    Arc::new(config)
+    (Arc::new(config), cert)
 }
 
 use axiam_test_support::test_password;
@@ -435,5 +443,81 @@ async fn the_running_server_refuses_a_message_over_the_cap() {
         "an oversized message must be refused by the size limit, got {over:?}"
     );
 
+    server.abort();
+}
+
+/// PQ-KEX — over a real socket, through `tls_incoming` and tonic: a client
+/// offering ONLY X25519MLKEM768 completes the gRPC listener's handshake and
+/// is served HTTP/2, and so does a client offering only X25519. The group is
+/// read back from the client's connection, which is what the server agreed to.
+#[tokio::test]
+async fn the_running_tls_listener_negotiates_x25519mlkem768_and_keeps_x25519() {
+    use rustls::NamedGroup;
+    use rustls::crypto::aws_lc_rs::kx_group;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (config, cert) = test_tls_material();
+    let port = {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        probe.local_addr().unwrap().port()
+    };
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    let server = tokio::spawn(boot_at(
+        addr,
+        GrpcTls::Rustls(config),
+        std::future::pending(),
+    ));
+
+    for (group, expected) in [
+        (kx_group::X25519MLKEM768, NamedGroup::X25519MLKEM768),
+        (kx_group::X25519, NamedGroup::X25519),
+    ] {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert.clone()).unwrap();
+        let provider = rustls::crypto::CryptoProvider {
+            kx_groups: vec![group],
+            ..rustls::crypto::aws_lc_rs::default_provider()
+        };
+        let mut client = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        client.alpn_protocols = vec![b"h2".to_vec()];
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(client));
+
+        let mut tls = None;
+        for _ in 0..100 {
+            if let Ok(tcp) = tokio::net::TcpStream::connect(addr).await {
+                let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+                tls = Some(connector.connect(name, tcp).await.expect("TLS handshake"));
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let mut tls = tls.expect("the gRPC TLS listener must come up");
+
+        let (_, session) = tls.get_ref();
+        assert_eq!(
+            session
+                .negotiated_key_exchange_group()
+                .expect("a group was negotiated")
+                .name(),
+            expected
+        );
+        assert_eq!(session.alpn_protocol(), Some(&b"h2"[..]));
+
+        // The connection is served: tonic answers the HTTP/2 preface with a
+        // SETTINGS frame (type 0x4).
+        tls.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00")
+            .await
+            .unwrap();
+        let mut frame = [0u8; 9];
+        tokio::time::timeout(Duration::from_secs(5), tls.read_exact(&mut frame))
+            .await
+            .expect("the server answers")
+            .expect("a frame header");
+        assert_eq!(frame[3], 0x4, "the first server frame is SETTINGS");
+    }
     server.abort();
 }

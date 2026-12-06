@@ -34,11 +34,13 @@
 //!
 //! # Crypto provider
 //!
-//! The configuration names the `ring` provider explicitly rather than reading
-//! the process default. The workspace links both `ring` and `aws-lc-rs`, so a
-//! process that never installed a default (a test binary, an embedder) would
-//! otherwise panic at the first handshake; `ring` matches the REST listener and
-//! the AMQP client.
+//! The configuration names its provider explicitly rather than reading the
+//! process default: `axiam_core::tls::crypto_provider()`, the one every AXIAM
+//! TLS endpoint uses (aws-lc-rs, `X25519MLKEM768` offered first, then X25519,
+//! P-256, P-384). The workspace links both `ring` and `aws-lc-rs`, so a process
+//! that never installed a default (a test binary, an embedder) would otherwise
+//! panic at the first handshake. The hybrid group is TLS 1.3-only; a directory
+//! that negotiates TLS 1.2 uses a classical group, as before.
 
 use std::sync::Arc;
 
@@ -75,7 +77,7 @@ pub enum TlsSetupError {
 /// error: it selects the `webpki-roots` bundle.
 pub fn client_config(trust_anchors_pem: &[String]) -> Result<Arc<ClientConfig>, TlsSetupError> {
     let roots = root_store(trust_anchors_pem)?;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(axiam_core::tls::crypto_provider());
     let config = ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
         .map_err(|_| TlsSetupError::Protocol)?
@@ -118,6 +120,24 @@ mod tests {
         let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         params.self_signed(&key).unwrap().pem()
+    }
+
+    /// PQ-KEX: the LDAP client offers the hybrid group first and still
+    /// negotiates TLS 1.2 with a directory that offers nothing newer.
+    #[test]
+    fn the_client_offers_x25519mlkem768_first_and_keeps_tls12() {
+        let config = client_config(&[ca_pem()]).unwrap();
+        assert!(axiam_core::tls::offers_post_quantum_first(
+            config.crypto_provider()
+        ));
+        let versions: Vec<_> = config
+            .crypto_provider()
+            .cipher_suites
+            .iter()
+            .map(|s| s.version().version)
+            .collect();
+        assert!(versions.contains(&rustls::ProtocolVersion::TLSv1_3));
+        assert!(versions.contains(&rustls::ProtocolVersion::TLSv1_2));
     }
 
     #[test]

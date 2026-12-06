@@ -16,7 +16,7 @@ workspace = true
 # No feature flags: the crate is pure Rust and, once it speaks LDAP, does so
 # over `rustls` -- there is no system library to make optional (plan §7 rule 5).
 [dependencies]
-axiam-core = { workspace = true }
+axiam-core = { workspace = true, features = ["tls"] }
 # #529 — the address guard (`axiam_pki::address`) is shared with the SMTP email
 # provider and lives beside `guarded_fetch`; `address.rs` here keeps the LDAP URL
 # form and re-exports the rest. Layer 1, so the edge points inward.
@@ -31,10 +31,12 @@ chrono = { workspace = true }
 serde_json = { workspace = true }
 x509-parser = { workspace = true }
 # T23.3.2 — the LDAP client (src/client.rs, src/tls.rs). `ldap3` over rustls
-# only (workspace pin: `default-features = false`, `tls-rustls-ring`); the
+# only (workspace pin: `default-features = false`, `tls-rustls-aws-lc-rs`); the
 # `ClientConfig` is built here, from the tenant's anchors or `webpki-roots`.
 ldap3 = { workspace = true }
-rustls = { workspace = true, features = ["ring"] }
+# PQ-KEX: the provider comes from `axiam_core::tls` (aws-lc-rs, X25519MLKEM768
+# first); rustls' default features already compile aws-lc-rs in.
+rustls = { workspace = true }
 rustls-pki-types = "1"
 webpki-roots = { workspace = true }
 tokio = { workspace = true, features = ["sync", "time", "rt", "macros", "net", "io-util"] }

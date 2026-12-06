@@ -2789,14 +2789,13 @@ fn serve_stub(cert: &Path, key: &Path) -> Stub {
         .collect::<Result<Vec<_>, _>>()
         .expect("a certificate");
     let key = PrivateKeyDer::from_pem_file(key).expect("the stub's key");
-    let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_protocol_versions(&[&rustls::version::TLS13])
-    .expect("TLS 1.3")
-    .with_no_client_auth()
-    .with_single_cert(certs, key)
-    .expect("the stub's certificate and key");
+    let tls =
+        rustls::ServerConfig::builder_with_provider(Arc::new(axiam_core::tls::crypto_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .expect("TLS 1.3")
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .expect("the stub's certificate and key");
     let answer = Arc::new(Mutex::new((200, String::new())));
     let shared = Arc::clone(&answer);
     let decisions = Arc::new(AtomicUsize::new(0));

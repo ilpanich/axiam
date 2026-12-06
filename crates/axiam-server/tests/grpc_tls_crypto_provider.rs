@@ -1,8 +1,8 @@
 //! Regression test for the gRPC-over-TLS handshake panic (REQ-15 AC-1).
 //!
-//! The server binary links BOTH rustls crypto providers — `ring` (explicitly,
-//! for the REST listener) and `aws-lc-rs` (transitively, e.g. via
-//! rustls-platform-verifier). With two providers present, rustls 0.23 refuses
+//! The server binary links BOTH rustls crypto providers — `ring` (transitively,
+//! e.g. via reqwest 0.12's `rustls-tls`) and `aws-lc-rs` (the listeners'
+//! provider since PQ-KEX). With two providers present, rustls 0.23 refuses
 //! to auto-select a process-level default, so any code that builds a
 //! `rustls::ServerConfig` through the *default* provider panics at
 //! `rustls-0.23/src/crypto/mod.rs` with:
@@ -13,12 +13,11 @@
 //! exactly that default-provider path. Before the fix, every gRPC-over-TLS
 //! handshake panicked on the tokio worker and the connection was dropped
 //! (0 bytes back) — while the REST listener kept working because
-//! `tls::build_rustls_server_config` passes `ring::default_provider()`
-//! explicitly. That asymmetry is what made the p2-tls13 gRPC benchmark fail
+//! `tls::build_rustls_server_config` passed its provider explicitly. That asymmetry is what made the p2-tls13 gRPC benchmark fail
 //! with "no gRPC connection, you must call connect first".
 //!
-//! `axiam-server`'s `main()` fixes this by installing `ring` as the process
-//! default at startup. This test mirrors that install and then drives the
+//! `axiam-server`'s `main()` fixes this by installing
+//! `axiam_core::tls::crypto_provider()` as the process default at startup. This test mirrors that install and then drives the
 //! previously-panicking path — `rustls::ServerConfig::builder()`, which
 //! resolves the process-default provider — proving it now builds cleanly.
 
@@ -27,9 +26,9 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
 #[test]
 fn grpc_server_tls_config_builds_from_process_default_provider() {
-    // Mirror crates/axiam-server/src/main.rs. Idempotent: `Err` means a provider
+    // Mirror crates/axiam-server/src/main.rs. Idempotent: `false` means a provider
     // was already installed by another test sharing this binary, which is fine.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    axiam_core::tls::install_process_default();
 
     assert!(
         rustls::crypto::CryptoProvider::get_default().is_some(),

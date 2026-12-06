@@ -119,12 +119,13 @@ fn gen_test_pki() -> TestPki {
 ///
 /// `rustls` is compiled with both provider features reachable in this
 /// dependency graph, so it will not choose one on its own; the server does the
-/// same thing at startup. `reqwest`'s rustls backend builds its own
-/// configuration and is unaffected either way — this is for the test listener.
+/// same thing at startup. reqwest 0.12's rustls backend takes the installed
+/// default when there is one (and `ring` otherwise), so this also decides what
+/// the probe's client offers.
 fn ensure_crypto_provider() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        axiam_core::tls::install_process_default();
     });
 }
 

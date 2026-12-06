@@ -364,7 +364,7 @@ impl TestServer {
     pub async fn start_with_ca(script: Script, ca: Arc<TestCa>) -> Self {
         let names: Vec<&str> = script.cert_names.iter().map(String::as_str).collect();
         let (chain, key) = ca.leaf(&names);
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(axiam_core::tls::crypto_provider());
         let versions: &[&rustls::SupportedProtocolVersion] = if script.tls12_only {
             &[&rustls::version::TLS12]
         } else {

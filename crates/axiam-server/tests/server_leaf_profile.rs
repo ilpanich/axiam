@@ -71,7 +71,7 @@ use uuid::Uuid;
 type TestDb = surrealdb::engine::local::Db;
 
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    Arc::new(axiam_core::tls::crypto_provider())
 }
 
 /// What the organization issued: its root, the tenant CA, and two leaves.

@@ -7,9 +7,15 @@
 //! to TLS 1.3 also satisfies V9.1.3 — every TLS 1.3 cipher suite is
 //! ASVS-approved, so no manual cipher-suite filtering is required.
 //!
-//! The `ring` crypto provider is selected explicitly (rather than relying on a
-//! process-default provider) so `build_rustls_server_config` is self-contained
-//! and deterministic regardless of what other crates in the tree pull in.
+//! The crypto provider is selected explicitly — `axiam_core::tls::crypto_provider()`,
+//! aws-lc-rs with the hybrid post-quantum `X25519MLKEM768` group offered first
+//! (PQ-KEX) — rather than read from the process default, so
+//! `build_rustls_server_config` is self-contained and deterministic regardless
+//! of what other crates in the tree pull in. rustls servers follow the
+//! *client's* group preference, so a client that prefers the hybrid group gets
+//! it and a client without ML-KEM negotiates X25519 (or P-256/P-384) as before;
+//! certificates, `CertificateVerify` signatures and the accepted signature set
+//! are unchanged.
 
 use std::fs::File;
 use std::io;
@@ -1306,7 +1312,7 @@ impl ClientCertVerifier for ReloadableClientCertVerifier {
             // The provider's full set: this is a capability advertisement, and
             // an empty list would make a handshake fail to negotiate rather
             // than fall through to the "no anchors" path above.
-            None => rustls::crypto::ring::default_provider()
+            None => axiam_core::tls::crypto_provider()
                 .signature_verification_algorithms
                 .supported_schemes(),
         }
@@ -1373,8 +1379,8 @@ pub fn build_rustls_server_config(tls: &TlsConfig) -> io::Result<ServerConfig> {
         )
     })?;
 
-    // TLS 1.3 only (ASVS V9.1.2). ring provider selected explicitly.
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    // TLS 1.3 only (ASVS V9.1.2). AXIAM's provider (PQ-KEX) selected explicitly.
+    let provider = Arc::new(axiam_core::tls::crypto_provider());
     let builder = ServerConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|e| io::Error::other(format!("rustls TLS 1.3 configuration failed: {e}")))?;
@@ -1436,7 +1442,7 @@ pub fn build_rustls_server_config(tls: &TlsConfig) -> io::Result<ServerConfig> {
     // endpoints are non-idempotent POSTs and early data is replayable
     // (see docs/security-profiles.md).
     config.session_storage = ServerSessionMemoryCache::new(RESUMPTION_CACHE_SIZE);
-    match rustls::crypto::ring::Ticketer::new() {
+    match axiam_core::tls::ticketer() {
         Ok(ticketer) => config.ticketer = ticketer,
         Err(e) => tracing::warn!(
             error = %e,
@@ -1838,12 +1844,13 @@ pub fn build_grpc_rustls_server_config_with_client_auth(
     key_path: &std::path::Path,
     client_auth: &GrpcClientAuth,
 ) -> io::Result<ServerConfig> {
-    // The same explicit `ring` selection the REST listener makes, and for the
-    // same reason: this build links both `ring` and `aws-lc-rs`, so anything
+    // The same explicit provider the REST listener uses (PQ-KEX: aws-lc-rs,
+    // X25519MLKEM768 first), and for the same reason: this build links both
+    // `ring` and `aws-lc-rs`, so anything
     // that resolves the *process-default* provider is one transitive dependency
     // away from panicking on every handshake (the failure
     // tests/grpc_tls_crypto_provider.rs documents).
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(axiam_core::tls::crypto_provider());
 
     // TLS 1.3 only (ASVS V9.1.2) — the pin tonic's `ServerTlsConfig` had no
     // knob for, which is half of what T-234 was about.
@@ -2351,7 +2358,7 @@ mod tests {
     fn verifier_builds_from_ca_bundle() {
         let pki = gen_test_pki();
         let ca_path = write_tmp("ca", &pki.ca_pem);
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(axiam_core::tls::crypto_provider());
         for mode in [ClientAuth::Optional, ClientAuth::Required] {
             let tls = TlsConfig {
                 enabled: true,
@@ -2384,7 +2391,7 @@ mod tests {
     #[test]
     fn clearing_the_anchors_stops_offering_client_auth() {
         let pki = gen_test_pki();
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(axiam_core::tls::crypto_provider());
         let tls = TlsConfig {
             enabled: true,
             client_auth: ClientAuth::Optional,
@@ -2506,7 +2513,7 @@ mod tests {
 
     /// A verifier with the test CA installed, under `policy`.
     fn verifier_with_test_ca(pki: &TestPki, policy: ClientAuth) -> ReloadableClientCertVerifier {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(axiam_core::tls::crypto_provider());
         let tls = TlsConfig {
             enabled: true,
             client_auth: policy,
@@ -2663,7 +2670,7 @@ mod tests {
             .push(rcgen::DnType::CommonName, "client");
         let leaf = leaf_params.signed_by(&leaf_key, &sub_issuer).unwrap();
 
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(axiam_core::tls::crypto_provider());
         let verifier = ReloadableClientCertVerifier::empty(ClientAuth::OptionalSelfSigned);
         verifier
             .replace(
@@ -2760,7 +2767,7 @@ mod tests {
                 .add(CertificateDer::from_pem_slice(pki.ca_pem.as_bytes()).unwrap())
                 .unwrap();
             let client_config = rustls::ClientConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
+                axiam_core::tls::crypto_provider(),
             ))
             .with_protocol_versions(&[&rustls::version::TLS13])
             .unwrap()
@@ -3066,7 +3073,7 @@ mod tests {
             .add(CertificateDer::from_pem_slice(pki.ca_pem.as_bytes()).unwrap())
             .unwrap();
 
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(axiam_core::tls::crypto_provider());
         let builder = rustls::ClientConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])
             .unwrap()
@@ -3108,7 +3115,7 @@ mod tests {
     }
 
     fn certified_from_pem(cert_pem: &str, key_pem: &str) -> CertifiedKey {
-        let provider = rustls::crypto::ring::default_provider();
+        let provider = axiam_core::tls::crypto_provider();
         read_certified_key(
             &write_tmp("ck-cert", cert_pem),
             &write_tmp("ck-key", key_pem),
@@ -3158,7 +3165,7 @@ mod tests {
         let resolver = ReloadableCertResolver::new(original);
 
         // The new chain with the OLD key: exactly the half-updated pair.
-        let provider = rustls::crypto::ring::default_provider();
+        let provider = axiam_core::tls::crypto_provider();
         let err = read_certified_key(
             &write_tmp("halfway-cert", &renewed_cert),
             &write_tmp("halfway-key", &pki.server_key_pem),
@@ -3196,7 +3203,7 @@ mod tests {
         };
         build_rustls_server_config(&tls).expect("the boot path must accept this pair");
 
-        let provider = rustls::crypto::ring::default_provider();
+        let provider = axiam_core::tls::crypto_provider();
         read_certified_key(&cert_path, &key_path, &provider)
             .expect("the reload path must accept the same pair");
     }
@@ -3226,7 +3233,7 @@ mod tests {
         let cert_path = write_tmp("reload-cert", &pki.server_cert_pem);
         let key_path = write_tmp("reload-key", &pki.server_key_pem);
 
-        let provider = rustls::crypto::ring::default_provider();
+        let provider = axiam_core::tls::crypto_provider();
         let original = read_certified_key(&cert_path, &key_path, &provider).unwrap();
         let original_der = original.cert.clone();
         let resolver = ReloadableCertResolver::new(original);
@@ -3269,7 +3276,7 @@ mod tests {
         let cert_path = write_tmp("halfway-reload-cert", &pki.server_cert_pem);
         let key_path = write_tmp("halfway-reload-key", &pki.server_key_pem);
 
-        let provider = rustls::crypto::ring::default_provider();
+        let provider = axiam_core::tls::crypto_provider();
         let original = read_certified_key(&cert_path, &key_path, &provider).unwrap();
         let original_der = original.cert.clone();
         let resolver = ReloadableCertResolver::new(original);
@@ -3305,7 +3312,7 @@ mod tests {
         let cert_path = write_tmp("gone-cert", &pki.server_cert_pem);
         let key_path = write_tmp("gone-key", &pki.server_key_pem);
 
-        let provider = rustls::crypto::ring::default_provider();
+        let provider = axiam_core::tls::crypto_provider();
         let original = read_certified_key(&cert_path, &key_path, &provider).unwrap();
         let original_der = original.cert.clone();
         let resolver = ReloadableCertResolver::new(original);
@@ -3422,7 +3429,7 @@ mod tests {
         let original_der = original.cert.clone();
         let resolver = Arc::new(ReloadableCertResolver::new(original));
 
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(axiam_core::tls::crypto_provider());
         let config = Arc::new(
             ServerConfig::builder_with_provider(provider)
                 .with_protocol_versions(&[&rustls::version::TLS13])
@@ -3598,7 +3605,7 @@ mod tests {
         let pki = gen_test_pki();
         let cert = write_tmp("grpc-shared-cert", &pki.server_cert_pem);
         let key = write_tmp("grpc-shared-key", &pki.server_key_pem);
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(axiam_core::tls::crypto_provider());
 
         let rest = shared_resolver(&cert, &key, &provider).expect("first registration");
         let grpc = shared_resolver(&cert, &key, &provider).expect("second lookup");
@@ -3621,7 +3628,7 @@ mod tests {
         let key = write_tmp("grpc-distinct-key", &pki.server_key_pem);
         let other_cert = write_tmp("grpc-distinct-cert-2", &pki.server_cert_pem);
         let other_key = write_tmp("grpc-distinct-key-2", &pki.server_key_pem);
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(axiam_core::tls::crypto_provider());
 
         let first = shared_resolver(&cert, &key, &provider).expect("first pair");
         let second = shared_resolver(&other_cert, &other_key, &provider).expect("second pair");
@@ -3768,7 +3775,7 @@ mod tests {
     fn one_unreadable_leaf_does_not_block_another_leafs_renewal() {
         let _registry = leaf_registry_lock();
         let pki = gen_test_pki();
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(axiam_core::tls::crypto_provider());
 
         let good_cert = write_tmp("multi-good-cert", &pki.server_cert_pem);
         let good_key = write_tmp("multi-good-key", &pki.server_key_pem);
@@ -3813,7 +3820,7 @@ mod tests {
     fn a_later_failure_does_not_mask_the_first() {
         let _registry = leaf_registry_lock();
         let pki = gen_test_pki();
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(axiam_core::tls::crypto_provider());
 
         let a_cert = write_tmp("mask-a-cert", &pki.server_cert_pem);
         let a_key = write_tmp("mask-a-key", &pki.server_key_pem);
@@ -3937,7 +3944,7 @@ mod tests {
     fn one_reload_covers_every_registered_leaf() {
         let _registry = leaf_registry_lock();
         let pki = gen_test_pki();
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(axiam_core::tls::crypto_provider());
 
         let untouched_cert = write_tmp("multi-untouched-cert", &pki.server_cert_pem);
         let untouched_key = write_tmp("multi-untouched-key", &pki.server_key_pem);
@@ -4227,5 +4234,299 @@ mod tests {
         assert_eq!(reload_grpc_trust_anchors(Some(&elsewhere)), None);
         assert_eq!(reload_grpc_trust_anchors(None), None);
         assert_eq!(reload_grpc_trust_anchors(Some(&ca)), Some(1));
+    }
+
+    // ---------------------------------------------------------------------
+    // PQ-KEX — hybrid post-quantum key exchange (X25519MLKEM768)
+    // ---------------------------------------------------------------------
+    //
+    // Every test below drives the production config builders with a client
+    // that offers exactly one key-exchange group, so the group the handshake
+    // ends on is the one under test and not whatever both sides prefer.
+
+    use rustls::NamedGroup;
+    use rustls::crypto::aws_lc_rs::kx_group;
+
+    /// A client whose provider offers only `groups` (aws-lc-rs otherwise).
+    fn single_group_client(
+        trusted_ca_pem: &str,
+        identity: Option<(&str, &str)>,
+        groups: Vec<&'static dyn rustls::crypto::SupportedKxGroup>,
+        alpn: &[&[u8]],
+    ) -> rustls::ClientConnection {
+        use rustls::pki_types::pem::PemObject;
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+
+        let mut roots = RootCertStore::empty();
+        roots
+            .add(CertificateDer::from_pem_slice(trusted_ca_pem.as_bytes()).unwrap())
+            .unwrap();
+        let provider = rustls::crypto::CryptoProvider {
+            kx_groups: groups,
+            ..rustls::crypto::aws_lc_rs::default_provider()
+        };
+        let builder = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_root_certificates(roots);
+        let mut config = match identity {
+            Some((cert_pem, key_pem)) => builder
+                .with_client_auth_cert(
+                    vec![CertificateDer::from_pem_slice(cert_pem.as_bytes()).unwrap()],
+                    PrivateKeyDer::from_pem_slice(key_pem.as_bytes()).unwrap(),
+                )
+                .unwrap(),
+            None => builder.with_no_client_auth(),
+        };
+        config.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+        rustls::ClientConnection::new(Arc::new(config), ServerName::try_from("localhost").unwrap())
+            .expect("client connection")
+    }
+
+    /// The group both ends report, asserting they agree.
+    fn negotiated(client: &rustls::Connection, server: &rustls::Connection) -> NamedGroup {
+        let c = client
+            .negotiated_key_exchange_group()
+            .expect("client: a group was negotiated")
+            .name();
+        let s = server
+            .negotiated_key_exchange_group()
+            .expect("server: a group was negotiated")
+            .name();
+        assert_eq!(c, s, "both ends must report the same group");
+        c
+    }
+
+    fn rest_server(pki: &TestPki, client_auth: ClientAuth) -> rustls::Connection {
+        let tls = TlsConfig {
+            enabled: true,
+            cert_path: Some(write_tmp("pq-srv-cert", &pki.server_cert_pem)),
+            key_path: Some(write_tmp("pq-srv-key", &pki.server_key_pem)),
+            client_auth,
+            client_ca_path: Some(write_tmp("pq-ca", &pki.ca_pem)),
+            ..TlsConfig::default()
+        };
+        let config = build_rustls_server_config(&tls).expect("REST config must build");
+        rustls::Connection::Server(rustls::ServerConnection::new(Arc::new(config)).unwrap())
+    }
+
+    #[test]
+    fn both_listeners_offer_the_hybrid_group_first() {
+        let pki = gen_test_pki();
+        let rest = build_rustls_server_config(&TlsConfig {
+            enabled: true,
+            cert_path: Some(write_tmp("pq-order-cert", &pki.server_cert_pem)),
+            key_path: Some(write_tmp("pq-order-key", &pki.server_key_pem)),
+            ..TlsConfig::default()
+        })
+        .unwrap();
+        let grpc = build_grpc_rustls_server_config(
+            &write_tmp("pq-order-gcert", &pki.server_cert_pem),
+            &write_tmp("pq-order-gkey", &pki.server_key_pem),
+        )
+        .unwrap();
+        for (name, config) in [("REST", &rest), ("gRPC", &grpc)] {
+            assert!(
+                axiam_core::tls::offers_post_quantum_first(config.crypto_provider()),
+                "{name}: X25519MLKEM768 must be the first group"
+            );
+        }
+    }
+
+    /// A client offering ONLY X25519MLKEM768 completes the REST listener's
+    /// handshake on it.
+    #[test]
+    fn rest_listener_negotiates_x25519mlkem768_with_a_pq_only_client() {
+        let pki = gen_test_pki();
+        let mut server = rest_server(&pki, ClientAuth::Off);
+        let mut client = rustls::Connection::Client(single_group_client(
+            &pki.ca_pem,
+            None,
+            vec![kx_group::X25519MLKEM768],
+            &[b"h2"],
+        ));
+        drive_handshake(&mut client, &mut server).expect("PQ-only handshake");
+        assert!(!client.is_handshaking() && !server.is_handshaking());
+        assert_eq!(negotiated(&client, &server), NamedGroup::X25519MLKEM768);
+        assert_eq!(
+            server.protocol_version(),
+            Some(rustls::ProtocolVersion::TLSv1_3)
+        );
+    }
+
+    /// Clients without ML-KEM still connect: X25519 and P-256 only.
+    #[test]
+    fn rest_listener_still_accepts_classical_only_clients() {
+        let pki = gen_test_pki();
+        for (group, expected) in [
+            (kx_group::X25519, NamedGroup::X25519),
+            (kx_group::SECP256R1, NamedGroup::secp256r1),
+        ] {
+            let mut server = rest_server(&pki, ClientAuth::Off);
+            let mut client = rustls::Connection::Client(single_group_client(
+                &pki.ca_pem,
+                None,
+                vec![group],
+                &[b"http/1.1"],
+            ));
+            drive_handshake(&mut client, &mut server).expect("classical handshake");
+            assert!(!client.is_handshaking() && !server.is_handshaking());
+            assert_eq!(negotiated(&client, &server), expected);
+        }
+    }
+
+    /// The listener follows the client's group preference: a client listing
+    /// X25519 before the hybrid group gets X25519, with no retry. Pinned so
+    /// nobody reads "the server supports X25519MLKEM768" as "the server forces
+    /// it" — whether a connection is post-quantum is the client's choice,
+    /// which is why the SDK contract (§6.2) tells clients to offer it first.
+    #[test]
+    fn a_client_preferring_x25519_gets_x25519_without_a_retry() {
+        let pki = gen_test_pki();
+        let mut server = rest_server(&pki, ClientAuth::Off);
+        let mut client = rustls::Connection::Client(single_group_client(
+            &pki.ca_pem,
+            None,
+            vec![kx_group::X25519, kx_group::X25519MLKEM768],
+            &[b"h2"],
+        ));
+        drive_handshake(&mut client, &mut server).expect("handshake");
+        assert_eq!(negotiated(&client, &server), NamedGroup::X25519);
+    }
+
+    /// Device mTLS over the hybrid group: the chain is verified against the
+    /// configured anchor, and the SPKI fingerprint device authentication
+    /// matches on is the leaf's — the key exchange changes neither.
+    #[test]
+    fn device_mtls_over_x25519mlkem768_still_passes_chain_and_fingerprint_checks() {
+        use sha2::{Digest, Sha256};
+
+        let pki = gen_test_pki();
+        let mut server = rest_server(&pki, ClientAuth::Required);
+        let mut client = rustls::Connection::Client(single_group_client(
+            &pki.ca_pem,
+            Some((&pki.client_cert_pem, &pki.client_key_pem)),
+            vec![kx_group::X25519MLKEM768],
+            &[b"h2"],
+        ));
+        drive_handshake(&mut client, &mut server).expect("PQ-only mTLS handshake");
+        assert_eq!(negotiated(&client, &server), NamedGroup::X25519MLKEM768);
+
+        let peer = server.peer_certificates().expect("verified client chain");
+        let leaf = peer.first().unwrap();
+        let verified =
+            axiam_api_rest::VerifiedClientCert::from_der(leaf.as_ref(), CertTrust::ChainedToAnchor)
+                .expect("parse the verified leaf");
+        assert!(
+            verified
+                .sans
+                .iter()
+                .any(|s| s == "URI:spiffe://axiam/device-01")
+        );
+
+        // The fingerprint, computed independently from the PEM the device holds.
+        let device_der =
+            rustls::pki_types::CertificateDer::from_pem_slice(pki.client_cert_pem.as_bytes())
+                .unwrap();
+        let (_, parsed) = x509_parser::parse_x509_certificate(device_der.as_ref()).unwrap();
+        let expected = hex::encode(Sha256::digest(parsed.public_key().raw));
+        assert_eq!(verified.spki_sha256, expected);
+
+        // Required still means required under the hybrid group.
+        let mut server = rest_server(&pki, ClientAuth::Required);
+        let mut anonymous = rustls::Connection::Client(single_group_client(
+            &pki.ca_pem,
+            None,
+            vec![kx_group::X25519MLKEM768],
+            &[b"h2"],
+        ));
+        assert!(drive_handshake(&mut anonymous, &mut server).is_err());
+
+        // And a leaf of a CA the listener does not trust is refused.
+        let stranger = gen_test_pki();
+        let mut server = rest_server(&pki, ClientAuth::Required);
+        let mut foreign = rustls::Connection::Client(single_group_client(
+            &pki.ca_pem,
+            Some((&stranger.client_cert_pem, &stranger.client_key_pem)),
+            vec![kx_group::X25519MLKEM768],
+            &[b"h2"],
+        ));
+        assert!(drive_handshake(&mut foreign, &mut server).is_err());
+    }
+
+    fn grpc_server(config: &Arc<ServerConfig>) -> rustls::Connection {
+        rustls::Connection::Server(rustls::ServerConnection::new(Arc::clone(config)).unwrap())
+    }
+
+    /// The gRPC listener, PQ-only and X25519-only, with ALPN `h2`.
+    #[test]
+    fn grpc_listener_negotiates_x25519mlkem768_and_keeps_x25519() {
+        let pki = gen_test_pki();
+        let config = Arc::new(
+            build_grpc_rustls_server_config(
+                &write_tmp("pq-grpc-cert", &pki.server_cert_pem),
+                &write_tmp("pq-grpc-key", &pki.server_key_pem),
+            )
+            .unwrap(),
+        );
+        for (group, expected) in [
+            (kx_group::X25519MLKEM768, NamedGroup::X25519MLKEM768),
+            (kx_group::X25519, NamedGroup::X25519),
+        ] {
+            let mut server = grpc_server(&config);
+            let mut client = rustls::Connection::Client(single_group_client(
+                &pki.ca_pem,
+                None,
+                vec![group],
+                &[b"h2"],
+            ));
+            drive_handshake(&mut client, &mut server).expect("gRPC handshake");
+            assert!(!client.is_handshaking() && !server.is_handshaking());
+            assert_eq!(negotiated(&client, &server), expected);
+            assert_eq!(server.alpn_protocol(), Some(&b"h2"[..]));
+        }
+    }
+
+    /// The trust-anchor hot reload still works under the hybrid group: a
+    /// device of a CA added by reload is refused before and accepted after,
+    /// on the same listener, with X25519MLKEM768 negotiated.
+    #[test]
+    fn grpc_trust_anchor_hot_reload_works_over_x25519mlkem768() {
+        let pki = gen_test_pki();
+        let newcomer = gen_test_pki();
+        let ca = write_tmp("pq-reload-ca", &pki.ca_pem);
+        let config = Arc::new(
+            build_grpc_rustls_server_config_with_client_auth(
+                &write_tmp("pq-reload-cert", &pki.server_cert_pem),
+                &write_tmp("pq-reload-key", &pki.server_key_pem),
+                &GrpcClientAuth::required(&ca),
+            )
+            .unwrap(),
+        );
+        let device = |who: &TestPki| {
+            rustls::Connection::Client(single_group_client(
+                &pki.ca_pem,
+                Some((who.client_cert_pem.as_str(), who.client_key_pem.as_str())),
+                vec![kx_group::X25519MLKEM768],
+                &[b"h2"],
+            ))
+        };
+
+        let mut server = grpc_server(&config);
+        assert!(
+            drive_handshake(&mut device(&newcomer), &mut server).is_err(),
+            "the newcomer's CA is not an anchor yet"
+        );
+
+        std::fs::write(&ca, format!("{}{}", pki.ca_pem, newcomer.ca_pem)).unwrap();
+        assert_eq!(reload_grpc_trust_anchors(Some(&ca)), Some(2));
+
+        for who in [&pki, &newcomer] {
+            let mut server = grpc_server(&config);
+            let mut client = device(who);
+            drive_handshake(&mut client, &mut server).expect("accepted after the reload");
+            assert_eq!(negotiated(&client, &server), NamedGroup::X25519MLKEM768);
+            assert!(server.peer_certificates().is_some());
+        }
     }
 }

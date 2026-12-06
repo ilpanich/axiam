@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["POST_QUANTUM_KX_GROUP"],"fn":["crypto_provider","install_process_default","offers_post_quantum_first","process_default_prefers_post_quantum","ticketer"],"static":["SIGNATURE_VERIFICATION"]};

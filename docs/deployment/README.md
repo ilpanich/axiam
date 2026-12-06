@@ -182,12 +182,14 @@ Two points, stated plainly:
   when its client offers the hybrid group first; a client that does not gets
   X25519 (or P-256/P-384) exactly as before, and nothing can be made to require
   it. In the high-security profile (`just prod-up-security`) the hop from the
-  frontend's nginx to the server is post-quantum when that nginx is linked
-  against OpenSSL 3.5 or later, whose default groups put X25519MLKEM768 first;
-  with an older OpenSSL it stays classical. Pin it explicitly with
-  `proxy_ssl_conf_command Groups X25519MLKEM768:X25519:prime256v1;` in each
-  `location` that proxies to the server — only with OpenSSL ≥ 3.5, since an
-  unknown group fails nginx's start. Devices connecting directly with mTLS get
+  frontend's nginx to the server **is post-quantum**: the shipped frontend
+  image runs nginx on OpenSSL 3.5 (Alpine 3.24), and `docker/nginx.conf.template`
+  pins `proxy_ssl_conf_command Groups X25519MLKEM768:X25519:prime256v1;` in each
+  `location` that proxies to the server, so a base-image change cannot silently
+  drop it. If you build the frontend on another base, it needs OpenSSL ≥ 3.5:
+  an unknown group makes nginx refuse to start, in every profile, because the
+  variable `proxy_pass` makes nginx build that TLS context even for an
+  `http://` origin. Devices connecting directly with mTLS get
   the hybrid group if their TLS stack offers it; the AXIAM SDKs do where their
   runtime can (`sdks/CONTRACT.md` §6.2). AXIAM's outbound clients — Vault and
   identity providers over HTTPS, the broker over AMQPS, LDAP directories, SMTP —

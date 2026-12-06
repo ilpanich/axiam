@@ -674,7 +674,12 @@
 > first group *in the client's order* that they support, so the listeners make the
 > hybrid group available and the client decides; a client without ML-KEM
 > negotiates X25519 or P-256/P-384 as before, and nothing requires the hybrid
-> group (no "require post-quantum" option was added). Outbound, AXIAM offers it
+> group (no "require post-quantum" option was added). The shipped frontend
+> nginx (OpenSSL 3.5.x, Alpine 3.24) pins `proxy_ssl_conf_command Groups
+> X25519MLKEM768:X25519:prime256v1` towards the server, so the
+> frontend-to-server hop of `just prod-up-security` is post-quantum; verified
+> against an upstream accepting only X25519MLKEM768, with a negative control
+> (nginx limited to X25519) that fails the handshake. Outbound, AXIAM offers it
 > first and takes what the peer supports; an LDAP directory on TLS 1.2 stays
 > classical. Signatures are unchanged: certificates, `CertificateVerify`, the
 > Ed25519 JWTs and the PKI stay classical, and the signature algorithms accepted

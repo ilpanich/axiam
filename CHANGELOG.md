@@ -21,6 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   P-256/P-384 as before, and nothing requires it (there is no "require
   post-quantum" setting). The LDAP client keeps TLS 1.3 + 1.2; a directory on
   TLS 1.2 stays classical.
+- The frontend's nginx pins `proxy_ssl_conf_command Groups
+  X25519MLKEM768:X25519:prime256v1` towards the server
+  (`docker/nginx.conf.template`), so the frontend-to-server hop of
+  `just prod-up-security` is post-quantum. The shipped image runs OpenSSL 3.5;
+  a custom frontend base image must provide OpenSSL ≥ 3.5, or nginx will not
+  start (in every profile).
 - **What stays classical:** certificates and their signatures (including the
   handshake's `CertificateVerify`), the Ed25519 JWTs, `axiam-pki` and
   `KeyAlgorithm`. The signature algorithms accepted from client certificates

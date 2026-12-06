@@ -147,6 +147,15 @@ server {
         proxy_ssl_verify_depth 3;
         proxy_ssl_trusted_certificate ${AXIAM_BACKEND_CA};
         proxy_ssl_protocols TLSv1.3;
+        # Post-quantum key exchange to the backend (PQ-KEX). axiam-server's
+        # rustls listener supports X25519MLKEM768 but follows the CLIENT's group
+        # preference, so this hop is post-quantum only if nginx asks first.
+        # OpenSSL 3.5's defaults already do; pinned so a base-image change
+        # cannot silently drop it. Requires OpenSSL >= 3.5 (the image runs
+        # 3.5.x): an unknown group fails `nginx -t` in EVERY profile, because
+        # the variable proxy_pass makes nginx build this TLS context even for
+        # an http:// origin. X25519 and P-256 stay as fallbacks.
+        proxy_ssl_conf_command Groups X25519MLKEM768:X25519:prime256v1;
     }
 
     # SEC-016: Proxy OAuth2 endpoints to the backend.
@@ -189,6 +198,7 @@ server {
         proxy_ssl_verify_depth 3;
         proxy_ssl_trusted_certificate ${AXIAM_BACKEND_CA};
         proxy_ssl_protocols TLSv1.3;
+        proxy_ssl_conf_command Groups X25519MLKEM768:X25519:prime256v1;
         add_header X-Frame-Options "DENY" always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header Referrer-Policy "strict-origin-when-cross-origin" always;
@@ -218,6 +228,7 @@ server {
         proxy_ssl_verify_depth 3;
         proxy_ssl_trusted_certificate ${AXIAM_BACKEND_CA};
         proxy_ssl_protocols TLSv1.3;
+        proxy_ssl_conf_command Groups X25519MLKEM768:X25519:prime256v1;
         add_header X-Frame-Options "DENY" always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header Referrer-Policy "strict-origin-when-cross-origin" always;

@@ -11,8 +11,10 @@ revocation. See also: [Admin Guide](../admin/README.md),
 
 ## Security model
 
-- Certificates are X.509, generated with either **RSA-4096** or **Ed25519**
-  keys (`key_algorithm`).
+- Certificates are X.509, generated with **RSA-4096**, **Ed25519**,
+  **ECDSA P-384** or **ECDSA P-521** keys (`key_algorithm`: `Rsa4096`,
+  `Ed25519`, `EcdsaP384`, `EcdsaP521`). See [Choosing a key
+  algorithm](#choosing-a-key-algorithm): it decides who can validate the chain.
 - **Private keys are returned exactly once**, in the response body of the
   generate call, and are **never stored server-side**. Save the
   `private_key_pem` field immediately — it cannot be retrieved again; if
@@ -110,6 +112,8 @@ PKCS#8 `-----BEGIN PRIVATE KEY-----` block.
   readers that take the long form (OpenSSL 3.2+ among them) take this one too. There is no request option to choose: `openssl pkey -in key.pem -noout`
   succeeds on what you receive.
 - **RSA-4096** is the ordinary PKCS#8 `RSAPrivateKey`, unchanged.
+- **ECDSA P-384 / P-521** is PKCS#8 wrapping an RFC 5915 `ECPrivateKey` with
+  its named curve; OpenSSL 1.1 and later read it.
 
 A key issued before 1.1.0 is in the longer form; a stored CA key keeps working
 in either, and a device that cannot read an older key is re-issued rather than
@@ -142,7 +146,7 @@ The certificate is refused unless it is genuinely usable as a CA:
 | Not a PEM-encoded X.509 certificate | Nothing to import. |
 | Basic Constraints does not say `CA:TRUE` | A leaf imported as a CA appears in the issuing-CA list and everything it signs is rejected by anything that checks the chain. |
 | Already expired | Leaf validity is capped to the CA's, so it could never issue anything. |
-| Public key algorithm is neither Ed25519 nor RSA | AXIAM cannot sign with it. |
+| Public key algorithm is not Ed25519, RSA, or ECDSA on P-384 or P-521 | AXIAM cannot sign with it. A P-256 CA is refused by name: AXIAM does not issue under P-256 CA keys, which the Chrome Root Program stops accepting in Chrome 164 (2027-03-15). |
 | The supplied key does not match the certificate | Storing the pair would produce a CA that lists as issuable and dies at the first signature. |
 
 `private_key_pem` is **optional**, and the two cases are genuinely different:
@@ -174,6 +178,33 @@ and a client timeout set for Ed25519 will fire. Ed25519 generation is
 instantaneous, its signatures are smaller, and it is the right default; choose
 RSA-4096 when something in the fleet cannot verify Ed25519, which is the
 decision this field exists to let you make.
+
+## Choosing a key algorithm
+
+The same four values apply to CAs (generated, intermediate, imported) and to
+leaves (generated or CSR-signed). A CA signs with the hash matched to its key:
+SHA-256 for RSA, SHA-384 for P-384, SHA-512 for P-521, Ed25519 for Ed25519.
+
+| `key_algorithm` | AXIAM and the SDKs (rustls, Go, Java, .NET, OpenSSL) | Browsers | Notes |
+| --- | --- | --- | --- |
+| `Ed25519` | yes | **no** | Fast, small; the default for devices and services. Chrome refuses an Ed25519 TLS leaf (`ERR_SSL_VERSION_OR_CIPHER_MISMATCH`), and NSS cannot even import an Ed25519 root, so a browser cannot validate any chain with Ed25519 in it. |
+| `Rsa4096` | yes | yes | Slow to generate (seconds; see above). |
+| `EcdsaP384` | yes | yes, as a leaf and as a CA | **The choice for a `Server` certificate a browser will see**, and for a CA whose chains a browser validates. Fast to generate. |
+| `EcdsaP521` | yes (AXIAM's listeners accept P-521 in releases after 1.4.2) | as a **CA** in Chrome today; **not** as a TLS leaf | Chrome negotiates no P-521 signature in the handshake, so a P-521 server leaf fails. A P-521 root is outside the Chrome and Mozilla root-program policies: it works only as a locally installed anchor, for as long as browsers keep allowing that. Use it for device and service PKIs. |
+
+Measured with Chrome for Testing 158 against chains made by OpenSSL, each root
+installed as a local anchor: P-384 root → P-384 leaf, P-521 root → P-384 leaf,
+P-384 root → P-256 leaf and RSA root → RSA leaf load; any Ed25519 or P-521
+leaf fails the handshake; an Ed25519 root cannot be installed in NSS 3.98.
+
+There is no `EcdsaP256`. The Chrome Root Program refuses P-256 **CA** keys from
+Chrome 164 (2027-03-15), so AXIAM does not start issuing under them; a P-256 CA
+import and a P-256 CSR are refused with a message naming P-384.
+
+Post-quantum signatures (ML-DSA) are not offered yet, neither as a key AXIAM
+generates nor as a signature its TLS listeners accept: their certificate
+profile and TLS code points are not final, and no browser validates them.
+Key exchange is post-quantum already — see the Deployment Guide.
 
 ## CA key custody
 
@@ -881,9 +912,9 @@ one profile both leaf paths and both custodians share:
 
 | Type | Key | keyUsage | extendedKeyUsage |
 | --- | --- | --- | --- |
-| `User`, `Service`, `Device` | Ed25519 | digitalSignature | clientAuth |
+| `User`, `Service`, `Device` | Ed25519, ECDSA | digitalSignature | clientAuth |
 | `User`, `Service`, `Device` | RSA | digitalSignature, keyEncipherment | clientAuth |
-| `Server` | Ed25519 | digitalSignature | serverAuth |
+| `Server` | Ed25519, ECDSA | digitalSignature | serverAuth |
 | `Server` | RSA | digitalSignature, keyEncipherment | serverAuth |
 | `SamlSigning` (internal) | RSA-4096 | digitalSignature | documentSigning |
 
@@ -952,8 +983,9 @@ else's key rather than mint your own:
   leaf either way, since the in-process path overwrites it and Vault ignores
   it.
 - **Key policy is enforced on the actual key, not its label.** The CSR's
-  public key must be Ed25519, or RSA with a *measured* modulus of at least
-  4096 bits — an RSA-2048 key is refused even if something upstream of you
+  public key must be Ed25519, ECDSA on P-384 or P-521 (signed with SHA-256,
+  SHA-384 or SHA-512 — `openssl req` uses SHA-256 unless told otherwise), or
+  RSA with a *measured* modulus of at least 4096 bits — an RSA-2048 key is refused even if something upstream of you
   labelled it otherwise, because AXIAM reads the SPKI itself rather than
   trusting a name.
 - **The response carries no key.** It is a plain `Certificate` — the same

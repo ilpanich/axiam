@@ -5524,6 +5524,15 @@ C# is the one documented deviation from the `buf` codegen pipeline. The C# SDK u
 No SDK currently ships a dedicated `CHANGELOG.md`; breaking changes to this contract are
 recorded here until one exists.
 
+- **2026-12-06 (contract 1.71)** — **`KeyAlgorithm` gains `"EcdsaP384"` and `"EcdsaP521"`;
+  no operation added or removed.** The value appears in requests (`ca_certificates.generate`,
+  intermediates, `certificates.generate`) and in responses (every CA and certificate a list or get
+  returns, imported and CSR-signed ones included). Breaking for an SDK that decodes
+  `key_algorithm` as a closed enum: one P-384 certificate fails the whole list. Every SDK
+  re-vendors `openapi.json`, decodes `KeyAlgorithm` as an open enumeration (the §27.13 rule), and
+  — where §6.1 loads a client key — accepts P-384 and P-521 PKCS#8 keys where its TLS stack
+  can. Recorded in **§34.15**.
+
 - **2026-12-06 (contract 1.70)** — **no new operation and no REST, gRPC or AMQP schema
   change; nothing on the wire is required to change.** Adds [§6.2](#§62-post-quantum-key-exchange):
   on every TLS transport an SDK offers the hybrid post-quantum group `X25519MLKEM768` first
@@ -15922,6 +15931,34 @@ the confidentiality of recorded sessions; it does not make authentication post-q
 **Conformance statements.** An SDK states conformance to contract 1.70 once (a) to (e) are in
 place and its (f) row is filled in; a transport that cannot offer the group in any runtime the
 SDK supports conforms by recording that in its row and reporting `false` for it.
+
+### §34.15 Contract 1.71 — ECDSA P-384 and P-521 keys
+
+**The server change.** `KeyAlgorithm` (schema `KeyAlgorithm` in `openapi.json`) was
+`"Rsa4096" | "Ed25519"`; it is now `"Rsa4096" | "Ed25519" | "EcdsaP384" | "EcdsaP521"`. A CA of
+either new kind signs with SHA-384 (P-384) or SHA-512 (P-521); a leaf of either kind is
+`digitalSignature`-only. AXIAM's TLS listeners accept ECDSA P-521 signatures and certificates
+from peers (they already accepted P-256 and P-384), so a §6.1 device may hold a P-384 or P-521
+key under a P-384 or P-521 CA. ML-DSA is neither issued nor accepted. P-256 is not a value: a
+P-256 CSR or CA import is a `400` whose message names P-384.
+
+| Clause | Where | Level | SDKs it obliges |
+|---|---|---|---|
+| (a) Re-vendor `openapi.json` and `management-registry.json`; a generated `KeyAlgorithm` type gains both values | §27.8 | normative | all eleven |
+| (b) Decode `key_algorithm` (on `CaCertificate`, `GeneratedCaCertificate`, `Certificate`, `GeneratedCertificate` and every list of them) as an **open** enumeration: an unrecognised value does not fail the response, and its text is kept where the language has no natural carrier — §27.13 rule 2, which this extends from `CertificateType` to `KeyAlgorithm` | §27.13 | normative | all eleven |
+| (c) A request builder accepts the two new values; an SDK MUST NOT refuse them client-side, and MUST NOT send an unknown value it decoded (§34.4 R-22) | §27.4 | normative | all eleven |
+| (d) §6.1 client identities: a PEM PKCS#8 P-384 or P-521 private key loads and is presented, wherever the SDK's TLS stack can sign with it; where it cannot (for example a rustls build on the `ring` provider, which has no P-521 signer), construction fails with the §6.1 clear error naming the curve rather than failing at the handshake | §6.1 | MUST (P-384), SHOULD (P-521) | the eleven that ship §6.1 |
+| (e) Server certificates: an AXIAM listener whose own certificate is P-384 or P-521 under a P-384 or P-521 CA (trusted through `with_custom_ca`) is verified like any other; an SDK whose stack cannot verify a P-521 chain records it in its README | §6 | SHOULD | all eleven |
+| (f) Tests: decoding a `Certificate` and a list with `"EcdsaP384"`, `"EcdsaP521"` and an unknown value; where (d) applies, a P-384 and a P-521 client identity load | — | normative | all eleven |
+
+**Informative, for READMEs.** A browser validates a P-384 chain and an RSA chain; it does not
+validate Ed25519 (as leaf or CA) or a P-521 TLS leaf. `EcdsaP384` is therefore the value for a
+`Server` certificate a browser will see. This is a property of the certificate the SDK asks
+for, not of the SDK.
+
+**Conformance statements.** An SDK states conformance to contract 1.71 once (a), (b), (c) and
+(f) are in place and (d)/(e) are implemented or recorded as declined, with the reason, in its
+README.
 
 ## §35 Certificate revocation lists (informative)
 

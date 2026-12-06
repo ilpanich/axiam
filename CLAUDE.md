@@ -219,7 +219,7 @@ This applies to every orchestrator run and every spawned executor, on **every wa
 - Refresh tokens: Opaque, server-stored, single-use with rotation
 - MFA secrets: AES-256-GCM encrypted at rest
 - CA private keys: AES-256-GCM encrypted at rest (only for signing CAs)
-- Certificates: X.509 with RSA-4096 or Ed25519; private keys never stored (returned once)
+- Certificates: X.509 with RSA-4096, Ed25519, ECDSA P-384 or ECDSA P-521 (`KeyAlgorithm`); private keys never stored (returned once). P-384 for anything a browser validates (browsers refuse Ed25519 and P-521 TLS leaves); no P-256 (Chrome refuses P-256 CA keys from Chrome 164); no ML-DSA yet, issued or accepted
 - GnuPG: OpenPGP keys for audit signing and encrypted data exports
 - Webhook signatures: HMAC-SHA256
 - Audit logs: Append-only (no UPDATE/DELETE)

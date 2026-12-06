@@ -255,7 +255,7 @@ export const REFERENCE_PAGES: DocPage[] = [
           ["Secrets at rest", "AES-256-GCM — MFA secrets, CA keys, federation secrets, OPRF seeds, email"],
           ["Webhook signatures", "HMAC-SHA256"],
           ["Audit signing & exports", "OpenPGP"],
-          ["Certificates", "X.509 with RSA-4096 or Ed25519"],
+          ["Certificates", "X.509 with RSA-4096, Ed25519, ECDSA P-384 or ECDSA P-521"],
           ["Transport", "TLS 1.3 minimum; the native listener is TLS 1.3-only by policy"],
         ],
       },

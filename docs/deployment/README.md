@@ -199,9 +199,10 @@ Two points, stated plainly:
 - **Post-quantum applies to key exchange only.** Certificates and their
   signatures (including the handshake's `CertificateVerify`), AXIAM's EdDSA
   (Ed25519) access tokens and its X.509 PKI remain classical: no post-quantum
-  signature scheme is deployable across the browser PKI today. The set of
-  signature algorithms the listeners accept from device certificates is
-  unchanged by the move to `aws-lc-rs` (no P-521, no ML-DSA). It protects the
+  signature scheme is deployable across the browser PKI today. The listeners
+  accept RSA, Ed25519 and ECDSA P-256/P-384/P-521 signatures from device
+  certificates (P-521 is new with the PKI's `EcdsaP521`); ML-DSA is neither
+  issued nor accepted. It protects the
   confidentiality of recorded sessions, not authentication.
 
 

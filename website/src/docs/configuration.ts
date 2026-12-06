@@ -744,7 +744,7 @@ export const CONFIGURATION_PAGES: DocPage[] = [
       },
       {
         type: "warn",
-        text: "AXIAM's own TLS endpoints are not post-quantum yet: its listeners and its clients to Vault, the broker and identity providers use rustls with the `ring` provider, which has no ML-KEM group, so the edge-to-server hop of the high-security profile is TLS 1.3 with classical key exchange — keep it on the host or a private network. Post-quantum covers key exchange only: certificates, Ed25519 access tokens and the X.509 PKI remain classical. Per-tenant policy the recipes cannot set — required MFA, a WebAuthn attestation policy, OPAQUE, device mTLS — completes the high-security posture; see docs/deployment/README.md, \"Production profiles\".",
+        text: "AXIAM's own TLS endpoints support X25519MLKEM768 too: the REST and gRPC listeners (device mTLS included) and the clients to Vault, the broker, identity providers, LDAP and SMTP use rustls with the `aws-lc-rs` provider. The client's preference decides the group, so the edge-to-server hop of the high-security profile is post-quantum when the frontend's nginx runs on OpenSSL 3.5+ (whose defaults offer the hybrid group first) and classical otherwise; keep that hop on the host or a private network either way. Post-quantum covers key exchange only: certificates and their signatures, Ed25519 access tokens and the X.509 PKI remain classical. Per-tenant policy the recipes cannot set — required MFA, a WebAuthn attestation policy, OPAQUE, device mTLS — completes the high-security posture; see docs/deployment/README.md, \"Production profiles\".",
       },
       { type: "h", id: "mds", text: "WebAuthn attestation metadata (FIDO MDS3)" },
       {

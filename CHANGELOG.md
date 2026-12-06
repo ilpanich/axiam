@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Post-quantum key exchange on AXIAM's own TLS endpoints.** The native REST
+  listener and the gRPC listener (both TLS 1.3-only, device mTLS included) and
+  the outbound AMQP, LDAP, SMTP and HTTP (Vault, identity providers) clients
+  moved from rustls' `ring` provider to `aws-lc-rs`, through one constructor,
+  `axiam_core::tls::crypto_provider()` (new `tls` feature of `axiam-core`), which
+  `axiam-server` also installs as the process default at startup. Key exchange
+  groups are `X25519MLKEM768`, X25519, P-256, P-384. rustls servers follow the
+  client's group preference, so a connection is post-quantum when its client
+  offers the hybrid group first; a client without ML-KEM negotiates X25519 or
+  P-256/P-384 as before, and nothing requires it (there is no "require
+  post-quantum" setting). The LDAP client keeps TLS 1.3 + 1.2; a directory on
+  TLS 1.2 stays classical.
+- **What stays classical:** certificates and their signatures (including the
+  handshake's `CertificateVerify`), the Ed25519 JWTs, `axiam-pki` and
+  `KeyAlgorithm`. The signature algorithms accepted from client certificates
+  are pinned to exactly the set the `ring` provider accepted, so mTLS accepts
+  no new algorithm (aws-lc-rs would otherwise add ECDSA P-521 and ML-DSA).
+  The API, `sdks/openapi.json` and `proto/` are unchanged.
+
+### Changed
+
+- Cargo features: tonic `tls-ring` → `tls-aws-lc`; tokio-rustls `ring` →
+  `aws_lc_rs`; ldap3 `tls-rustls-ring` → `tls-rustls-aws-lc-rs`; lettre
+  `tokio1-rustls-tls` → `tokio1-rustls` + `webpki-roots` + `aws-lc-rs`; the
+  explicit rustls `ring` feature is dropped from `axiam-server`, `axiam-amqp`
+  and `axiam-directory`. reqwest 0.12 keeps `rustls-tls` (it has no aws-lc-rs
+  feature) and uses the installed process default. `ring` stays for non-TLS
+  crypto (the Apple ES256 signer in `axiam-federation`, rcgen in `axiam-pki`,
+  `axiam-auth`'s test authenticator).
+- SDK contract **1.70**: new `sdks/CONTRACT.md` §6.2 *Post-quantum key
+  exchange* — every SDK offers `X25519MLKEM768` first on every TLS transport
+  where its stack can, keeps X25519 (and P-256) as fallbacks, never requires
+  it by default, never changes process-global TLS settings, exposes the
+  `post_quantum_kex_available` capability query and documents its floor. The
+  eleven SDK repositories must re-sync `CONTRACT.md`.
+- Benchmarks: TLS figures (`p2-tls13`, `p3-mtls`) from earlier runs were taken
+  on `ring` with classical key exchange and are re-measured on the next run.
+
 ## [1.4.2] - 2026-12-05
 
 ### Added

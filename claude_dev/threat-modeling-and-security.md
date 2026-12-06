@@ -662,6 +662,36 @@
 > AXIAM's code; open in AXIAM's own request path are the three Low residuals of
 > the network write gate.
 >
+> **Post-quantum key exchange on AXIAM's own TLS endpoints (2026-12-06; unreleased,
+> after `1.4.2`; contract 1.70).** The native REST listener and the gRPC listener
+> (device mTLS included) and the outbound AMQP, LDAP, SMTP and HTTP clients moved
+> from rustls' `ring` provider to `aws-lc-rs`, through one constructor
+> (`axiam_core::tls::crypto_provider`, feature `tls`) that also becomes the
+> process default at startup. Key exchange is `X25519MLKEM768`, X25519, P-256,
+> P-384, in that order; the hybrid group protects recorded sessions against later
+> decryption ("harvest now, decrypt later") unless both ML-KEM-768 and X25519 are
+> broken. **What changed and what did not, precisely:** rustls servers select the
+> first group *in the client's order* that they support, so the listeners make the
+> hybrid group available and the client decides; a client without ML-KEM
+> negotiates X25519 or P-256/P-384 as before, and nothing requires the hybrid
+> group (no "require post-quantum" option was added). Outbound, AXIAM offers it
+> first and takes what the peer supports; an LDAP directory on TLS 1.2 stays
+> classical. Signatures are unchanged: certificates, `CertificateVerify`, the
+> Ed25519 JWTs and the PKI stay classical, and the signature algorithms accepted
+> from device certificates are pinned to the set `ring` accepted (aws-lc-rs would
+> otherwise add ECDSA P-521 and ML-DSA-44/65/87 to mTLS). One residual is
+> recorded rather than closed: the server's *own* leaf key is now loaded by
+> aws-lc-rs, which also loads a P-521 key that `ring` refused — an operator
+> choice, not a client-reachable change. `ring` remains linked for non-TLS
+> crypto (the Apple ES256 signer in `axiam-federation`, rcgen in `axiam-pki`,
+> `axiam-auth`'s test authenticator) and as reqwest 0.12's fallback
+> when no process default is installed, which `axiam-server` never leaves the
+> case. Contract 1.70 (`sdks/CONTRACT.md` §6.2) has the eleven SDKs offer the
+> hybrid group first wherever their runtime can, because without a client that
+> asks, the server's support is unused. No threat id is added or changed by this
+> entry; the STRIDE model's T-entries for TLS remain accurate (they never
+> claimed post-quantum key exchange).
+>
 > **Website pass at `1.4.1` (2026-12-05; model 2.47.0).** The website's Security
 > section (`website/src/security.ts`) was brought up to `main` at `1.4.1` (version
 > prepared, untagged at the time of the pass) and its stamp moved. What the pass
@@ -3472,6 +3502,14 @@ against the pinned upstream image.
 - **TLS 1.3 is the minimum** for all external communication; HSTS is emitted; the
   optional in-process TLS listener is TLS 1.3-only and fails fast rather than
   falling back to plaintext.
+- **Post-quantum key exchange where AXIAM terminates or originates TLS.** The
+  REST and gRPC listeners and the outbound clients (Vault, identity providers,
+  the broker, LDAP, SMTP) support the hybrid `X25519MLKEM768` group on TLS 1.3
+  through rustls' `aws-lc-rs` provider, next to X25519, P-256 and P-384. The
+  client's preference decides the group, so AXIAM's clients and its SDKs
+  (contract §6.2) offer it first, and a client without it falls back to X25519;
+  nothing requires it. Only key exchange is post-quantum: certificates,
+  handshake signatures, Ed25519 JWTs and the PKI stay classical.
 - **The backend can sit on the public origin, terminating its own TLS.** The
   documented topology routes by path at the edge — the SPA at `/`, and `/api`,
   `/oauth2` and `/.well-known` to the server over TLS 1.3 the server terminates —

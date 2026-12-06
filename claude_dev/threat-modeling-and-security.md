@@ -662,8 +662,8 @@
 > AXIAM's code; open in AXIAM's own request path are the three Low residuals of
 > the network write gate.
 >
-> **Post-quantum key exchange on AXIAM's own TLS endpoints (2026-12-06; unreleased,
-> after `1.4.2`; contract 1.70).** The native REST listener and the gRPC listener
+> **Post-quantum key exchange on AXIAM's own TLS endpoints (2026-12-06; released in
+> `1.5.0`; contract 1.70).** The native REST listener and the gRPC listener
 > (device mTLS included) and the outbound AMQP, LDAP, SMTP and HTTP clients moved
 > from rustls' `ring` provider to `aws-lc-rs`, through one constructor
 > (`axiam_core::tls::crypto_provider`, feature `tls`) that also becomes the
@@ -698,8 +698,8 @@
 > entry; the STRIDE model's T-entries for TLS remain accurate (they never
 > claimed post-quantum key exchange).
 >
-> **ECDSA P-384 and P-521 keys; P-521 accepted in TLS (2026-12-06; unreleased,
-> after `1.4.2`; contract 1.71).** `KeyAlgorithm` gains `EcdsaP384` and
+> **ECDSA P-384 and P-521 keys; P-521 accepted in TLS (2026-12-06; released in
+> `1.5.0`; contract 1.71).** `KeyAlgorithm` gains `EcdsaP384` and
 > `EcdsaP521` for CAs (generated, intermediate, imported) and leaves (generated,
 > CSR-signed); CAs sign with SHA-384 and SHA-512, EC leaves are
 > `digitalSignature`-only, and Vault custody maps them to `ec`/384 and `ec`/521.
@@ -3544,9 +3544,10 @@ against the pinned upstream image.
   REST and gRPC listeners and the outbound clients (Vault, identity providers,
   the broker, LDAP, SMTP) support the hybrid `X25519MLKEM768` group on TLS 1.3
   through rustls' `aws-lc-rs` provider, next to X25519, P-256 and P-384. The
-  client's preference decides the group, so AXIAM's clients and its SDKs
-  (contract §6.2) offer it first, and a client without it falls back to X25519;
-  nothing requires it. Only key exchange is post-quantum: certificates,
+  client's preference decides the group, so AXIAM's clients offer it first, and
+  a client without it falls back to X25519; nothing requires it. Contract §6.2
+  (1.70) requires the SDKs to offer it too, but no SDK release implements it
+  yet, so SDK connections negotiate X25519 until each does. Only key exchange is post-quantum: certificates,
   handshake signatures, Ed25519 JWTs and the PKI stay classical.
 - **The backend can sit on the public origin, terminating its own TLS.** The
   documented topology routes by path at the edge — the SPA at `/`, and `/api`,

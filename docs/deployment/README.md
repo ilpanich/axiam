@@ -190,8 +190,10 @@ Two points, stated plainly:
   an unknown group makes nginx refuse to start, in every profile, because the
   variable `proxy_pass` makes nginx build that TLS context even for an
   `http://` origin. Devices connecting directly with mTLS get
-  the hybrid group if their TLS stack offers it; the AXIAM SDKs do where their
-  runtime can (`sdks/CONTRACT.md` §6.2). AXIAM's outbound clients — Vault and
+  the hybrid group if their TLS stack offers it. The AXIAM SDKs are required to
+  offer it where their runtime can (`sdks/CONTRACT.md` §6.2, contract 1.70), but
+  no SDK release implements that yet, so their connections negotiate X25519
+  until each does. AXIAM's outbound clients — Vault and
   identity providers over HTTPS, the broker over AMQPS, LDAP directories, SMTP —
   offer X25519MLKEM768 first and fall back to whatever the peer supports; an
   LDAP directory that negotiates TLS 1.2 is classical, because the hybrid group

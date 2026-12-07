@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `docs/security-profiles.md` still named `ring` as the native listener's
   provider; it now names `aws-lc-rs` and lists the key exchange groups and the
   (classical) signature set.
+- `sdks/CONTRACT.md`'s version line still read `1.69` after contracts 1.70
+  (§6.2, post-quantum key exchange) and 1.71 (ECDSA P-384 / P-521 keys) were
+  added, so an SDK could not state conformance to either: §34.4 ties a README's
+  conformance statement to that line. It now reads `1.71` and summarises both,
+  and the website's generated contract anchors (`CONTRACT_VERSION`, §6.2,
+  §34.14, §34.15) are regenerated from it.
 
 ## [1.5.0] - 2026-12-06
 

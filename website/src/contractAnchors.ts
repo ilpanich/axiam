@@ -6,7 +6,7 @@
 const BLOB = "https://github.com/ilpanich/axiam/blob/main/sdks/CONTRACT.md";
 
 /** The contract version these anchors were derived from. */
-export const CONTRACT_VERSION = "1.69";
+export const CONTRACT_VERSION = "1.71";
 
 /** Section number (without the `§`) to its GitHub heading anchor. */
 export const CONTRACT_ANCHORS: Record<string, string> = {
@@ -56,6 +56,7 @@ export const CONTRACT_ANCHORS: Record<string, string> = {
  "5.2.2": "#§522-acting-tenant-vs-principal-tenant-contract-134",
  "5.2.3": "#§523-tenant-scoped-role-assignments-contract-135",
  "6.1": "#§61-client-certificate-authentication-mtls",
+ "6.2": "#§62-post-quantum-key-exchange",
  "8b": "#§8b-amqp-transport-security-a6",
  "10.1": "#§101-minimum-local-verification-set-normative",
  "10.2": "#§102-revocation-posture-differs-per-transport-informative-must-be-documented",
@@ -278,6 +279,8 @@ export const CONTRACT_ANCHORS: Record<string, string> = {
  "34.11": "#§3411-contract-167--security-audit-2026-11-14-wave-1-status-changes-one-additive-response-member",
  "34.12": "#§3412-contract-168--security-audit-2026-11-14-wave-2-verifier-rules-the-signed-authz-response-login-glue",
  "34.13": "#§3413-contract-169--the-logout-token-kid-and-the-authz-requester-rules",
+ "34.14": "#§3414-contract-170--post-quantum-key-exchange",
+ "34.15": "#§3415-contract-171--ecdsa-p-384-and-p-521-keys",
  "36.1": "#§361-canonical-operation-set",
  "36.2": "#§362-shapes-normative",
  "36.3": "#§363-server-rules-every-sdk-can-observe-normative",

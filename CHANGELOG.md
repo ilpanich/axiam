@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-07
+
+### Changed
+
+- Bump the contract version line to 1.71
+
+- Fill in the §6.2 posture table for all eleven SDKs
+
+- post-quantum key exchange in 1.5.0 — SDK status stated correctly
+
 ### Fixed
 
 - Documentation of the 1.5.0 post-quantum key exchange: the website's Security

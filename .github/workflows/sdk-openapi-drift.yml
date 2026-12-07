@@ -43,7 +43,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # stable (2026-03-27)
         with:
           toolchain: stable
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
       # Install ONLY protobuf-compiler. libxmlsec1-dev / libxml2-dev are
       # deliberately NOT installed: the `saml` feature (→ samael → libxmlsec1)
       # is off here, so if SAML ever leaks back into the default-off build the

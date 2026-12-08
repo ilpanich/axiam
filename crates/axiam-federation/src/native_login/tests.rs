@@ -891,7 +891,7 @@ async fn an_alg_outside_the_allowed_list_is_refused() {
     let token = encode(
         &header,
         &fx.claims(),
-        &EncodingKey::from_secret(Uuid::new_v4().as_bytes()),
+        &EncodingKey::from_secret(Uuid::new_v4().as_bytes()).expect("non-empty HMAC key"),
     )
     .unwrap();
     refused(fx.sign_in(&token).await, NativeLoginError::AlgorithmRefused);

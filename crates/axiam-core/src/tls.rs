@@ -277,6 +277,9 @@ mod tests {
     }
 
     #[test]
+    // ring is the baseline these tests compare against, not a provider AXIAM
+    // uses; rustls 0.23.48 deprecated it for lacking post-quantum KEX.
+    #[allow(deprecated)]
     fn signature_verification_is_rings_plus_p521_and_sha512() {
         let ring = rustls::crypto::ring::default_provider().signature_verification_algorithms;
         let ours = crypto_provider().signature_verification_algorithms;
@@ -297,6 +300,9 @@ mod tests {
     }
 
     #[test]
+    // ring is the baseline these tests compare against, not a provider AXIAM
+    // uses; rustls 0.23.48 deprecated it for lacking post-quantum KEX.
+    #[allow(deprecated)]
     fn cipher_suites_are_tls13_and_tls12_defaults() {
         let ours: Vec<_> = crypto_provider()
             .cipher_suites

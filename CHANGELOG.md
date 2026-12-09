@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.2] - 2026-12-09
+
+### Changed
+
+- Bump jsonwebtoken from 11.1.0 to 12.0.0
+
+- Bump node in /docker in the base-images group
+
+- Bump the minor-patch group in /frontend with 11 updates
+
+- Bump taiki-e/install-action from 2.85.13 to 2.90.14
+
+- Bump softprops/action-gh-release from 3.0.4 to 3.0.5
+
+- Bump actions/upload-artifact from 7.0.1 to 7.0.2
+
+### Fixed
+
+- Bump serde_json to 1.0.157 (RUSTSEC-2026-0649, -0650, -0659)
+
+- Adapt tests to jsonwebtoken 12's fallible HMAC key constructors
+
 ## [1.5.1] - 2026-12-07
 
 ### Changed

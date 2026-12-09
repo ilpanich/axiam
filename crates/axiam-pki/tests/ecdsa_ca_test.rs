@@ -260,14 +260,12 @@ async fn a_p384_and_a_p521_ca_issue_every_leaf_algorithm_and_the_chain_verifies(
         // before) refuses any chain with a P-521 signature in it.
         if ca_alg == KeyAlgorithm::EcdsaP521 {
             let (leaf_pem, _) = f.leaf(ca_id, KeyAlgorithm::EcdsaP384).await;
+            // ring is the baseline being contrasted; rustls 0.23.48
+            // deprecated it for lacking post-quantum KEX.
+            #[allow(deprecated)]
+            let ring = rustls::crypto::ring::default_provider();
             assert!(
-                verify(
-                    rustls::crypto::ring::default_provider(),
-                    &ca_pem,
-                    &[],
-                    &leaf_pem
-                )
-                .is_err(),
+                verify(ring, &ca_pem, &[], &leaf_pem).is_err(),
                 "ring's verifier has no P-521"
             );
         }

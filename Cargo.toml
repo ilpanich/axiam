@@ -69,7 +69,7 @@ rust-version = "1.95"
 [workspace.dependencies]
 # Serialization
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"  # RUSTSEC-2026-0649 / -0650 / -0659: fixed in 1.0.157
 
 # Async runtime
 tokio = { version = "1", features = ["full"] }
@@ -137,7 +137,7 @@ arc-swap = "1"
 # select it explicitly. Do NOT also enable `aws_lc_rs`: jsonwebtoken only
 # auto-selects a default provider when *exactly one* of the two backend
 # features is active; enabling both re-triggers the same panic.
-jsonwebtoken = { version = "11", features = ["rust_crypto"] }
+jsonwebtoken = { version = "12", features = ["rust_crypto"] }
 # default-features off so the wasm build (axiam-opaque-wasm, via axiam-opaque)
 # can take the raw KDF alone. argon2 0.6 made `getrandom` a default feature,
 # and getrandom 0.4 refuses to compile for wasm32-unknown-unknown without a

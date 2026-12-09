@@ -223,13 +223,29 @@ mod tests {
     }
 
     #[test]
-    fn same_order_as_aws_lc_default_with_prefer_post_quantum() {
-        // Not a requirement — the list above is the requirement — but if this
-        // ever fails, rustls changed its default and the pin is now doing work.
+    fn same_groups_as_aws_lc_default_pin_keeps_x25519_ahead_of_p384() {
+        // The pin is now doing work: rustls 0.23.48 moved secp384r1 ahead of
+        // X25519 in the aws-lc-rs default. AXIAM keeps X25519 as the first
+        // classical fallback (module docs, CONTRACT §6.2), so the order
+        // differs on purpose while the set of groups must not.
+        let ours = names(&crypto_provider());
+        let theirs = names(&aws_lc_rs::default_provider());
         assert_eq!(
-            names(&crypto_provider()),
-            names(&aws_lc_rs::default_provider())
+            theirs,
+            vec![
+                NamedGroup::X25519MLKEM768,
+                NamedGroup::secp384r1,
+                NamedGroup::X25519,
+                NamedGroup::secp256r1,
+            ],
+            "rustls changed its default key-exchange order again; re-check the pin"
         );
+        let mut sorted_ours: Vec<u16> = ours.iter().map(|&g| u16::from(g)).collect();
+        let mut sorted_theirs: Vec<u16> = theirs.iter().map(|&g| u16::from(g)).collect();
+        sorted_ours.sort_unstable();
+        sorted_theirs.sort_unstable();
+        assert_eq!(sorted_ours, sorted_theirs, "same groups, different order");
+        assert_eq!(ours[0], theirs[0], "both offer the hybrid group first");
     }
 
     fn alg_ids(
@@ -277,6 +293,9 @@ mod tests {
     }
 
     #[test]
+    // ring is the baseline these tests compare against, not a provider AXIAM
+    // uses; rustls 0.23.48 deprecated it for lacking post-quantum KEX.
+    #[allow(deprecated)]
     fn signature_verification_is_rings_plus_p521_and_sha512() {
         let ring = rustls::crypto::ring::default_provider().signature_verification_algorithms;
         let ours = crypto_provider().signature_verification_algorithms;
@@ -297,6 +316,9 @@ mod tests {
     }
 
     #[test]
+    // ring is the baseline these tests compare against, not a provider AXIAM
+    // uses; rustls 0.23.48 deprecated it for lacking post-quantum KEX.
+    #[allow(deprecated)]
     fn cipher_suites_are_tls13_and_tls12_defaults() {
         let ours: Vec<_> = crypto_provider()
             .cipher_suites

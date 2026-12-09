@@ -749,7 +749,7 @@ mod tests {
         let hs = jsonwebtoken::encode(
             &Header::new(Algorithm::HS256),
             &claims(),
-            &EncodingKey::from_secret(b"public-key-bytes"),
+            &EncodingKey::from_secret(b"public-key-bytes").expect("non-empty HMAC key"),
         )
         .unwrap();
         assert!(matches!(

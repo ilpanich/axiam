@@ -313,7 +313,8 @@ async fn oidc_rejects_disallowed_alg() {
     let cache_key = (Uuid::new_v4(), Uuid::new_v4());
 
     // Sign with HS256.
-    let hs_key = EncodingKey::from_secret(b"some-shared-secret-that-is-long-enough-for-hs256");
+    let hs_key = EncodingKey::from_secret(b"some-shared-secret-that-is-long-enough-for-hs256")
+        .expect("non-empty HMAC key");
     let now = now_secs();
     let claims = valid_claims(&doc.issuer, &client_id, "n", now + 3600, now);
     let mut header = Header::new(Algorithm::HS256);

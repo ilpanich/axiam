@@ -256,7 +256,7 @@ jobs:
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: digests-${{ matrix.image }}-${{ matrix.arch }}
           path: /tmp/digests/*
@@ -490,7 +490,7 @@ jobs:
         run: tar czf "axiam-server-${{ matrix.arch }}-linux.tar.gz" -C target/release axiam-server
 
       - name: Upload artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: axiam-server-${{ matrix.arch }}-linux
           path: axiam-server-${{ matrix.arch }}-linux.tar.gz
@@ -564,7 +564,7 @@ jobs:
         run: npx --yes @cyclonedx/cyclonedx-npm@1.20.0 --output-format json --spec-version 1.5 --output-file ../sbom/frontend.cdx.json
 
       - name: Upload SBOM artifacts
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: sboms
           path: sbom/*.cdx.json
@@ -678,7 +678,7 @@ jobs:
       # so the library bundle on `axiam-opaque-v*` can never take it, whichever
       # of the two workflows finishes last.
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3  # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60  # v3.0.5
         with:
           body_path: CHANGELOG.md
           prerelease: ${{ contains(github.ref_name, '-') }}

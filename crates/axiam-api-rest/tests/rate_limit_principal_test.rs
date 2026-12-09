@@ -263,7 +263,8 @@ impl Principal {
         let hs256 = jsonwebtoken::encode(
             &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
             &claims,
-            &jsonwebtoken::EncodingKey::from_secret(b"the forger's own secret"),
+            &jsonwebtoken::EncodingKey::from_secret(b"the forger's own secret")
+                .expect("non-empty HMAC key"),
         )
         .unwrap();
         [spliced, hs256]

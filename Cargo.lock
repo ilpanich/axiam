@@ -769,7 +769,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-amqp"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "actix-web",
  "axiam-audit",
@@ -800,7 +800,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-api-grpc"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "axiam-amqp",
  "axiam-auth",
@@ -839,7 +839,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-api-rest"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "actix-cors",
  "actix-governor",
@@ -900,7 +900,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-audit"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "actix-web",
  "axiam-auth",
@@ -917,7 +917,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-auth"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "aes-gcm 0.11.1",
  "argon2 0.6.0",
@@ -962,7 +962,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-authz"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "axiam-core",
  "axiam-db",
@@ -982,7 +982,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-core"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -1000,7 +1000,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-db"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "aes-gcm 0.11.1",
  "arc-swap",
@@ -1030,7 +1030,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-directory"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "axiam-auth",
  "axiam-authz",
@@ -1061,7 +1061,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-email"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "axiam-core",
  "axiam-pki",
@@ -1081,7 +1081,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-federation"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "axiam-auth",
  "axiam-core",
@@ -1118,7 +1118,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-oauth2"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "axiam-auth",
  "axiam-core",
@@ -1152,7 +1152,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-opaque"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "argon2 0.6.0",
  "getrandom 0.4.3",
@@ -1167,7 +1167,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-opaque-ffi"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "axiam-opaque",
  "getrandom 0.4.3",
@@ -1175,7 +1175,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-pki"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "aes-gcm 0.11.1",
  "aws-lc-rs",
@@ -1213,7 +1213,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-scim"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "actix-http",
  "actix-rt",
@@ -1245,7 +1245,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-server"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "actix-http",
  "actix-rt",
@@ -1304,7 +1304,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-test-support"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "uuid",
 ]

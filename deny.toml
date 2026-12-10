@@ -196,12 +196,14 @@ exceptions = [
     { allow = ["BUSL-1.1"], name = "surrealdb-strand" },
     { allow = ["BUSL-1.1"], name = "surrealdb-types" },
     { allow = ["BUSL-1.1"], name = "surrealdb-types-derive" },
-    { allow = ["BUSL-1.1"], name = "surrealdb-protocol" },
     # surrealdb 3.3.0 split surrealdb-core into the sub-crates below. Same vendor, same
     # BUSL-1.1 LICENSE file, same review as the entries above — listed by name so a
     # future crate joining the family still has to be looked at rather than matched by
     # a wildcard. Review date: 2026-09-25.
     { allow = ["BUSL-1.1"], name = "surrealdb-catalog" },
+    # surrealdb 4.1.0 added surrealdb-cbor: same vendor, same BUSL-1.1 LICENSE file
+    # (no license field in its manifest; cargo-deny reads the file). Review date: 2026-12-10.
+    { allow = ["BUSL-1.1"], name = "surrealdb-cbor" },
     { allow = ["BUSL-1.1"], name = "surrealdb-cnf" },
     { allow = ["BUSL-1.1"], name = "surrealdb-common" },
     { allow = ["BUSL-1.1"], name = "surrealdb-datastore" },
@@ -221,8 +223,6 @@ exceptions = [
     { allow = ["BUSL-1.1"], name = "surrealdb-rpc" },
     { allow = ["BUSL-1.1"], name = "surrealdb-stored-derive" },
     { allow = ["BUSL-1.1"], name = "surrealdb-runtime" },
-    { allow = ["BUSL-1.1"], name = "surrealdb-sql" },
-    { allow = ["BUSL-1.1"], name = "surrealdb-syn" },
     # libbz2-rs-sys: bzip2-1.0.6 custom permissive license (embedded in the crate).
     # bzip2's license is a BSD-like permissive license. Reviewed as acceptable.
     # Review date: 2026-06-04.

@@ -179,21 +179,45 @@ RUN set -eux; \
 # version mix is left behind) plus its status.d stanza and md5sums. Status: is
 # dropped because distroless records have none.
 #
-# REMOVE this step once the pinned distroless digest ships libssl3 >= the
-# builder's: from then on it would be a pointless overlay, and if the builder
-# ever fell behind, a silent downgrade.
+# libc6 rides the same overlay since v1.5.5: the pinned distroless digest (still
+# the newest :nonroot) carries glibc 2.36-9+deb12u14, which has CVE-2026-136270
+# (HIGH, privilege escalation in AT_SECURE programs via OUTPUT_CHARSET), fixed in
+# 2.36-9+deb12u15. The pinned rust image predates that fix too, so this step
+# first takes libc6 from bookworm-security. It runs after the binary is built,
+# so compilation is untouched; the ABI is the same 2.36 either way. Distroless
+# is not merged-usr (/lib is a real directory there), and `cp --parents` writes
+# real directories, so the /lib paths dpkg lists land where its loader looks.
+#
+# REMOVE a package from this step once the pinned distroless digest ships it at
+# >= the builder's version: from then on it would be a pointless overlay, and
+# if the builder ever fell behind, a silent downgrade.
+# hadolint ignore=DL3008
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends --only-upgrade libc6 \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /rootfs
 RUN set -eux; \
-    pkg=libssl3; \
-    record="var/lib/dpkg/status.d/${pkg}"; \
-    for path in $(dpkg-query -L "${pkg}"); do \
-        if [ -f "${path}" ]; then cp -a --parents "${path}" /rootfs/; fi; \
-    done; \
     mkdir -p var/lib/dpkg/status.d; \
-    dpkg-query -s "${pkg}" > "${record}"; \
-    sed -i '/^Status:/d' "${record}"; \
-    cp "/var/lib/dpkg/info/${pkg}:$(dpkg --print-architecture).md5sums" "${record}.md5sums"; \
-    md5sum -c "${record}.md5sums"
+    for pkg in libssl3 libc6; do \
+        record="var/lib/dpkg/status.d/${pkg}"; \
+        for path in $(dpkg-query -L "${pkg}"); do \
+            if [ -f "${path}" ]; then cp -a --parents "${path}" /rootfs/; fi; \
+        done; \
+        dpkg-query -s "${pkg}" > "${record}"; \
+        sed -i '/^Status:/d' "${record}"; \
+        cp "/var/lib/dpkg/info/${pkg}:$(dpkg --print-architecture).md5sums" "${record}.md5sums"; \
+        md5sum -c "${record}.md5sums"; \
+    done; \
+    grep -H '^Version:' var/lib/dpkg/status.d/libssl3 var/lib/dpkg/status.d/libc6; \
+    # `cp --parents` creates the parent directories it has to make as 0700
+    # (and a merged-usr symlink such as /lib becomes a 0700 directory), and the
+    # runtime stage's `COPY /rootfs/ /` then imposes those modes on the base
+    # image's own directories. A 0700 /lib or /usr/share locks UID 65532 out of
+    # the loader's search path and the zoneinfo: the server exits 127 at boot
+    # ("libgcc_s.so.1: cannot open shared object file"). Every distroless
+    # directory this overlay can touch is 0755, so normalise the whole tree.
+    find /rootfs -type d -exec chmod 0755 {} +; \
+    test -z "$(find /rootfs -type d ! -perm 0755)"
 
 # ---------------------------------------------------------------------------
 # Stage 2: Minimal runtime image — distroless/cc-debian12 (D-08)

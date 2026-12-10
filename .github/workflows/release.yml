@@ -200,7 +200,9 @@ jobs:
       #
       # Since v1.1.3 that same libssl3 also carries a HIGH, CVE-2026-84782, so
       # docker/Dockerfile.server now overlays the builder's patched libssl3 on
-      # the base; distroless itself still has not shipped the fix.
+      # the base; distroless itself still has not shipped the fix. Since v1.5.5
+      # the same overlay also replaces libc6 (CVE-2026-136270, HIGH, glibc
+      # 2.36-9+deb12u14 -> deb12u15 from bookworm-security).
       - name: Trivy image scan
         id: trivy
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0

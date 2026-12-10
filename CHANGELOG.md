@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.3] - 2026-12-10
+
+### Changed
+
+- Record surreal-race-probe results for surrealdb 4.0.2
+
+- re-pin surreal-race-probe to surrealdb 4.0.2
+
+- Bump the minor-patch group with 9 updates
+
+- Bump Swatinem/rust-cache from 2.9.2 to 2.9.3
+
+- Bump actions/setup-node from 7.1.0 to 7.2.0
+
+### Fixed
+
+- Reconcile Cargo.lock after merging main
+
+- Track rustls 0.23.48's new aws-lc-rs key-exchange order
+
+- Bump serde_json to 1.0.157 (RUSTSEC-2026-0649, -0650, -0659)
+
+- Allow rustls 0.23.48's deprecated ring provider where it is the baseline
+
 ## [1.5.2] - 2026-12-09
 
 ### Changed

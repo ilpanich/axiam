@@ -36,17 +36,34 @@
  * `just conformance-drive` does both.
  */
 
-// The suite's own certificate is self-signed for CN=localhost — it is
+// Which suite: the pinned one on this host, or the Foundation's hosted one
+// (claude_dev/axiam-tech-vm-runbook.md §11). The rule is lib-env.sh's
+// (suite_curl_init), restated here because this is a separate process:
+// verification is skipped ONLY for the local suite's own host names, and the
+// hosted suite's bearer token (SUITE_API_TOKEN) is sent only over verified https.
+const SUITE_LOCAL_HOSTS = new Set([
+  'localhost.emobix.co.uk', 'localhost', '127.0.0.1', '[::1]', 'host.docker.internal',
+]);
+const SUITE_IS_LOCAL = (() => {
+  try {
+    return SUITE_LOCAL_HOSTS.has(new URL(process.env.SUITE_BASE_URL ?? '').hostname);
+  } catch {
+    return false;
+  }
+})();
+
+// The local suite's own certificate is self-signed for CN=localhost — it is
 // upstream's image and not ours to reissue — so Node's fetch refuses it with a
 // bare `TypeError: fetch failed`. Turned off HERE, inside a throwaway process
 // whose only two peers are containers on this host, rather than exported into
-// the operator's environment where it would outlive the run.
+// the operator's environment where it would outlive the run. Never for the
+// hosted suite, which presents a public certificate.
 //
 // Note what this does NOT relax: the half under test is the SUITE verifying
 // AXIAM's certificate, and that is a different process which still verifies
 // against the CA this harness minted. `conformance-up` injects it into the
 // suite's truststore precisely so it can.
-process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+if (SUITE_IS_LOCAL) process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
 
 import { createRequire } from 'node:module';
 
@@ -92,6 +109,36 @@ const ONCE = process.argv.includes('--once');
 const SUITE_HOST = new URL(SUITE).hostname;
 const atSuite = (u) => u.hostname === SUITE_HOST;
 
+/**
+ * Headers for every call to the suite's API: the hosted suite's bearer token,
+ * or nothing. Refuses, and exits, rather than send a token unsafely.
+ */
+const SUITE_HEADERS = (() => {
+  const token = process.env.SUITE_API_TOKEN ?? '';
+  if (!token) return {};
+  if (!/^[A-Za-z0-9._~+/=-]+$/.test(token)) {
+    console.error('[drive] SUITE_API_TOKEN is not a plain bearer token; refusing to send it');
+    process.exit(2);
+  }
+  if (new URL(SUITE).protocol !== 'https:') {
+    console.error('[drive] SUITE_API_TOKEN is set but SUITE_BASE_URL is not https; refusing to send it');
+    process.exit(2);
+  }
+  if (SUITE_IS_LOCAL) {
+    console.error('[drive] SUITE_API_TOKEN is set for a local suite, whose TLS is not verified; unset it');
+    process.exit(2);
+  }
+  return { Authorization: `Bearer ${token}` };
+})();
+
+/** `fetch` against the suite's API, carrying SUITE_HEADERS. */
+function suiteFetch(path, init = {}) {
+  return fetch(`${SUITE}${path}`, {
+    ...init,
+    headers: { ...SUITE_HEADERS, ...(init.headers ?? {}) },
+  });
+}
+
 function need(name) {
   const v = process.env[name];
   if (!v) {
@@ -102,14 +149,13 @@ function need(name) {
 }
 
 /**
- * The suite's own certificate is self-signed for CN=localhost (it is upstream's
- * image), so TLS verification is off for this browser. That is scoped to a
- * throwaway Chromium talking to two containers on this host, and the half that
- * is actually under test — the suite verifying AXIAM's certificate — is
- * unaffected and still verifies.
+ * GET one of the suite's JSON endpoints. Against the local suite TLS
+ * verification is off (see SUITE_IS_LOCAL above); against the hosted suite it
+ * is on and the bearer token rides along. Either way the half actually under
+ * test — the suite verifying AXIAM's certificate — is unaffected.
  */
 async function suiteJson(path) {
-  const res = await fetch(`${SUITE}${path}`);
+  const res = await suiteFetch(path);
   if (!res.ok) throw new Error(`GET ${path} -> ${res.status}`);
   return res.json();
 }
@@ -152,8 +198,8 @@ const filled = new Set();
  * that knows it.
  */
 async function reportVisited(testId, url) {
-  const res = await fetch(
-    `${SUITE}/api/runner/browser/${testId}/visit?url=${encodeURIComponent(url)}`,
+  const res = await suiteFetch(
+    `/api/runner/browser/${testId}/visit?url=${encodeURIComponent(url)}`,
     { method: 'POST' },
   ).catch(() => undefined);
   if (!res || !res.ok) {
@@ -238,7 +284,7 @@ async function fillPlaceholders(testId) {
       png = forTest.error ?? forTest.login;
     }
     if (!png) continue;
-    const res = await fetch(`${SUITE}/api/log/${testId}/images/${placeholder}`, {
+    const res = await suiteFetch(`/api/log/${testId}/images/${placeholder}`, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain' },
       body: `data:image/jpeg;base64,${png}`,
@@ -524,7 +570,10 @@ async function main() {
   const contexts = new Map();
   const contextFor = async (testId) => {
     if (!contexts.has(testId)) {
-      contexts.set(testId, await browser.newContext({ ignoreHTTPSErrors: true }));
+      // Certificate errors are ignored only against the local suite, whose
+      // pages and the harness-CA AXIAM it fronts are this host's own. Against
+      // the hosted suite every page is publicly trusted and is verified.
+      contexts.set(testId, await browser.newContext({ ignoreHTTPSErrors: SUITE_IS_LOCAL }));
     }
     return contexts.get(testId);
   };

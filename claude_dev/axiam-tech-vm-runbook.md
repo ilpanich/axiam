@@ -226,24 +226,22 @@ not be inferred from this VM alone. §10.3 records the VM's own figures for that
 OpenTofu ≥ 1.6, the OpenStack CLI (`pipx install python-openstackclient`), `ssh`, `rsync`,
 `dig`, `openssl`, and an AXIAM checkout for the conformance harness (§11).
 
-### 3.3 Two small repository changes this runbook depends on
+### 3.3 Two repository changes this runbook depends on (landed 2026-12-12)
 
-Neither exists today. Each is a few lines, and both are worth landing upstream rather than
-patching on the VM:
+Both are on branch `claude/stoic-bell-yfiya8` with this runbook. **The release the VM deploys
+must contain P-1** (§9.1); P-2 lives in the checkout on your PC, which runs the harness.
 
 - **P-1: `just prod-up` takes a deployment override file.** It runs `docker compose -f
   docker/docker-compose.prod.yml …` with an explicit `-f`, which disables Compose's own override
-  mechanism (`COMPOSE_FILE`, `compose.override.yml`). The VM needs one: the public 8443 port and
-  the issuer settings (§9.2). Proposed: when `AXIAM_COMPOSE_OVERRIDE` is set, `prod-up` and
-  `_prod-compose` append `-f "$AXIAM_COMPOSE_OVERRIDE"`. **Until it lands**, make the same
-  one-line change in the VM's checkout (§9.2 shows it) and keep it visible with `git diff`.
-- **P-2: the conformance harness can talk to the hosted suite.** `conformance/scripts/run-plan.sh`,
-  `run-some.sh`, `register-clients.sh` and `export-evidence.py` call `SUITE_BASE_URL` with
-  `curl -k` and no credential. The hosted suite's API needs `Authorization: Bearer <token>`, and it
-  presents a publicly trusted certificate. Proposed: send the header when `SUITE_API_TOKEN` is
-  set, and drop `-k` unless the host is `localhost.emobix.co.uk`. **Until it lands**, the plans
-  can be created and run by hand in the hosted suite's web UI (§11.4), which is slower but
-  produces the same evidence.
+  mechanism (`COMPOSE_FILE`, `compose.override.yml`). With `AXIAM_COMPOSE_OVERRIDE=<path>`,
+  `prod-up`, `prod-down` and `prod-clean` add `-f <path>`, and a path that does not exist stops
+  the recipe (`docs/deployment/README.md`, "A deployment override file"). The VM uses it for the
+  public 8443 port and the issuer settings (§9.2).
+- **P-2: the conformance harness can talk to the hosted suite.** With `SUITE_API_TOKEN` set,
+  `run-plan.sh`, `run-some.sh`, `export-evidence.py` and `drive-browser.mjs` send it as a bearer
+  token, verify the hosted suite's certificate, and refuse to send the token over http or to the
+  local suite (`fapi-conformance-runbook.md`, "Driving the hosted suite"). Without a token,
+  the plans can still be created and run by hand in the hosted suite's web UI (§11.4).
 
 ---
 
@@ -877,18 +875,16 @@ git clone https://github.com/ilpanich/axiam.git ~/axiam && cd ~/axiam && git che
 `git verify-tag` needs the maintainer's public key in your keyring. Import it first if the command
 says so. Do not skip the check.
 
+`v1.5.6` is the newest tag as this is written, and it predates P-1 (§3.3). Use the first release
+that contains it. Until that release exists, §9.2 says how to carry the one commit.
+
 ### 9.2 The deployment override
 
-**P-1 in place** (§3.3), or, until it lands, the same change made locally in the checkout. In
-`justfile`, on the line in `prod-up` that starts the stack, change
-`docker compose -f docker/docker-compose.prod.yml up -d` to:
-
-```bash
-docker compose -f docker/docker-compose.prod.yml ${AXIAM_COMPOSE_OVERRIDE:+-f "$AXIAM_COMPOSE_OVERRIDE"} up -d
-```
-
-`git diff` must show exactly that one line. Then write the override, **outside** the checkout so a
-`git checkout` of the next release cannot clobber it:
+This uses P-1 (§3.3): check that the checkout has it (`grep -c AXIAM_COMPOSE_OVERRIDE justfile`
+must print a number above 0). If the deployed tag predates P-1, cherry-pick that commit onto a
+local branch at the tag and keep it visible with `git log`; never edit the compose file itself.
+Write the override **outside** the checkout, so a `git checkout` of the next release cannot
+clobber it:
 
 ```bash
 mkdir -p ~/axiam-tech && cat > ~/axiam-tech/compose.override.yml <<'EOF'
@@ -1160,7 +1156,7 @@ On your PC, in an AXIAM checkout at the **same tag** as the VM:
    certificates are test-only and issued by a test-only CA.
 3. In `conformance/suite.local.env` (never committed): `AXIAM_ISSUER=https://id.axiam.tech`,
    `AXIAM_MTLS_BASE_URL=https://id.axiam.tech:8443`, `AXIAM_TENANT_ID`, `AXIAM_ORG_SLUG`,
-   `AXIAM_TENANT_SLUG`, `SUITE_BASE_URL=https://www.certification.openid.net` and, with P-2,
+   `AXIAM_TENANT_SLUG`, `SUITE_BASE_URL=https://www.certification.openid.net` and
    `SUITE_API_TOKEN`.
 4. `AXIAM_ADMIN_TOKEN=… just conformance-register` creates the three FAPI clients with
    `profile: "fapi2"`, and `just conformance-register-basic` the Basic OP static client. Check that
@@ -1201,11 +1197,11 @@ fallback for requests (`crates/axiam-auth/src/config.rs`), so it stays in place 
 
 ### 11.4 Running the plans
 
-With P-2: `just conformance-run` (the three FAPI variants) and `just conformance-run-basic`, as in
+Scripted (P-2): `just conformance-run` (the three FAPI variants) and `just conformance-run-basic`, as in
 the conformance runbook, then the interactive modules. `just conformance-report` renders the
 results.
 
-Without P-2, in the hosted UI: **Create a new test plan** → choose the plan → paste the JSON that
+By hand, in the hosted UI (no API token needed): **Create a new test plan** → choose the plan → paste the JSON that
 `conformance/scripts/render-plan.sh` renders for each of the four plan files
 (`conformance/plans/`), with the variant block of `fapi-certification-submission.md` §1 → **Run all
 tests**. Complete each interactive module in the browser the suite opens. That browser is the one
@@ -1306,8 +1302,8 @@ monitor) is the cheapest way to learn about a sealed Vault before a visitor does
 
 ### 13.2 Upgrading AXIAM
 
-On the VM: fetch the new tag, `git verify-tag`, re-apply the one line of P-1 if it has not landed
-upstream yet, change `AXIAM_IMAGE_TAG` in `up.sh`, run `up.sh`. Read the release's upgrade notes
+On the VM: fetch the new tag, `git verify-tag`, check P-1 is in it (§9.2), change
+`AXIAM_IMAGE_TAG` in `up.sh`, run `up.sh`. Read the release's upgrade notes
 first (`claude_dev/release-*-upgrade-notes.md`, `docs/deployment/README.md`, "Upgrading…").
 **A release that touches the OAuth2/OIDC surface triggers a re-run of the plans** against the new
 digest (the re-certification commitment in the §X5.4 letter).
@@ -1369,7 +1365,7 @@ delete the DNS records.
 | # | Point | Who/where |
 |---|---|---|
 | O-1 | The TLS option, A or B (§7.1) | maintainer |
-| O-2 | P-1 and P-2 (§3.3): land upstream, or keep the local edit and the manual hosted runs | maintainer; both are small and can be prepared on request |
+| O-2 | P-1 and P-2 (§3.3) are on the branch; P-1 must be in the release the VM deploys (the first release after the merge) | maintainer |
 | O-3 | Price of the public IPv4, `perf1` disk type, flavor name spelling (§2.2) | Infomaniak Manager |
 | O-4 | Port resource on `ext-net1` accepted, or fallback to a network attachment (§4.1) | first `tofu apply` |
 | O-5 | Sectigo certificate from your own CSR, and its DCV methods (§7.4) | Infomaniak Manager, only for option B |

@@ -190,6 +190,12 @@ jobs:
       - name: Conformance scripts refuse non-numeric knobs
         run: bash conformance/scripts/tests/validate_inputs_test.sh
 
+      # The harness can drive the Foundation's hosted suite with a bearer token
+      # (P-2). The token must never reach curl's command line, an http URL or
+      # the local suite whose TLS is not verified, and -k must stay local-only.
+      - name: Conformance scripts talk to the suite safely
+        run: bash conformance/scripts/tests/suite_client_test.sh
+
   build:
     name: Build
     runs-on: ubuntu-latest

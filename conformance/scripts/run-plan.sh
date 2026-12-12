@@ -35,12 +35,11 @@ module_timeout=$((10#${CONFORMANCE_MODULE_TIMEOUT:-300}))
 BASE="${SUITE_BASE_URL:-https://localhost.emobix.co.uk:8442}"
 mkdir -p "$OUT_DIR"
 
-# The suite serves a certificate for localhost.emobix.co.uk that a normal trust
-# store does accept, but a local build or a mirrored image may not — and the
-# thing under test is AXIAM, not the suite's own TLS. `-k` here is scoped to the
-# harness's loopback conversation with the suite and never to AXIAM: the suite's
-# own connections to AXIAM verify normally, which is what the tests are for.
-CURL=(curl -sS -k)
+# The local pinned suite or the hosted one: verification, and the hosted
+# suite's bearer token, are decided in one place (lib-env.sh, suite_curl_init).
+trap suite_curl_cleanup EXIT
+suite_curl_init "$BASE" || exit 2
+CURL=("${SUITE_CURL[@]}")
 
 echo "[run-plan] suite: $BASE"
 echo "[run-plan] plan:  $PLAN_NAME"
@@ -55,7 +54,11 @@ suite_deadline=$(( $(date +%s) + suite_wait ))
 until "${CURL[@]}" -f --max-time 10 "$BASE/api/runner/available" >/dev/null 2>&1; do
   if [ "$(date +%s)" -ge "$suite_deadline" ]; then
     echo "[run-plan] the suite is not answering at $BASE after ${suite_wait}s" >&2
-    echo "[run-plan] run 'just conformance-up' first (it takes ~60s to become ready)" >&2
+    if suite_is_local "$BASE"; then
+      echo "[run-plan] run 'just conformance-up' first (it takes ~60s to become ready)" >&2
+    else
+      echo "[run-plan] check SUITE_BASE_URL and SUITE_API_TOKEN (the hosted suite answers 401 without a valid token)" >&2
+    fi
     exit 1
   fi
   sleep 3

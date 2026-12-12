@@ -114,6 +114,37 @@ nothing in `conformance/certs/` is involved.
 
 ---
 
+## Driving the hosted suite instead of the local one
+
+For the certification runs the suite is the Foundation's hosted instance,
+`https://www.certification.openid.net`, pointed at a public deployment (the VM of
+[`axiam-tech-vm-runbook.md`](axiam-tech-vm-runbook.md) §11). The same scripts
+drive it; set, in `conformance/suite.local.env` (never committed):
+
+```bash
+SUITE_BASE_URL=https://www.certification.openid.net
+SUITE_API_TOKEN=<API token from the hosted suite's user page>
+```
+
+What changes, and only when the suite is not the local one
+(`conformance/scripts/lib-env.sh`, `suite_curl_init`):
+
+- **TLS is verified.** `-k` (and its Python and Node equivalents) is used only
+  for the local suite's own host names: `localhost.emobix.co.uk`, `localhost`,
+  `127.0.0.1`, `::1`, `host.docker.internal`.
+- **The token is sent as `Authorization: Bearer`** by `run-plan.sh`,
+  `run-some.sh`, `export-evidence.py` and `drive-browser.mjs`. The shell
+  scripts pass it to curl through a mode-600 file (`-H @file`) removed on exit,
+  never on the command line.
+- **The token is refused, not sent,** over `http://`, to a local suite (whose TLS
+  is not verified), or when it is not a plain bearer token.
+  `conformance/scripts/tests/suite_client_test.sh` and
+  `conformance/scripts/test_export_evidence.py` pin these rules in CI.
+
+`register-clients.sh` already derives the clients' redirect URIs from
+`SUITE_BASE_URL`, so registering against the hosted suite needs nothing else.
+Neither the local suite nor the hosted one is contacted by the registrars.
+
 ## Running it in CI (`fapi-conformance.yml`)
 
 `workflow_dispatch` only (see the workflow's header for why). It runs the same

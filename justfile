@@ -442,6 +442,7 @@ frontend-test:
 # axiam-server and axiam-frontend are pulled from the project's public GitHub
 # registry (ghcr.io/ilpanich/axiam/*) instead of being built locally. Override
 # the release with AXIAM_IMAGE_TAG, e.g. `AXIAM_IMAGE_TAG=1.0.0-alpha32 just prod-up`.
+# Layer one deployment override file with AXIAM_COMPOSE_OVERRIDE=<path> (it must exist).
 # Generates a local-only Ed25519 JWT signing keypair on first run under
 # docker/.secrets/ (gitignored) and exports it into the shell so the compose
 # file can forward it to axiam-server. Host port 80 is left free so a local
@@ -449,6 +450,20 @@ frontend-test:
 prod-up:
     #!/usr/bin/env bash
     set -euo pipefail
+    # P-1: one deployment-specific override file, layered over the prod file
+    # (claude_dev/axiam-tech-vm-runbook.md §9.2). The explicit `-f` below
+    # disables Compose's own override mechanisms (COMPOSE_FILE,
+    # compose.override.yml), so this is the supported way to add one. A path
+    # that does not exist stops the recipe: an override silently left out is a
+    # deployment that looks configured and is not.
+    COMPOSE_FILES=(-f docker/docker-compose.prod.yml)
+    if [[ -n "${AXIAM_COMPOSE_OVERRIDE:-}" ]]; then
+        if [[ ! -f "$AXIAM_COMPOSE_OVERRIDE" ]]; then
+            echo "AXIAM_COMPOSE_OVERRIDE names a file that does not exist: $AXIAM_COMPOSE_OVERRIDE" >&2
+            exit 1
+        fi
+        COMPOSE_FILES+=(-f "$AXIAM_COMPOSE_OVERRIDE")
+    fi
     SECRETS_DIR="docker/.secrets"
     mkdir -p "$SECRETS_DIR"
     PRIV="$SECRETS_DIR/jwt_ed25519.pem"
@@ -536,7 +551,7 @@ prod-up:
     # Vault is mandatory in this stack, so it comes up first and gets
     # initialised, unsealed and seeded before the server is allowed to start.
     bash scripts/gen-vault-tls.sh
-    docker compose -f docker/docker-compose.prod.yml up -d vault
+    docker compose "${COMPOSE_FILES[@]}" up -d vault
     VAULT_STATE="$SECRETS_DIR/vault-init.json"
     export VAULT_ADDR="https://127.0.0.1:8200"
     export VAULT_CACERT="$PWD/$SECRETS_DIR/vault-tls/ca.pem"
@@ -677,8 +692,8 @@ prod-up:
     #
     # To build from the working tree instead, uncomment the `build:` blocks in
     # docker/docker-compose.prod.yml and swap the two lines below.
-    # docker compose -f docker/docker-compose.prod.yml up --build -d
-    docker compose -f docker/docker-compose.prod.yml up -d
+    # docker compose "${COMPOSE_FILES[@]}" up --build -d
+    docker compose "${COMPOSE_FILES[@]}" up -d
     BACKEND_SCHEME="http"
     [[ "${AXIAM_TLS_ENABLED:-false}" == "true" ]] && BACKEND_SCHEME="https"
     echo "Profile:        ${AXIAM_PROD_PROFILE:-default} (docker/profiles/prod-${AXIAM_PROD_PROFILE:-default}.env)"
@@ -757,7 +772,16 @@ _prod-compose *ARGS:
     export AXIAM__AUTH__JWT_PUBLIC_KEY_PEM="${AXIAM__AUTH__JWT_PUBLIC_KEY_PEM:-unused-for-this-subcommand}"
     # Same derivation as `prod-up`, so teardown targets the tag that was brought up.
     export AXIAM_IMAGE_TAG="${AXIAM_IMAGE_TAG:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}"
-    docker compose -f docker/docker-compose.prod.yml {{ARGS}}
+    # The same override `prod-up` layered (P-1), so `down` sees what `up` started.
+    COMPOSE_FILES=(-f docker/docker-compose.prod.yml)
+    if [[ -n "${AXIAM_COMPOSE_OVERRIDE:-}" ]]; then
+        if [[ ! -f "$AXIAM_COMPOSE_OVERRIDE" ]]; then
+            echo "AXIAM_COMPOSE_OVERRIDE names a file that does not exist: $AXIAM_COMPOSE_OVERRIDE" >&2
+            exit 1
+        fi
+        COMPOSE_FILES+=(-f "$AXIAM_COMPOSE_OVERRIDE")
+    fi
+    docker compose "${COMPOSE_FILES[@]}" {{ARGS}}
 
 # Stop production-like stack
 prod-down: (_prod-compose "down")

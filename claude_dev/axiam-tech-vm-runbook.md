@@ -28,7 +28,9 @@
   | Hostnames | Issuer **`https://id.axiam.tech`**; mTLS back channel **`https://id.axiam.tech:8443`**; the apex `axiam.tech` redirects to the website |
   | Where the conformance suite runs | The **hosted** suite, `www.certification.openid.net`. Nothing of the suite runs on the VM |
   | Vault unseal | **Manual Shamir unseal**, 5 shares and a threshold of 3, held offline. A reboot needs a human |
-  | TLS certificate | **Both options are written up** (§7). The maintainer chooses later. The rest of the runbook does not depend on the choice |
+  | TLS certificate | **Let's Encrypt** (chosen 2026-12-13). Option B stays written up (§7.4) for a later switch; nothing else depends on the choice |
+  | DNS | The `axiam.tech` zone is on **Cloudflare** (free plan), managed by `tofu/dns/` (§6) |
+  | Automation | **No manual steps** between `tofu apply` and a verified stack: `infra/axiam-tech-vm/run.sh install` (§5) |
 
 ---
 
@@ -40,8 +42,9 @@
 | Cost (flavor only, excl. VAT, 730 h/month) | **€6.85/month** today; **€8.45/month** from 1 January 2027 (€0.00939/h → €0.01157/h) |
 | OS | Ubuntu 24.04 LTS |
 | Public ports | 22 (from your address only), 80 and 443 (everyone), 8443 (everyone, IPv4 only) |
-| Stack | `just prod-up` with the **high-security profile**, plus a deployment override (§9.2), plus Caddy and certbot on the host |
-| Time to a working stack | About half a day, most of it DNS propagation and the Vault ceremony |
+| Stack | The production compose file with the **high-security profile** and a deployment override (§9.2), brought up by `axiam-tech-up` (§9.3), plus Caddy and certbot on the host |
+| Automation | [`infra/axiam-tech-vm/`](../infra/axiam-tech-vm/README.md): `run.sh vm apply`, `run.sh dns apply`, `run.sh install` |
+| Time to a working stack | About an hour, most of it DNS propagation and copying the five Vault shares |
 
 ---
 
@@ -216,20 +219,25 @@ not be inferred from this VM alone. §10.3 records the VM's own figures for that
 
 - Infomaniak Public Cloud project, and its **OpenStack RC file** (Manager → Public Cloud → the
   project → API access). It is the only credential OpenTofu reads.
-- DNS for `axiam.tech`: access to its zone (Infomaniak Manager if the domain is registered there).
-- An account on `www.certification.openid.net`, and an **API token** from its user page, for the
-  scripted runs (P-2).
+- DNS for `axiam.tech`: the zone is on Cloudflare; a scoped API token (§6.1).
+- An account on `www.certification.openid.net` (Google or GitLab sign-in), and an **API token**
+  from its token page, for the scripted runs (P-2). Setup: [`oidf-hosted-suite-setup.md`](oidf-hosted-suite-setup.md).
+- The OpenPGP key that signs release tags, in your local keyring: the installer refuses an
+  unsigned or wrongly signed tag (§9.1).
 - Your SSH key pair (`~/.ssh/id_ed25519.pub`).
 
 ### 3.2 Tools on your PC
 
-OpenTofu ≥ 1.6, the OpenStack CLI (`pipx install python-openstackclient`), `ssh`, `rsync`,
-`dig`, `openssl`, and an AXIAM checkout for the conformance harness (§11).
+OpenTofu ≥ 1.6, the OpenStack CLI (`pipx install python-openstackclient`), `ssh`, `scp`, `gpg`,
+`dig`, `nc`, `openssl`, and an AXIAM checkout for the conformance harness (§11).
 
 ### 3.3 Two repository changes this runbook depends on (landed 2026-12-12)
 
-Both are on branch `claude/stoic-bell-yfiya8` with this runbook. **The release the VM deploys
-must contain P-1** (§9.1); P-2 lives in the checkout on your PC, which runs the harness.
+Both are on branch `claude/stoic-bell-yfiya8` with this runbook. **The VM no longer needs P-1**:
+`axiam-tech-up` (§9.3) calls `docker compose` with both files itself, because `just prod-up`
+cannot run against a Shamir-initialised Vault at all (§9.3). P-1 stays useful for any other
+deployment with an override, and v1.5.6 can be deployed as it is. P-2 lives in the checkout on
+your PC, which runs the harness.
 
 - **P-1: `just prod-up` takes a deployment override file.** It runs `docker compose -f
   docker/docker-compose.prod.yml …` with an explicit `-f`, which disables Compose's own override
@@ -247,318 +255,133 @@ must contain P-1** (§9.1); P-2 lives in the checkout on your PC, which runs the
 
 ## 4. Provision the instance with OpenTofu
 
-### 4.1 The module
+### 4.1 The modules
 
-A new root module, **`infra/axiam-tech-vm/tofu/`**, on the conventions of `infra/bench-vm/tofu/`:
-provider pinned exactly, credentials only from the environment, local state outside the
-repository. It differs from the benchmark VM in three ways:
+Two root modules under [`infra/axiam-tech-vm/tofu/`](../infra/axiam-tech-vm/README.md), on the
+conventions of `infra/bench-vm/`: providers pinned exactly, credentials only from the
+environment, local state outside the repository (`~/axiam-infra/state/axiam-tech/{vm,dns}/`),
+offline `tofu test`s with mocked providers.
 
-- **A persistent public port.** The public address belongs to a Neutron port that outlives the
-  instance (`prevent_destroy`), so rebuilding the VM does not change the address the DNS points
-  at.
-- **A floor on RAM** instead of a floor on vCPUs (§2.2).
-- **Web ports open to everyone**, and 8443 for IPv4 only (§1.4).
+| Stage | Provider | Creates | Credentials |
+|---|---|---|---|
+| `tofu/vm/` | `terraform-provider-openstack/openstack` 3.4.0 | key pair, security group (22 from your CIDRs, 80/443 v4+v6, 8443 v4 only), persistent public port, instance | your sourced openrc (`OS_*`) |
+| `tofu/dns/` | `cloudflare/cloudflare` 5.30.0 | A records for `id`, apex and `www`, **DNS-only**; CAA for the chosen CA | `CLOUDFLARE_API_TOKEN` |
 
-`versions.tf`:
+What the VM stage enforces, each for a reason given earlier:
 
-```hcl
-terraform {
-  required_version = ">= 1.6"
-  backend "local" {}
+- **A persistent public port** (`persistent_port = true`, the default). The address belongs to a
+  Neutron port with `prevent_destroy`, so rebuilding the VM keeps it and the DNS never changes.
+  If Infomaniak refuses a port on `ext-net1` (O-4), set `persistent_port = false`: the instance
+  then attaches to the network directly and a rebuilt VM gets a new address (re-run `run.sh dns
+  apply`).
+- **A floor of 4 GiB RAM and 20 GB disk** (`modules/sizing/`): a smaller flavor fails at `plan`
+  (§2.2).
+- **SSH never open to the world**: `ssh_allowed_cidrs` refuses `0.0.0.0/0` and `::/0`.
 
-  required_providers {
-    openstack = {
-      # Same exact pin as infra/bench-vm/. Bump both together, deliberately.
-      source  = "terraform-provider-openstack/openstack"
-      version = "3.4.0"
-    }
-  }
-}
-
-# No arguments: the provider reads OS_* from the sourced openrc. A credential
-# in HCL or tfvars would land in the state.
-provider "openstack" {}
-```
-
-`variables.tf`:
-
-```hcl
-variable "name" {
-  type    = string
-  default = "axiam-tech"
-}
-
-variable "flavor_name" {
-  description = "Exact name from `openstack flavor list`. See the runbook §2.2."
-  type        = string
-  default     = "a2_ram4_disk20_perf1"
-}
-
-variable "min_ram_mib" {
-  description = "Refuse smaller flavors: an OOM kill restarts Vault sealed (runbook §2.2)."
-  type        = number
-  default     = 4096
-}
-
-variable "image_name_regex" {
-  type    = string
-  default = "^Ubuntu 24\\.04"
-}
-
-variable "network_name" {
-  description = "The public network (`openstack network list`); ext-net1 on Infomaniak."
-  type        = string
-  default     = "ext-net1"
-}
-
-variable "ssh_public_key_path" {
-  type    = string
-  default = "~/.ssh/id_ed25519.pub"
-}
-
-variable "ssh_allowed_cidrs" {
-  description = "Your own address(es), e.g. [\"203.0.113.7/32\"]. Never 0.0.0.0/0."
-  type        = list(string)
-
-  validation {
-    condition = length(var.ssh_allowed_cidrs) > 0 && alltrue([
-      for c in var.ssh_allowed_cidrs : can(cidrhost(c, 0)) && c != "0.0.0.0/0" && c != "::/0"
-    ])
-    error_message = "ssh_allowed_cidrs needs at least one specific CIDR, and never 0.0.0.0/0 or ::/0."
-  }
-}
-```
-
-`main.tf`:
-
-```hcl
-data "openstack_compute_flavor_v2" "this" {
-  name = var.flavor_name
-}
-
-data "openstack_images_image_v2" "ubuntu" {
-  name_regex  = var.image_name_regex
-  most_recent = true
-}
-
-data "openstack_networking_network_v2" "public" {
-  name = var.network_name
-}
-
-resource "terraform_data" "sizing_gate" {
-  input = data.openstack_compute_flavor_v2.this.ram
-
-  lifecycle {
-    precondition {
-      condition     = data.openstack_compute_flavor_v2.this.ram >= var.min_ram_mib
-      error_message = "Flavor ${var.flavor_name} has ${data.openstack_compute_flavor_v2.this.ram} MiB RAM; at least ${var.min_ram_mib} MiB is required (runbook §2.2)."
-    }
-    precondition {
-      condition     = data.openstack_compute_flavor_v2.this.disk >= 20
-      error_message = "Flavor ${var.flavor_name} has no 20 GB local disk; this module does not boot from a volume."
-    }
-  }
-}
-
-resource "openstack_compute_keypair_v2" "this" {
-  name       = var.name
-  public_key = trimspace(file(pathexpand(var.ssh_public_key_path)))
-}
-
-resource "openstack_networking_secgroup_v2" "this" {
-  name        = "${var.name}-edge"
-  description = "SSH from the operator; 80/443 from everyone; 8443 (mTLS) from everyone over IPv4 only."
-}
-
-locals {
-  public_rules = {
-    http_v4  = { port = 80, ethertype = "IPv4", cidr = "0.0.0.0/0" }
-    http_v6  = { port = 80, ethertype = "IPv6", cidr = "::/0" }
-    https_v4 = { port = 443, ethertype = "IPv4", cidr = "0.0.0.0/0" }
-    https_v6 = { port = 443, ethertype = "IPv6", cidr = "::/0" }
-    # IPv4 only, on purpose: runbook §1.4.
-    mtls_v4 = { port = 8443, ethertype = "IPv4", cidr = "0.0.0.0/0" }
-  }
-}
-
-resource "openstack_networking_secgroup_rule_v2" "public" {
-  for_each = local.public_rules
-
-  security_group_id = openstack_networking_secgroup_v2.this.id
-  direction         = "ingress"
-  ethertype         = each.value.ethertype
-  protocol          = "tcp"
-  port_range_min    = each.value.port
-  port_range_max    = each.value.port
-  remote_ip_prefix  = each.value.cidr
-}
-
-resource "openstack_networking_secgroup_rule_v2" "ssh" {
-  for_each = toset(var.ssh_allowed_cidrs)
-
-  security_group_id = openstack_networking_secgroup_v2.this.id
-  direction         = "ingress"
-  ethertype         = strcontains(each.value, ":") ? "IPv6" : "IPv4"
-  protocol          = "tcp"
-  port_range_min    = 22
-  port_range_max    = 22
-  remote_ip_prefix  = each.value
-}
-
-# The public address lives on this port, not on the instance: a rebuilt VM
-# keeps it, and the DNS records of §6 never change. `tofu destroy` refuses
-# while this guard is in place; that is intended (runbook §13.5).
-resource "openstack_networking_port_v2" "public" {
-  name               = "${var.name}-public"
-  network_id         = data.openstack_networking_network_v2.public.id
-  security_group_ids = [openstack_networking_secgroup_v2.this.id]
-  admin_state_up     = true
-
-  lifecycle {
-    prevent_destroy = true
-  }
-}
-
-resource "openstack_compute_instance_v2" "this" {
-  name        = var.name
-  flavor_id   = data.openstack_compute_flavor_v2.this.id
-  image_id    = data.openstack_images_image_v2.ubuntu.id
-  key_pair    = openstack_compute_keypair_v2.this.name
-  depends_on  = [terraform_data.sizing_gate]
-
-  network {
-    port = openstack_networking_port_v2.public.id
-  }
-
-  metadata = {
-    purpose = "axiam-oidf-certification-and-showcase"
-  }
-
-  # A new image would otherwise replace a running IdP on the next apply.
-  lifecycle {
-    ignore_changes = [image_id]
-  }
-}
-```
-
-`outputs.tf`:
-
-```hcl
-locals {
-  ips  = openstack_networking_port_v2.public.all_fixed_ips
-  ipv4 = one([for ip in local.ips : ip if !strcontains(ip, ":")])
-  ipv6 = try(one([for ip in local.ips : ip if strcontains(ip, ":")]), null)
-}
-
-output "ipv4" {
-  value = local.ipv4
-}
-
-output "ipv6" {
-  description = "Not published in DNS for id.axiam.tech (runbook §1.4)."
-  value       = local.ipv6
-}
-
-output "ssh" {
-  value = "ssh ubuntu@${local.ipv4}"
-}
-
-output "dns_records" {
-  description = "Create these by hand in the zone (runbook §6)."
-  value = [
-    "id.axiam.tech.   A     ${local.ipv4}",
-    "axiam.tech.      A     ${local.ipv4}",
-    "www.axiam.tech.  A     ${local.ipv4}",
-  ]
-}
-```
-
-`example.tfvars` (copy to `axiam-tech.auto.tfvars`, which must be gitignored; it contains no
-secret):
-
-```hcl
-flavor_name       = "a2_ram4_disk20_perf1"
-ssh_allowed_cidrs = ["203.0.113.7/32"]   # curl -fsS https://ifconfig.me
-```
-
-> **If Infomaniak refuses a port on `ext-net1`** (some OpenStack clouds reserve provider-network
-> ports for Nova), replace the `network { port = … }` block with
-> `network { uuid = data.openstack_networking_network_v2.public.id }`, attach the security group
-> through `security_groups = [openstack_networking_secgroup_v2.this.name]` on the instance, and
-> drop the port resource. The only cost is that a rebuilt VM gets a new address, so the DNS
-> records change. Record which variant the first apply used.
+The tests: `./run.sh vm test` (8 runs) and `./run.sh dns test` (5 runs).
 
 ### 4.2 Apply
 
-On your PC:
+On your PC, in `infra/axiam-tech-vm/`:
 
 ```bash
-source ~/Downloads/<project>-openrc.sh
+cp tofu/vm/example.tfvars tofu/vm/axiam-tech.auto.tfvars
 ```
+
+Edit it: `ssh_allowed_cidrs` (your address, `curl -fsS https://ifconfig.me`), and the flavor's
+spelling if `openstack flavor list` shows another one. Then:
 
 ```bash
-openstack flavor list --sort-column RAM | grep -E 'a2.ram4|a1.ram2'
+source ~/Downloads/<project>-openrc.sh && ./run.sh vm plan
 ```
+
+Read the plan: one key pair, one security group with 5 public rules and your SSH rule(s), one
+port, one instance, the sizing gate. Nothing else. Then:
 
 ```bash
-mkdir -p ~/axiam-infra/state/axiam-tech && chmod 700 ~/axiam-infra/state/axiam-tech
+./run.sh vm apply
 ```
 
-```bash
-cd axiam/infra/axiam-tech-vm/tofu && tofu init -backend-config="path=$HOME/axiam-infra/state/axiam-tech/terraform.tfstate"
-```
-
-```bash
-tofu plan -out=plan.bin
-```
-
-Read the plan: one key pair, one security group with 5 public rules and your SSH rule(s), one port,
-one instance. Nothing else. Then apply it:
-
-```bash
-tofu apply plan.bin
-```
-
-```bash
-tofu output dns_records
-```
-
-Commit the `.terraform.lock.hcl` that `init` wrote (as `infra/bench-vm/README.md` asks).
+`./run.sh vm output` prints the addresses and the SSH command.
 
 ---
 
 ## 5. Order of the work
 
 ```
- §4 tofu apply ─▶ §6 DNS ─▶ §8 host ─▶ §7 certificate ─▶ §8.4 Caddy ─▶ §9 stack + Vault ─▶ §10 verify
-                                                                                          │
-                       ┌──────────────────────────────────────────────────────────────────┘
-                       ▼
-     §11 certification window (rate limits raised) ─▶ §11.7 revert ─▶ §12 showcase ─▶ §13 operations
+ run.sh vm apply ─▶ run.sh dns apply ─▶ run.sh check-dns ─▶ run.sh install ─▶ /bootstrap in the browser
+   (§4)               (§6)                                   (§7–§10, one command)   (§9.6)
+                                                                    │
+     §11 certification (oidf-hosted-suite-setup.md) ◀──────────────┘ ─▶ §12 showcase ─▶ §13 operations
 ```
 
-§7 and §8 are interleaved because certbot runs on the host before Caddy can start.
+`run.sh install` copies [`infra/axiam-tech-vm/host/`](../infra/axiam-tech-vm/README.md) to the VM
+and runs `install.sh` under `sudo`. The stages, in order, are `preflight base docker caddy
+checkout cert edge config stack units verify`. Each stage checks what is already done, so a
+re-run after a failure is safe, and `run.sh install --from <stage>` resumes. It stops once, on
+the first run, to show the Vault shares (§9.4).
+
+**§7 to §10 describe what the installer does**, so that every step can be reviewed and,
+if needed, repeated by hand. Read them; you no longer need to type them.
 
 ---
 
-## 6. DNS
+## 6. DNS (Cloudflare)
 
-In the `axiam.tech` zone, create the records `tofu output dns_records` printed, with a short TTL
-(300 s) until §10 passes, then raise it:
+The zone is on Cloudflare's free plan, which is enough: the records are plain DNS, and every
+Cloudflare feature that would sit in the path is deliberately off.
 
 | Name | Type | Value | Why |
 |---|---|---|---|
 | `id.axiam.tech` | A | the VM's IPv4 | The issuer, and the 8443 back channel |
-| `axiam.tech`, `www.axiam.tech` | A | the VM's IPv4 | Redirect to the website (optional) |
-| `id.axiam.tech` | **no AAAA** | none | §1.4. Clients that would try IPv6 on 8443 would find no listener |
-| `axiam.tech` | CAA | `0 issue "letsencrypt.org"` **or** `0 issue "sectigo.com"` | Only the CA you chose may issue for the domain (§7). Add `0 iodef "mailto:<maintainer contact>"` |
+| `axiam.tech`, `www.axiam.tech` | A | the VM's IPv4 | Redirect to the website (`publish_apex`) |
+| `id.axiam.tech` | **no AAAA** | none | §1.4. Clients trying IPv6 on 8443 would find no listener |
+| `axiam.tech` | CAA | `0 issue "letsencrypt.org"` (`ca = "letsencrypt"`) | Only the chosen CA may issue; `caa_iodef` adds the report address |
 
-Check propagation from outside before any certificate request; Let's Encrypt rate-limits failed
-validations:
+**Every record is DNS-only** (`proxied = false`, the grey cloud). A proxied record would make
+Cloudflare terminate TLS: the certificate would be Cloudflare's, client certificates on 8443
+could never reach AXIAM, and 8443 is not even a port Cloudflare's proxy forwards. The DNS stage
+sets `proxied = false` explicitly and its tests assert it.
+
+**Cloudflare's own CAA records.** While Universal SSL is enabled on the zone, Cloudflare adds
+CAA records for the CAs it uses itself, so the zone may answer with more `issue` values than the
+one this stage writes. That widens who may issue, and does not block Let's Encrypt. To keep only
+yours, disable Universal SSL (SSL/TLS → Edge Certificates), which is harmless here because no
+record is proxied. `./run.sh check-dns` prints the CAA set the world sees.
+
+### 6.1 The Cloudflare API token
+
+1. Dashboard → **My Profile** (top right) → **API Tokens** → **Create Token** → template
+   **Edit zone DNS** → **Use template**.
+2. **Permissions**: `Zone` · `DNS` · `Edit`, the template's only line. Add nothing else.
+3. **Zone Resources**: `Include` · `Specific zone` · `axiam.tech`. Never "All zones".
+4. Optional but recommended: **Client IP Address Filtering** with your PC's address, and a
+   **TTL** (end date) a few weeks out. Renew it when you need it again.
+5. **Continue to summary** → **Create Token**. Cloudflare shows the token **once**. Keep it in
+   your password manager.
+6. The Zone ID: **axiam.tech** → **Overview**, right-hand column, "Zone ID". It is not a secret;
+   it goes into `tofu/dns/axiam-tech.auto.tfvars`.
+
+Apply, in `infra/axiam-tech-vm/`:
 
 ```bash
-dig +short A id.axiam.tech @1.1.1.1; dig +short AAAA id.axiam.tech @1.1.1.1; dig +short CAA axiam.tech @1.1.1.1
+cp tofu/dns/example.tfvars tofu/dns/axiam-tech.auto.tfvars
 ```
+
+Set `zone_id`, `ca = "letsencrypt"` and `caa_iodef`. Then read the token without echoing it,
+so it reaches neither the screen nor the shell history:
+
+```bash
+read -rs CLOUDFLARE_API_TOKEN && export CLOUDFLARE_API_TOKEN
+```
+
+```bash
+./run.sh dns plan && ./run.sh dns apply && ./run.sh check-dns
+```
+
+`run.sh` passes the VM's address from the VM stage's state; it is never typed. Wait until
+`check-dns` is green before `run.sh install`: its preflight refuses to request a certificate for
+names that do not resolve to the VM yet, because Let's Encrypt rate-limits failed validations.
 
 ---
 
@@ -586,7 +409,7 @@ built for it, and the shrinking validity periods turn the one real advantage of 
 validation is in view. Whichever you pick, **use an ECDSA P-384 key** (the project's rule for
 anything a browser validates; `CLAUDE.md`, Security Standards).
 
-### 7.2 Option A: Let's Encrypt
+### 7.2 Option A: Let's Encrypt (the one in use; stages `cert` and `edge`)
 
 Caddy cannot start without a certificate, so the first issuance uses certbot's own listener on
 port 80. Renewals then use Caddy's webroot.
@@ -712,6 +535,8 @@ which domain-control validation methods it offers (DNS CNAME/TXT, HTTP file, e-m
 ---
 
 ## 8. The host
+
+Stages `base`, `docker` and `caddy` of `install.sh` do all of §8.
 
 ### 8.1 Base system
 
@@ -863,176 +688,145 @@ Then finish §7.2 (switch renewals to the webroot, dry run).
 
 ## 9. The AXIAM stack
 
-### 9.1 The checkout, at the release tag
+### 9.1 The checkout, at a verified release tag (stage `checkout`)
 
 Deploy a **release**, never a branch: the certification is of a digest-pinned image
-(`fapi-certification-submission.md`, Step 1).
+(`fapi-certification-submission.md`, Step 1). `install.env` names the git tag (`AXIAM_TAG`), the
+image tag (`AXIAM_IMAGE_TAG`) and the fingerprint of the key that signs release tags
+(`TAG_SIGNING_KEY_FPR`). `run.sh install` exports that **public** key from your keyring into the
+upload. The installer clones `https://github.com/ilpanich/axiam.git` into `~/axiam`, imports the
+key, and checks out the tag **only if** `git verify-tag --raw` reports `VALIDSIG` for exactly
+that fingerprint. Release tags are OpenPGP-signed (`git cat-file -p v1.5.6` shows the
+signature). A tag that is unsigned, or signed by another key, stops the installer before
+anything is deployed.
 
-```bash
-git clone https://github.com/ilpanich/axiam.git ~/axiam && cd ~/axiam && git checkout --detach v1.5.6 && git verify-tag v1.5.6
+### 9.2 The deployment override (stage `config`)
+
+`~/axiam-tech/compose.override.yml`, rendered from
+`infra/axiam-tech-vm/host/compose.override.yml.tmpl`. It sits **outside** the checkout, so
+checking out the next release cannot clobber it:
+
+| Setting | Value | Why |
+|---|---|---|
+| port | `0.0.0.0:8443:8090` | The mTLS back channel (§1.2). IPv4 only (§1.4). The same listener as `:8090` |
+| `AXIAM__AUTH__JWT_ISSUER`, `…OAUTH2_ISSUER_URL` | `https://id.axiam.tech` | The issuer |
+| `AXIAM__AUTH__OAUTH2_MTLS_BASE_URL` | `https://id.axiam.tech:8443` | RFC 8705 §5 `mtls_endpoint_aliases` |
+| `AXIAM__AUTH__OAUTH2_DEFAULT_TENANT_ID` | the certification tenant, set with `axiam-tech-up --tenant` | §11.3 |
+| `AXIAM__SERVER__TLS__CLIENT_CA_PATH` | `/etc/axiam/server-tls/client-ca.pem` | Trust anchors for `tls_client_auth` |
+| `AXIAM_HEALTHCHECK_URL` + `extra_hosts` | `https://id.axiam.tech:8443/health`, `id.axiam.tech:host-gateway` | The container probe defaults to `https://127.0.0.1:8090`, which fails the hostname check against a public leaf: the server would read `unhealthy` for ever. Inside the container the issuer now resolves to the Docker host, so the probe, and any call the server makes to its own public URL, takes the public path |
+
+The certification window's two rate limits live in a **separate** file, `window.override.yml`,
+layered only while the window is open (§11.3). An empty `AXIAM__RATE_LIMIT__…_PER_MIN` is not
+"the default", so the values are never left blank (this closes O-8).
+
+`client-ca.pem` must exist and parse while client certificates are accepted. Until the
+conformance CA arrives (§11.2), the installer puts there a CA whose **private key was destroyed
+the moment it was created**: nothing can chain to it, so the placeholder accepts no client
+certificate at all. Never point that file at a public root bundle: every certificate any public
+CA ever issued would then pass the handshake.
+
+### 9.3 The bring-up: `axiam-tech-up`, not `just prod-up` (stage `stack`)
+
+**`just prod-up` cannot run this VM's Vault.** It initialises Vault with one unseal key, writes
+key and root token to `docker/.secrets/vault-init.json`, reads them back on **every** run to
+unseal, re-seed and mint a fresh server token, and exits when that file is absent:
+
+```
+✗ Vault reports it is initialised but docker/.secrets/vault-init.json is missing or empty.
 ```
 
-`git verify-tag` needs the maintainer's public key in your keyring. Import it first if the command
-says so. Do not skip the check.
+A Shamir Vault has, by design, no such file. The Pi guide's §7.3 says to keep calling `prod-up`
+after its manual ceremony, which hits this exit. That is a documentation defect there, and is
+recorded in §15 (O-10).
 
-`v1.5.6` is the newest tag as this is written, and it predates P-1 (§3.3). Use the first release
-that contains it. Until that release exists, §9.2 says how to carry the one commit.
+So `/usr/local/bin/axiam-tech-up` (source: `infra/axiam-tech-vm/host/axiam-tech-up`) does what
+`prod-up-security` does, with the Vault part replaced:
 
-### 9.2 The deployment override
+- **On every run:** mint the stack credentials and the JWT key pair if absent, with the same
+  refusal as `prod-up` when data volumes outlive their credentials file. Generate the broker and
+  Vault listener certificates if absent. Start Vault.
+- **On the first run only:** initialise Vault with **5 shares and a threshold of 3** and print
+  the shares once (§9.4). Then unseal with three of them, seed `secret/axiam`
+  (`scripts/vault-seed.sh`), write the `axiam` policy (`scripts/vault-policy.sh`), issue the
+  server's token as an **orphan** with the `axiam` policy and a 768 h period, and **revoke the
+  root token**. The token must be an orphan: a child of the root token is revoked with it, and
+  the server would boot with a dead token. The first test of this script found exactly that.
+- **When Vault is sealed:** ask for shares, input hidden, until it unseals. Without a terminal
+  (systemd at boot), it stops with a message instead.
+- **Then:** renew the server token, export it, and `docker compose -f
+  docker/docker-compose.prod.yml -f ~/axiam-tech/compose.override.yml [-f window.override.yml]
+  up -d` with the high-security profile, `AXIAM_TLS_ENABLED=true`,
+  `AXIAM_TLS_CLIENT_AUTH=optional_self_signed`, `AXIAM_BACKEND_SNI=id.axiam.tech`,
+  `TRUSTED_HOPS=0`, `AXIAM_TRUSTED_PROXIES=172.28.80.1/32` (§1.4), the WebAuthn RP ID
+  `axiam.tech` and origin `https://id.axiam.tech`. Wait until `/health` answers on the loopback.
 
-This uses P-1 (§3.3): check that the checkout has it (`grep -c AXIAM_COMPOSE_OVERRIDE justfile`
-must print a number above 0). If the deployed tag predates P-1, cherry-pick that commit onto a
-local branch at the tag and keep it visible with `git log`; never edit the compose file itself.
-Write the override **outside** the checkout, so a `git checkout` of the next release cannot
-clobber it:
+Its other uses, from your PC (`./run.sh up …` runs it over SSH):
 
-```bash
-mkdir -p ~/axiam-tech && cat > ~/axiam-tech/compose.override.yml <<'EOF'
-# axiam.tech: what differs from docker/docker-compose.prod.yml + prod-security.env.
-# Every value is argued in claude_dev/axiam-tech-vm-runbook.md.
-services:
-  axiam-server:
-    ports:
-      # The mTLS back channel (§1.2). IPv4 only (§1.4). Same listener as :8090.
-      - "0.0.0.0:8443:8090"
-    environment:
-      AXIAM__AUTH__JWT_ISSUER: "https://id.axiam.tech"
-      AXIAM__AUTH__OAUTH2_ISSUER_URL: "https://id.axiam.tech"
-      # RFC 8705 §5: certificate clients are sent here.
-      AXIAM__AUTH__OAUTH2_MTLS_BASE_URL: "https://id.axiam.tech:8443"
-      # The certification tenant (§11.2). Empty until it exists.
-      AXIAM__AUTH__OAUTH2_DEFAULT_TENANT_ID: "${AXIAM_CERT_TENANT_ID:-}"
-      # Client certificates for tls_client_auth chain to this bundle; the
-      # self-signed variant needs none (optional_self_signed).
-      AXIAM__SERVER__TLS__CLIENT_CA_PATH: "/etc/axiam/server-tls/client-ca.pem"
-      # Raised only inside the certification window (§11.3); defaults otherwise.
-      AXIAM__RATE_LIMIT__LOGIN_PER_MIN: "${AXIAM_LOGIN_PER_MIN:-}"
-      AXIAM__RATE_LIMIT__END_SESSION_PER_MIN: "${AXIAM_END_SESSION_PER_MIN:-}"
-EOF
-```
+| Command | Effect |
+|---|---|
+| `./run.sh up` | unseal if sealed, then (re)start the stack |
+| `./run.sh up --window on` / `off` | open / close the certification window (§11.3) |
+| `./run.sh up --tenant <uuid>` | the tenant the bare discovery document describes (§11.3) |
+| `./run.sh up --status` | Vault state, window, tenant, containers |
 
-> **Check before relying on it:** that an **empty** `AXIAM__RATE_LIMIT__…_PER_MIN` reads as "use the
-> default" and does not stop the boot. If the server refuses it, delete the two lines outside the
-> certification window instead of leaving them empty.
+**Tested** on 2026-12-13 against the real v1.5.6 compose file and images, in a disposable
+Docker host, with a private CA standing in for Let's Encrypt. Each of these worked:
 
-The client-CA file must exist and parse when `CLIENT_AUTH` is not `off`. Until §11.2 brings the
-conformance CA, use AXIAM's own organization CA once you have one, or the CA that
-`scripts/gen-server-tls.sh` creates (§9.3). A file that names a CA you do not use costs nothing.
-Never point it at a public root bundle: every certificate any public CA ever issued would then
-pass the handshake.
+- the first-run init, seed, policy, orphan token, root revocation and renewal;
+- a Vault restart unsealed from three typed shares (blank input ignored, progress shown), and
+  the non-interactive refusal;
+- the whole stack healthy, with Vault key custody, TLS 1.3 on REST and gRPC, the client anchor
+  loaded, and `TRUSTED_PROXIES=172.28.80.1/32`;
+- discovery on 8443 with `issuer` `https://id.axiam.tech` and the mTLS aliases on 8443;
+- `--window on|off` and `--tenant`, with bad input refused.
 
-### 9.3 The bring-up script
-
-It reproduces `just prod-up-security` with three differences: the leaf is the public certificate
-of §7 rather than a private one; `TRUSTED_PROXIES` names the gateway alone (§1.4); and the native
-listener accepts client certificates (`optional_self_signed`).
-
-```bash
-cat > ~/axiam-tech/up.sh <<'EOF'
-#!/usr/bin/env bash
-# Bring up (or re-apply) the axiam.tech stack. Vault must be unsealed (§9.4).
-set -euo pipefail
-cd "$HOME/axiam"
-
-export AXIAM_IMAGE_TAG="1.5.6"
-export AXIAM_PROD_PROFILE="security"
-export AXIAM_COMPOSE_OVERRIDE="$HOME/axiam-tech/compose.override.yml"
-source "$HOME/axiam-tech/window.env" 2>/dev/null || true   # §11.3, absent outside it
-
-# The server terminates TLS 1.3 with the leaf of §7 (installed by axiam-install-cert).
-export AXIAM_TLS_ENABLED="true"
-export AXIAM_TLS_CLIENT_AUTH="optional_self_signed"
-export AXIAM_BACKEND_ORIGIN="https://axiam-server:8090"
-export AXIAM_BACKEND_SNI="id.axiam.tech"     # public leaf: verified against system roots
-
-# One appending proxy (Caddy), reaching the server from the network gateway only.
-export AXIAM__RATE_LIMIT__TRUSTED_HOPS="0"
-export AXIAM_TRUSTED_PROXIES="172.28.80.1/32"
-
-# Passkeys bind to the RP ID for good: changing it later invalidates every one.
-export AXIAM_WEBAUTHN_RP_ID="axiam.tech"
-export AXIAM_WEBAUTHN_RP_ORIGIN="https://id.axiam.tech"
-export AXIAM_BOOTSTRAP_ADMIN_EMAIL="<maintainer contact>"
-
-# prod-security.env points the gRPC listener at the same pair; it stays bound
-# to the loopback (not published), as in the reference deployment.
-test -s docker/.secrets/server-tls/fullchain.pem || { echo "run axiam-install-cert first (§7.3)" >&2; exit 1; }
-test -s docker/.secrets/server-tls/client-ca.pem || { echo "client-ca.pem missing (§9.2)" >&2; exit 1; }
-
-exec just prod-up
-EOF
-chmod 700 ~/axiam-tech/up.sh
-```
-
-Two consequences of not calling `prod-up-security`:
-
-- `scripts/gen-server-tls.sh` does not run, so no private server CA is created. If you want one
-  as a placeholder `client-ca.pem` until §11.2, run `bash scripts/gen-server-tls.sh` once and copy
-  its `ca.pem`. It skips existing material and never rotates silently.
-- `AXIAM_BACKEND_CA` keeps its default, the system bundle, which verifies the public leaf.
+That run found two defects, both fixed before this commit: the token revoked together with root,
+and the probe-name problem in §9.2. The footprint at rest was **354 MiB for the whole stack**:
+server 97, RabbitMQ 109, Vault 86, SurrealDB 56, console 6.
 
 ### 9.4 Vault, with a manual Shamir unseal
 
-`just prod-up` writes one unseal key next to the sealed data (`docker/.secrets/vault-init.json`).
-That is no seal at all, and the decision for this VM was a real one.
+The decision for this VM is a real seal, not the single key of `prod-up` stored next to the
+sealed data. Read the Pi guide's §7.1 table for why the alternative is "manual" rather than
+auto-unseal.
 
-1. Run `~/axiam-tech/up.sh` once, so `prod-up` mints the stack credentials, the broker and Vault
-   listener certificates and the JWT key pair, and seeds Vault.
-2. Then follow **[`rpi5-prod-google-federation-guide.md`](rpi5-prod-google-federation-guide.md)
-   §7.2–§7.5** exactly: start clean, `vault operator init -key-shares=5 -key-threshold=3`, KV v2,
-   the read-only `axiam` policy, a scoped non-root token, the proof of that scope, and the backup.
-   Read its §7.1 table first: it is the reason the decision here is "manual". Every command applies
-   unchanged on this VM (the container names are the same).
-3. Distribute the five shares to places that do not fail together. **None of them goes on the VM,
-   in its snapshots, or next to the root token.** Then revoke the root token.
+1. On the first run, the installer prints five shares and waits until you type
+   `I HAVE SAVED THEM`. Then it clears the screen. **Clear your terminal's scrollback too**.
+2. Copy each share to a different place, where the copies do not fail together. **None of them
+   goes on the VM, in its snapshots, in this repository, or into a chat.** Three of five unseal.
+3. No root token survives the first run. For a task that needs one (a re-seed after an upgrade
+   that adds a secret, a re-key, a policy change beyond `vault-policy.sh`), generate a temporary
+   one with `vault operator generate-root` and three shares, use it, and revoke it.
 4. Write down, in the operator notes: *"axiam.tech runs a manually unsealed Vault. Every Vault
-   restart (reboot, Docker upgrade, OOM kill) needs three shares and a human."*
+   restart (reboot, Docker upgrade, OOM kill) needs three shares and a human: `./run.sh up`."*
 
-**After any restart of Vault**, the order is: unseal 3 times, then re-run `up.sh`. Docker does not
-re-evaluate `depends_on: service_healthy` on restart, so the server will have crash-looped while
-Vault was sealed.
+### 9.5 Start on boot, and the token's renewal (stage `units`)
 
-```bash
-docker exec -e VAULT_ADDR=https://127.0.0.1:8200 -e VAULT_CACERT=/vault/tls/ca.pem -it axiam-vault vault operator unseal
-```
-
-(Check the in-container CA path once against `docker/docker-compose.prod.yml`'s Vault volume.)
-
-### 9.5 Start on boot
-
-The unit brings the stack up; it cannot unseal Vault. After a reboot the server waits, unhealthy,
-until you unseal and run `up.sh` again. That is the cost of the decision in §9.4.
-
-```bash
-sudo tee /etc/systemd/system/axiam-stack.service >/dev/null <<'EOF'
-[Unit]
-Description=AXIAM stack (axiam.tech). Vault starts SEALED: unseal, then re-run up.sh.
-After=docker.service network-online.target
-Requires=docker.service
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-User=ubuntu
-WorkingDirectory=/home/ubuntu/axiam
-ExecStart=/home/ubuntu/axiam-tech/up.sh
-
-[Install]
-WantedBy=multi-user.target
-EOF
-sudo systemctl daemon-reload && sudo systemctl enable axiam-stack.service
-```
+- `axiam-stack.service` runs `axiam-tech-up` at boot. Vault starts **sealed**, so the unit fails
+  with the message above until you run `./run.sh up`. That is the cost of the decision in §9.4.
+- `axiam-vault-token-renew.timer` renews the server's Vault token **daily**. The token is
+  periodic (768 h) and the server does not renew it itself. Without the timer, a VM left alone
+  for 32 days would lose access to Vault. If Vault is sealed when the timer fires, the renewal
+  fails and is logged (`journalctl -u axiam-vault-token-renew`); the next `./run.sh up` renews
+  the token.
 
 ### 9.6 First-run bootstrap
 
-Follow the Pi guide's §9 (`POST /api/v1/admin/bootstrap`, fail-closed on
-`AXIAM_BOOTSTRAP_ADMIN_EMAIL` or the setup token), against `https://id.axiam.tech`. Then, in the
-console: enrol a passkey or TOTP for the admin **before** anything else is public, and record the
-organization and tenant slugs.
+The one step left to you after `run.sh install`, because it needs a password typed by a human.
+Do it **right away**: until it is done, anyone who knows the bootstrap e-mail could claim the
+instance. Open `https://id.axiam.tech/bootstrap` and use the address in `BOOTSTRAP_ADMIN_EMAIL`;
+the server refuses any other (Pi guide §9, which also has the API variant with the setup token).
+Then, in the console, enrol a passkey or TOTP for the admin **before** anything else, and record
+the organization slug.
 
 ---
 
 ## 10. Verify, hop by hop
+
+The installer's `verify` stage runs the checks of §10.1–§10.2 that work from the VM itself,
+plus a simulated renewal (the deploy hook, run without issuing a certificate). It then records
+the footprint of §10.3. From your PC, `./run.sh check-ports` covers the port scan of §10.2. The
+commands below are the manual equivalents.
 
 ### 10.1 Each layer on its own
 
@@ -1109,6 +903,10 @@ Replace the estimates in §2.1 with these figures, and keep the log.
 
 ## 11. The certification runs, from the hosted suite
 
+**Step by step, including the hosted suite's UI: [`oidf-hosted-suite-setup.md`](oidf-hosted-suite-setup.md).**
+This section keeps the reasoning. On the VM, the window and the tenant are now
+`./run.sh up --window on|off` and `./run.sh up --tenant <uuid>`, instead of editing files by hand.
+
 ### 11.1 What changes compared with the local runs
 
 The plans, the client registration and the judgement rules stay exactly as in
@@ -1174,21 +972,17 @@ modules sign in dozens of times a minute. Raise the two limits that would otherw
 certification tenant:
 
 ```bash
-cat > ~/axiam-tech/window.env <<'EOF'
-# The certification window (runbook §11.3). Delete this file when the runs end (§11.7).
-export AXIAM_CERT_TENANT_ID="<certification tenant UUID>"
-export AXIAM_LOGIN_PER_MIN=600
-export AXIAM_END_SESSION_PER_MIN=600
-EOF
+infra/axiam-tech-vm/run.sh up --tenant <certification tenant UUID>
 ```
 
 ```bash
-~/axiam-tech/up.sh
+infra/axiam-tech-vm/run.sh up --window on
 ```
 
-`up.sh` re-applies the configuration. Compose recreates `axiam-server` only, and Vault keeps
-running and stays unsealed. A recreated server re-reads its secrets from Vault, which is why Vault
-must be unsealed before running it.
+Each command re-applies the configuration: Compose recreates `axiam-server` only, and Vault keeps
+running unsealed. The tenant is stored in `~/axiam-tech/settings.env` on the VM and survives
+re-runs of the installer. The window is the file `~/axiam-tech/window.on`, which layers
+`window.override.yml` (login and end-session limits at 600 a minute).
 
 `AXIAM__AUTH__OAUTH2_DEFAULT_TENANT_ID` makes the **bare** discovery document name the
 certification tenant, which is the shape an OP is certified as: one issuer, one tenant. It is not a
@@ -1201,11 +995,10 @@ Scripted (P-2): `just conformance-run` (the three FAPI variants) and `just confo
 the conformance runbook, then the interactive modules. `just conformance-report` renders the
 results.
 
-By hand, in the hosted UI (no API token needed): **Create a new test plan** → choose the plan → paste the JSON that
-`conformance/scripts/render-plan.sh` renders for each of the four plan files
-(`conformance/plans/`), with the variant block of `fapi-certification-submission.md` §1 → **Run all
-tests**. Complete each interactive module in the browser the suite opens. That browser is the one
-the certification evidence shows, so use a clean profile.
+By hand, in the hosted UI (no API token needed): see
+[`oidf-hosted-suite-setup.md`](oidf-hosted-suite-setup.md) §4.2 for each step and the variant of
+each of the four plans. Complete each interactive module in a clean browser profile: that browser
+is the one the certification evidence shows.
 
 Rendered plans carry client keys and secrets. Never commit them, and delete them from your PC
 after the submission (`fapi-certification-submission.md` §3, "Never attach").
@@ -1241,12 +1034,11 @@ suite version).
 
 ### 11.7 Close the window
 
-First make the tenant permanent: add the line `export AXIAM_CERT_TENANT_ID="<uuid>"` to `up.sh`,
-above `exec just prod-up`, so discovery keeps describing the certified tenant. Then drop the window
-and re-apply, which returns the two limits to their defaults:
+The tenant set with `--tenant` is already permanent (§11.3), so closing the window is one command.
+It returns the two limits to their defaults:
 
 ```bash
-rm ~/axiam-tech/window.env && ~/axiam-tech/up.sh
+infra/axiam-tech-vm/run.sh up --window off
 ```
 
 Verify with a burst of
@@ -1293,8 +1085,9 @@ delivery.
 
 | Event | What happens | What to do |
 |---|---|---|
-| Server container restart, `up.sh` re-apply | Vault untouched | nothing |
-| Vault container restart, Docker restart, VM reboot, OOM kill of Vault | Vault **sealed**, server unhealthy | unseal ×3 (§9.4), then `up.sh` |
+| Server container restart, `axiam-tech-up` re-apply | Vault untouched | nothing |
+| Vault container restart, Docker restart, VM reboot, OOM kill of Vault | Vault **sealed**, server unhealthy | `./run.sh up` and 3 shares (§9.4) |
+| Server token expired (Vault sealed for > 32 days, timer never ran) | server cannot read Vault | `generate-root` with 3 shares, issue a new orphan token as in §9.3, write it to `docker/.secrets/vault-server-token`, revoke the root token, `./run.sh up` |
 | Certificate renewal | `SIGHUP`; the next handshake uses the new leaf | check the reload line in the logs after the first one (§7.2) |
 
 An external uptime check on `https://id.axiam.tech/.well-known/openid-configuration` (any free
@@ -1302,14 +1095,16 @@ monitor) is the cheapest way to learn about a sealed Vault before a visitor does
 
 ### 13.2 Upgrading AXIAM
 
-On the VM: fetch the new tag, `git verify-tag`, check P-1 is in it (§9.2), change
-`AXIAM_IMAGE_TAG` in `up.sh`, run `up.sh`. Read the release's upgrade notes
+Change `AXIAM_TAG` and `AXIAM_IMAGE_TAG` in `host/install.env`, then `./run.sh install --from
+checkout`. It verifies the new tag, re-renders the configuration and restarts the stack. If the
+release's notes say it adds a secret to `secret/axiam`, re-seed first with a temporary root
+token (§9.4, point 3). Read the release's upgrade notes
 first (`claude_dev/release-*-upgrade-notes.md`, `docs/deployment/README.md`, "Upgrading…").
 **A release that touches the OAuth2/OIDC surface triggers a re-run of the plans** against the new
 digest (the re-certification commitment in the §X5.4 letter).
 
 Docker and containerd upgrades, which unattended-upgrades skips (§8.1): in a window, `apt-get
-upgrade` them, then unseal and run `up.sh`.
+upgrade` them, then `./run.sh up` and three shares.
 
 ### 13.3 Backups
 
@@ -1334,11 +1129,16 @@ usually what you want, and releasing the public address almost never is. To stop
 compute while keeping the address, delete the instance only:
 
 ```bash
-tofu destroy -target=openstack_compute_instance_v2.this
+./run.sh vm destroy-instance
 ```
 
-To delete everything, remove the `prevent_destroy` line, `tofu apply`, then `tofu destroy`, then
-delete the DNS records.
+A later `./run.sh vm apply` recreates it on the same address; then run `./run.sh install`
+again and unseal. The data volumes were on the instance's disk, so restore them from §13.3
+first, or start clean.
+
+To delete everything: `./run.sh dns destroy`, then remove the `prevent_destroy` line in
+`tofu/vm/main.tf`, `./run.sh vm apply`, and `tofu -chdir=tofu/vm destroy`. Revoke the Cloudflare
+token when you no longer need it.
 
 ---
 
@@ -1364,12 +1164,15 @@ delete the DNS records.
 
 | # | Point | Who/where |
 |---|---|---|
-| O-1 | The TLS option, A or B (§7.1) | maintainer |
-| O-2 | P-1 and P-2 (§3.3) are on the branch; P-1 must be in the release the VM deploys (the first release after the merge) | maintainer |
+| O-1 | ~~The TLS option~~ **Let's Encrypt**, decided 2026-12-13 | done |
+| O-2 | P-1 and P-2 (§3.3) are on the branch. P-2 is needed on your PC; the VM no longer needs P-1 (§9.3) | maintainer |
 | O-3 | Price of the public IPv4, `perf1` disk type, flavor name spelling (§2.2) | Infomaniak Manager |
 | O-4 | Port resource on `ext-net1` accepted, or fallback to a network attachment (§4.1) | first `tofu apply` |
 | O-5 | Sectigo certificate from your own CSR, and its DCV methods (§7.4) | Infomaniak Manager, only for option B |
 | O-6 | Hosted suite reaches 8443; plan publication and the "suite software" field (§11.1, §11.6) | first reachability plan; the Foundation's pages |
 | O-7 | Whether the fee waiver covers Basic OP (`fapi-certification-submission.md` §1) | the Foundation |
-| O-8 | An empty `…_PER_MIN` override reads as the default (§9.2) | first `up.sh` |
-| O-9 | Promote §4.1's HCL to `infra/axiam-tech-vm/` with offline `tofu test`s, as `infra/bench-vm/` has | on request |
+| O-8 | ~~An empty `…_PER_MIN` override~~: avoided with a separate window file (§9.2) | done |
+| O-9 | ~~Promote the HCL to `infra/axiam-tech-vm/`~~: done, with tests and the installer (§4, §5) | done |
+| O-10 | `rpi5-prod-google-federation-guide.md` §7.3 tells you to keep running `just prod-up` after a Shamir init, and `prod-up` then exits (no `vault-init.json`). Its scoped token is also never renewed. Either `prod-up` learns a "Vault already initialised elsewhere" mode, or the guide adopts `axiam-tech-up`'s flow | maintainer |
+| O-11 | Not yet run: stages `preflight`, `base`, `docker`, `caddy`, `cert` and `edge` on a real Ubuntu 24.04 VM with real DNS, and the browser-driven modules against the hosted suite | first `run.sh install`; first plan |
+| O-12 | Port 8443 is AXIAM's own listener, so `/health`, `/ready` and `/health/jobs` answer there to anyone, although Caddy hides them on 443 (§8.4). The conformance baseline has the same shape. Decide whether `/health/jobs` should need authentication, or be bound to the loopback only | maintainer |

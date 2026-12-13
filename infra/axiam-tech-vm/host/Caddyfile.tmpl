@@ -1,0 +1,58 @@
+# Written by infra/axiam-tech-vm/host/install.sh. Edit the template, not this
+# file: the next install run overwrites it. Why each block: runbook §8.4.
+{
+	auto_https off
+	admin localhost:2019
+}
+
+http://@ISSUER_HOST@, http://@APEX_HOST@, http://www.@APEX_HOST@ {
+	handle /.well-known/acme-challenge/* {
+		root * /var/www/certbot
+		file_server
+	}
+	handle {
+		redir https://{host}{uri} 308
+	}
+}
+
+(axiam_tls) {
+	tls /etc/axiam/tls/fullchain.pem /etc/axiam/tls/privkey.pem {
+		protocols tls1.3
+		curves x25519mlkem768 x25519
+	}
+}
+
+https://@APEX_HOST@, https://www.@APEX_HOST@ {
+	import axiam_tls
+	redir @REDIRECT_APEX_TO@ 302
+}
+
+https://@ISSUER_HOST@ {
+	import axiam_tls
+	encode zstd gzip
+
+	# Headers a client must never assert for itself. X-Forwarded-For is NOT
+	# deleted: Caddy appends the real peer and the server reads from the right.
+	request_header -X-Client-Certificate
+	request_header -X-Real-IP
+
+	# Every scope axiam-server serves (crates/axiam-api-rest/src/server.rs).
+	# `/oauth2/*` and not `/oauth2*`: the console has a route /oauth2-clients.
+	@backend path /api/* /oauth2/* /.well-known/* /scim/* /saml/* /uma2/* /ssf/*
+	handle @backend {
+		reverse_proxy https://127.0.0.1:8090 {
+			transport http {
+				# The backend presents the public leaf: verify it against the
+				# public roots under its real name. Not a bypass.
+				tls_server_name @ISSUER_HOST@
+			}
+		}
+		header Cache-Control "no-store"
+	}
+
+	# Everything else is the console: /login, /consent, /bootstrap and the SPA's
+	# routes. /health, /ready and /health/jobs are deliberately not routed.
+	handle {
+		reverse_proxy 127.0.0.1:8081
+	}
+}

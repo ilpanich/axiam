@@ -111,3 +111,6 @@ crash.*.log
 infra/rpi5-k3s/scripts/providers.yml
 infra/rpi5-k3s/scripts/providers.*.yml
 !infra/rpi5-k3s/scripts/providers.example.yml
+
+# infra/axiam-tech-vm: per-operator installer settings (no secrets, but personal).
+infra/axiam-tech-vm/host/install.env

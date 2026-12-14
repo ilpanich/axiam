@@ -503,6 +503,19 @@ impl AuthConfig {
         self.root_issuer()
     }
 
+    /// An absolute link to `path_and_query` on the deployment's public origin,
+    /// for a mail or any other message read outside the browser.
+    ///
+    /// The origin is `AXIAM__AUTH__OAUTH2_ISSUER_URL` — the device
+    /// `verification_uri` and the CIBA approval link are derived from it for
+    /// the same reason: a link on a different origin from the issuer is a
+    /// phishing shape, and deriving it means the two cannot drift. See
+    /// [`absolute_link`].
+    #[must_use]
+    pub fn public_link(&self, path_and_query: &str) -> String {
+        absolute_link(&self.oauth2_issuer_url, path_and_query)
+    }
+
     /// The deployment's own issuer, ignoring any per-request tenant issuer
     /// (T21.6).
     ///
@@ -991,5 +1004,55 @@ mod default_tenant_tests {
         // question.
         assert_eq!(c.tenant_of_issuer("https://id.example.com"), None);
         assert_eq!(c.tenant_of_issuer("https://id.example.com/t/nope"), None);
+    }
+}
+
+/// `path_and_query` made absolute against `public_base_url`.
+///
+/// A mail client has no origin to resolve a relative `href` against: an
+/// activation link written as `/auth/verify-email?…` reached the reader as
+/// `http:///auth/verify-email?…`, which no browser opens. Every link AXIAM puts
+/// in a message is therefore built here.
+///
+/// `public_base_url` is the issuer URL (a bare origin, validated at boot). When
+/// it is unset the path is returned unchanged — there is no origin to invent,
+/// and `jwt_issuer`, the issuer's fallback, is an identifier rather than a URL.
+#[must_use]
+pub fn absolute_link(public_base_url: &str, path_and_query: &str) -> String {
+    let base = public_base_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return path_and_query.to_owned();
+    }
+    if path_and_query.starts_with('/') {
+        format!("{base}{path_and_query}")
+    } else {
+        format!("{base}/{path_and_query}")
+    }
+}
+
+#[cfg(test)]
+mod absolute_link_tests {
+    use super::absolute_link;
+
+    #[test]
+    fn joins_origin_and_path_with_exactly_one_slash() {
+        assert_eq!(
+            absolute_link("https://id.example.com", "/auth/verify-email?token=t"),
+            "https://id.example.com/auth/verify-email?token=t"
+        );
+        assert_eq!(
+            absolute_link("https://id.example.com/", "/auth/x"),
+            "https://id.example.com/auth/x"
+        );
+        assert_eq!(
+            absolute_link("https://id.example.com", "auth/x"),
+            "https://id.example.com/auth/x"
+        );
+    }
+
+    #[test]
+    fn an_unset_origin_leaves_the_path_as_it_is() {
+        assert_eq!(absolute_link("", "/auth/x"), "/auth/x");
+        assert_eq!(absolute_link("  ", "/auth/x"), "/auth/x");
     }
 }

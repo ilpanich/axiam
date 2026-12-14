@@ -38,7 +38,7 @@ const user: AuthUser = {
 };
 
 const methods = [
-  { id: "m1", method_type: "totp", name: "Phone authenticator", created_at: "2026-01-01T00:00:00Z" },
+  { method_id: "m1", method_type: "Totp", name: "Phone authenticator", created_at: "2026-01-01T00:00:00Z" },
 ];
 
 beforeEach(() => {
@@ -303,8 +303,8 @@ describe("MfaManagementPage — passkeys (C1)", () => {
   it("numbers additional credentials so they can be told apart later", async () => {
     apiMock.get.mockResolvedValue(
       res([
-        { id: "m1", method_type: "totp", name: "Phone", created_at: "2026-01-01T00:00:00Z" },
-        { id: "m2", method_type: "passkey", name: "Passkey", created_at: "2026-01-01T00:00:00Z" },
+        { method_id: "m1", method_type: "Totp", name: "Phone", created_at: "2026-01-01T00:00:00Z" },
+        { method_id: "m2", method_type: "Passkey", name: "Passkey", created_at: "2026-01-01T00:00:00Z" },
       ]),
     );
     registerMock.mockResolvedValue(undefined);
@@ -350,11 +350,29 @@ describe("MfaManagementPage — passkeys (C1)", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(/already registered/i);
   });
 
+  it("removes a passkey by its credential id, never /undefined", async () => {
+    // Regression: the page read `id`, which the server never sends — the wire
+    // field is `method_id` — so every DELETE went to `.../mfa-methods/undefined`.
+    const credentialId = "5b1c8f0e-6a0e-4c2b-9d7f-2f1e7c3a9b10";
+    apiMock.get.mockResolvedValue(
+      res([
+        { method_id: credentialId, method_type: "Passkey", name: "MacBook", created_at: "2026-01-01T00:00:00Z", last_used_at: null },
+      ]),
+    );
+    apiMock.delete.mockResolvedValue(res(undefined));
+    renderWithProviders(<MfaManagementPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Remove MacBook" }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove" }));
+    await waitFor(() =>
+      expect(apiMock.delete).toHaveBeenCalledWith(`/api/v1/users/u1/mfa-methods/${credentialId}`)
+    );
+  });
+
   it("distinguishes passkeys from security keys in the list", async () => {
     apiMock.get.mockResolvedValue(
       res([
-        { id: "m1", method_type: "Passkey", name: "MacBook", created_at: "2026-01-01T00:00:00Z" },
-        { id: "m2", method_type: "SecurityKey", name: "YubiKey", created_at: "2026-01-01T00:00:00Z" },
+        { method_id: "m1", method_type: "Passkey", name: "MacBook", created_at: "2026-01-01T00:00:00Z" },
+        { method_id: "m2", method_type: "SecurityKey", name: "YubiKey", created_at: "2026-01-01T00:00:00Z" },
       ]),
     );
     renderWithProviders(<MfaManagementPage />);

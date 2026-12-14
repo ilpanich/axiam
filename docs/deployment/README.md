@@ -59,6 +59,16 @@ than built from the working tree. Pin a different release with
 uncomment the `build:` blocks on those two services in
 `docker-compose.prod.yml` and restore `--build` in the `prod-up` recipe.
 
+The same two images are mirrored to **Docker Hub** as
+`docker.io/<namespace>/axiam-server` and `docker.io/<namespace>/axiam-frontend`
+when the repository is configured for it (`vars.DOCKERHUB_USERNAME`,
+`secrets.DOCKERHUB_TOKEN`, and optionally `vars.DOCKERHUB_NAMESPACE`).
+`release.yml`'s `publish-dockerhub` job copies the signed GHCR manifest list by
+digest with `cosign copy` rather than rebuilding, so the Docker Hub tag has the
+same digest and the same cosign signature as the GHCR one — verify either with
+the same `cosign verify` command. Without that configuration the job reports a
+notice and the release proceeds on GHCR alone.
+
 A stable release is published under three tags — `1.0.0`, `1.0` and `latest` —
 and a pre-release only under its exact version (`release.yml` applies the moving
 `1.0` and `latest` tags to stable releases alone). **Pin the exact version in

@@ -40,11 +40,20 @@ function mapUserFromApi(u: UserResponseDto): User {
   };
 }
 
+/**
+ * One registered MFA method, as `GET /users/{id}/mfa-methods` returns it.
+ *
+ * The identifier is `method_id` — `"totp"` for the TOTP authenticator, the
+ * credential UUID for a passkey or security key — and it is what the DELETE
+ * path takes. An earlier revision of this type called it `id`, which the
+ * server never sends, so every removal went to `.../mfa-methods/undefined`.
+ */
 export interface MfaMethod {
-  id: string;
-  method_type: "totp" | "webauthn";
+  method_id: string;
+  method_type: "Totp" | "Passkey" | "SecurityKey";
   name: string;
   created_at: string;
+  last_used_at?: string | null;
 }
 
 /**

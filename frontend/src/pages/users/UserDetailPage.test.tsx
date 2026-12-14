@@ -29,7 +29,7 @@ const user = {
 };
 
 const mfaMethods = [
-  { id: "m1", method_type: "totp", name: "Authenticator", created_at: "2026-01-01T00:00:00Z" },
+  { method_id: "m1", method_type: "Totp", name: "Authenticator", created_at: "2026-01-01T00:00:00Z" },
 ];
 
 const roles = [

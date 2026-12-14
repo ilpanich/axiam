@@ -97,9 +97,16 @@ function EditUserForm({
 
 // ─── MFA method type badge ────────────────────────────────────────────────────
 
-function MethodTypeBadge({ type }: { type: "totp" | "webauthn" }) {
+/** The server's `MfaMethodType`: `Totp`, `Passkey` or `SecurityKey`. */
+const METHOD_TYPE_LABELS: Record<MfaMethod["method_type"], string> = {
+  Totp: "TOTP",
+  Passkey: "Passkey",
+  SecurityKey: "Security key",
+};
+
+function MethodTypeBadge({ type }: { type: MfaMethod["method_type"] }) {
   const styles =
-    type === "totp"
+    type === "Totp"
       ? "bg-cyan-500/15 text-cyan-400 border-cyan-500/30"
       : "bg-purple-500/15 text-purple-400 border-purple-500/30";
   return (
@@ -109,7 +116,7 @@ function MethodTypeBadge({ type }: { type: "totp" | "webauthn" }) {
         styles
       )}
     >
-      {type === "totp" ? "TOTP" : "WebAuthn"}
+      {METHOD_TYPE_LABELS[type] ?? type}
     </span>
   );
 }
@@ -431,6 +438,7 @@ export function UserDetailPage() {
         <DataTable
           columns={mfaColumns}
           data={mfaMethods}
+          getRowKey={(row) => row.method_id}
           isLoading={mfaLoading}
           emptyMessage="No MFA methods registered."
         />
@@ -494,7 +502,7 @@ export function UserDetailPage() {
         open={deleteMethod !== null}
         onClose={() => setDeleteMethod(null)}
         onConfirm={() =>
-          deleteMethod && deleteMethodMutation.mutate(deleteMethod.id)
+          deleteMethod && deleteMethodMutation.mutate(deleteMethod.method_id)
         }
         title="Remove MFA Method"
         description={`Are you sure you want to remove "${deleteMethod?.name}"?`}

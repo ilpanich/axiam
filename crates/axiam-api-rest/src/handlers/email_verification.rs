@@ -117,7 +117,11 @@ pub(crate) async fn send_verification_email<C: Connection + Clone>(
         }
     };
 
-    let verify_url = format!("/auth/verify-email?token={raw_token}&tenant_id={tenant_id}");
+    // Absolute: a mail client has no origin to resolve a relative link
+    // against, and rendered this one as `http:///auth/verify-email?…`.
+    let verify_url = state.auth_config.public_link(&format!(
+        "/auth/verify-email?token={raw_token}&tenant_id={tenant_id}"
+    ));
 
     let msg = OutboundMailMessage {
         mail_type: MailType::EmailVerification,
@@ -447,7 +451,14 @@ mod tests {
         let expires_at = Utc::now() + chrono::Duration::hours(24);
 
         // Exactly what `resend_verification` now builds into template_context.
-        let verify_url = format!("/auth/verify-email?token={raw_token}&tenant_id={tenant_id}");
+        let verify_url = axiam_auth::config::absolute_link(
+            "https://id.example.com",
+            &format!("/auth/verify-email?token={raw_token}&tenant_id={tenant_id}"),
+        );
+        assert!(
+            verify_url.starts_with("https://id.example.com/auth/verify-email?"),
+            "a mailed link must be absolute, or the mail client renders `http:///…`: {verify_url}"
+        );
         let template_context = serde_json::json!({
             "token": raw_token,
             "action_url": verify_url,

@@ -613,10 +613,10 @@ pub async fn request_account_delete<C: Connection + Clone>(
     };
 
     // Enqueue the cancel-link email (D-09).
-    let cancel_url = format!(
+    let cancel_url = state.auth_config.public_link(&format!(
         "/api/v1/auth/account/delete/cancel?token={}",
         raw_cancel_token
-    );
+    ));
     let msg = OutboundMailMessage {
         mail_type: MailType::DeletionCancel,
         tenant_id: scope,

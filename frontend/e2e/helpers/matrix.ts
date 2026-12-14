@@ -283,10 +283,15 @@ export function readFixture(): MatrixFixture {
  *
  * `"*"` is the wildcard the backend sets for super-admin role holders, and the
  * UI's own `usePermissions().can` honours it — so the matrix must too, or every
- * super-admin assertion would invert.
+ * super-admin assertion would invert. Like `can`, it never lets the wildcard
+ * stand for a `network:` action: an organization-level super-admin holds no
+ * `network:*` grant (#702), so the page is disabled for it and the server
+ * answers 403 — a `network:` action counts only when listed explicitly.
  */
 export function holds(permissions: string[], permission: string): boolean {
-  return permissions.includes("*") || permissions.includes(permission);
+  const wildcard =
+    permissions.includes("*") && !permission.trim().toLowerCase().startsWith("network:");
+  return wildcard || permissions.includes(permission);
 }
 
 /**

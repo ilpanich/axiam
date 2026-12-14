@@ -832,6 +832,12 @@ Four rules:
    `permissions`. An SDK that gates client-side on that wildcard therefore needs no
    change; one that gates on `organization_level` alone MUST also consult
    `reachable_tenant_ids`, or it will offer what the server refuses.
+   *Informative:* where `*` is emitted it never stands for an action of the reserved
+   `network:` namespace. An organization-level principal holds no `network:*` grant
+   (the seeder withholds it from the organization scope, #702), so every network
+   route answers it `403`; a client that gates on the wildcard treats a `network:`
+   action as held only when `permissions` lists it explicitly. No SDK gates on the
+   wildcard today, so this asks nothing of one.
 4. **`reachable_tenant_ids` bounds the acting tenant.** Sending `X-Axiam-Tenant` naming a
    tenant outside it is refused with `403` at the header rather than as a denial on each
    subsequent request. An SDK that offers a "switch tenant" helper (§5.2 rule 1) MUST

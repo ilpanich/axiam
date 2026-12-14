@@ -6,6 +6,7 @@
 #   axiam-tech-up --tenant <uuid>    the tenant the bare discovery document describes
 #   axiam-tech-up --renew-token      renew the server's Vault token (run daily by a timer)
 #   axiam-tech-up --status           Vault seal state and the containers
+#   axiam-tech-up --reset-all-data   DESTROY every volume (Vault, SurrealDB, RabbitMQ); asks first
 #
 # Why this and not `just prod-up` (runbook §9.3): prod-up initialises Vault with
 # ONE unseal key stored next to the sealed data, re-reads it on every run, and
@@ -40,12 +41,18 @@ vault_code() { vcurl -o /dev/null -w '%{http_code}' "$VAULT_ADDR/v1/sys/health" 
 
 compose_env() {
     # The compose file interpolates every ${VAR:?} guard whatever the subcommand.
-    # shellcheck source=/dev/null
-    source "$SECRETS_DIR/stack-credentials.env"
+    # Placeholders only where a file is absent, which happens on --reset-all-data
+    # alone: bring_up creates every one of them before it gets here.
+    if [[ -f "$SECRETS_DIR/stack-credentials.env" ]]; then
+        # shellcheck source=/dev/null
+        source "$SECRETS_DIR/stack-credentials.env"
+    fi
+    export AXIAM__DB__USERNAME="${AXIAM__DB__USERNAME:-unused}" AXIAM__DB__PASSWORD="${AXIAM__DB__PASSWORD:-unused}"
+    export RABBITMQ_DEFAULT_USER="${RABBITMQ_DEFAULT_USER:-unused}" RABBITMQ_DEFAULT_PASS="${RABBITMQ_DEFAULT_PASS:-unused}"
     export AXIAM_IMAGE_TAG AXIAM_PROD_PROFILE="security"
     export AXIAM__AUTH__JWT_PRIVATE_KEY_PEM AXIAM__AUTH__JWT_PUBLIC_KEY_PEM
-    AXIAM__AUTH__JWT_PRIVATE_KEY_PEM="$(cat "$SECRETS_DIR/jwt_ed25519.pem")"
-    AXIAM__AUTH__JWT_PUBLIC_KEY_PEM="$(cat "$SECRETS_DIR/jwt_ed25519.pub.pem")"
+    AXIAM__AUTH__JWT_PRIVATE_KEY_PEM="$(cat "$SECRETS_DIR/jwt_ed25519.pem" 2>/dev/null || echo unused)"
+    AXIAM__AUTH__JWT_PUBLIC_KEY_PEM="$(cat "$SECRETS_DIR/jwt_ed25519.pub.pem" 2>/dev/null || echo unused)"
     export AXIAM__AUTH__VAULT_TOKEN="${AXIAM__AUTH__VAULT_TOKEN:-pending-vault-init}"
 
     # The server terminates TLS 1.3 with the public leaf (axiam-install-cert).
@@ -175,6 +182,45 @@ unseal_interactive() {
     ok "Vault unsealed"
 }
 
+foreign_vault() {
+    # Initialised, but not by this script: no server token was ever issued here,
+    # and the shares (if any) are not the ones you hold.
+    local how="by something other than axiam-tech-up"
+    [[ -s "$SECRETS_DIR/vault-init.json" ]] \
+        && how="by \`just prod-up\` (ONE unseal key and the root token in $SECRETS_DIR/vault-init.json)"
+    cat >&2 <<MSG
+✗ This Vault was initialised $how,
+  so it has no server token from this script and no Shamir 5/3 seal.
+
+  On a VM that holds nothing yet (no bootstrap done, no users), start clean:
+
+      axiam-tech-up --reset-all-data      # destroys the Vault, SurrealDB and RabbitMQ volumes
+      axiam-tech-up                       # 5/3 init: have a place ready for five shares
+
+  If this Vault already holds data you need, stop here: see runbook §9.4.
+MSG
+    exit 1
+}
+
+reset_all_data() {
+    compose_env
+    cat <<WARN
+
+  This DESTROYS every volume of the stack on this VM: Vault (all secrets),
+  SurrealDB (every organization, tenant, user and audit record) and RabbitMQ.
+  Kept: the TLS certificate, the JWT key pair, the broker and Vault listener
+  certificates, the configuration in $CONF_DIR.
+WARN
+    [[ -t 0 ]] || die "--reset-all-data needs a terminal."
+    local reply=""
+    read -r -p "  Type the issuer host ($ISSUER_HOST) to confirm: " reply
+    [[ "$reply" == "$ISSUER_HOST" ]] || die "Not confirmed. Nothing was changed."
+    "${COMPOSE[@]}" down -v
+    rm -f "$SECRETS_DIR/vault-init.json" "$SECRETS_DIR/stack-credentials.env" \
+          "$TOKEN_FILE" "$CONF_DIR/window.on"
+    ok "All stack data removed. Next: axiam-tech-up (a fresh Shamir 5/3 init)."
+}
+
 renew_token() {
     [[ -s "$TOKEN_FILE" ]] || die "$TOKEN_FILE is missing: Vault was never initialised by this script."
     local code
@@ -196,9 +242,14 @@ bring_up() {
     "${COMPOSE[@]}" up -d vault >/dev/null
     wait_vault '200|429|473|501|503' "reachable"
 
-    if vcurl "$VAULT_ADDR/v1/sys/init" | grep -q '"initialized":false'; then
+    local initialized
+    initialized="$(vcurl "$VAULT_ADDR/v1/sys/init" | vjson 'd["initialized"]')" \
+        || die "Vault at $VAULT_ADDR does not answer sys/init (docker logs axiam-vault)."
+    if [[ "$initialized" == False ]]; then
         [[ -t 0 ]] || die "Vault is not initialised: run axiam-tech-up in an interactive SSH session."
         init_vault
+    elif [[ ! -s "$TOKEN_FILE" ]]; then
+        foreign_vault
     elif [[ "$(vault_code)" == 503 ]]; then
         unseal_interactive
     fi
@@ -243,11 +294,12 @@ case "${1:-}" in
         source "$CONF_DIR/settings.env"
         bring_up ;;
     --renew-token) renew_token ;;
+    --reset-all-data) reset_all_data ;;
     --status)
         printf 'vault: %s (200 active, 503 sealed, 501 uninitialised)\n' "$(vault_code)"
         printf 'window: %s\n' "$([[ -f "$CONF_DIR/window.on" ]] && echo OPEN || echo closed)"
         printf 'tenant: %s\n' "${AXIAM_CERT_TENANT_ID:-<none>}"
         docker ps --format 'table {{.Names}}\t{{.Status}}' ;;
-    -h|--help) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//' ;;
+    -h|--help) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//' ;;
     *) die "unknown argument: $1 (axiam-tech-up --help)" ;;
 esac

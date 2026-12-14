@@ -770,6 +770,7 @@ Its other uses, from your PC (`./run.sh up …` runs it over SSH):
 | `./run.sh up --window on` / `off` | open / close the certification window (§11.3) |
 | `./run.sh up --tenant <uuid>` | the tenant the bare discovery document describes (§11.3) |
 | `./run.sh up --status` | Vault state, window, tenant, containers |
+| `./run.sh up --reset-all-data` | **destroys** the Vault, SurrealDB and RabbitMQ volumes, after you type the issuer host. For a Vault initialised by something else (for example a manual `just prod-up`, which `axiam-tech-up` detects and refuses to use) on a VM that holds nothing yet |
 
 **Tested** on 2026-12-13 against the real v1.5.6 compose file and images, in a disposable
 Docker host, with a private CA standing in for Let's Encrypt. Each of these worked:

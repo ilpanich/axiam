@@ -469,10 +469,12 @@ AXIAM_TLS="/home/ubuntu/axiam/docker/.secrets/server-tls"
 [[ "$(openssl x509 -in "$FULLCHAIN" -noout -pubkey | openssl sha256)" == \
    "$(openssl pkey -in "$KEY" -pubout | openssl sha256)" ]] || { echo "key does not match leaf" >&2; exit 1; }
 
-# 1. Caddy (starts as root, reads before dropping privileges).
-install -m 0644 "$FULLCHAIN" /etc/axiam/tls/fullchain.pem
-install -m 0600 "$KEY"       /etc/axiam/tls/privkey.pem
-systemctl reload caddy 2>/dev/null || true
+# 1. Caddy. The packaged unit runs it as user `caddy` from the start (it never
+#    runs as root), so the key is readable by group caddy and nobody else.
+install -d -o root -g caddy -m 0750 /etc/axiam/tls
+install -o root -g caddy -m 0644 "$FULLCHAIN" /etc/axiam/tls/fullchain.pem
+install -o root -g caddy -m 0640 "$KEY"       /etc/axiam/tls/privkey.pem
+if systemctl is-active --quiet caddy; then systemctl reload caddy; fi
 
 # 2. axiam-server: distroless, non-root uid 65532. Match the owner instead of
 #    loosening the key's mode.
@@ -1175,4 +1177,5 @@ token when you no longer need it.
 | O-9 | ~~Promote the HCL to `infra/axiam-tech-vm/`~~: done, with tests and the installer (§4, §5) | done |
 | O-10 | `rpi5-prod-google-federation-guide.md` §7.3 tells you to keep running `just prod-up` after a Shamir init, and `prod-up` then exits (no `vault-init.json`). Its scoped token is also never renewed. Either `prod-up` learns a "Vault already initialised elsewhere" mode, or the guide adopts `axiam-tech-up`'s flow | maintainer |
 | O-11 | Not yet run: stages `preflight`, `base`, `docker`, `caddy`, `cert` and `edge` on a real Ubuntu 24.04 VM with real DNS, and the browser-driven modules against the hosted suite | first `run.sh install`; first plan |
+| O-13 | `rpi5-prod-google-federation-guide.md` §4.5 says "Caddy starts as root and reads the files before dropping" and installs the key `0600 root`. The Debian/Ubuntu `caddy` package runs Caddy as user `caddy` from the start, so it cannot read that key. On axiam.tech this stopped Caddy, and the dry-run renewal failed (2026-12-14); fixed here with `root:caddy 0640`. The Pi guide needs the same fix | maintainer |
 | O-12 | Port 8443 is AXIAM's own listener, so `/health`, `/ready` and `/health/jobs` answer there to anyone, although Caddy hides them on 443 (§8.4). The conformance baseline has the same shape. Decide whether `/health/jobs` should need authentication, or be bound to the loopback only | maintainer |

@@ -184,9 +184,28 @@ HOOK
 stage_edge() {
     say "Caddy configuration"
     render "$HERE/Caddyfile.tmpl" /etc/caddy/Caddyfile
-    caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null
+    # Validate AS the service user: validating as root proves nothing about
+    # files only root can read, which is how a root-only key slipped through.
+    sudo -u caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 \
+        || { sudo -u caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1 | grep -i error >&2
+             die "The Caddyfile does not load as user caddy (above)."; }
     systemctl enable caddy >/dev/null 2>&1
     systemctl restart caddy
+    systemctl is-active --quiet caddy || die "Caddy is not running: journalctl -u caddy -n 30"
+
+    # Prove the ACME webroot is served for every name before asking Let's
+    # Encrypt anything: a failed validation costs rate limit and says little.
+    local probe="axiam-selftest-$RANDOM$RANDOM" h got
+    install -d -m 0755 /var/www/certbot/.well-known/acme-challenge
+    echo "$probe" > "/var/www/certbot/.well-known/acme-challenge/$probe"
+    chmod 0644 "/var/www/certbot/.well-known/acme-challenge/$probe"
+    for h in "${HOSTS[@]}"; do
+        got="$(curl -fsS --noproxy '*' --max-time 5 --resolve "$h:80:127.0.0.1" "http://$h/.well-known/acme-challenge/$probe" 2>&1 || true)"
+        [[ "$got" == "$probe" ]] || { rm -f "/var/www/certbot/.well-known/acme-challenge/$probe"
+            die "Caddy does not serve the ACME webroot for $h (got: ${got:0:120})."; }
+    done
+    rm -f "/var/www/certbot/.well-known/acme-challenge/$probe"
+    ok "Caddy serves the ACME webroot for ${HOSTS[*]}"
 
     local conf="/etc/letsencrypt/renewal/$ISSUER_HOST.conf"
     if grep -q '^authenticator = standalone' "$conf"; then
@@ -195,7 +214,10 @@ stage_edge() {
         grep -q '^\[\[webroot_map\]\]' "$conf" || printf '[[webroot_map]]\n%s = /var/www/certbot\n%s = /var/www/certbot\nwww.%s = /var/www/certbot\n' \
             "$ISSUER_HOST" "$APEX_HOST" "$APEX_HOST" >> "$conf"
     fi
-    certbot renew --dry-run --cert-name "$ISSUER_HOST" -q
+    if ! certbot renew --dry-run --cert-name "$ISSUER_HOST" -q; then
+        grep -E 'Type:|Detail:|Domain:' /var/log/letsencrypt/letsencrypt.log | tail -6 >&2 || true
+        die "The dry-run renewal failed (details above, full log: /var/log/letsencrypt/letsencrypt.log)."
+    fi
     ok "Renewal through Caddy's webroot works (dry run); certbot.timer: $(systemctl is-enabled certbot.timer 2>/dev/null || echo snap)"
 }
 

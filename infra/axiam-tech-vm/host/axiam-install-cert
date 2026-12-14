@@ -14,11 +14,14 @@ AXIAM_TLS="@AXIAM_DIR@/docker/.secrets/server-tls"
 [[ "$(openssl x509 -in "$FULLCHAIN" -noout -pubkey | openssl sha256)" == \
    "$(openssl pkey -in "$KEY" -pubout | openssl sha256)" ]] || { echo "key does not match leaf" >&2; exit 1; }
 
-# 1. Caddy (starts as root and reads the pair before dropping privileges).
-install -d -m 0755 /etc/axiam/tls
-install -m 0644 "$FULLCHAIN" /etc/axiam/tls/fullchain.pem
-install -m 0600 "$KEY"       /etc/axiam/tls/privkey.pem
-systemctl reload caddy 2>/dev/null || true
+# 1. Caddy. The packaged unit runs Caddy as the unprivileged user `caddy` from
+#    the start (it never runs as root), so the key is readable by group caddy
+#    and nobody else. A root-only key stops Caddy from starting at all.
+CADDY_GROUP="$(getent group caddy >/dev/null && echo caddy || echo root)"
+install -d -o root -g "$CADDY_GROUP" -m 0750 /etc/axiam/tls
+install -o root -g "$CADDY_GROUP" -m 0644 "$FULLCHAIN" /etc/axiam/tls/fullchain.pem
+install -o root -g "$CADDY_GROUP" -m 0640 "$KEY"       /etc/axiam/tls/privkey.pem
+if systemctl is-active --quiet caddy; then systemctl reload caddy; fi
 
 # 2. axiam-server: distroless, non-root uid 65532. Match the owner instead of
 #    loosening the key's mode. client-ca.pem in the same directory is left alone.

@@ -205,7 +205,7 @@ utoipa-swagger-ui = { version = "10", features = ["actix-web"] }
 # backend for every X.509 key AXIAM generates or loads.
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
 x509-parser = { version = "0.18", features = ["verify"] }
-pgp = "0.21"
+pgp = "0.22"
 pem = "4"
 # ES256 for the Sign in with Apple client secret (axiam-federation/src/apple.rs).
 # Already in Cargo.lock as the rustls / tokio-rustls provider, so no crate enters

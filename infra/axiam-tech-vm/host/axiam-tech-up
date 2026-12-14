@@ -188,7 +188,8 @@ renew_token() {
 }
 
 bring_up() {
-    [[ -s /etc/axiam/tls/fullchain.pem ]] || die "No TLS leaf installed: run install.sh first."
+    [[ -s /etc/axiam/tls/fullchain.pem ]] \
+        || die "Cannot see /etc/axiam/tls/fullchain.pem as $(id -un): run install.sh (stage cert) first."
     first_run_material
     compose_env
     say "Starting Vault"

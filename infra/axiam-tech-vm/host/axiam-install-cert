@@ -17,8 +17,10 @@ AXIAM_TLS="@AXIAM_DIR@/docker/.secrets/server-tls"
 # 1. Caddy. The packaged unit runs Caddy as the unprivileged user `caddy` from
 #    the start (it never runs as root), so the key is readable by group caddy
 #    and nobody else. A root-only key stops Caddy from starting at all.
+#    The directory stays 0755: the certificate is public, the key's own mode
+#    protects it, and axiam-tech-up (the operator) checks the leaf is there.
 CADDY_GROUP="$(getent group caddy >/dev/null && echo caddy || echo root)"
-install -d -o root -g "$CADDY_GROUP" -m 0750 /etc/axiam/tls
+install -d -o root -g root -m 0755 /etc/axiam/tls
 install -o root -g "$CADDY_GROUP" -m 0644 "$FULLCHAIN" /etc/axiam/tls/fullchain.pem
 install -o root -g "$CADDY_GROUP" -m 0640 "$KEY"       /etc/axiam/tls/privkey.pem
 if systemctl is-active --quiet caddy; then systemctl reload caddy; fi

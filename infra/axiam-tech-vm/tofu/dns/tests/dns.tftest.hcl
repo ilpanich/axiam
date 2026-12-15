@@ -19,7 +19,7 @@ run "three_a_records_never_proxied" {
     error_message = "A records to the VM, DNS only: proxying would terminate TLS at Cloudflare and break mTLS (runbook §6)."
   }
   assert {
-    condition     = length(cloudflare_dns_record.caa_issue) == 0 && length(cloudflare_dns_record.caa_iodef) == 0
+    condition     = length(cloudflare_dns_record.caa_issue) == 0 && length(cloudflare_dns_record.caa_issuewild) == 0 && length(cloudflare_dns_record.caa_iodef) == 0
     error_message = "No CAA record until the CA is chosen."
   }
 }
@@ -48,6 +48,10 @@ run "caa_follows_the_chosen_ca" {
   assert {
     condition     = cloudflare_dns_record.caa_issue[0].data.value == "sectigo.com" && cloudflare_dns_record.caa_issue[0].data.tag == "issue"
     error_message = "CAA issue names the chosen CA."
+  }
+  assert {
+    condition     = cloudflare_dns_record.caa_issuewild[0].data.tag == "issuewild" && cloudflare_dns_record.caa_issuewild[0].data.value == ";"
+    error_message = "CAA issuewild forbids wildcards from every CA."
   }
   assert {
     condition     = cloudflare_dns_record.caa_iodef[0].data.value == "mailto:security@axiam.tech"

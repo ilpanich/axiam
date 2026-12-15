@@ -43,6 +43,24 @@ resource "cloudflare_dns_record" "caa_issue" {
   }
 }
 
+# No CA may issue a wildcard for the zone. Without an issuewild record the
+# issue record above also governs wildcards (RFC 8659 §4.3), and nothing here
+# uses one: every name is listed in the leaf.
+resource "cloudflare_dns_record" "caa_issuewild" {
+  count = var.ca == null ? 0 : 1
+
+  zone_id = var.zone_id
+  name    = var.zone_name
+  type    = "CAA"
+  ttl     = var.ttl
+  comment = "No wildcard certificates for axiam.tech, from any CA."
+  data = {
+    flags = 0
+    tag   = "issuewild"
+    value = ";"
+  }
+}
+
 resource "cloudflare_dns_record" "caa_iodef" {
   count = var.ca != null && var.caa_iodef != null ? 1 : 0
 

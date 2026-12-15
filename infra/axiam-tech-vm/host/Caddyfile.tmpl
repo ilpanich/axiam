@@ -5,7 +5,19 @@
 	admin localhost:2019
 }
 
+# Applied when the response is written (a deletion defers the whole block), so
+# they also act on what an upstream sent: no product or version banner (the
+# console's nginx sends its exact version), and nosniff where none was set.
+(axiam_headers) {
+	header {
+		-Server
+		-Via
+		?X-Content-Type-Options nosniff
+	}
+}
+
 http://@ISSUER_HOST@, http://@APEX_HOST@, http://www.@APEX_HOST@ {
+	import axiam_headers
 	handle /.well-known/acme-challenge/* {
 		root * /var/www/certbot
 		file_server
@@ -24,12 +36,22 @@ http://@ISSUER_HOST@, http://@APEX_HOST@, http://www.@APEX_HOST@ {
 
 https://@APEX_HOST@, https://www.@APEX_HOST@ {
 	import axiam_tls
+	import axiam_headers
+	# No includeSubDomains here: on the apex it would bind every name in the
+	# zone, including ones this VM does not serve (runbook §8.4).
+	header >Strict-Transport-Security "max-age=31536000"
 	redir @REDIRECT_APEX_TO@ 302
 }
 
 https://@ISSUER_HOST@ {
 	import axiam_tls
+	import axiam_headers
 	encode zstd gzip
+
+	# HSTS on every response, set here once: the backend sends none, so before
+	# this only the console's pages carried it. `>` replaces the console's copy
+	# instead of adding a second header.
+	header >Strict-Transport-Security "max-age=31536000; includeSubDomains"
 
 	# Headers a client must never assert for itself. X-Forwarded-For is NOT
 	# deleted: Caddy appends the real peer and the server reads from the right.

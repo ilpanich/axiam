@@ -9,8 +9,9 @@
 # REQUIRED. Dashboard → axiam.tech → Overview → "Zone ID" (right column).
 zone_id = "0123456789abcdef0123456789abcdef"
 
-# The CA of runbook §7: "letsencrypt" or "sectigo". Leave null until chosen.
-# ca        = "letsencrypt"
+# The CA of runbook §7: "letsencrypt" (in use) or "sectigo". null publishes no
+# CAA record, and then every public CA may issue for the zone.
+ca = "letsencrypt"
 # caa_iodef = "mailto:<maintainer contact>"
 
 # Optional; the defaults are shown.

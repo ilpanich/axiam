@@ -337,6 +337,16 @@ stage_verify() {
     if curl -fsS "$u:$MTLS_PORT/.well-known/openid-configuration" 2>/dev/null | jq -e --arg i "$u" '.issuer == $i' >/dev/null 2>&1
         then pass ":$MTLS_PORT answers with the same issuer"; else flop ":$MTLS_PORT answers with the same issuer"; fi
     if curl -fsS -o /dev/null "$u/login" 2>/dev/null; then pass "the console serves /login"; else flop "the console serves /login"; fi
+    # The edge's headers (runbook §8.4): HSTS on the backend's paths too, and no
+    # product banner from either upstream.
+    local hdr
+    for path in /.well-known/openid-configuration /login; do
+        hdr="$(curl -sS -o /dev/null -D - "$u$path" 2>/dev/null | tr -d '\r')"
+        if grep -qi '^strict-transport-security: max-age=31536000; includeSubDomains$' <<<"$hdr"
+            then pass "$path carries HSTS"; else flop "$path carries HSTS"; fi
+        if grep -qiE '^(server|via):' <<<"$hdr"
+            then flop "$path must not send Server or Via"; else pass "$path sends no Server or Via"; fi
+    done
     if curl -fsS "$u/health/jobs" 2>/dev/null | jq -e . >/dev/null 2>&1
         then flop "/health/jobs must not reach the backend"; else pass "/health/jobs is not routed to the backend"; fi
     for p in 443 "$MTLS_PORT"; do

@@ -337,6 +337,7 @@ Cloudflare feature that would sit in the path is deliberately off.
 | `axiam.tech`, `www.axiam.tech` | A | the VM's IPv4 | Redirect to the website (`publish_apex`) |
 | `id.axiam.tech` | **no AAAA** | none | §1.4. Clients trying IPv6 on 8443 would find no listener |
 | `axiam.tech` | CAA | `0 issue "letsencrypt.org"` (`ca = "letsencrypt"`) | Only the chosen CA may issue; `caa_iodef` adds the report address |
+| `axiam.tech` | CAA | `0 issuewild ";"` (with any `ca`) | No CA may issue a wildcard; without it the `issue` record would allow one |
 
 **Every record is DNS-only** (`proxied = false`, the grey cloud). Proxying is per hostname and
 covers **every** HTTPS port Cloudflare proxies, 8443 included: a proxied `id.axiam.tech`
@@ -352,6 +353,12 @@ CAA records for the CAs it uses itself, so the zone may answer with more `issue`
 one this stage writes. That widens who may issue, and does not block Let's Encrypt. To keep only
 yours, disable Universal SSL (SSL/TLS → Edge Certificates), which is harmless here because no
 record is proxied. `./run.sh check-dns` prints the CAA set the world sees.
+
+**Set `ca`.** With `ca = null` (the module's default) no CAA record exists and any public CA may
+issue for `axiam.tech`; SSL Labs reported exactly that on 2026-12-15 ("DNS CAA: No"). Let's
+Encrypt is the CA in use (§7.2), so `ca = "letsencrypt"` in `axiam-tech.auto.tfvars`, then
+`./run.sh dns apply`. It does not affect renewals: Let's Encrypt is the CA it names. Switching to
+Sectigo (§7.4) means changing `ca` **before** the first Sectigo order, not after.
 
 ### 6.1 The Cloudflare API token
 
@@ -622,6 +629,29 @@ and the post-quantum group pinned (`docs/deployment/README.md`, "The edge"); the
 covers **every** server scope (`/scim`, `/saml`, `/uma2` and `/ssf` exist since the Pi guide was
 written); and the apex redirects to the website.
 
+The response headers are set at the edge, once, for everything behind it (added 2026-12-15
+after an SSL Labs run, which graded the edge **A** and found nothing wrong with TLS itself):
+
+- **HSTS on every response.** Only the console's nginx sent it before, so `/api/*`, `/oauth2/*`
+  and `/.well-known/*`, the paths an OAuth client actually calls, went without. The `>` prefix
+  defers the header and *replaces* nginx's copy rather than sending two. The value is the
+  console's (`max-age=31536000; includeSubDomains`), so no browser sees a change of policy.
+- **HSTS on the apex without `includeSubDomains`.** On `axiam.tech` that directive would bind
+  every name in the zone, including any this VM does not serve, for a year. It is also what
+  HSTS **preload** requires; preloading is a separate, deliberate decision (it is effectively
+  irreversible for months and covers the whole zone), so it is not taken here.
+- **No `Server` and no `Via`.** The console answered `Server: nginx/1.31.7`, an exact version
+  for anyone matching it against advisories; `Via` named Caddy. Neither carries anything a
+  client needs.
+- **`X-Content-Type-Options: nosniff` where the upstream set none** (`?`): the backend's error
+  responses, the redirects. A header an upstream did set is left alone.
+
+What SSL Labs reports that is deliberately **not** changed: TLS 1.2 is off (clients that only
+speak TLS 1.2, Java 11.0.3 in the simulation among them, fail; `docs/deployment/README.md`, "The
+edge"); no OCSP stapling and no Must-Staple, because Let's Encrypt ended its OCSP service in 2025
+and the leaf carries a CRL distribution point only; no session tickets and no 0-RTT, which is
+the safer default for an authorization server (0-RTT data is replayable).
+
 ```bash
 sudo tee /etc/caddy/Caddyfile >/dev/null <<'EOF'
 {
@@ -629,7 +659,19 @@ sudo tee /etc/caddy/Caddyfile >/dev/null <<'EOF'
 	admin localhost:2019
 }
 
+# Applied when the response is written (a deletion defers the whole block), so
+# they also act on what an upstream sent: no product or version banner (the
+# console's nginx sends its exact version), and nosniff where none was set.
+(axiam_headers) {
+	header {
+		-Server
+		-Via
+		?X-Content-Type-Options nosniff
+	}
+}
+
 http://id.axiam.tech, http://axiam.tech, http://www.axiam.tech {
+	import axiam_headers
 	handle /.well-known/acme-challenge/* {
 		root * /var/www/certbot
 		file_server
@@ -648,12 +690,22 @@ http://id.axiam.tech, http://axiam.tech, http://www.axiam.tech {
 
 https://axiam.tech, https://www.axiam.tech {
 	import axiam_tls
+	import axiam_headers
+	# No includeSubDomains here: on the apex it would bind every name in the
+	# zone, including ones this VM does not serve (runbook §8.4).
+	header >Strict-Transport-Security "max-age=31536000"
 	redir https://ilpanich.github.io/axiam/ 302
 }
 
 https://id.axiam.tech {
 	import axiam_tls
+	import axiam_headers
 	encode zstd gzip
+
+	# HSTS on every response, set here once: the backend sends none, so before
+	# this only the console's pages carried it. `>` replaces the console's copy
+	# instead of adding a second header.
+	header >Strict-Transport-Security "max-age=31536000; includeSubDomains"
 
 	# Headers a client must never assert for itself. X-Forwarded-For is NOT
 	# deleted: Caddy appends the real peer and the server reads from the right.
@@ -877,6 +929,15 @@ openssl s_client -connect id.axiam.tech:8443 -servername id.axiam.tech -tls1_2 <
 Both must refuse TLS 1.2. With OpenSSL ≥ 3.5,
 `openssl s_client -groups X25519MLKEM768 -connect id.axiam.tech:443 </dev/null 2>&1 | grep -i 'group'`
 shows the hybrid group on 443, and the same command against 8443 shows it on AXIAM's own listener.
+
+The edge's response headers (§8.4): HSTS on the backend's paths as well as the console's, and
+neither `Server` nor `Via`:
+
+```bash
+curl -sSI https://id.axiam.tech/.well-known/openid-configuration | grep -iE '^(strict-transport-security|server|via):'
+```
+
+Only the `strict-transport-security` line may come back. Stage `verify` checks the same.
 
 Port 8443 asks for a certificate without requiring one: `openssl s_client` without `-cert` must
 complete the handshake and print `Acceptable client certificate CA names` (the contents of

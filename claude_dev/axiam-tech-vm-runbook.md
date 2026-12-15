@@ -338,10 +338,14 @@ Cloudflare feature that would sit in the path is deliberately off.
 | `id.axiam.tech` | **no AAAA** | none | §1.4. Clients trying IPv6 on 8443 would find no listener |
 | `axiam.tech` | CAA | `0 issue "letsencrypt.org"` (`ca = "letsencrypt"`) | Only the chosen CA may issue; `caa_iodef` adds the report address |
 
-**Every record is DNS-only** (`proxied = false`, the grey cloud). A proxied record would make
-Cloudflare terminate TLS: the certificate would be Cloudflare's, client certificates on 8443
-could never reach AXIAM, and 8443 is not even a port Cloudflare's proxy forwards. The DNS stage
-sets `proxied = false` explicitly and its tests assert it.
+**Every record is DNS-only** (`proxied = false`, the grey cloud). Proxying is per hostname and
+covers **every** HTTPS port Cloudflare proxies, 8443 included: a proxied `id.axiam.tech`
+would make Cloudflare terminate TLS on 443 and on 8443 alike. The certificate would be
+Cloudflare's, and client certificates would end at Cloudflare's edge instead of reaching
+AXIAM, which breaks `tls_client_auth`, `self_signed_tls_client_auth` and certificate-bound
+tokens. The DNS stage sets `proxied = false` explicitly and its tests assert it. Putting the
+WAF in front is possible only with a hostname split, and costs things: see
+[`axiam-tech-cloudflare-waf.md`](axiam-tech-cloudflare-waf.md).
 
 **Cloudflare's own CAA records.** While Universal SSL is enabled on the zone, Cloudflare adds
 CAA records for the CAs it uses itself, so the zone may answer with more `issue` values than the

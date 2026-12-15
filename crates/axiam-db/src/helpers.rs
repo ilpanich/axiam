@@ -104,7 +104,7 @@ pub fn classify_write_error<E: std::fmt::Display>(err: E, entity: &str) -> DbErr
 ///
 /// This is the helper the [`WRITE_CONFLICT_MARKERS`] documentation has linked
 /// to since the markers were introduced, and which was never actually defined:
-/// [`MAX_WRITE_ATTEMPTS`], [`write_conflict_backoff`] and [`is_write_conflict`]
+/// an attempt budget, [`write_conflict_backoff`] and [`is_write_conflict`]
 /// all shipped, tested, with exactly one hand-rolled loop assembling them (in
 /// `UserRepository::increment_failed_logins`) and no way to reuse it. Every
 /// other contended write therefore had no retry at all — which is how a
@@ -129,13 +129,32 @@ pub fn classify_write_error<E: std::fmt::Display>(err: E, entity: &str) -> DbErr
 /// double-apply, even when the statement is not idempotent (`x += 1`). Every
 /// other error returns on the first attempt, so an outage or a malformed
 /// statement fails fast instead of slowly.
-pub async fn retry_on_write_conflict<T, E, F, Fut>(op: F) -> Result<T, E>
+///
+/// # Budget
+///
+/// Bounded by time ([`WRITE_CONFLICT_PATIENCE`]), not by a count of attempts:
+/// the budget is there to outlast the winner's commit, and that is a duration.
+pub async fn retry_on_write_conflict<T, E, F, Fut>(mut op: F) -> Result<T, E>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T, E>>,
     E: std::fmt::Display,
 {
-    retry_on_write_conflict_within(MAX_WRITE_ATTEMPTS, op).await
+    let deadline = tokio::time::Instant::now() + WRITE_CONFLICT_PATIENCE;
+    let mut attempt = 1;
+    loop {
+        match op().await {
+            Err(e) if is_write_conflict(&e.to_string()) => {
+                let pause = write_conflict_backoff(attempt);
+                if tokio::time::Instant::now() + pause > deadline {
+                    return Err(e);
+                }
+                tokio::time::sleep(pause).await;
+                attempt += 1;
+            }
+            outcome => return outcome,
+        }
+    }
 }
 
 /// [`retry_on_write_conflict`] with an explicit attempt budget, for a caller
@@ -219,7 +238,7 @@ impl From<surrealdb::Error> for TxFail {
 }
 
 /// How many attempts a write to a row that is hot by design gets before its
-/// conflict surfaces. [`MAX_WRITE_ATTEMPTS`]' eight are sized for an occasional
+/// conflict surfaces. [`WRITE_CONFLICT_PATIENCE`] is sized for an occasional
 /// collision; a SCIM target's delivery state (every delivery of every message
 /// of one target, on every replica, increments it) and a role's holder epoch
 /// (every assignment and unassignment of the role moves it) need more patience. A
@@ -353,10 +372,11 @@ pub fn is_write_conflict(msg: &str) -> bool {
     WRITE_CONFLICT_MARKERS.iter().any(|m| msg.contains(m))
 }
 
-/// How many attempts a contended write gets before its conflict surfaces.
+/// How long a contended write keeps retrying before its conflict surfaces as
+/// `WriteContention`.
 ///
-/// Sized by time, not by count: the attempts' backoff must outlast the
-/// winner's transaction. On SurrealDB 3 a conflict meant some other writer
+/// Sized by time, not by count: the retries must outlast the winner's
+/// commit. On SurrealDB 3 a conflict meant some other writer
 /// *had* committed, so the record was free almost at once and four attempts
 /// (at most 14 ms of backoff) were enough. On SurrealDB 4 the loser can learn
 /// of the conflict while the winner's transaction is still open, and one
@@ -364,14 +384,27 @@ pub fn is_write_conflict(msg: &str) -> bool {
 /// machine, longer on a loaded CI runner. Four attempts then surfaced
 /// `WriteContention` from races that should resolve, in three places at once
 /// (a role unassignment, a role grant against a revoke, a deletion cancel
-/// against the purge claim). Eight attempts wait up to 190 ms in all, well past
-/// any transaction measured; past that, retrying is no longer masking a race
-/// but hiding sustained contention that should surface.
+/// against the purge claim). Eight attempts (190 ms of backoff) then still
+/// surfaced it on CI, in the network-gate races: the transaction is not the
+/// whole wait. SurrealKV validates a commit against every commit still **in
+/// flight** — published but not yet durable — and a retry's fresh snapshot
+/// cannot see such a commit either, so the loser re-reads the old state, passes
+/// its own checks again and conflicts again until the winner's commit lands.
+/// That wait is the winner's group-commit flush, which an fsync stall on a
+/// loaded runner stretches well past 190 ms. The loser then answered
+/// `503 WriteContention` where the race has a definite answer once the winner
+/// lands (a `409` claim refusal, or success).
+///
+/// One second, because that is what the `503` costs the client anyway: it
+/// carries `Retry-After: 1`. Waiting that long here, instead of telling the
+/// client to, gives the same latency and the right answer. Past it, retrying is
+/// no longer masking a race but hiding sustained contention that should
+/// surface. With the backoff capped at 64 ms that is about twenty attempts.
 ///
 /// Retrying only ever applies to [`is_write_conflict`]. Every other error — an
 /// outage, a malformed statement, a constraint violation — must return on the
 /// first attempt, so a hard failure is never turned into a slow one.
-pub const MAX_WRITE_ATTEMPTS: u32 = 8;
+pub const WRITE_CONFLICT_PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// How long to wait before write attempt `attempt + 1` (2 ms, 4 ms, 8 ms, …,
 /// capped at 64 ms).
@@ -379,7 +412,7 @@ pub const MAX_WRITE_ATTEMPTS: u32 = 8;
 /// On SurrealDB 3 the winner had already committed by the time the loser
 /// learned it lost, so this only had to spread out a burst of retries. On
 /// SurrealDB 4 the loser can learn it while the winner's transaction is still
-/// open, so the attempt budget ([`MAX_WRITE_ATTEMPTS`]) is what has to
+/// open, so the retry budget ([`WRITE_CONFLICT_PATIENCE`]) is what has to
 /// outlast the winner.
 pub fn write_conflict_backoff(attempt: u32) -> std::time::Duration {
     std::time::Duration::from_millis(1u64 << attempt.min(6))
@@ -1041,25 +1074,54 @@ mod tests {
         assert_eq!(calls.get(), 1, "a non-conflict must not be retried");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn retry_on_write_conflict_is_bounded_and_surfaces_the_last_error() {
         // Sustained contention must eventually surface rather than be retried
-        // forever — past a few attempts this is no longer masking a race.
+        // forever — past the patience this is no longer masking a race. The
+        // bound is the time budget, never overrun: the last pause that would
+        // cross it is not taken.
         use std::cell::Cell;
         let calls = Cell::new(0u32);
+        let started = tokio::time::Instant::now();
         let out: Result<(), DbError> = retry_on_write_conflict(|| async {
             calls.set(calls.get() + 1);
             Err(DbError::Conflict(LIVE_V3_CONFLICT.to_string()))
         })
         .await;
+        let waited = started.elapsed();
         assert!(matches!(out, Err(DbError::Conflict(_))));
-        assert_eq!(calls.get(), MAX_WRITE_ATTEMPTS);
+        assert!(waited <= WRITE_CONFLICT_PATIENCE, "overran: {waited:?}");
+        assert!(
+            waited + write_conflict_backoff(u32::MAX) > WRITE_CONFLICT_PATIENCE,
+            "gave up early: {waited:?}"
+        );
+        assert_eq!(calls.get(), 20, "2+4+…+64 ms, then 64 ms steps, inside 1 s");
+    }
+
+    /// The CI failure behind the time budget (network_gate_test, R110W6-04): the
+    /// winner's commit stays in flight for longer than the old eight-attempt
+    /// budget (190 ms of backoff), and every retry the loser makes meanwhile
+    /// conflicts with it. Once it lands, the loser's next attempt gets its real
+    /// answer — here success, in the gate's case its `409` claim refusal —
+    /// rather than `WriteContention`.
+    #[tokio::test(start_paused = true)]
+    async fn retry_on_write_conflict_outlasts_a_commit_in_flight_for_500_ms() {
+        let landed = tokio::time::Instant::now() + std::time::Duration::from_millis(500);
+        let out: Result<&str, DbError> = retry_on_write_conflict(|| async {
+            if tokio::time::Instant::now() < landed {
+                Err(DbError::Conflict(LIVE_V3_CONFLICT.to_string()))
+            } else {
+                Ok("answered")
+            }
+        })
+        .await;
+        assert_eq!(out.unwrap(), "answered");
     }
 
     #[tokio::test]
     async fn retry_on_write_conflict_within_honours_its_own_budget() {
         // The notification window gives up after four attempts whatever the
-        // default is (R1W2-01): the explicit budget, not MAX_WRITE_ATTEMPTS,
+        // default is (R1W2-01): the explicit budget, not WRITE_CONFLICT_PATIENCE,
         // must bound the loop.
         use std::cell::Cell;
         let calls = Cell::new(0u32);
@@ -1072,7 +1134,7 @@ mod tests {
         assert_eq!(calls.get(), 4);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn retry_on_write_conflict_recognises_a_conflict_in_any_variant() {
         // A conflict can arrive as Conflict, Surreal or Migration depending on
         // where in the write path it surfaced; the predicate reads the rendered
@@ -1090,9 +1152,8 @@ mod tests {
             })
             .await;
             assert!(out.is_err());
-            assert_eq!(
-                calls.get(),
-                MAX_WRITE_ATTEMPTS,
+            assert!(
+                calls.get() > 1,
                 "a conflict rendered as {rendered} should have been retried"
             );
         }

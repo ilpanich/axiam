@@ -16,6 +16,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deprecated upstream; the test that relied on it now passes the provider
   explicitly.
 
+### Fixed
+
+- A write that loses a race now waits up to one second, rather than eight
+  attempts (about 190 ms), for the winner's commit to land before giving up.
+  SurrealKV keeps conflicting a retry with a commit that is still in flight,
+  and a slow fsync could outlast the old budget, so a network-role write
+  racing another answered `503 WriteContention` instead of its `409`
+  (`stale_role`). The `503` already told the client to wait one second.
+
 ## [1.5.6] - 2026-12-10
 
 ### Fixed

@@ -6,6 +6,7 @@
 #   ./run.sh dns init|plan|apply|output|test      OpenTofu, stage 2: the records (Cloudflare)
 #   ./run.sh dns destroy                          remove the records this stage created
 #   ./run.sh install [--from|--only <stage>]      install everything on the VM (host/install.sh)
+#   ./run.sh upgrade <version>                    move the VM to a release, e.g. 1.5.7 (runbook §13.2)
 #   ./run.sh up [args...]                         run axiam-tech-up on the VM (unseal, window, tenant)
 #   ./run.sh ssh [command...]                     SSH to the VM
 #   ./run.sh check-dns                            compare public DNS with the VM's address
@@ -26,7 +27,7 @@ SSH_USER="${AXIAM_TECH_VM_USER:-ubuntu}"
 say()  { printf '→ %s\n' "$*"; }
 ok()   { printf '✓ %s\n' "$*"; }
 die()  { printf '✗ %s\n' "$*" >&2; exit 1; }
-usage() { sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-1}"; }
+usage() { sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-1}"; }
 
 if command -v tofu >/dev/null 2>&1; then TF=tofu
 elif command -v terraform >/dev/null 2>&1; then TF=terraform
@@ -68,6 +69,25 @@ vm_out() { # vm_out <name>: one output of stage 1, or die
     v="$(tf vm output -raw "$1" 2>/dev/null)" || true
     [[ -n "$v" && "$v" != *Warning* ]] || die "Stage 1 has no output '$1' ($STATE_ROOT/vm). Run ./run.sh vm apply first."
     printf '%s' "$v"
+}
+
+# image_published <image> <tag>: the tag exists on ghcr.io with a linux/amd64
+# image (the VM's architecture). Anonymous pull token: the images are public.
+image_published() {
+    local repo="ilpanich/axiam/$1" token manifest
+    token="$(curl -fsS "https://ghcr.io/token?scope=repository:$repo:pull" \
+        | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')" || return 1
+    manifest="$(curl -fsS -H "Authorization: Bearer $token" \
+        -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+        "https://ghcr.io/v2/$repo/manifests/$2" 2>/dev/null)" || return 1
+    # A single-platform manifest has no list to read: accept it, the pull will
+    # refuse a wrong architecture loudly anyway.
+    python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+ms = d.get("manifests")
+sys.exit(0 if ms is None or any(m.get("platform", {}).get("os") == "linux" and m.get("platform", {}).get("architecture") == "amd64" for m in ms) else 1)
+' <<<"$manifest"
 }
 
 (( $# >= 1 )) || usage 1
@@ -128,6 +148,34 @@ case "$CMD" in
         ssh "$SSH_USER@$ip" 'rm -rf ~/axiam-tech-installer && mkdir -m 700 ~/axiam-tech-installer'
         scp -q "$stage"/* "$SSH_USER@$ip:axiam-tech-installer/"
         exec ssh -t "$SSH_USER@$ip" sudo bash axiam-tech-installer/install.sh "$@"
+        ;;
+    upgrade)
+        (( $# == 1 )) || usage 1
+        ver="${1#v}"
+        [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || die "Not a release version: $1 (e.g. 1.5.7)."
+        cfg="$HERE/host/install.env"
+        [[ -f "$cfg" ]] || die "No host/install.env (runbook §9.1)."
+        grep -q '^AXIAM_TAG=' "$cfg" && grep -q '^AXIAM_IMAGE_TAG=' "$cfg" \
+            || die "host/install.env sets neither AXIAM_TAG nor AXIAM_IMAGE_TAG on a line of its own."
+        # shellcheck source=/dev/null
+        cur="$(source "$cfg" && printf '%s' "${AXIAM_IMAGE_TAG:-}")"
+        # shellcheck source=/dev/null
+        [[ -n "$(source "$cfg" && printf '%s' "${TAG_SIGNING_KEY_FPR:-}")" ]] \
+            || die "host/install.env: set TAG_SIGNING_KEY_FPR first; nothing was changed."
+        # Before anything changes: a release whose images are still building
+        # would leave the VM pointing at a tag it cannot pull.
+        for img in server frontend; do
+            image_published "$img" "$ver" \
+                || die "ghcr.io/ilpanich/axiam/$img:$ver is not published for linux/amd64 (yet?). Wait for the Release workflow; nothing was changed."
+            ok "ghcr.io/ilpanich/axiam/$img:$ver is published"
+        done
+        cp -p "$cfg" "$cfg.bak"
+        sed -i -e "s|^AXIAM_TAG=.*|AXIAM_TAG=\"v$ver\"|" -e "s|^AXIAM_IMAGE_TAG=.*|AXIAM_IMAGE_TAG=\"$ver\"|" "$cfg"
+        ok "host/install.env: ${cur:-?} → $ver (previous file: host/install.env.bak)"
+        say "Upgrade notes, if this release has any: claude_dev/release-$ver-upgrade-notes.md"
+        # The same path as a manual upgrade: verify the signed tag, re-render
+        # the configuration and the edge, restart the stack, run the checks.
+        exec "$0" install --from checkout
         ;;
     up)
         exec ssh -t "$SSH_USER@$(vm_out ipv4)" axiam-tech-up "$@"

@@ -652,6 +652,22 @@ edge"); no OCSP stapling and no Must-Staple, because Let's Encrypt ended its OCS
 and the leaf carries a CRL distribution point only; no session tickets and no 0-RTT, which is
 the safer default for an authorization server (0-RTT data is replayable).
 
+The MDN HTTP Observatory graded the same edge **A+** (115/100, 12/12 tests) on 2026-12-15. What
+it lists as not implemented stays so, for these reasons:
+
+- **`Cross-Origin-Opener-Policy`.** `/login` and `/consent` are console pages inside
+  `/oauth2/authorize`. A relying party that signs in through a popup (`signinPopup` in
+  `oidc-client-ts`, for example) reads the result through `window.opener`; `same-origin` on any
+  page of that chain severs it and breaks the client.
+- **`Cross-Origin-Resource-Policy`.** `same-origin` would stop other sites, and webmail that
+  fetches images from the reader's browser, from loading anything from the issuer, such as an
+  image a mail template links to. The gain does not justify finding out which.
+- **`Cross-Origin-Embedder-Policy`.** Useful only to unlock cross-origin isolation, which the
+  console does not use.
+- **`style-src 'unsafe-inline'`** in the console's CSP, the only CSP point Observatory notes.
+  Removing it is a change to the frontend (`docker/nginx.conf.template`), to be proven against
+  every console page first, not an edge setting.
+
 ```bash
 sudo tee /etc/caddy/Caddyfile >/dev/null <<'EOF'
 {
@@ -1163,8 +1179,29 @@ monitor) is the cheapest way to learn about a sealed Vault before a visitor does
 
 ### 13.2 Upgrading AXIAM
 
-Change `AXIAM_TAG` and `AXIAM_IMAGE_TAG` in `host/install.env`, then `./run.sh install --from
-checkout`. It verifies the new tag, re-renders the configuration and restarts the stack. If the
+```bash
+./run.sh upgrade 1.5.7
+```
+
+In order, and stopping at the first failure:
+
+1. Asks `ghcr.io` (anonymously, the images are public) whether `server:<version>` and
+   `frontend:<version>` exist with a `linux/amd64` image. A release whose Release workflow is
+   still building them is refused **before anything changes**; otherwise the VM would point at a
+   tag it cannot pull, and the next reboot would find no image.
+2. Rewrites `AXIAM_TAG` (`v<version>`) and `AXIAM_IMAGE_TAG` in `host/install.env`, keeping the
+   previous file as `host/install.env.bak`.
+3. Runs `./run.sh install --from checkout`: verifies the release tag's signature, re-renders the
+   edge and the stack configuration, recreates the containers whose image changed (`docker
+   compose up -d` pulls them; Vault's image does not change, so Vault stays unsealed and no shares
+   are asked for), and runs stage `verify`, which now also checks that `axiam-server` and
+   `axiam-frontend` run the new tag.
+
+Rolling back is the same command with the previous version, **only** if the release's notes do
+not migrate the schema; otherwise restore from the backups of §13.3 taken before the upgrade.
+
+The manual equivalent: change both lines in `host/install.env`, then `./run.sh install --from
+checkout`. If the
 release's notes say it adds a secret to `secret/axiam`, re-seed first with a temporary root
 token (§9.4, point 3). Read the release's upgrade notes
 first (`claude_dev/release-*-upgrade-notes.md`, `docs/deployment/README.md`, "Upgrading…").

@@ -353,6 +353,12 @@ stage_verify() {
         if openssl s_client -connect "$ISSUER_HOST:$p" -servername "$ISSUER_HOST" -tls1_2 </dev/null >/dev/null 2>&1
             then flop ":$p must refuse TLS 1.2"; else pass ":$p refuses TLS 1.2"; fi
     done
+    # After an upgrade: the containers run the release install.env names.
+    local c img
+    for c in axiam-server axiam-frontend; do
+        img="$(docker inspect --format '{{.Config.Image}}' "$c" 2>/dev/null || true)"
+        if [[ "$img" == *":$AXIAM_IMAGE_TAG" ]]; then pass "$c runs $AXIAM_IMAGE_TAG"; else flop "$c runs ${img:-nothing}, not $AXIAM_IMAGE_TAG"; fi
+    done
     if [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://$ISSUER_HOST/")" == 308 ]]
         then pass "http:// redirects to https://"; else flop "http:// redirects to https://"; fi
     if RENEWED_LINEAGE="/etc/letsencrypt/live/$ISSUER_HOST" /etc/letsencrypt/renewal-hooks/deploy/axiam.sh

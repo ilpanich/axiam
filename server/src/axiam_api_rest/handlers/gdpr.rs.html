@@ -613,10 +613,10 @@
 <a href=#613 id=613 data-nosnippet>613</a>    };
 <a href=#614 id=614 data-nosnippet>614</a>
 <a href=#615 id=615 data-nosnippet>615</a>    <span class="comment">// Enqueue the cancel-link email (D-09).
-<a href=#616 id=616 data-nosnippet>616</a>    </span><span class="kw">let </span>cancel_url = <span class="macro">format!</span>(
+<a href=#616 id=616 data-nosnippet>616</a>    </span><span class="kw">let </span>cancel_url = state.auth_config.public_link(<span class="kw-2">&amp;</span><span class="macro">format!</span>(
 <a href=#617 id=617 data-nosnippet>617</a>        <span class="string">"/api/v1/auth/account/delete/cancel?token={}"</span>,
 <a href=#618 id=618 data-nosnippet>618</a>        raw_cancel_token
-<a href=#619 id=619 data-nosnippet>619</a>    );
+<a href=#619 id=619 data-nosnippet>619</a>    ));
 <a href=#620 id=620 data-nosnippet>620</a>    <span class="kw">let </span>msg = OutboundMailMessage {
 <a href=#621 id=621 data-nosnippet>621</a>        mail_type: MailType::DeletionCancel,
 <a href=#622 id=622 data-nosnippet>622</a>        tenant_id: scope,

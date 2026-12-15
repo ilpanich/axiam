@@ -36,7 +36,7 @@
 <a href=#36 id=36 data-nosnippet>36</a><span class="doccomment">/// The window's own attempt budget, fixed at the four the default had when
 <a href=#37 id=37 data-nosnippet>37</a>/// R1W2-01 sized it: a contended claim is answered by counting in memory, so
 <a href=#38 id=38 data-nosnippet>38</a>/// waiting longer on this record only holds a shared worker behind it. Kept
-<a href=#39 id=39 data-nosnippet>39</a>/// apart from [`crate::helpers::MAX_WRITE_ATTEMPTS`], which grew for SurrealDB 4.
+<a href=#39 id=39 data-nosnippet>39</a>/// apart from [`crate::helpers::WRITE_CONFLICT_PATIENCE`], which grew for SurrealDB 4.
 <a href=#40 id=40 data-nosnippet>40</a></span><span class="kw">const </span>WINDOW_WRITE_ATTEMPTS: u32 = <span class="number">4</span>;
 <a href=#41 id=41 data-nosnippet>41</a>
 <a href=#42 id=42 data-nosnippet>42</a><span class="attr">#[derive(SurrealValue)]

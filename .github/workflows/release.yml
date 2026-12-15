@@ -420,6 +420,128 @@ jobs:
           subject-name: ${{ env.REGISTRY }}/${{ github.repository }}/${{ matrix.image }}
           subject-digest: ${{ steps.index.outputs.digest }}
 
+  # Docker Hub mirror of the two images merge-images published to GHCR.
+  #
+  # A copy, not a second build: `cosign copy` moves the signed manifest LIST by
+  # digest, with its cosign signature, so `docker.io/<ns>/axiam-server:1.2.3`
+  # is byte-for-byte the index GHCR serves — same digest, same signature, the
+  # same Trivy-scanned layers. Rebuilding would publish an image nobody scanned
+  # or signed under the release's name.
+  #
+  # Configuration (Settings → Secrets and variables → Actions):
+  #   vars.DOCKERHUB_USERNAME   the account that pushes
+  #   secrets.DOCKERHUB_TOKEN   a Docker Hub access token with write scope
+  #   vars.DOCKERHUB_NAMESPACE  optional; the organization or user the
+  #                             repositories live under (default: the username)
+  # Repositories: <namespace>/axiam-server and <namespace>/axiam-frontend.
+  #
+  # Until the username and token are configured the job reports a notice and
+  # copies nothing, so a release is never held back by a registry it was not
+  # set up to use. A leaf job: nothing `needs:` it, for the same reason.
+  publish-dockerhub:
+    name: Mirror ${{ matrix.image }} to Docker Hub
+    needs: merge-images
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [server, frontend]
+    steps:
+      - name: Check Docker Hub configuration
+        id: cfg
+        env:
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
+          HAS_TOKEN: ${{ secrets.DOCKERHUB_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${DOCKERHUB_USERNAME}" || "${HAS_TOKEN}" != "true" ]]; then
+            echo "::notice::Docker Hub is not configured (vars.DOCKERHUB_USERNAME and secrets.DOCKERHUB_TOKEN); the ${{ matrix.image }} image stays on GHCR only."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          namespace="${DOCKERHUB_NAMESPACE:-$DOCKERHUB_USERNAME}"
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          echo "target=docker.io/${namespace}/axiam-${{ matrix.image }}" >> "$GITHUB_OUTPUT"
+
+      # The same classification as merge-images: moving tags (major.minor and
+      # latest) for a stable release only, the exact version for every release.
+      - name: Classify release (stable vs pre-release)
+        if: steps.cfg.outputs.enabled == 'true'
+        id: rel
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          tags="${version}"
+          if [[ "${version}" != *-* ]]; then
+            tags="${tags} ${version%.*} latest"
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tags=${tags}" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GitHub Container Registry
+        if: steps.cfg.outputs.enabled == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Docker Hub
+        if: steps.cfg.outputs.enabled == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: docker.io
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Install cosign
+        if: steps.cfg.outputs.enabled == 'true'
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+
+      - name: Set up Docker Buildx
+        if: steps.cfg.outputs.enabled == 'true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      # Values reach the script through `env:`, never `${{ }}` inside it: the
+      # version is derived from the tag name.
+      - name: Copy the signed index to Docker Hub
+        if: steps.cfg.outputs.enabled == 'true'
+        env:
+          SOURCE: ${{ env.REGISTRY }}/${{ github.repository }}/${{ matrix.image }}
+          TARGET: ${{ steps.cfg.outputs.target }}
+          VERSION: ${{ steps.rel.outputs.version }}
+          TAGS: ${{ steps.rel.outputs.tags }}
+        run: |
+          set -euo pipefail
+          source_digest="$(docker buildx imagetools inspect "${SOURCE}:${VERSION}" --format '{{json .Manifest}}' | jq -r .digest)"
+          echo "GHCR ${SOURCE}:${VERSION} is ${source_digest}"
+          for tag in ${TAGS}; do
+            cosign copy --force "${SOURCE}@${source_digest}" "${TARGET}:${tag}"
+            copied="$(docker buildx imagetools inspect "${TARGET}:${tag}" --format '{{json .Manifest}}' | jq -r .digest)"
+            if [[ "${copied}" != "${source_digest}" ]]; then
+              echo "::error::${TARGET}:${tag} is ${copied}, not the GHCR index ${source_digest}."
+              exit 1
+            fi
+            echo "${TARGET}:${tag} -> ${copied}"
+          done
+
+      - name: Verify the signature travelled with the image
+        if: steps.cfg.outputs.enabled == 'true'
+        env:
+          TARGET: ${{ steps.cfg.outputs.target }}
+          VERSION: ${{ steps.rel.outputs.version }}
+          IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}
+        run: |
+          set -euo pipefail
+          cosign verify "${TARGET}:${VERSION}" \
+            --certificate-identity "${IDENTITY}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          echo "cosign signature verified on ${TARGET}:${VERSION}"
+
   # Standalone binary tarballs, one per architecture, built natively (same
   # rationale as the images: no QEMU). Keeps the bare-metal install path in
   # step with the multi-arch container images.

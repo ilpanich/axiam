@@ -151,12 +151,12 @@ describe("userService", () => {
 
   it("remove/mfa/reset/unlock hit the expected endpoints", async () => {
     apiMock.delete.mockResolvedValue(res(undefined));
-    apiMock.get.mockResolvedValue(res([{ id: "m1" }]));
+    apiMock.get.mockResolvedValue(res([{ method_id: "m1" }]));
     apiMock.post.mockResolvedValue(res(dto));
     await userService.remove("u1");
     expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/users/u1");
     const methods = await userService.listMfaMethods("u1");
-    expect(methods).toEqual([{ id: "m1" }]);
+    expect(methods).toEqual([{ method_id: "m1" }]);
     await userService.deleteMfaMethod("u1", "m1");
     expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/users/u1/mfa-methods/m1");
     await userService.resetMfa("u1");

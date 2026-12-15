@@ -228,7 +228,11 @@ pub async fn request_reset<C: Connection + Clone>(
             // relative-path frontend route carrying the raw token plus the
             // resolved tenant_id UUID (Open Question 2, mirroring the
             // already-shipped VerifyEmailPage `?token=…&tenant_id=…`).
-            let reset_url = format!("/auth/reset-password?token={raw_token}&tenant_id={tenant_id}");
+            // Absolute against the issuer origin: a mail client cannot
+            // resolve a relative link (it rendered as `http:///auth/…`).
+            let reset_url = state.auth_config.public_link(&format!(
+                "/auth/reset-password?token={raw_token}&tenant_id={tenant_id}"
+            ));
 
             let msg = OutboundMailMessage {
                 mail_type: MailType::PasswordReset,
@@ -703,7 +707,11 @@ mod tests {
         let expires_at = Utc::now() + chrono::Duration::hours(1);
 
         // Exactly what `request_reset` now builds into template_context.
-        let reset_url = format!("/auth/reset-password?token={raw_token}&tenant_id={tenant_id}");
+        let reset_url = axiam_auth::config::absolute_link(
+            "https://id.example.com",
+            &format!("/auth/reset-password?token={raw_token}&tenant_id={tenant_id}"),
+        );
+        assert!(reset_url.starts_with("https://id.example.com/auth/reset-password?"));
         let template_context = serde_json::json!({
             "token": raw_token,
             "action_url": reset_url,

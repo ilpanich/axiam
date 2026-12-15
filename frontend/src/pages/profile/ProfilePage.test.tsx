@@ -88,7 +88,7 @@ describe("ProfilePage", () => {
     mockGetByUrl({
       "/api/v1/users/u1": profile,
       "/api/v1/users/u1/mfa-methods": [
-        { id: "m1", method_type: "totp", name: "Auth app", created_at: "2026-01-01T00:00:00Z" },
+        { method_id: "m1", method_type: "Totp", name: "Auth app", created_at: "2026-01-01T00:00:00Z" },
       ],
     });
     renderWithProviders(<ProfilePage />);

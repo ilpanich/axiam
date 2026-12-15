@@ -80,7 +80,7 @@ secrecy = { workspace = true }
 # claude_dev/memory-retention-experiment.md for the full A/B procedure and
 # §6 for the numbers that justified this (G6 PASS: jemalloc closed 94% of
 # the 309 MiB retention gap, threshold was ≥30%, no throughput caveat).
-tikv-jemallocator = { version = "0.7", optional = true }
+tikv-jemallocator = { version = "0.8", optional = true }
 
 [features]
 # SAML SP support, forwarded to the api-rest and federation crates (→ samael).

@@ -46,7 +46,9 @@ fn grpc_server_tls_config_builds_from_process_default_provider() {
     // The exact rustls call tonic makes internally: `ServerConfig::builder()`
     // resolves the process-default provider — the operation that panicked
     // pre-fix when two providers were linked and none was installed. It must
-    // now build cleanly.
+    // now build cleanly. Deprecated since rustls 0.23.49, but this test exists
+    // to exercise exactly that call, so it keeps it.
+    #[allow(deprecated)]
     let server_config = rustls::ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(vec![cert_der], key_der)

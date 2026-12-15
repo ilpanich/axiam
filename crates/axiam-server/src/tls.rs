@@ -11,11 +11,12 @@
 //! aws-lc-rs with the hybrid post-quantum `X25519MLKEM768` group offered first
 //! (PQ-KEX) — rather than read from the process default, so
 //! `build_rustls_server_config` is self-contained and deterministic regardless
-//! of what other crates in the tree pull in. rustls servers follow the
-//! *client's* group preference, so a client that prefers the hybrid group gets
-//! it and a client without ML-KEM negotiates X25519 (or P-256/P-384) as before;
-//! certificates, `CertificateVerify` signatures and the accepted signature set
-//! are unchanged.
+//! of what other crates in the tree pull in. Since rustls 0.23.49 the server
+//! picks the best-ranked group the client *lists* — post-quantum hybrids first —
+//! and sends a HelloRetryRequest when the client sent no key share for it, so a
+//! client that lists `X25519MLKEM768` anywhere gets it, and a client without
+//! ML-KEM negotiates X25519 (or P-256/P-384) as before; certificates,
+//! `CertificateVerify` signatures and the accepted signature set are unchanged.
 
 use std::fs::File;
 use std::io;
@@ -4389,13 +4390,14 @@ mod tests {
         }
     }
 
-    /// The listener follows the client's group preference: a client listing
-    /// X25519 before the hybrid group gets X25519, with no retry. Pinned so
-    /// nobody reads "the server supports X25519MLKEM768" as "the server forces
-    /// it" — whether a connection is post-quantum is the client's choice,
-    /// which is why the SDK contract (§6.2) tells clients to offer it first.
+    /// The listener prefers the hybrid group whenever the client lists it, even
+    /// after X25519: rustls (>= 0.23.49) ranks post-quantum groups first and
+    /// answers a client that sent only an X25519 key share with a
+    /// HelloRetryRequest for `X25519MLKEM768`. Pinned so a rustls change that
+    /// silently returns to client-order selection is noticed — it would make
+    /// such clients classical again.
     #[test]
-    fn a_client_preferring_x25519_gets_x25519_without_a_retry() {
+    fn a_client_listing_x25519_first_is_upgraded_to_x25519mlkem768() {
         let pki = gen_test_pki();
         let mut server = rest_server(&pki, ClientAuth::Off);
         let mut client = rustls::Connection::Client(single_group_client(
@@ -4405,7 +4407,7 @@ mod tests {
             &[b"h2"],
         ));
         drive_handshake(&mut client, &mut server).expect("handshake");
-        assert_eq!(negotiated(&client, &server), NamedGroup::X25519);
+        assert_eq!(negotiated(&client, &server), NamedGroup::X25519MLKEM768);
     }
 
     /// Device mTLS over the hybrid group: the chain is verified against the

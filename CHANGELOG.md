@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- rustls 0.23.49: AXIAM's REST and gRPC listeners now choose `X25519MLKEM768`
+  whenever the client lists it, even after X25519, sending a HelloRetryRequest
+  if the client sent no key share for it; before, the client's order decided.
+  Clients without ML-KEM are unaffected. `ServerConfig::builder()` is
+  deprecated upstream; the test that relied on it now passes the provider
+  explicitly.
+
 ## [1.5.6] - 2026-12-10
 
 ### Fixed

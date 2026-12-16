@@ -1,0 +1,50 @@
+name: Docker Hub mirror
+description: >-
+  Point the runner's Docker daemon at mirror.gcr.io for docker.io images, so
+  `docker run`, `docker pull`, `docker compose` and `docker build` stop failing
+  when Docker Hub rate-limits the shared runner addresses.
+
+# Why: anonymous pulls from GitHub-hosted runners share a handful of egress
+# addresses, and Docker Hub answers them with `429 Too Many Requests` or
+# `authentication required` for hours at a time. That turned whole CI runs red
+# before any of the repository's code ran. mirror.gcr.io is Google's public,
+# unauthenticated pull-through cache of Docker Hub. The daemon tries it first
+# and falls back to Docker Hub for anything the mirror doesn't hold, so a
+# mirror miss costs nothing beyond today's behaviour. Image digests are the
+# same through the mirror, so a pinned `@sha256:` still pins.
+#
+# Limits:
+#   - Run it BEFORE the job starts any container: the daemon is restarted.
+#   - It cannot reach Dockerfile-based actions (`uses:` an action whose
+#     action.yml says `image: Dockerfile`): the runner builds those during job
+#     setup, before the first step runs.
+#   - BuildKit's docker-container driver (setup-buildx-action) has its own
+#     registry configuration; give it `buildkitd-config-inline` instead.
+
+inputs:
+  mirror:
+    description: Registry mirror URL for docker.io.
+    default: https://mirror.gcr.io
+
+runs:
+  using: composite
+  steps:
+    - name: Configure the Docker daemon's registry mirror
+      shell: bash
+      env:
+        MIRROR: ${{ inputs.mirror }}
+      run: |
+        set -euo pipefail
+        conf=/etc/docker/daemon.json
+        current='{}'
+        [ -s "$conf" ] && current="$(sudo cat "$conf")"
+        # Merge, keeping every setting the runner image already has.
+        jq --arg m "$MIRROR" \
+          '."registry-mirrors" = ([$m] + ((."registry-mirrors" // []) - [$m]))' \
+          <<<"$current" | sudo tee "$conf.new" >/dev/null
+        sudo mv "$conf.new" "$conf"
+        sudo systemctl restart docker
+        for _ in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
+        mirrors="$(docker info --format '{{json .RegistryConfig.Mirrors}}')"
+        echo "Docker registry mirrors: $mirrors"
+        grep -Fq "$MIRROR" <<<"$mirrors" || { echo "::error::the daemon did not pick up $MIRROR"; exit 1; }

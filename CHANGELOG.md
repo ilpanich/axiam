@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-16
+
+### Changed
+
+- Mirror to Docker Hub with oras copy -r so the cosign signature travels
+
+- Accept DOCKERHUB_USERNAME as a secret as well as a variable
+
 ## [1.5.7] - 2026-12-15
 
 ### Changed

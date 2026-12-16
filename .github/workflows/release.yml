@@ -429,10 +429,15 @@ jobs:
   # or signed under the release's name.
   #
   # Configuration (Settings → Secrets and variables → Actions):
-  #   vars.DOCKERHUB_USERNAME   the account that pushes
-  #   secrets.DOCKERHUB_TOKEN   a Docker Hub access token with write scope
-  #   vars.DOCKERHUB_NAMESPACE  optional; the organization or user the
-  #                             repositories live under (default: the username)
+  #   DOCKERHUB_USERNAME   the account that pushes; a variable or a secret
+  #   DOCKERHUB_TOKEN      a Docker Hub access token with write scope; a secret
+  #   DOCKERHUB_NAMESPACE  optional, a variable or a secret; the organization or
+  #                        user the repositories live under (default: the username)
+  # The username is not sensitive and reads best as a variable (a secret is
+  # masked as *** in every log line naming the target), but storing it as a
+  # secret is the natural reading of "add the Docker Hub credentials", and the
+  # v1.5.7 mirror was skipped exactly that way, so both are accepted; a
+  # variable wins when both are set.
   # Repositories: <namespace>/axiam-server and <namespace>/axiam-frontend.
   #
   # Until the username and token are configured the job reports a notice and
@@ -453,13 +458,16 @@ jobs:
       - name: Check Docker Hub configuration
         id: cfg
         env:
-          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
-          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE || secrets.DOCKERHUB_NAMESPACE }}
           HAS_TOKEN: ${{ secrets.DOCKERHUB_TOKEN != '' }}
         run: |
           set -euo pipefail
           if [[ -z "${DOCKERHUB_USERNAME}" || "${HAS_TOKEN}" != "true" ]]; then
-            echo "::notice::Docker Hub is not configured (vars.DOCKERHUB_USERNAME and secrets.DOCKERHUB_TOKEN); the ${{ matrix.image }} image stays on GHCR only."
+            missing=()
+            [[ -z "${DOCKERHUB_USERNAME}" ]] && missing+=("DOCKERHUB_USERNAME (variable or secret)")
+            [[ "${HAS_TOKEN}" != "true" ]] && missing+=("DOCKERHUB_TOKEN (secret)")
+            echo "::notice::Docker Hub is not configured, missing: ${missing[*]}; the ${{ matrix.image }} image stays on GHCR only."
             echo "enabled=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -495,7 +503,7 @@ jobs:
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
           registry: docker.io
-          username: ${{ vars.DOCKERHUB_USERNAME }}
+          username: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Install cosign

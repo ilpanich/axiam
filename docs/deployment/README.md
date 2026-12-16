@@ -65,7 +65,7 @@ when the repository is configured for it: `DOCKERHUB_USERNAME` (a repository
 variable or secret), the `DOCKERHUB_TOKEN` secret, and optionally
 `DOCKERHUB_NAMESPACE` (variable or secret).
 `release.yml`'s `publish-dockerhub` job copies the signed GHCR manifest list by
-digest with `cosign copy` rather than rebuilding, so the Docker Hub tag has the
+digest with `oras copy -r` (the image together with its signature referrer) rather than rebuilding, so the Docker Hub tag has the
 same digest and the same cosign signature as the GHCR one — verify either with
 the same `cosign verify` command. Without that configuration the job reports a
 notice and the release proceeds on GHCR alone.

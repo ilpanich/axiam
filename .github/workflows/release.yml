@@ -422,7 +422,7 @@ jobs:
 
   # Docker Hub mirror of the two images merge-images published to GHCR.
   #
-  # A copy, not a second build: `cosign copy` moves the signed manifest LIST by
+  # A copy, not a second build: `oras copy -r` moves the signed manifest LIST by
   # digest, with its cosign signature, so `docker.io/<ns>/axiam-server:1.2.3`
   # is byte-for-byte the index GHCR serves — same digest, same signature, the
   # same Trivy-scanned layers. Rebuilding would publish an image nobody scanned
@@ -510,6 +510,20 @@ jobs:
         if: steps.cfg.outputs.enabled == 'true'
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
 
+      # cosign 3 stores the signature as a Sigstore bundle in an OCI 1.1
+      # REFERRER of the index (on GHCR, which has no referrers API, behind the
+      # `sha256-<digest>` fallback tag), not as a `<digest>.sig` tag. The
+      # deprecated `cosign copy` only knows the old tags: on v1.5.7 it copied
+      # the image under the fallback tag's NAME and left the bundle behind, and
+      # the verify step below found no signature. `oras copy -r` copies the
+      # index together with its referrers, reading GHCR's fallback tag and
+      # writing whichever form Docker Hub supports.
+      - name: Install oras
+        if: steps.cfg.outputs.enabled == 'true'
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128  # v2.0.4
+        with:
+          version: 1.4.0
+
       - name: Set up Docker Buildx
         if: steps.cfg.outputs.enabled == 'true'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
@@ -527,8 +541,15 @@ jobs:
           set -euo pipefail
           source_digest="$(docker buildx imagetools inspect "${SOURCE}:${VERSION}" --format '{{json .Manifest}}' | jq -r .digest)"
           echo "GHCR ${SOURCE}:${VERSION} is ${source_digest}"
+          # The first tag carries the graph (index, platform manifests, the
+          # signature and attestation referrers); the rest only point at it.
+          read -r first_tag other_tags <<< "${TAGS}"
+          oras copy -r "${SOURCE}@${source_digest}" "${TARGET}:${first_tag}"
+          if [[ -n "${other_tags}" ]]; then
+            # shellcheck disable=SC2086  # one argument per tag
+            oras tag "${TARGET}:${first_tag}" ${other_tags}
+          fi
           for tag in ${TAGS}; do
-            cosign copy --force "${SOURCE}@${source_digest}" "${TARGET}:${tag}"
             copied="$(docker buildx imagetools inspect "${TARGET}:${tag}" --format '{{json .Manifest}}' | jq -r .digest)"
             if [[ "${copied}" != "${source_digest}" ]]; then
               echo "::error::${TARGET}:${tag} is ${copied}, not the GHCR index ${source_digest}."

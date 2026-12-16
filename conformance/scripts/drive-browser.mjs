@@ -53,17 +53,17 @@ const SUITE_IS_LOCAL = (() => {
 })();
 
 // The local suite's own certificate is self-signed for CN=localhost — it is
-// upstream's image and not ours to reissue — so Node's fetch refuses it with a
-// bare `TypeError: fetch failed`. Turned off HERE, inside a throwaway process
-// whose only two peers are containers on this host, rather than exported into
-// the operator's environment where it would outlive the run. Never for the
-// hosted suite, which presents a public certificate.
+// upstream's image and not ours to reissue. So certificate checks are relaxed
+// for the local suite only, and only per connection: the browser contexts and
+// the API request context below take `ignoreHTTPSErrors: SUITE_IS_LOCAL`.
+// Nothing process-wide is switched off (an earlier revision set
+// NODE_TLS_REJECT_UNAUTHORIZED, which disabled verification for every TLS
+// connection this process made). Against the hosted suite verification is on.
 //
 // Note what this does NOT relax: the half under test is the SUITE verifying
 // AXIAM's certificate, and that is a different process which still verifies
 // against the CA this harness minted. `conformance-up` injects it into the
 // suite's truststore precisely so it can.
-if (SUITE_IS_LOCAL) process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
 
 import { createRequire } from 'node:module';
 
@@ -72,7 +72,7 @@ import { createRequire } from 'node:module';
 // through NODE_PATH (set by `just conformance-drive`) rather than a second
 // package.json at the root.
 const require = createRequire(import.meta.url);
-const { chromium } = require('playwright-core');
+const { chromium, request: pwRequest } = require('playwright-core');
 
 const SUITE = need('SUITE_BASE_URL');
 const ORG = need('AXIAM_ORG_SLUG');
@@ -131,12 +131,24 @@ const SUITE_HEADERS = (() => {
   return { Authorization: `Bearer ${token}` };
 })();
 
-/** `fetch` against the suite's API, carrying SUITE_HEADERS. */
-function suiteFetch(path, init = {}) {
-  return fetch(`${SUITE}${path}`, {
-    ...init,
-    headers: { ...SUITE_HEADERS, ...(init.headers ?? {}) },
+/**
+ * The suite's API, through Playwright's request context rather than Node's
+ * `fetch`: it carries SUITE_HEADERS, and skips certificate checks for the local
+ * suite alone (see SUITE_IS_LOCAL above). Created once, on first use; the
+ * promise is memoised so concurrent first callers share one context.
+ */
+let suiteApi;
+async function suiteFetch(path, init = {}) {
+  suiteApi ??= pwRequest.newContext({
+    ignoreHTTPSErrors: SUITE_IS_LOCAL,
+    extraHTTPHeaders: SUITE_HEADERS,
   });
+  const res = await (await suiteApi).fetch(`${SUITE}${path}`, {
+    method: init.method ?? 'GET',
+    headers: init.headers,
+    data: init.body,
+  });
+  return { ok: res.ok(), status: res.status(), json: () => res.json() };
 }
 
 function need(name) {

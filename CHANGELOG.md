@@ -7,6 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-16
+
+### Changed
+
+- Mirror to Docker Hub with oras copy -r so the cosign signature travels
+
+- Accept DOCKERHUB_USERNAME as a secret as well as a variable
+
+## [1.5.7] - 2026-12-15
+
+### Changed
+
+- rustls 0.23.49: AXIAM's REST and gRPC listeners now choose `X25519MLKEM768`
+  whenever the client lists it, even after X25519, sending a HelloRetryRequest
+  if the client sent no key share for it; before, the client's order decided.
+  Clients without ML-KEM are unaffected. `ServerConfig::builder()` is
+  deprecated upstream; the test that relied on it now passes the provider
+  explicitly.
+
+- Bump the minor-patch group across 1 directory with 3 updates
+
+- Bump the minor-patch group in /frontend with 14 updates
+
+- Bump pgp from 0.21.1 to 0.22.1
+
+- Bump the base-images group in /docker with 2 updates
+
+- Bump tikv-jemallocator from 0.7.0 to 0.8.0
+
+- Bump taiki-e/install-action from 2.90.14 to 2.91.0
+
+- Bump dtolnay/rust-toolchain
+
+- Bump github/codeql-action/upload-sarif
+
+### Fixed
+
+- A write that loses a race now waits up to one second, rather than eight
+  attempts (about 190 ms), for the winner's commit to land before giving up.
+  SurrealKV keeps conflicting a retry with a commit that is still in flight,
+  and a slow fsync could outlast the old budget, so a network-role write
+  racing another answered `503 WriteContention` instead of its `409`
+  (`stale_role`). The `503` already told the client to wait one second.
+
+- Bound write-conflict retries by time, not attempts
+
+- Adapt to rustls 0.23.49 post-quantum group preference and builder deprecation
+
+- MFA removal, Network access for org admins, absolute mail links; publish images to Docker Hub
+
 ## [1.5.6] - 2026-12-10
 
 ### Fixed

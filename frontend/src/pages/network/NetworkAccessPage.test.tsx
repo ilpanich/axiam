@@ -22,7 +22,15 @@ const adminUser: AuthUser = {
   id: "u1",
   username: "admin",
   email: "a@x.io",
-  permissions: ["*"],
+  // Explicit: the "*" wildcard never covers the reserved `network:` namespace
+  // (an organization-level super-admin holds no network grant, #702).
+  permissions: [
+    "*",
+    "network:read",
+    "network:segments_write",
+    "network:profiles_write",
+    "network:grant",
+  ],
   tenant_id: "t1",
   org_id: "org1",
   tenantSlug: "acme",

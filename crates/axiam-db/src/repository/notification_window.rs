@@ -36,7 +36,7 @@ const ENTITY: &str = "notification_window";
 /// The window's own attempt budget, fixed at the four the default had when
 /// R1W2-01 sized it: a contended claim is answered by counting in memory, so
 /// waiting longer on this record only holds a shared worker behind it. Kept
-/// apart from [`crate::helpers::MAX_WRITE_ATTEMPTS`], which grew for SurrealDB 4.
+/// apart from [`crate::helpers::WRITE_CONFLICT_PATIENCE`], which grew for SurrealDB 4.
 const WINDOW_WRITE_ATTEMPTS: u32 = 4;
 
 #[derive(SurrealValue)]

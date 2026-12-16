@@ -3149,6 +3149,9 @@ where
             })
         })
     })
+    // The ExportReady mail's download link is absolute on the issuer origin,
+    // as every other link AXIAM mails is.
+    .with_public_base_url(config.auth.oauth2_issuer_url.clone())
     // G-3 (T23.3.5, D-31): the directory sync job runs on this scheduler, last in
     // each tick, one tenant at a time. There is no multi-replica guard (none of
     // the sweeps has one): every replica runs it, and every write is idempotent

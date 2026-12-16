@@ -318,6 +318,7 @@ export function MfaManagementPage() {
         <DataTable
           columns={columns}
           data={methods}
+          getRowKey={(row) => row.method_id}
           isLoading={isLoading}
           emptyMessage="No MFA methods registered. Add one below for better security."
         />
@@ -450,7 +451,7 @@ export function MfaManagementPage() {
         open={deleteTarget !== null}
         onClose={() => setDeleteTarget(null)}
         onConfirm={() => {
-          if (deleteTarget) deleteMutation.mutate(deleteTarget.id);
+          if (deleteTarget) deleteMutation.mutate(deleteTarget.method_id);
         }}
         title="Remove MFA Method"
         description={`Remove "${deleteTarget?.name ?? "this method"}"? You can re-add it later.`}

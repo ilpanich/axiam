@@ -754,9 +754,9 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "aws-lc-rs"
-version = "1.19.0"
+version = "1.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "048006790404103c488e6c5616b3e7e702a71292aadda08e8f7698a9e0d2eb53"
+checksum = "2dbbdc8722ddc7f6da71858a981715a41419aec33c97fee383567cece1b67ba8"
 dependencies = [
  "aws-lc-sys",
  "untrusted 0.7.1",
@@ -765,20 +765,19 @@ dependencies = [
 
 [[package]]
 name = "aws-lc-sys"
-version = "0.47.0"
+version = "0.48.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8bfbe32ac36b3c428696ce315464181bc4029d689fd58e3f2a4e58c252242f52"
+checksum = "82ec955e13eec806cd038e664fd67b891ed5df90d973b525ce6b61464f0e2563"
 dependencies = [
  "cc",
  "cmake",
  "dunce",
- "fs_extra",
  "pkg-config",
 ]
 
 [[package]]
 name = "axiam-amqp"
-version = "1.5.6"
+version = "1.6.0"
 dependencies = [
  "actix-web",
  "axiam-audit",
@@ -809,7 +808,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-api-grpc"
-version = "1.5.6"
+version = "1.6.0"
 dependencies = [
  "axiam-amqp",
  "axiam-auth",
@@ -848,7 +847,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-api-rest"
-version = "1.5.6"
+version = "1.6.0"
 dependencies = [
  "actix-cors",
  "actix-governor",
@@ -909,7 +908,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-audit"
-version = "1.5.6"
+version = "1.6.0"
 dependencies = [
  "actix-web",
  "axiam-auth",
@@ -926,7 +925,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-auth"
-version = "1.5.6"
+version = "1.6.0"
 dependencies = [
  "aes-gcm 0.11.1",
  "argon2 0.6.0",
@@ -971,7 +970,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-authz"
-version = "1.5.6"
+version = "1.6.0"
 dependencies = [
  "axiam-core",
  "axiam-db",
@@ -991,7 +990,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-core"
-version = "1.5.6"
+version = "1.6.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -1009,7 +1008,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-db"
-version = "1.5.6"
+version = "1.6.0"
 dependencies = [
  "aes-gcm 0.11.1",
  "arc-swap",
@@ -1039,7 +1038,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-directory"
-version = "1.5.6"
+version = "1.6.0"
 dependencies = [
  "axiam-auth",
  "axiam-authz",
@@ -1070,7 +1069,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-email"
-version = "1.5.6"
+version = "1.6.0"
 dependencies = [
  "axiam-core",
  "axiam-pki",
@@ -1090,7 +1089,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-federation"
-version = "1.5.6"
+version = "1.6.0"
 dependencies = [
  "axiam-auth",
  "axiam-core",
@@ -1127,7 +1126,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-oauth2"
-version = "1.5.6"
+version = "1.6.0"
 dependencies = [
  "axiam-auth",
  "axiam-core",
@@ -1161,7 +1160,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-opaque"
-version = "1.5.6"
+version = "1.6.0"
 dependencies = [
  "argon2 0.6.0",
  "getrandom 0.4.4",
@@ -1176,7 +1175,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-opaque-ffi"
-version = "1.5.6"
+version = "1.6.0"
 dependencies = [
  "axiam-opaque",
  "getrandom 0.4.4",
@@ -1184,7 +1183,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-pki"
-version = "1.5.6"
+version = "1.6.0"
 dependencies = [
  "aes-gcm 0.11.1",
  "aws-lc-rs",
@@ -1222,7 +1221,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-scim"
-version = "1.5.6"
+version = "1.6.0"
 dependencies = [
  "actix-http",
  "actix-rt",
@@ -1254,7 +1253,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-server"
-version = "1.5.6"
+version = "1.6.0"
 dependencies = [
  "actix-http",
  "actix-rt",
@@ -1313,7 +1312,7 @@ dependencies = [
 
 [[package]]
 name = "axiam-test-support"
-version = "1.5.6"
+version = "1.6.0"
 dependencies = [
  "uuid",
 ]
@@ -1504,22 +1503,27 @@ dependencies = [
 
 [[package]]
 name = "bitfields"
-version = "1.0.3"
+version = "3.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ef6e59298da389bc0649c7463856b34c6e17fe542f88939426ede4436c6b1195"
+checksum = "dc060e0c6ccf1573af560ead0cf52a802771658ee29a1f28336103070e450eb1"
 dependencies = [
  "bitfields-impl",
 ]
 
 [[package]]
 name = "bitfields-impl"
-version = "1.0.3"
+version = "3.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f2c044f98f86f15414668d6c8187c7e4fadab1ad2b31680f648703e0fe07c555"
+checksum = "647e44daa78d36c85ef0e949be07bec8d3371b2ad992ba333ccdfc967f951c42"
 dependencies = [
+ "derive_more",
+ "getset",
  "proc-macro2",
  "quote",
- "syn 2.0.119",
+ "rustversion",
+ "strum",
+ "strum_macros",
+ "syn 3.0.10",
  "thiserror 2.0.21",
 ]
 
@@ -1697,9 +1701,9 @@ dependencies = [
 
 [[package]]
 name = "buffer-redux"
-version = "1.1.0"
+version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "431a9cc8d7efa49bc326729264537f5e60affce816c66edf434350778c9f4f54"
+checksum = "065008c35b5530c4006ef0558859da3c04aa0078a463bbc09654b35d08e82177"
 dependencies = [
  "memchr",
 ]
@@ -2225,6 +2229,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "abed0ad19907fc8472dae05f0418dfa82fdf0eaef18427c7c7cc4e42db41534b"
 
 [[package]]
+name = "crc"
+version = "3.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5eb8a2a1cd12ab0d987a5d5e825195d372001a4094a0376319d5a0ad71c1ba0d"
+dependencies = [
+ "crc-catalog",
+]
+
+[[package]]
+name = "crc-catalog"
+version = "2.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "217698eaf96b4a3f0bc4f3662aaa55bdf913cd54d7204591faa790070c6d0853"
+
+[[package]]
 name = "crc-fast"
 version = "1.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2233,12 +2252,6 @@ dependencies = [
  "digest 0.10.7",
  "spin 0.10.1",
 ]
-
-[[package]]
-name = "crc24"
-version = "0.1.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd121741cf3eb82c08dd3023eb55bf2665e5f60ec20f89760cf836ae4562e6a0"
 
 [[package]]
 name = "crc32fast"
@@ -3407,12 +3420,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fs_extra"
-version = "1.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
-
-[[package]]
 name = "fst"
 version = "0.4.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3681,6 +3688,17 @@ dependencies = [
  "r-efi 7.2.0",
  "rand_core 0.10.1",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "getset"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f44bc5025378c345a2ac9b9522255226fa256ddf005b2670cac0e4304ea4dda7"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -6032,9 +6050,9 @@ dependencies = [
 
 [[package]]
 name = "pgp"
-version = "0.21.1"
+version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7275cbf21850789239e1be05d9a887e6bba6aa8085a81be09ca021c8379baef"
+checksum = "95380663707de1f3dadd9217979d0df1283ad006c78c08beddd926908c0916d6"
 dependencies = [
  "aead 0.5.2",
  "aes 0.8.4",
@@ -6054,7 +6072,7 @@ dependencies = [
  "cfb-mode",
  "cipher 0.4.4",
  "const-oid 0.9.6",
- "crc24",
+ "crc",
  "curve25519-dalek 4.1.3",
  "cx448",
  "derive_builder",
@@ -7444,9 +7462,9 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.23.48"
+version = "0.23.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86c8de8f13bac4bb046743409c751e2343621c0293a805c143ede57c5c95c3f8"
+checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
 dependencies = [
  "aws-lc-rs",
  "log",
@@ -9275,9 +9293,9 @@ dependencies = [
 
 [[package]]
 name = "tikv-jemalloc-sys"
-version = "0.7.1+5.3.1-0-g81034ce1f1373e37dc865038e1bc8eeecf559ce8"
+version = "0.8.0+5.4.0-1-g27ab18cd0c6e61b78bd38b900d106509f257fd72"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a2825c78386b4ae0314074867860ba9577875de945f05992c38815cbec327f0"
+checksum = "0252802f9e9ec5523cf1d5c0c961757c30782f53f96f5828c874690ec93f1a05"
 dependencies = [
  "cc",
  "libc",
@@ -9285,9 +9303,9 @@ dependencies = [
 
 [[package]]
 name = "tikv-jemallocator"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "249f09e49ab1609436f34c776e84231bead18d6a955f119f939bdc1d847561bd"
+checksum = "380809168633d1a59f03cb1f0a11bffc0223cfb5ae827cb8f0e8379a62238bb0"
 dependencies = [
  "libc",
  "tikv-jemalloc-sys",
@@ -9381,9 +9399,9 @@ dependencies = [
 
 [[package]]
 name = "tokio"
-version = "1.54.1"
+version = "1.54.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3"
+checksum = "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312"
 dependencies = [
  "bytes",
  "libc",

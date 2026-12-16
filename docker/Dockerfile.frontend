@@ -29,7 +29,7 @@
 # `--platform=$BUILDPLATFORM` pins this stage to the build host: wasm32 output
 # is byte-identical regardless of which machine emits it, so compiling it once
 # natively is both faster than and equivalent to compiling it per target arch.
-FROM --platform=$BUILDPLATFORM rust:1.100-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea AS wasm
+FROM --platform=$BUILDPLATFORM rust:1.100-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS wasm
 
 # Same version release-opaque.yml installs, so the artifact this image ships and
 # the one published to npm come out of the same tool. Fetched as a release
@@ -74,7 +74,7 @@ RUN wasm-pack build crates/axiam-opaque-wasm \
 # ---------------------------------------------------------------------------
 # Stage 2: Build the React frontend
 # ---------------------------------------------------------------------------
-FROM node:26-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS builder
+FROM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS builder
 
 WORKDIR /app
 

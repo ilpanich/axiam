@@ -234,9 +234,13 @@ pub struct MfaSetupConfirmRequest {
 /// GET /api/v1/auth/me response body.
 ///
 /// `permissions` contains the caller's effective permission action strings
-/// (deduplicated, sorted). If the caller has the `super-admin` role, the
-/// array is prefixed with `"*"` so clients can short-circuit fine-grained
-/// checks. Empty array means the user has no assigned roles.
+/// (deduplicated, sorted). If the caller is an organization-level
+/// `super-admin` whose roles reach every tenant, the array is prefixed with
+/// `"*"` so clients can short-circuit fine-grained checks. The wildcard
+/// covers every action **except the reserved `network:` namespace**: an
+/// organization principal holds no `network:*` grant, so a client must find
+/// a `network:` action listed explicitly before offering it. Empty array
+/// means the user has no assigned roles.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct MeResponse {
     pub user: LoginUserInfo,

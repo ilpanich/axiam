@@ -33,7 +33,28 @@ describe("usePermissions", () => {
     expect(result.current.can("users:write")).toBe(false);
   });
 
-  it("wildcard '*' satisfies every check", () => {
+  it("wildcard '*' never covers the reserved network: namespace", () => {
+    // An organization-level super-admin carries "*" but holds no network:*
+    // grant (#702); the server answers 403 on every network route for it.
+    useAuthStore.setState({
+      user: { ...baseUser, permissions: ["*"] },
+      isAuthenticated: true,
+    });
+    const { result } = renderHook(() => usePermissions());
+    expect(result.current.can("network:read")).toBe(false);
+    expect(result.current.can("Network:segments_write")).toBe(false);
+  });
+
+  it("an explicitly listed network: action still counts beside '*'", () => {
+    useAuthStore.setState({
+      user: { ...baseUser, permissions: ["*", "network:read"] },
+      isAuthenticated: true,
+    });
+    const { result } = renderHook(() => usePermissions());
+    expect(result.current.can("network:read")).toBe(true);
+  });
+
+  it("wildcard '*' satisfies every other check", () => {
     useAuthStore.setState({
       user: { ...baseUser, permissions: ["*"] },
       isAuthenticated: true,

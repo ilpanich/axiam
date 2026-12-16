@@ -168,6 +168,9 @@ pub struct CleanupTask<C: Connection> {
     /// G-3 (T23.3.5): the directory sync job. `None` — the default — runs no
     /// sync; a test harness that exercises other sweeps leaves it out.
     directory_sync: Option<Arc<DirectorySyncJob<C>>>,
+    /// The public origin the `ExportReady` mail's download link is built on
+    /// (`AXIAM__AUTH__OAUTH2_ISSUER_URL`). Empty leaves the link relative.
+    public_base_url: String,
     /// G-5 (T23.5.3, D-48): the SSF poll/hold buffer, whose expired rows the
     /// `ssf_event_buffer` sweep removes. `None` runs no sweep.
     ssf_buffer_repo: Option<Arc<axiam_db::SurrealSsfEventBufferRepository<C>>>,
@@ -3297,6 +3300,7 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             refresh_token_repo,
             job_health,
             directory_sync: None,
+            public_base_url: String::new(),
             ssf_buffer_repo: None,
             ssf_step_up_repo: None,
             ssf_sink: None,
@@ -3392,6 +3396,15 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
     #[must_use]
     pub fn with_directory_sync(mut self, sync: Arc<DirectorySyncJob<C>>) -> Self {
         self.directory_sync = Some(sync);
+        self
+    }
+
+    /// The deployment's public origin, so that the `ExportReady` mail carries
+    /// an absolute link: a mail client has no origin to resolve a relative one
+    /// against. See [`axiam_auth::config::absolute_link`].
+    #[must_use]
+    pub fn with_public_base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.public_base_url = base_url.into();
         self
     }
 
@@ -4337,7 +4350,10 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
         };
 
         // (e) Enqueue ExportReady email.
-        let download_url = format!("/api/v1/account/export/{}", raw_download_token);
+        let download_url = axiam_auth::config::absolute_link(
+            &self.public_base_url,
+            &format!("/api/v1/account/export/{}", raw_download_token),
+        );
         let msg = OutboundMailMessage {
             mail_type: MailType::ExportReady,
             tenant_id,

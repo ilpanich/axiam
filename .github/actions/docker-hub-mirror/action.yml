@@ -19,12 +19,26 @@ description: >-
 #     action.yml says `image: Dockerfile`): the runner builds those during job
 #     setup, before the first step runs.
 #   - BuildKit's docker-container driver (setup-buildx-action) has its own
-#     registry configuration; give it `buildkitd-config-inline` instead.
+#     registry configuration; give it `buildkitd-config-inline` instead. The
+#     login below does reach it: buildx reads ~/.docker/config.json.
+#
+# Optional login: with `username` and `token`, the step also signs in to
+# Docker Hub, so anything the mirror doesn't hold is pulled under the
+# account's own (higher) rate limit rather than the runner address's
+# anonymous one. Without them, as on a pull request from a fork, which
+# receives no secrets, it pulls anonymously. A failed login is a warning,
+# not a failure: the mirror alone is enough for most pulls.
 
 inputs:
   mirror:
     description: Registry mirror URL for docker.io.
     default: https://mirror.gcr.io
+  username:
+    description: Docker Hub user for the optional login. Empty skips it.
+    default: ""
+  token:
+    description: Docker Hub access token for the optional login. Empty skips it.
+    default: ""
 
 runs:
   using: composite
@@ -48,3 +62,17 @@ runs:
         mirrors="$(docker info --format '{{json .RegistryConfig.Mirrors}}')"
         echo "Docker registry mirrors: $mirrors"
         grep -Fq "$MIRROR" <<<"$mirrors" || { echo "::error::the daemon did not pick up $MIRROR"; exit 1; }
+
+    - name: Log in to Docker Hub (optional)
+      if: inputs.username != '' && inputs.token != ''
+      shell: bash
+      env:
+        DOCKERHUB_USERNAME: ${{ inputs.username }}
+        DOCKERHUB_TOKEN: ${{ inputs.token }}
+      run: |
+        set -uo pipefail
+        if docker login docker.io --username "$DOCKERHUB_USERNAME" --password-stdin <<<"$DOCKERHUB_TOKEN" >/dev/null; then
+          echo "Signed in to Docker Hub."
+        else
+          echo "::warning::Docker Hub login failed; pulling through the mirror, then anonymously."
+        fi

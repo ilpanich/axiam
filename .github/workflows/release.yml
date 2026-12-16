@@ -146,6 +146,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
+      # Signs in to Docker Hub with the publishing account, so base-image pulls
+      # the mirror below doesn't hold use the account's rate limit. buildx reads
+      # the login from ~/.docker/config.json. Run before buildx starts its
+      # builder: the step restarts the Docker daemon.
+      - name: Docker Hub mirror and login
+        uses: ./.github/actions/docker-hub-mirror
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
         # The base images come from Docker Hub, which rate-limits the shared

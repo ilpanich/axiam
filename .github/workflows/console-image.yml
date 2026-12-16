@@ -44,6 +44,9 @@ jobs:
       # mirror.gcr.io first (see .github/actions/docker-hub-mirror).
       - name: Docker Hub mirror
         uses: ./.github/actions/docker-hub-mirror
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Build the frontend image (renders the template and runs nginx -t)
         run: docker build -f docker/Dockerfile.frontend -t axiam-frontend:ci .

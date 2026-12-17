@@ -3177,3 +3177,108 @@ async fn organization_ca_list_and_get_are_bound_to_the_callers_tenant() {
         call_org_route(&app, Method::GET, &get_uri(b_ca), &u_token, None, None).await;
     assert_eq!(status, 200, "{body}");
 }
+
+/// SB-02 review (R1): the CA list and get derive what the caller sees from
+/// the grant that answers `ca_certificates:list` / `:get`, not from the union
+/// reach of every assignment.
+///
+/// Two organization principals hold `super-admin` restricted to tenant A, and
+/// beside it a custom role that grants nothing — unscoped in one case, scoped
+/// to tenant B in the other. Acting in A, the permission check passes on the
+/// restricted `super-admin`; the union reach is the whole organization in the
+/// first case and {A, B} in the second. Neither grant that holds the action
+/// reaches B, so B's signing CA must stay hidden — as the sibling route
+/// `GET …/tenants/B/signing-cas` already refuses it (SB-01).
+#[actix_rt::test]
+async fn organization_ca_visibility_follows_the_grant_that_answered() {
+    use actix_web::http::Method;
+    use axiam_core::models::role::CreateRole;
+    use axiam_core::repository::RoleRepository;
+    use axiam_db::repository::SurrealRoleRepository;
+
+    let (db, org_id, _tenant_id, _user_id, org_tenant) = setup_db().await;
+    let tenant_a = seeded_standard_tenant(&db, org_id, "tenant-a").await;
+    let tenant_b = seeded_standard_tenant(&db, org_id, "tenant-b").await;
+    let org_ca = stored_ca(&db, org_id, None, "Org Root").await;
+    let a_ca = stored_ca(&db, org_id, Some(tenant_a), "A Signing").await;
+    let b_ca = stored_ca(&db, org_id, Some(tenant_b), "B Signing").await;
+
+    seed_tenant(&db, org_tenant).await;
+    SurrealRoleRepository::new(db.clone())
+        .create(CreateRole {
+            tenant_id: org_tenant,
+            name: "no-ca-read".into(),
+            description: "holds no permission".into(),
+            is_global: true,
+        })
+        .await
+        .unwrap();
+    let with_unscoped = org_principal_holding(
+        &db,
+        org_tenant,
+        "sa-a-plus-unscoped",
+        &[("super-admin", Some(vec![tenant_a])), ("no-ca-read", None)],
+    )
+    .await;
+    let with_b_scoped = org_principal_holding(
+        &db,
+        org_tenant,
+        "sa-a-plus-b-scoped",
+        &[
+            ("super-admin", Some(vec![tenant_a])),
+            ("no-ca-read", Some(vec![tenant_b])),
+        ],
+    )
+    .await;
+
+    let auth = test_auth_config();
+    let app = real_authz_app!(db, auth);
+    let list_uri = format!("/api/v1/organizations/{org_id}/ca-certificates");
+    let get_uri = |id: Uuid| format!("/api/v1/organizations/{org_id}/ca-certificates/{id}");
+
+    for (who, principal) in [
+        ("unscoped grant-less role", with_unscoped),
+        ("B-scoped grant-less role", with_b_scoped),
+    ] {
+        let token = mint_token(&auth, principal, org_tenant, org_id);
+        let (status, body) =
+            call_org_route(&app, Method::GET, &list_uri, &token, Some(tenant_a), None).await;
+        assert_eq!(status, 200, "{who}: {body}");
+        let mut ids = listed_ca_ids(&body);
+        ids.sort();
+        let mut want = vec![org_ca.to_string(), a_ca.to_string()];
+        want.sort();
+        assert_eq!(
+            ids, want,
+            "{who}: only the org CA and A's signing CA may be listed: {body}"
+        );
+        assert!(!body.contains("B Signing"), "{who}: {body}");
+
+        let (status, body) = call_org_route(
+            &app,
+            Method::GET,
+            &get_uri(b_ca),
+            &token,
+            Some(tenant_a),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 404,
+            "{who}: B's signing CA must not be readable by id: {body}"
+        );
+        assert!(!body.contains("B Signing"), "{who}: {body}");
+        for visible in [org_ca, a_ca] {
+            let (status, body) = call_org_route(
+                &app,
+                Method::GET,
+                &get_uri(visible),
+                &token,
+                Some(tenant_a),
+                None,
+            )
+            .await;
+            assert_eq!(status, 200, "{who}: {body}");
+        }
+    }
+}

@@ -27,8 +27,8 @@
 //! refused here `UNAUTHENTICATED` (SB-03, C3): nothing behind this listener
 //! reads the tenant row, and the session check is opt-in, so a deleted
 //! tenant's tokens would otherwise keep working until they expire. The answer
-//! is the interceptor's own for a token it cannot accept, word for word, so a
-//! caller holding a forged token learns nothing about which tenants exist.
+//! is the interceptor's own for a token it cannot accept, word for word, so the
+//! refusal does not tell a deleted tenant from one that never existed.
 //!
 //! # A datastore error refuses
 //!
@@ -73,8 +73,10 @@ fn suspended_response() -> Response<tonic::body::Body> {
 /// not stored (SB-03, C3).
 ///
 /// The interceptor's answer to a token it cannot verify, word for word
-/// (`middleware::auth`): this layer decides on unverified claims, and a forged
-/// token must not tell a tenant that never existed from one that does.
+/// (`middleware::auth`). The claims this layer reads have had their signature,
+/// expiry and audience verified (`decode_access_token`), but are not yet
+/// checked for revocation or a live session; the answer does not tell a tenant
+/// that never existed from one that was deleted.
 fn unknown_tenant_response() -> Response<tonic::body::Body> {
     tonic::Status::unauthenticated("invalid or expired token").into_http()
 }

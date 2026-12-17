@@ -146,6 +146,17 @@ pub enum FederationError {
     /// [`axiam_core::error::AxiamError::TenantSuspended`] (`403`).
     #[error("tenant is suspended")]
     TenantSuspended,
+
+    /// The tenant the sign-in is for no longer exists: it was deleted after
+    /// the login began, while the user was at the provider (SB-03, C3).
+    ///
+    /// Raised where [`Self::TenantSuspended`] is. Maps to the uniform `401`
+    /// the callback gives for a login state whose tenant does not resolve —
+    /// [`axiam_core::error::AxiamError::AuthenticationFailed`] with
+    /// `"invalid federation request"` — so a deleted tenant answers as one
+    /// that never existed, and is not reported as a server error.
+    #[error("invalid federation request")]
+    TenantGone,
 }
 
 impl From<FederationError> for axiam_core::error::AxiamError {
@@ -223,6 +234,9 @@ impl From<FederationError> for axiam_core::error::AxiamError {
             // The refusal the session step gives, so the answer does not
             // depend on which of the two checks saw the suspension first.
             FederationError::TenantSuspended => axiam_core::error::AxiamError::TenantSuspended,
+            FederationError::TenantGone => axiam_core::error::AxiamError::AuthenticationFailed {
+                reason: "invalid federation request".into(),
+            },
             other => axiam_core::error::AxiamError::Internal(other.to_string()),
         }
     }

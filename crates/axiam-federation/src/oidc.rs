@@ -240,6 +240,9 @@ pub(crate) async fn admit_tenant(
     };
     admission.admit(tenant_id).await.map_err(|e| match e {
         AxiamError::TenantSuspended => FederationError::TenantSuspended,
+        // A tenant deleted while the user was at the provider (SB-03, C3):
+        // `admit` answers a tombstoned tenant as not found.
+        AxiamError::AuthenticationFailed { .. } => FederationError::TenantGone,
         other => FederationError::Internal(other.to_string()),
     })
 }
@@ -3467,5 +3470,71 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
     fn find_jwk_returns_none_when_kid_requested_not_present() {
         let jwks = test_jwks();
         assert!(find_jwk(&jwks, Some("does-not-exist")).is_none());
+    }
+
+    /// SB-03 review (R2): a federated callback whose tenant was deleted after
+    /// the login began — while the user was at the provider — is refused with
+    /// the uniform `401` the callback gives for a login state whose tenant no
+    /// longer resolves, not a `500`.
+    ///
+    /// The handlers resolve the tenant before the upstream exchange, so the
+    /// deletion has to land during that exchange to reach the admission; the
+    /// admission's own answer is what is pinned here, with the real tenant
+    /// repository the composition root attaches. OIDC, plain OAuth2 and SAML
+    /// callbacks all refuse through [`admit_tenant`].
+    #[tokio::test]
+    async fn a_callback_for_a_deleted_tenant_is_refused_as_an_invalid_federation_request() {
+        use axiam_core::models::organization::CreateOrganization;
+        use axiam_core::models::tenant::{CreateTenant, SharedTenantAdmission, TenantKind};
+        use axiam_core::repository::{OrganizationRepository as _, TenantRepository as _};
+        use surrealdb::Surreal;
+        use surrealdb::engine::local::Mem;
+
+        let db = Surreal::new::<Mem>(()).await.expect("in-memory DB");
+        db.use_ns("test").use_db("test").await.expect("namespace");
+        axiam_db::run_migrations(&db).await.expect("migrations");
+        let org = axiam_db::SurrealOrganizationRepository::new(db.clone())
+            .create(CreateOrganization {
+                name: "acme".into(),
+                slug: "acme".into(),
+                metadata: None,
+            })
+            .await
+            .expect("organization");
+        let tenants = axiam_db::SurrealTenantRepository::new(db.clone());
+        let tenant = tenants
+            .create(CreateTenant {
+                organization_id: org.id,
+                kind: TenantKind::Standard,
+                name: "gone".into(),
+                slug: "gone".into(),
+                metadata: None,
+            })
+            .await
+            .expect("tenant");
+        let admission: SharedTenantAdmission = Arc::new(tenants.clone());
+
+        admit_tenant(Some(&admission), tenant.id)
+            .await
+            .expect("an active tenant admits");
+
+        tenants
+            .delete(tenant.id)
+            .await
+            .expect("tombstone the tenant");
+        for (what, tenant_id) in [("deleted", tenant.id), ("never created", Uuid::new_v4())] {
+            let err = admit_tenant(Some(&admission), tenant_id)
+                .await
+                .expect_err("a tenant that does not exist admits nobody");
+            let api: AxiamError = err.into();
+            assert!(
+                matches!(
+                    &api,
+                    AxiamError::AuthenticationFailed { reason }
+                        if reason == "invalid federation request"
+                ),
+                "{what} tenant: expected the uniform 401, got {api:?}"
+            );
+        }
     }
 }

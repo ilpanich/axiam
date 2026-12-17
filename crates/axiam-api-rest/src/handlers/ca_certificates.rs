@@ -299,7 +299,14 @@ pub async fn list<C: Connection + Clone>(
     // every tenant's signing CAs. The caller sees the organization's CAs and
     // the signing CAs of the tenants it reaches — the S-5 rule of
     // `list_intermediates`, applied to the organization-wide route.
-    let result = match CaVisibility::of(&user, state.get_ref()).await? {
+    let visibility = CaVisibility::of(
+        &user,
+        state.get_ref(),
+        authz.get_ref().as_ref(),
+        "ca_certificates:list",
+    )
+    .await?;
+    let result = match visibility {
         CaVisibility::All => {
             state
                 .pki
@@ -323,23 +330,39 @@ pub async fn list<C: Connection + Clone>(
 ///
 /// The organization's own CAs (no `tenant_id`) are visible to every principal
 /// of the organization: they are the trust anchors a tenant validates against.
-/// A tenant's signing CA is visible only to a caller whose reach covers that
-/// tenant — an ordinary tenant principal's reach is its own tenant.
+/// A tenant's signing CA is visible only to a caller holding the route's own
+/// permission through a grant that reaches that tenant — an ordinary tenant
+/// principal's is its own tenant.
 enum CaVisibility {
-    /// An organization principal whose roles are not restricted to particular
-    /// tenants: every CA of the organization.
+    /// An organization principal holding the action through a grant that
+    /// applies to the whole organization: every CA of the organization.
     All,
     /// The organization's CAs plus the signing CAs of these tenants.
     Tenants(Vec<Uuid>),
 }
 
 impl CaVisibility {
+    /// What `user` may see, given that it holds `action` (`ca_certificates:list`
+    /// or `:get`) in the tenant its request acts in.
+    ///
+    /// SB-02 review: the visibility follows the grant that holds `action`, not
+    /// the union reach of every assignment. The handler's own check was
+    /// answered in whichever tenant `X-Axiam-Tenant` named, so a `super-admin`
+    /// restricted to tenant A passes it with header A; beside it, a role that
+    /// grants nothing but is unscoped (or scoped to B) would widen the union
+    /// reach to B. The action is asked again as SB-01's guards ask it
+    /// (`org_scope`): in the organization's own scope, where only a grant that
+    /// applies to the whole organization answers, for [`Self::All`]; otherwise
+    /// in each tenant an assignment names, with the grants read from the
+    /// organization scope, so only a grant that reaches that tenant answers.
     async fn of<C: Connection + Clone>(
         user: &AuthenticatedUser,
         state: &AppState<C>,
+        authz: &dyn crate::authz::AuthzChecker,
+        action: &str,
     ) -> Result<Self, AxiamApiError> {
-        use axiam_core::models::role::TenantReach;
-        use axiam_core::repository::TenantRepository as _;
+        use axiam_authz::types::SubjectScope;
+        use axiam_core::repository::{RoleRepository as _, TenantRepository as _};
 
         // An organization principal is told by where its own record lives; an
         // unresolvable tenant answers as an ordinary principal, the closed
@@ -352,12 +375,61 @@ impl CaVisibility {
         if !is_org_principal {
             return Ok(Self::Tenants(vec![user.principal_tenant_id]));
         }
-        Ok(
-            match crate::handlers::org_scope::principal_tenant_reach(user, state).await? {
-                TenantReach::Unrestricted => Self::All,
-                TenantReach::Restricted(tenants) => Self::Tenants(tenants.into_iter().collect()),
-            },
-        )
+
+        // A refusal answers "not here"; any other failure is the request's.
+        let holds = |decision: Result<(), AxiamApiError>| match decision {
+            Ok(()) => Ok(true),
+            Err(AxiamApiError(axiam_core::error::AxiamError::AuthorizationDenied { .. })) => {
+                Ok(false)
+            }
+            Err(other) => Err(other),
+        };
+        let permission = RequirePermission::new(action, Uuid::nil());
+
+        if holds(
+            permission
+                .check_subject_from(
+                    user.principal_tenant_id,
+                    SubjectScope::Tenant,
+                    user.user_id,
+                    authz,
+                )
+                .await,
+        )? {
+            return Ok(Self::All);
+        }
+
+        // No grant that applies to the whole organization holds the action, so
+        // only an assignment that names a tenant can: those tenants are the
+        // candidates, each asked on its own.
+        let assignments = state
+            .role_repo
+            .get_user_role_assignments(user.principal_tenant_id, user.user_id)
+            .await?;
+        let named: std::collections::BTreeSet<Uuid> = assignments
+            .iter()
+            .filter_map(|a| a.tenant_scope.as_deref())
+            .flatten()
+            .copied()
+            .collect();
+        let mut tenants = Vec::with_capacity(named.len());
+        for tenant_id in named {
+            if holds(
+                permission
+                    .check_subject_from(
+                        tenant_id,
+                        SubjectScope::Organization {
+                            tenant_id: user.principal_tenant_id,
+                        },
+                        user.user_id,
+                        authz,
+                    )
+                    .await,
+            )? {
+                tenants.push(tenant_id);
+            }
+        }
+        Ok(Self::Tenants(tenants))
     }
 
     /// Whether a CA whose `tenant_id` is `tenant_id` may be shown.
@@ -408,9 +480,14 @@ pub async fn get<C: Connection + Clone>(
     let result = state.pki.ca_service.get(org_id, id).await?;
     // C2 (#930): the same rule as the list. A CA the caller may not see is
     // answered as one that does not exist, so its id is not an oracle.
-    if !CaVisibility::of(&user, state.get_ref())
-        .await?
-        .shows(result.tenant_id)
+    if !CaVisibility::of(
+        &user,
+        state.get_ref(),
+        authz.get_ref().as_ref(),
+        "ca_certificates:get",
+    )
+    .await?
+    .shows(result.tenant_id)
     {
         return Err(axiam_core::error::AxiamError::NotFound {
             entity: "CaCertificate".into(),

@@ -1855,7 +1855,7 @@ bundle, and offers no verification-skip option:
 | TypeScript | `amqp/transport.ts` — `assertAmqpsUrl` / `buildAmqpConnectOptions`, behind `consume()` and `reactorServe()` |
 | Python | `aio_pika_dialer` |
 | Go | `AMQPSDialer` (+ `WithReactorCABundle`) |
-| PHP | `AmqpLibReactorTransport::parseAmqpsUrl` / `::connect` |
+| PHP | `AmqpLibReactorTransport::parseAmqpsUrl` / `::connect`, `AmqpLibAuthzTransport::connect`, and `Consumer::consume` (via `Amqp\AmqpsConnection::open`) |
 | Kotlin | `reactorConnectionFactory` |
 | Java | `ReactorConnections.connectionFactory` / `requireAmqps` |
 | C# | `ReactorConnections.CreateConnectionFactory` / `RequireAmqps`, and `AxiamAmqpConsumer.StartAsync` |
@@ -5535,7 +5535,9 @@ recorded here until one exists.
   added or removed and nothing on the wire changes. §12.8's scope sentence listed Go among the
   SDKs that ship no login glue, although `middleware/oidc_login.go` exports a login and a callback
   handler; the sentence is corrected and the Go SDK conforms to rules 1–4 as every other
-  login-glue SDK does. Recorded in **§34.16**.
+  login-glue SDK does. The §8b index row for PHP is also corrected to name the amqps-enforcing
+  `Consumer::consume` and `AmqpLibAuthzTransport::connect` entry points (documentation only, no new
+  rule). Recorded in **§34.16**.
 
 - **2026-12-06 (contract 1.71)** — **`KeyAlgorithm` gains `"EcdsaP384"` and `"EcdsaP521"`;
   no operation added or removed.** The value appears in requests (`ca_certificates.generate`,

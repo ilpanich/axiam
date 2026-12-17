@@ -6,7 +6,7 @@
 const BLOB = "https://github.com/ilpanich/axiam/blob/main/sdks/CONTRACT.md";
 
 /** The contract version these anchors were derived from. */
-export const CONTRACT_VERSION = "1.72";
+export const CONTRACT_VERSION = "1.73";
 
 /** Section number (without the `§`) to its GitHub heading anchor. */
 export const CONTRACT_ANCHORS: Record<string, string> = {
@@ -282,7 +282,8 @@ export const CONTRACT_ANCHORS: Record<string, string> = {
  "34.13": "#§3413-contract-169--the-logout-token-kid-and-the-authz-requester-rules",
  "34.14": "#§3414-contract-170--post-quantum-key-exchange",
  "34.15": "#§3415-contract-171--ecdsa-p-384-and-p-521-keys",
- "34.16": "#§3416-contract-172--tls-13-minimum",
+ "34.16": "#§3416-contract-172--login-glue-binds-the-go-sdk",
+ "34.17": "#§3417-contract-173--tls-13-minimum",
  "36.1": "#§361-canonical-operation-set",
  "36.2": "#§362-shapes-normative",
  "36.3": "#§363-server-rules-every-sdk-can-observe-normative",

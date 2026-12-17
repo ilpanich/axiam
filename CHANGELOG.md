@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- SDK contract **1.72** (`sdks/CONTRACT.md` §34.16): §12.8 now binds the Go SDK, which
+  ships login glue; no new rule.
+
 ## [1.6.0] - 2026-12-16
 
 ### Changed

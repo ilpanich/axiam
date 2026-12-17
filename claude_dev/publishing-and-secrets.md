@@ -170,13 +170,37 @@ gh secret delete NPM_TOKEN --repo ilpanich/axiam-typescript-sdk
 `release.yml` authenticates with the automatically-provided `GITHUB_TOKEN`; there is nothing
 to create. Images are signed with **cosign keyless** — Sigstore issues a short-lived
 certificate from the workflow's OIDC identity, so **no signing key exists and none can
-leak**. Consumers verify with:
+leak**. Consumers verify with an **exact** identity: the release workflow file *and* the
+release tag it ran on. A pattern that accepts `release.yml@.*` also accepts a run from a
+branch or a pull-request merge ref, which is not a release.
 
 ```bash
 cosign verify ghcr.io/ilpanich/axiam/server:1.0.0 \
-  --certificate-identity-regexp 'https://github.com/ilpanich/axiam/.github/workflows/release.yml@.*' \
+  --certificate-identity 'https://github.com/ilpanich/axiam/.github/workflows/release.yml@refs/tags/v1.0.0' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
+
+To accept any release rather than one version, anchor the pattern on the tag ref
+(`--certificate-identity-regexp` is a full-string RE2 match only if you anchor it yourself):
+
+```bash
+  --certificate-identity-regexp '^https://github\.com/ilpanich/axiam/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+```
+
+Release tarballs and SBOMs carry a GitHub build-provenance attestation; pin the workflow and
+ref as well, because `--repo` alone accepts an attestation from any workflow of the repository:
+
+```bash
+gh attestation verify axiam-server-x86_64-linux.tar.gz --repo ilpanich/axiam \
+  --signer-workflow ilpanich/axiam/.github/workflows/release.yml \
+  --source-ref refs/tags/v1.0.0
+```
+
+**Hosted half (not enforceable from the repository).** `release.yml` runs its signing,
+attesting and publishing jobs under `environment: production`. The environment must exist
+with required reviewers and a deployment-ref rule limited to `v*` tags, and `DOCKERHUB_TOKEN`
+belongs in that environment's secrets, not in the repository's. Together with a `v*` tag
+ruleset (maintainers only) this is what binds the signing identity to a protected ref.
 
 ### 4.2 PyPI — Python SDK (no secret, but one-time config) → `axiam-python-sdk`
 

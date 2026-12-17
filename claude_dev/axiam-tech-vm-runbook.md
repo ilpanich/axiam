@@ -1099,7 +1099,7 @@ docker inspect --format '{{.Config.Image}} {{index .RepoDigests 0}}' axiam-serve
 Verify the signatures of what is running (the release workflow signs with cosign, keyless):
 
 ```bash
-cosign verify ghcr.io/ilpanich/axiam/server@<digest> --certificate-identity-regexp 'https://github.com/ilpanich/axiam/.github/workflows/release.yml@.*' --certificate-oidc-issuer https://token.actions.githubusercontent.com
+cosign verify ghcr.io/ilpanich/axiam/server@<digest> --certificate-identity 'https://github.com/ilpanich/axiam/.github/workflows/release.yml@refs/tags/v<version>' --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 Then the footprint (§10.3) once during the run.

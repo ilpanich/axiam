@@ -85,7 +85,11 @@ variable or secret), the `DOCKERHUB_TOKEN` secret, and optionally
 `release.yml`'s `publish-dockerhub` job copies the signed GHCR manifest list by
 digest with `oras copy -r` (the image together with its signature referrer) rather than rebuilding, so the Docker Hub tag has the
 same digest and the same cosign signature as the GHCR one — verify either with
-the same `cosign verify` command. Without that configuration the job reports a
+the same `cosign verify` command, with the exact identity
+`--certificate-identity https://github.com/ilpanich/axiam/.github/workflows/release.yml@refs/tags/v<version>`
+and `--certificate-oidc-issuer https://token.actions.githubusercontent.com` (do not accept
+`release.yml@.*`: that also matches branch and pull-request runs; see
+`claude_dev/publishing-and-secrets.md` §4.1). Without that configuration the job reports a
 notice and the release proceeds on GHCR alone.
 
 A stable release is published under three tags — `1.0.0`, `1.0` and `latest` —

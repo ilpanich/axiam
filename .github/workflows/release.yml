@@ -119,6 +119,13 @@ jobs:
     name: Build ${{ matrix.image }} (${{ matrix.platform }})
     needs: verify-tag-on-main
     runs-on: ${{ matrix.runner }}
+    # SB-24 (N8): the job that signs, attests or pushes with a registry
+    # credential runs under the `production` environment. The environment (a
+    # hosted setting) carries the required reviewers and a deployment-ref rule
+    # limited to `v*` tags, and holds DOCKERHUB_TOKEN, so a workflow run from
+    # any other ref can neither mint the release signing identity nor read the
+    # Docker Hub credential.
+    environment: production
     permissions:
       contents: read
       packages: write
@@ -293,6 +300,13 @@ jobs:
     name: Merge + sign ${{ matrix.image }} (multi-arch)
     needs: build-images
     runs-on: ubuntu-latest
+    # SB-24 (N8): the job that signs, attests or pushes with a registry
+    # credential runs under the `production` environment. The environment (a
+    # hosted setting) carries the required reviewers and a deployment-ref rule
+    # limited to `v*` tags, and holds DOCKERHUB_TOKEN, so a workflow run from
+    # any other ref can neither mint the release signing identity nor read the
+    # Docker Hub credential.
+    environment: production
     permissions:
       contents: read
       packages: write
@@ -465,6 +479,13 @@ jobs:
     name: Mirror ${{ matrix.image }} to Docker Hub
     needs: merge-images
     runs-on: ubuntu-latest
+    # SB-24 (N8): the job that signs, attests or pushes with a registry
+    # credential runs under the `production` environment. The environment (a
+    # hosted setting) carries the required reviewers and a deployment-ref rule
+    # limited to `v*` tags, and holds DOCKERHUB_TOKEN, so a workflow run from
+    # any other ref can neither mint the release signing identity nor read the
+    # Docker Hub credential.
+    environment: production
     permissions:
       contents: read
       packages: read
@@ -752,7 +773,10 @@ jobs:
   # the artifact is not evidence of WHERE the artifact came from.
   #
   # After a release, an integrator verifies a downloaded file with:
-  #   gh attestation verify axiam-server-x86_64-linux.tar.gz --repo ilpanich/axiam
+  #   gh attestation verify axiam-server-x86_64-linux.tar.gz --repo ilpanich/axiam \
+  #     --signer-workflow ilpanich/axiam/.github/workflows/release.yml \
+  #     --source-ref refs/tags/vX.Y.Z
+  # (`--repo` alone accepts an attestation minted by ANY workflow of the repo.)
   #
   # Deliberately a leaf job: nothing `needs:` it, and it changes no existing
   # job's `needs:` list. A provenance failure must not be able to hold back a
@@ -766,6 +790,13 @@ jobs:
     name: Attest release artifacts
     needs: [build-binary, sbom]
     runs-on: ubuntu-latest
+    # SB-24 (N8): the job that signs, attests or pushes with a registry
+    # credential runs under the `production` environment. The environment (a
+    # hosted setting) carries the required reviewers and a deployment-ref rule
+    # limited to `v*` tags, and holds DOCKERHUB_TOKEN, so a workflow run from
+    # any other ref can neither mint the release signing identity nor read the
+    # Docker Hub credential.
+    environment: production
     permissions:
       contents: read
       id-token: write        # mint the Sigstore OIDC identity
@@ -812,6 +843,13 @@ jobs:
     name: Create GitHub Release
     needs: [merge-images, build-binary, sbom]
     runs-on: ubuntu-latest
+    # SB-24 (N8): the job that signs, attests or pushes with a registry
+    # credential runs under the `production` environment. The environment (a
+    # hosted setting) carries the required reviewers and a deployment-ref rule
+    # limited to `v*` tags, and holds DOCKERHUB_TOKEN, so a workflow run from
+    # any other ref can neither mint the release signing identity nor read the
+    # Docker Hub credential.
+    environment: production
     permissions:
       contents: write   # create the GitHub Release and upload its assets
     steps:

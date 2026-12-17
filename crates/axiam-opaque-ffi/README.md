@@ -59,6 +59,11 @@ The library file is `libaxiam_opaque_ffi.{so,dylib,dll}` — deliberately not
 named `axiam_opaque`, since that is the crate this one wraps. The exported C
 symbols are `axiam_opaque_*` regardless of the filename.
 
+The released Windows `axiam_opaque_ffi.dll` is built with a static C runtime
+(`-C target-feature=+crt-static`, set in `release-opaque.yml`) and the release
+job fails if it imports `VCRUNTIME*.dll` or the UCRT, so loading it never
+resolves a runtime DLL from the working directory.
+
 ## Related
 
 - [`axiam-opaque`](../axiam-opaque) — the implementation this exposes

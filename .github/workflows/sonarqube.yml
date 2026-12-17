@@ -5,8 +5,10 @@ name: SonarQube
 # (30 min) analysis token scoped to this project. No SONAR_TOKEN repository
 # secret exists or is needed.
 #
-# Runs on pull requests into main, on pushes to main (the baseline PR analysis
-# compares against) and on release tags. A tag is analysed as the main branch
+# Reusable workflow, invoked by coverage.yml once both coverage reports exist
+# (pull requests into main, pushes to main, release tags). It downloads the
+# `sonar-coverage-rust` and `sonar-coverage-frontend` artifacts (lcov) and
+# passes them to Sonar's Rust and JS/TS analyzers. A tag is analysed as the main branch
 # with the tag as the project version, and only when the tagged commit is on
 # main — a tag cut from anywhere else is skipped rather than reported as main.
 #
@@ -19,23 +21,14 @@ name: SonarQube
 # for them; same-repository PRs are analysed and decorated.
 
 on:
-  pull_request:
-    branches: [main]
-  push:
-    branches: [main]
-    tags: ['v*']
+  workflow_call:
 
 permissions:
   contents: read
 
-concurrency:
-  group: sonarqube-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
   sonarqube:
     name: SonarQube Cloud
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -60,6 +53,28 @@ jobs:
             fi
           fi
 
+      # Rust lcov SF paths are absolute runner paths (/home/runner/work/<repo>/<repo>/...),
+      # which is where this job's checkout lives too (ubuntu-latest, no container).
+      - name: Download Rust coverage report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: sonar-coverage-rust
+          path: coverage/rust
+
+      - name: Download frontend coverage report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: sonar-coverage-frontend
+          path: coverage/frontend
+
+      # vitest writes SF: paths relative to frontend/ (its root); Sonar resolves
+      # them against the repository root. Prefix them, leaving absolute paths
+      # and already-prefixed ones alone.
+      - name: Rebase frontend lcov paths onto the repository root
+        run: |
+          sed -i -E '/^SF:(\/|frontend\/)/! s#^SF:#SF:frontend/#' coverage/frontend/lcov.info
+          grep -m3 '^SF:' coverage/frontend/lcov.info
+
       - name: Authenticate to SonarQube Cloud (OIDC)
         if: steps.target.outputs.skip != 'true'
         id: auth
@@ -76,5 +91,6 @@ jobs:
           args: >
             -Dsonar.organization=${{ steps.auth.outputs.organization }}
             -Dsonar.projectKey=${{ steps.auth.outputs.project-key }}
+            -Dsonar.rust.lcov.reportPaths=coverage/rust/lcov.info
+            -Dsonar.javascript.lcov.reportPaths=coverage/frontend/lcov.info
             ${{ steps.target.outputs.args }}
-            -Dsonar.exclusions=benchmarks/sdk/**/*.c,benchmarks/sdk/**/*.cpp,benchmarks/sdk/**/*.java,crates/axiam-opaque-ffi/include/**/*.h

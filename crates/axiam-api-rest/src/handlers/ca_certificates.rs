@@ -294,12 +294,79 @@ pub async fn list<C: Connection + Clone>(
         ));
     }
 
-    let result = state
-        .pki
-        .ca_service
-        .list(org_id, pagination.into_inner())
-        .await?;
+    // C2 (#930): `org_id == user.org_id` is passed by every principal of the
+    // organization, a tenant viewer included, and this list used to return
+    // every tenant's signing CAs. The caller sees the organization's CAs and
+    // the signing CAs of the tenants it reaches — the S-5 rule of
+    // `list_intermediates`, applied to the organization-wide route.
+    let result = match CaVisibility::of(&user, state.get_ref()).await? {
+        CaVisibility::All => {
+            state
+                .pki
+                .ca_service
+                .list(org_id, pagination.into_inner())
+                .await?
+        }
+        CaVisibility::Tenants(tenants) => {
+            state
+                .pki
+                .ca_service
+                .list_visible_to(org_id, &tenants, pagination.into_inner())
+                .await?
+        }
+    };
     Ok(HttpResponse::Ok().json(result))
+}
+
+/// Which CAs of the caller's organization it may see on the organization-wide
+/// routes (C2, #930).
+///
+/// The organization's own CAs (no `tenant_id`) are visible to every principal
+/// of the organization: they are the trust anchors a tenant validates against.
+/// A tenant's signing CA is visible only to a caller whose reach covers that
+/// tenant — an ordinary tenant principal's reach is its own tenant.
+enum CaVisibility {
+    /// An organization principal whose roles are not restricted to particular
+    /// tenants: every CA of the organization.
+    All,
+    /// The organization's CAs plus the signing CAs of these tenants.
+    Tenants(Vec<Uuid>),
+}
+
+impl CaVisibility {
+    async fn of<C: Connection + Clone>(
+        user: &AuthenticatedUser,
+        state: &AppState<C>,
+    ) -> Result<Self, AxiamApiError> {
+        use axiam_core::models::role::TenantReach;
+        use axiam_core::repository::TenantRepository as _;
+
+        // An organization principal is told by where its own record lives; an
+        // unresolvable tenant answers as an ordinary principal, the closed
+        // direction (as `is_organization_principal` does).
+        let is_org_principal = state
+            .tenant_repo
+            .get_by_id(user.principal_tenant_id)
+            .await
+            .is_ok_and(|home| home.is_organization_scope());
+        if !is_org_principal {
+            return Ok(Self::Tenants(vec![user.principal_tenant_id]));
+        }
+        Ok(
+            match crate::handlers::org_scope::principal_tenant_reach(user, state).await? {
+                TenantReach::Unrestricted => Self::All,
+                TenantReach::Restricted(tenants) => Self::Tenants(tenants.into_iter().collect()),
+            },
+        )
+    }
+
+    /// Whether a CA whose `tenant_id` is `tenant_id` may be shown.
+    fn shows(&self, tenant_id: Option<Uuid>) -> bool {
+        match (self, tenant_id) {
+            (Self::All, _) | (_, None) => true,
+            (Self::Tenants(tenants), Some(t)) => tenants.contains(&t),
+        }
+    }
 }
 
 /// `GET /api/v1/organizations/{org_id}/ca-certificates/{id}`
@@ -339,6 +406,18 @@ pub async fn get<C: Connection + Clone>(
     }
 
     let result = state.pki.ca_service.get(org_id, id).await?;
+    // C2 (#930): the same rule as the list. A CA the caller may not see is
+    // answered as one that does not exist, so its id is not an oracle.
+    if !CaVisibility::of(&user, state.get_ref())
+        .await?
+        .shows(result.tenant_id)
+    {
+        return Err(axiam_core::error::AxiamError::NotFound {
+            entity: "CaCertificate".into(),
+            id: id.to_string(),
+        }
+        .into());
+    }
     Ok(HttpResponse::Ok().json(result))
 }
 

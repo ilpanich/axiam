@@ -774,6 +774,19 @@ impl<R: CaCertificateRepository> CaService<R> {
         Ok(parent)
     }
 
+    /// The organization's own CAs and the signing CAs of `visible_tenants` —
+    /// the list for a caller that may not read every tenant's (C2, #930).
+    pub async fn list_visible_to(
+        &self,
+        organization_id: Uuid,
+        visible_tenants: &[Uuid],
+        pagination: Pagination,
+    ) -> AxiamResult<PaginatedResult<CaCertificate>> {
+        self.repo
+            .list_visible_to(organization_id, visible_tenants, pagination)
+            .await
+    }
+
     /// The signing CAs belonging to one tenant.
     pub async fn list_by_tenant(
         &self,

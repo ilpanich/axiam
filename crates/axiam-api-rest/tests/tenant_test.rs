@@ -3034,3 +3034,146 @@ async fn organization_operators_keep_their_acts_after_the_c1_fix() {
     // them, so the zero the refusal test asserts is not a blind spot.
     assert_eq!(tenant_cas(&db, tenant_b).await, 3);
 }
+
+// ---------------------------------------------------------------------------
+// C2 (SB-02, #930): the organization-wide CA list and get are bound to the
+// caller's tenant
+// ---------------------------------------------------------------------------
+
+/// Stores a CA row directly: `tenant_id` `None` is an organization CA, `Some`
+/// a tenant's signing CA. Returns its id.
+async fn stored_ca(db: &Surreal<TestDb>, org_id: Uuid, tenant_id: Option<Uuid>, cn: &str) -> Uuid {
+    use axiam_core::models::certificate::{KeyAlgorithm, StoreCaCertificate};
+    use axiam_core::repository::CaCertificateRepository;
+
+    let id = Uuid::new_v4();
+    axiam_db::SurrealCaCertificateRepository::new(db.clone())
+        .create(StoreCaCertificate {
+            id,
+            organization_id: org_id,
+            tenant_id,
+            parent_ca_id: None,
+            subject: format!("CN={cn}"),
+            public_cert_pem: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----".into(),
+            chain_pem: None,
+            fingerprint: format!("sha256:{id}"),
+            key_algorithm: KeyAlgorithm::Ed25519,
+            not_before: Utc::now() - Duration::minutes(1),
+            not_after: Utc::now() + Duration::days(300),
+            encrypted_private_key: Some(vec![1, 2, 3]),
+            key_custody: axiam_core::ca_keys::CaKeyCustody::Database,
+            key_locator: None,
+        })
+        .await
+        .unwrap();
+    id
+}
+
+/// The ids in a paginated CA list body.
+fn listed_ca_ids(body: &str) -> Vec<String> {
+    let v: serde_json::Value = serde_json::from_str(body).unwrap();
+    v["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no items in {body}"))
+        .iter()
+        .map(|c| c["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// `GET /organizations/{org}/ca-certificates` and `…/{id}` answer an ordinary
+/// tenant principal with the organization's CAs and its own tenant's signing
+/// CAs only; a sibling tenant's signing CA is neither listed nor readable by
+/// id. An organization principal sees what it reaches.
+#[actix_rt::test]
+async fn organization_ca_list_and_get_are_bound_to_the_callers_tenant() {
+    use actix_web::http::Method;
+
+    let (db, org_id, _tenant_id, _user_id, org_tenant) = setup_db().await;
+    let tenant_a = seeded_standard_tenant(&db, org_id, "tenant-a").await;
+    let tenant_b = seeded_standard_tenant(&db, org_id, "tenant-b").await;
+    let org_ca = stored_ca(&db, org_id, None, "Org Root").await;
+    let a_ca = stored_ca(&db, org_id, Some(tenant_a), "A Signing").await;
+    let b_ca = stored_ca(&db, org_id, Some(tenant_b), "B Signing").await;
+
+    let a_viewer = tenant_user(&db, tenant_a, "a-viewer", Some("viewer"), None).await;
+    let restricted = restricted_org_principal(&db, org_tenant, tenant_a).await;
+    let unrestricted =
+        org_principal_holding(&db, org_tenant, "org-all", &[("super-admin", None)]).await;
+
+    let auth = test_auth_config();
+    let app = real_authz_app!(db, auth);
+    let list_uri = format!("/api/v1/organizations/{org_id}/ca-certificates");
+    let get_uri = |id: Uuid| format!("/api/v1/organizations/{org_id}/ca-certificates/{id}");
+
+    // Tenant A's viewer.
+    let a_token = mint_token(&auth, a_viewer, tenant_a, org_id);
+    let (status, body) = call_org_route(&app, Method::GET, &list_uri, &a_token, None, None).await;
+    assert_eq!(status, 200, "{body}");
+    let ids = listed_ca_ids(&body);
+    assert!(
+        !ids.contains(&b_ca.to_string()),
+        "tenant B's signing CA is visible to tenant A's viewer: {body}"
+    );
+    assert!(
+        !body.contains("B Signing"),
+        "tenant B's CA subject leaked: {body}"
+    );
+    assert!(
+        ids.contains(&org_ca.to_string()),
+        "the organization CA stays visible: {body}"
+    );
+    assert!(
+        ids.contains(&a_ca.to_string()),
+        "A's own signing CA stays visible: {body}"
+    );
+    assert_eq!(ids.len(), 2, "exactly the org CA and A's: {body}");
+    // The count follows the filter, not the unfiltered table.
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["total"], 2, "total must not count the hidden row: {body}");
+
+    let (status, body) =
+        call_org_route(&app, Method::GET, &get_uri(b_ca), &a_token, None, None).await;
+    assert_eq!(
+        status, 404,
+        "a sibling's signing CA is not readable by id: {body}"
+    );
+    assert!(!body.contains("B Signing"), "{body}");
+    for visible in [org_ca, a_ca] {
+        let (status, body) =
+            call_org_route(&app, Method::GET, &get_uri(visible), &a_token, None, None).await;
+        assert_eq!(status, 200, "{body}");
+    }
+
+    // An organization principal restricted to tenant A: org CA and A's.
+    let r_token = mint_token(&auth, restricted, org_tenant, org_id);
+    let (status, body) =
+        call_org_route(&app, Method::GET, &list_uri, &r_token, Some(tenant_a), None).await;
+    assert_eq!(status, 200, "{body}");
+    let mut ids = listed_ca_ids(&body);
+    ids.sort();
+    let mut want = vec![org_ca.to_string(), a_ca.to_string()];
+    want.sort();
+    assert_eq!(
+        ids, want,
+        "a restricted org principal reaches A only: {body}"
+    );
+    let (status, _) = call_org_route(
+        &app,
+        Method::GET,
+        &get_uri(b_ca),
+        &r_token,
+        Some(tenant_a),
+        None,
+    )
+    .await;
+    assert_eq!(status, 404, "B's CA is outside the restricted reach");
+
+    // An unrestricted organization principal sees every CA.
+    let u_token = mint_token(&auth, unrestricted, org_tenant, org_id);
+    let (status, body) = call_org_route(&app, Method::GET, &list_uri, &u_token, None, None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(listed_ca_ids(&body).len(), 3, "all three CAs: {body}");
+    let (status, body) =
+        call_org_route(&app, Method::GET, &get_uri(b_ca), &u_token, None, None).await;
+    assert_eq!(status, 200, "{body}");
+}

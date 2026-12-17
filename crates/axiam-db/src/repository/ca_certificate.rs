@@ -493,6 +493,64 @@ impl<C: Connection> CaCertificateRepository for SurrealCaCertificateRepository<C
         Ok(paginate(items, count_rows, &pagination))
     }
 
+    async fn list_visible_to(
+        &self,
+        organization_id: Uuid,
+        visible_tenants: &[Uuid],
+        pagination: Pagination,
+    ) -> AxiamResult<PaginatedResult<CaCertificate>> {
+        let org_id_str = organization_id.to_string();
+        let tenants: Vec<String> = visible_tenants.iter().map(Uuid::to_string).collect();
+
+        // The organization predicate and the visibility predicate, together:
+        // the row is the organization's own (`tenant_id` unset) or belongs to
+        // one of the tenants the caller may see. Every other tenant's signing
+        // CA is not in the result, nor in `total`.
+        let count_sql = "SELECT count() AS total FROM ca_certificate \
+                         WHERE organization_id = $org_id \
+                         AND (tenant_id = NONE OR tenant_id IN $tenants) \
+                         GROUP ALL";
+        let count_result = self
+            .db
+            .current()
+            .query(count_sql)
+            .bind(("org_id", org_id_str.clone()))
+            .bind(("tenants", tenants.clone()))
+            .await
+            .map_err(DbError::from)?;
+        let mut count_result = count_result
+            .check()
+            .map_err(|e| DbError::Migration(e.to_string()))?;
+        let count_rows: Vec<CountRow> = count_result.take(0).map_err(DbError::from)?;
+
+        let data_sql = "SELECT meta::id(id) AS record_id, * FROM ca_certificate \
+                        WHERE organization_id = $org_id \
+                        AND (tenant_id = NONE OR tenant_id IN $tenants) \
+                        ORDER BY created_at DESC \
+                        LIMIT $limit START $offset";
+        let data_result = self
+            .db
+            .current()
+            .query(data_sql)
+            .bind(("org_id", org_id_str))
+            .bind(("tenants", tenants))
+            .bind(("limit", pagination.limit))
+            .bind(("offset", pagination.offset))
+            .await
+            .map_err(DbError::from)?;
+        let mut data_result = data_result
+            .check()
+            .map_err(|e| DbError::Migration(e.to_string()))?;
+        let rows: Vec<CaCertificateRowWithId> = data_result.take(0).map_err(DbError::from)?;
+
+        let items: Vec<CaCertificate> = rows
+            .into_iter()
+            .map(|r| r.try_into_entry())
+            .collect::<Result<_, _>>()?;
+
+        Ok(paginate(items, count_rows, &pagination))
+    }
+
     async fn list_by_tenant(
         &self,
         organization_id: Uuid,

@@ -662,3 +662,44 @@ async fn a_repeated_serial_under_one_parent_is_a_conflict_not_a_migration_error(
         Ok(_) => panic!("expected AlreadyExists, got a created row"),
     }
 }
+
+#[tokio::test]
+async fn list_visible_to_returns_org_cas_and_the_named_tenants_only() {
+    let (db, org_id) = setup().await;
+    let repo = SurrealCaCertificateRepository::new(db);
+    let (tenant_a, tenant_b) = (Uuid::new_v4(), Uuid::new_v4());
+
+    let org_ca = repo.create(sample_ca(org_id)).await.unwrap();
+    let mut a = sample_ca(org_id);
+    a.tenant_id = Some(tenant_a);
+    a.fingerprint = "sha256:a".into();
+    let a = repo.create(a).await.unwrap();
+    let mut b = sample_ca(org_id);
+    b.tenant_id = Some(tenant_b);
+    b.fingerprint = "sha256:b".into();
+    repo.create(b).await.unwrap();
+
+    let page = repo
+        .list_visible_to(org_id, &[tenant_a], Pagination::default())
+        .await
+        .unwrap();
+    let mut ids: Vec<Uuid> = page.items.iter().map(|c| c.id).collect();
+    ids.sort();
+    let mut want = vec![org_ca.id, a.id];
+    want.sort();
+    assert_eq!(ids, want);
+    assert_eq!(page.total, 2, "total must not count the hidden tenant's CA");
+
+    let none = repo
+        .list_visible_to(org_id, &[], Pagination::default())
+        .await
+        .unwrap();
+    assert_eq!(none.total, 1);
+    assert_eq!(none.items[0].id, org_ca.id);
+
+    let other_org = repo
+        .list_visible_to(Uuid::new_v4(), &[tenant_a], Pagination::default())
+        .await
+        .unwrap();
+    assert_eq!(other_org.total, 0);
+}

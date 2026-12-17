@@ -3614,6 +3614,21 @@ pub trait CaCertificateRepository: Send + Sync {
         organization_id: Uuid,
         pagination: Pagination,
     ) -> impl Future<Output = AxiamResult<PaginatedResult<CaCertificate>>> + Send;
+    /// The organization's own CAs and the signing CAs of `visible_tenants`,
+    /// newest first.
+    ///
+    /// A row is returned when its `tenant_id` is unset (an organization CA) or
+    /// is one of `visible_tenants`; `total` counts those rows, not the
+    /// organization's. This is the list for a caller that may not read every
+    /// tenant's signing CAs: an ordinary tenant principal passes its own
+    /// tenant, an organization principal restricted to some tenants passes
+    /// the ones it reaches. An empty slice yields the organization CAs alone.
+    fn list_visible_to(
+        &self,
+        organization_id: Uuid,
+        visible_tenants: &[Uuid],
+        pagination: Pagination,
+    ) -> impl Future<Output = AxiamResult<PaginatedResult<CaCertificate>>> + Send;
     /// The signing CAs belonging to one tenant, newest first.
     ///
     /// Narrower than [`Self::list_by_organization`], which returns the

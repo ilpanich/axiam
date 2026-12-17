@@ -97,7 +97,13 @@ pub async fn generate<C: Connection + Clone>(
         .await?;
     // Organization-level action: the caller must live in the organization
     // scope, not merely belong to the organization. See `handlers::org_scope`.
-    crate::handlers::org_scope::require_organization_principal(&user, state.get_ref()).await?;
+    crate::handlers::org_scope::require_organization_principal(
+        &user,
+        state.get_ref(),
+        authz.get_ref().as_ref(),
+        "ca_certificates:generate",
+    )
+    .await?;
 
     let org_id = path.into_inner();
 
@@ -213,7 +219,13 @@ pub async fn import<C: Connection + Clone>(
         .await?;
     // Organization-level action: the caller must live in the organization
     // scope, not merely belong to the organization. See `handlers::org_scope`.
-    crate::handlers::org_scope::require_organization_principal(&user, state.get_ref()).await?;
+    crate::handlers::org_scope::require_organization_principal(
+        &user,
+        state.get_ref(),
+        authz.get_ref().as_ref(),
+        "ca_certificates:generate",
+    )
+    .await?;
 
     let org_id = path.into_inner();
 
@@ -368,7 +380,13 @@ pub async fn revoke<C: Connection + Clone>(
         .await?;
     // Organization-level action: the caller must live in the organization
     // scope, not merely belong to the organization. See `handlers::org_scope`.
-    crate::handlers::org_scope::require_organization_principal(&user, state.get_ref()).await?;
+    crate::handlers::org_scope::require_organization_principal(
+        &user,
+        state.get_ref(),
+        authz.get_ref().as_ref(),
+        "ca_certificates:revoke",
+    )
+    .await?;
 
     let (org_id, id) = path.into_inner();
 
@@ -478,7 +496,13 @@ pub async fn migrate_custody<C: Connection + Clone>(
         .await?;
     // Organization-level action: the caller must live in the organization
     // scope, not merely belong to the organization. See `handlers::org_scope`.
-    crate::handlers::org_scope::require_organization_principal(&user, state.get_ref()).await?;
+    crate::handlers::org_scope::require_organization_principal(
+        &user,
+        state.get_ref(),
+        authz.get_ref().as_ref(),
+        "ca_certificates:manage",
+    )
+    .await?;
 
     let (org_id, id) = path.into_inner();
 
@@ -589,7 +613,13 @@ pub async fn set_mtls_trust_anchor<C: Connection + Clone>(
         .await?;
     // Organization-level action: the caller must live in the organization
     // scope, not merely belong to the organization. See `handlers::org_scope`.
-    crate::handlers::org_scope::require_organization_principal(&user, state.get_ref()).await?;
+    crate::handlers::org_scope::require_organization_principal(
+        &user,
+        state.get_ref(),
+        authz.get_ref().as_ref(),
+        "ca_certificates:manage",
+    )
+    .await?;
 
     let (org_id, id) = path.into_inner();
 
@@ -790,7 +820,9 @@ pub async fn generate_intermediate<C: Connection + Clone>(
     crate::handlers::org_scope::require_organization_principal_for_tenant(
         &user,
         state.get_ref(),
+        authz.get_ref().as_ref(),
         tenant_id,
+        "ca_certificates:generate",
         // SA-13 (OD-13c): it writes into the tenant — refused while suspended.
         crate::handlers::org_scope::TenantAction::Write,
     )
@@ -859,7 +891,9 @@ pub async fn sign_intermediate_csr<C: Connection + Clone>(
     crate::handlers::org_scope::require_organization_principal_for_tenant(
         &user,
         state.get_ref(),
+        authz.get_ref().as_ref(),
         tenant_id,
+        "ca_certificates:generate",
         // SA-13 (OD-13c): it writes into the tenant — refused while suspended.
         crate::handlers::org_scope::TenantAction::Write,
     )
@@ -922,7 +956,9 @@ pub async fn list_intermediates<C: Connection + Clone>(
         crate::handlers::org_scope::require_organization_principal_for_tenant(
             &user,
             state.get_ref(),
+            authz.get_ref().as_ref(),
             tenant_id,
+            "ca_certificates:list",
             crate::handlers::org_scope::TenantAction::Read,
         )
         .await?;

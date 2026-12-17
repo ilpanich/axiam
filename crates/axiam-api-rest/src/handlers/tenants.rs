@@ -254,7 +254,13 @@ pub async fn create<C: Connection + Clone>(
         .await?;
     // Organization-level action: the caller must live in the organization
     // scope, not merely belong to the organization. See `handlers::org_scope`.
-    crate::handlers::org_scope::require_organization_principal(&user, state.get_ref()).await?;
+    crate::handlers::org_scope::require_organization_principal(
+        &user,
+        state.get_ref(),
+        authz.get_ref().as_ref(),
+        "tenants:create",
+    )
+    .await?;
 
     // Authorization: only allow creating tenants under the caller's own org.
     if path.org_id != user.org_id {
@@ -614,7 +620,9 @@ pub async fn get<C: Connection + Clone>(
     crate::handlers::org_scope::require_organization_principal_for_tenant(
         &user,
         state.get_ref(),
+        authz.get_ref().as_ref(),
         path.tenant_id,
+        "tenants:get",
         crate::handlers::org_scope::TenantAction::Read,
     )
     .await?;
@@ -659,7 +667,13 @@ pub async fn update<C: Connection + Clone>(
         .await?;
     // Organization-level action: the caller must live in the organization
     // scope, not merely belong to the organization. See `handlers::org_scope`.
-    crate::handlers::org_scope::require_organization_principal(&user, state.get_ref()).await?;
+    crate::handlers::org_scope::require_organization_principal(
+        &user,
+        state.get_ref(),
+        authz.get_ref().as_ref(),
+        "tenants:update",
+    )
+    .await?;
 
     // Authorization: reject cross-org probing before touching the DB.
     if path.org_id != user.org_id {
@@ -786,7 +800,13 @@ pub async fn delete<C: Connection + Clone>(
         .await?;
     // Organization-level action: the caller must live in the organization
     // scope, not merely belong to the organization. See `handlers::org_scope`.
-    crate::handlers::org_scope::require_organization_principal(&user, state.get_ref()).await?;
+    crate::handlers::org_scope::require_organization_principal(
+        &user,
+        state.get_ref(),
+        authz.get_ref().as_ref(),
+        "tenants:delete",
+    )
+    .await?;
 
     // Authorization: reject cross-org probing before touching the DB.
     if path.org_id != user.org_id {
@@ -985,7 +1005,9 @@ pub async fn export_audit<C: Connection + Clone>(
     crate::handlers::org_scope::require_organization_principal_for_tenant(
         &user,
         state.get_ref(),
+        authz.get_ref().as_ref(),
         path.tenant_id,
+        "tenants:export_audit",
         // OD-13c: the export reads the trail (its receipt is the audit of
         // that read), so it stays open on a suspended tenant.
         crate::handlers::org_scope::TenantAction::Read,

@@ -41,9 +41,33 @@
 //! The permission check stays. This is an additional condition, not a
 //! replacement: an organization-level principal without
 //! `ca_certificates:generate` still cannot mint a CA.
+//!
+//! # The permission is asked again, where the act lands (C1, #929)
+//!
+//! A handler's own `RequirePermission` is answered in the tenant the request
+//! acts on, which `X-Axiam-Tenant` chooses among the tenants the caller
+//! reaches. Reach, on the other hand, is a property of the caller's *whole*
+//! assignment set. The two used to be tested separately, so neither looked at
+//! which grant had answered the permission: `super-admin` restricted to tenant
+//! A, beside a `viewer` that reaches tenant B, passed the permission in A (header
+//! A) and the reach test for B — and exported B's audit trail with a grant that
+//! only ever applied in A. Beside an *unrestricted* `viewer`, the same A-only
+//! grant passed for organization acts.
+//!
+//! So both guards take the handler's action and ask it again where the act
+//! lands: in the organization's own scope for an act on the organization, and
+//! in the named tenant for an act on one tenant. A `tenant_scope` assignment
+//! never applies in the organization scope, and applies in a tenant only when
+//! it names it, so only a grant that really reaches the target can answer.
+//! The guards' `action` parameter is mandatory, and
+//! `organization_scope_consistency_test.rs` checks that each handler passes the
+//! same action its own `RequirePermission` names.
 
+use axiam_authz::types::SubjectScope;
 use surrealdb::Connection;
+use uuid::Uuid;
 
+use crate::authz::{AuthzChecker, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::state::AppState;
 use crate::{AuthenticatedPrincipal, AuthenticatedUser};
@@ -69,9 +93,18 @@ use axiam_core::repository::{RoleRepository as _, TenantRepository as _};
 /// On success it returns the caller's own tenant — the organization scope it
 /// had to load anyway — so a handler that needs the caller's organization
 /// reads `organization_id` from it instead of loading the same row again.
+///
+/// `action` is the handler's own permission. It is asked again in the
+/// organization's scope — the acting tenant is the caller's own, with
+/// [`SubjectScope::Tenant`] — so that only a grant that applies to the
+/// organization as a whole can authorize an act on it (C1, #929). The check the
+/// handler made first was answered in whatever tenant `X-Axiam-Tenant` named,
+/// where an assignment restricted to that tenant applies.
 pub async fn require_organization_principal<C: Connection + Clone>(
     user: &AuthenticatedUser,
     state: &AppState<C>,
+    authz: &dyn AuthzChecker,
+    action: &str,
 ) -> Result<Tenant, AxiamApiError> {
     let deny = |reason: &str| -> AxiamApiError {
         AxiamApiError(AxiamError::AuthorizationDenied {
@@ -121,6 +154,20 @@ pub async fn require_organization_principal<C: Connection + Clone>(
              roles are restricted to particular tenants of it",
         ));
     }
+
+    // C1 (#929): an unrestricted reach says that *some* assignment reaches the
+    // whole organization, not that the one which granted `action` does. Ask
+    // the action again in the organization's own scope, where the engine drops
+    // every `tenant_scope` assignment (its step 1b): an act on the
+    // organization needs a grant that applies to the organization.
+    RequirePermission::new(action, Uuid::nil())
+        .check_subject_from(
+            user.principal_tenant_id,
+            SubjectScope::Tenant,
+            user.user_id,
+            authz,
+        )
+        .await?;
 
     Ok(home)
 }
@@ -202,7 +249,7 @@ pub async fn principal_tenant_reach<C: Connection + Clone>(
 ///
 /// So the reach must *cover the named tenant*, rather than be unrestricted.
 ///
-/// `action` says what the endpoint does to the tenant, for the one decision
+/// `access` says what the endpoint does to the tenant, for the one decision
 /// that depends on it (SA-13, owner decision OD-13c): while the named tenant is
 /// suspended, a [`TenantAction::Write`] is refused with `403 tenant_suspended`
 /// and a [`TenantAction::Read`] is not. Every path-scoped endpoint under
@@ -211,11 +258,20 @@ pub async fn principal_tenant_reach<C: Connection + Clone>(
 /// suspension — the header-scoped twin is `act_on_requested_tenant` in the
 /// authentication extractor. The tenant update (the un-suspend) and the tenant
 /// `DELETE` use the organization-wide form and are not affected.
+///
+/// `action` is the handler's own permission, asked again with the named tenant
+/// as the acting tenant and the caller's grants read from the organization
+/// scope (C1, #929): the reach test only says that *some* assignment covers the
+/// tenant, and the handler's first check was answered in whichever tenant
+/// `X-Axiam-Tenant` named. Asked here, only a grant that applies to this tenant
+/// can authorize the act.
 pub async fn require_organization_principal_for_tenant<C: Connection + Clone>(
     user: &AuthenticatedUser,
     state: &AppState<C>,
-    tenant_id: uuid::Uuid,
-    action: TenantAction,
+    authz: &dyn AuthzChecker,
+    tenant_id: Uuid,
+    action: &str,
+    access: TenantAction,
 ) -> Result<(), AxiamApiError> {
     let deny = |reason: &str| -> AxiamApiError {
         AxiamApiError(AxiamError::AuthorizationDenied {
@@ -247,12 +303,29 @@ pub async fn require_organization_principal_for_tenant<C: Connection + Clone>(
         ));
     }
 
+    // C1 (#929): the reach is the union of every assignment, so it covers the
+    // tenant when *any* of them names it — a read-only `viewer` will do — while
+    // the permission may have come from a grant restricted to another tenant.
+    // Ask it again in the tenant acted on, with the grants read from the
+    // organization scope: the engine keeps only the assignments that reach
+    // this tenant, and only global ones across the boundary.
+    RequirePermission::new(action, Uuid::nil())
+        .check_subject_from(
+            tenant_id,
+            SubjectScope::Organization {
+                tenant_id: user.principal_tenant_id,
+            },
+            user.user_id,
+            authz,
+        )
+        .await?;
+
     // SA-13 (OD-13c): asked after the checks above, so only a caller allowed
     // to act on the tenant learns it is suspended — and only of a tenant in its
     // own organization; any other, and one that does not exist, is left to the
     // handler's own 404. Any other failure to read it refuses (QR1-6): "could
     // not tell" never reads as "not suspended", as at every other door.
-    if action == TenantAction::Write {
+    if access == TenantAction::Write {
         match state.tenant_repo.get_by_id(tenant_id).await {
             Ok(target)
                 if target.organization_id == user.org_id

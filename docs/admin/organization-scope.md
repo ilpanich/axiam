@@ -132,6 +132,33 @@ organization's `super-admin` on it alongside a narrow role restricts nothing.
 `GET /auth/me` reports the result as `reachable_tenant_ids`: absent when the
 principal is unrestricted, a list when it is not.
 
+### A grant answers only where it applies
+
+An operator often holds several assignments with different reaches — say
+`super-admin` restricted to `tenant-a` and `viewer` on `tenant-b` (or on the
+whole organization). The organization endpoints ask the permission **where the
+act lands**, and only a grant that applies there can answer it:
+
+| Act | Where the permission is asked |
+| --- | --- |
+| On the organization as a whole (the "Organization-level actions" row above) | In the organization's own scope. A `tenant_scope` assignment never applies there |
+| On one tenant the path names (signing CAs, the tenant record, the audit export) | In that tenant. An assignment applies there only if it names it (or names no tenant) |
+
+`X-Axiam-Tenant` does not change this. With the header naming `tenant-a`, the
+`tenant-a`-only `super-admin` above still cannot export `tenant-b`'s audit
+trail or mint a signing CA for it — the `viewer` reaches `tenant-b` but grants
+neither — and, beside an organization-wide `viewer`, it cannot create a tenant
+or rewrite the organization's settings. Before the C1 fix (#929) the
+permission was answered in the header's tenant and the guards checked only that
+*some* assignment reached the target, so such requests succeeded; they now
+answer `403`. An operator who needs those acts needs the grant where they land.
+
+The `email_config:read` / `email_config:write` actions are shared: the
+organization's `…/email-config` routes ask them in the organization scope, the
+tenant's `/tenants/{tenant}/email-config` routes in that tenant. A grant
+restricted to `tenant-a` administers `tenant-a`'s mail override and not the
+organization's.
+
 ### What the API refuses
 
 | Request | Why |

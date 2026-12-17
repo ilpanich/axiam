@@ -97,10 +97,14 @@ pub async fn list_system<C: Connection + Clone>(
     // And only the rows of the caller's own organization (review Q-3/S-2):
     // the organization of the caller's own record, as the datastore has it —
     // read from the scope tenant the guard has just loaded (QR2-10).
-    let organization_id =
-        crate::handlers::org_scope::require_organization_principal(&user, state.get_ref())
-            .await?
-            .organization_id;
+    let organization_id = crate::handlers::org_scope::require_organization_principal(
+        &user,
+        state.get_ref(),
+        authz.get_ref().as_ref(),
+        "audit_logs:list_system",
+    )
+    .await?
+    .organization_id;
     let result = state
         .audit_repo
         .list_system(

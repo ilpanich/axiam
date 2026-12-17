@@ -53,7 +53,13 @@ pub async fn create<C: Connection + Clone>(
         .await?;
     // Organization-level action: the caller must live in the organization
     // scope, not merely belong to the organization. See `handlers::org_scope`.
-    crate::handlers::org_scope::require_organization_principal(&user, state.get_ref()).await?;
+    crate::handlers::org_scope::require_organization_principal(
+        &user,
+        state.get_ref(),
+        authz.get_ref().as_ref(),
+        "organizations:create",
+    )
+    .await?;
 
     // Restrict organization creation to system-wide super-admin only.
     if !caller_is_super_admin(&state, &user).await? {
@@ -218,7 +224,13 @@ pub async fn update<C: Connection + Clone>(
         .await?;
     // Organization-level action: the caller must live in the organization
     // scope, not merely belong to the organization. See `handlers::org_scope`.
-    crate::handlers::org_scope::require_organization_principal(&user, state.get_ref()).await?;
+    crate::handlers::org_scope::require_organization_principal(
+        &user,
+        state.get_ref(),
+        authz.get_ref().as_ref(),
+        "organizations:update",
+    )
+    .await?;
 
     let org_id = path.into_inner();
 
@@ -266,7 +278,13 @@ pub async fn delete<C: Connection + Clone>(
         .await?;
     // Organization-level action: the caller must live in the organization
     // scope, not merely belong to the organization. See `handlers::org_scope`.
-    crate::handlers::org_scope::require_organization_principal(&user, state.get_ref()).await?;
+    crate::handlers::org_scope::require_organization_principal(
+        &user,
+        state.get_ref(),
+        authz.get_ref().as_ref(),
+        "organizations:delete",
+    )
+    .await?;
 
     let org_id = path.into_inner();
 

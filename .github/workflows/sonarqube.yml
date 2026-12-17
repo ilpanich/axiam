@@ -1,0 +1,80 @@
+name: SonarQube
+
+# SonarQube Cloud analysis with *secretless* authentication: the job proves its
+# identity with a GitHub OIDC token and SonarQube Cloud hands back a short-lived
+# (30 min) analysis token scoped to this project. No SONAR_TOKEN repository
+# secret exists or is needed.
+#
+# Runs on pull requests into main, on pushes to main (the baseline PR analysis
+# compares against) and on release tags. A tag is analysed as the main branch
+# with the tag as the project version, and only when the tagged commit is on
+# main — a tag cut from anywhere else is skipped rather than reported as main.
+#
+# Prerequisites in SonarQube Cloud (once):
+#   * Organization settings > Analysis: "Enable secretless analysis for GitHub Actions".
+#   * Project > Administration > Analysis method: turn Automatic Analysis OFF,
+#     otherwise the CI scan is rejected.
+#
+# Pull requests from forks get no OIDC token from GitHub, so the job is skipped
+# for them; same-repository PRs are analysed and decorated.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sonarqube-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  sonarqube:
+    name: SonarQube Cloud
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write   # GitHub OIDC token, exchanged for a short-lived Sonar token
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0   # full history: blame data and new-code detection
+
+      - name: Resolve analysis target
+        id: target
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            git fetch --no-tags origin main
+            if git merge-base --is-ancestor "${GITHUB_SHA}" FETCH_HEAD; then
+              echo "args=-Dsonar.branch.name=main -Dsonar.projectVersion=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            else
+              echo "::notice::Tag ${GITHUB_REF_NAME} is not on main; skipping analysis."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - name: Authenticate to SonarQube Cloud (OIDC)
+        if: steps.target.outputs.skip != 'true'
+        id: auth
+        uses: SonarSource/sonarqube-auth-action@b372e2c2930aadfcc4f4399446da1e12772709ad  # v1.2.0
+        with:
+          export-env: false   # hand the token to the scan step only
+
+      - name: SonarQube scan
+        if: steps.target.outputs.skip != 'true'
+        uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079  # v9.0.0
+        env:
+          SONAR_TOKEN: ${{ steps.auth.outputs.sonar-token }}
+        with:
+          args: >
+            -Dsonar.organization=${{ steps.auth.outputs.organization }}
+            -Dsonar.projectKey=${{ steps.auth.outputs.project-key }}
+            ${{ steps.target.outputs.args }}
+            -Dsonar.exclusions=benchmarks/sdk/**/*.c,benchmarks/sdk/**/*.cpp,benchmarks/sdk/**/*.java,crates/axiam-opaque-ffi/include/**/*.h

@@ -186,6 +186,8 @@ tenant from the body and not the path (tenant create) are organization acts.
    still work for a tenant admin with the narrower list.
 5. Update `docs/admin/organization-scope.md:118` to name both routes.
 
+> **EXECUTED (2026-12-17, commit `9266445`).** Added `CaCertificateRepository::list_visible_to(org_id, visible_tenants, pagination)` (`tenant_id = NONE OR tenant_id IN $tenants`, on both the count and the data query), `CaService::list_visible_to`, and a `CaVisibility` resolver in `handlers/ca_certificates.rs`. `GET /organizations/{org}/ca-certificates` returns the organization's CAs plus the signing CAs of the tenants the caller reaches: an ordinary principal gets its own tenant, a restricted organization principal gets its reach via `principal_tenant_reach`, and an unrestricted organization principal gets everything. `GET …/{id}` answers 404 (not 403) for a CA outside that visibility, so the id is not an oracle. `docs/admin/organization-scope.md` names both routes. The console issuer picker needed no change, because a tenant can issue only under organization and own-tenant CAs. No OpenAPI change. Tests: `tenant_test::organization_ca_list_and_get_are_bound_to_the_callers_tenant` and `axiam-db ca_certificate_repository_test::list_visible_to_returns_org_cas_and_the_named_tenants_only`. **Observed on unfixed code:** tenant A's viewer got 200 with `total:3`, including `CN=B Signing`, failing "tenant B's signing CA is visible to tenant A's viewer". **After the fix:** `tenant_test` 34/34, `ca_certificate_test` 17/17, `certificate_test` 17/17, `organization_scope_consistency_test` 10/10, axiam-db `ca_certificate_repository_test` 22/22. fmt and clippy (`-D warnings`) clean. **Not anticipated by the plan:** the repository method takes a tenant slice rather than a single `principal_tenant_id`, so it also serves the restricted organization principal; a fresh build here takes about 40 minutes and about 18 GB.
+
 ### SB-03 — Refuse credentials of a tenant that no longer exists (C3, low)
 
 - **Issue:** [#931](https://github.com/ilpanich/axiam/issues/931) · **Executor: Opus 5.5**
@@ -220,6 +222,42 @@ tenant from the body and not the path (tenant create) are organization acts.
 an unauthenticated caller; the token is already verified at this point, so a
 uniform 401 is correct.
 
+> **EXECUTED (2026-12-17, commit `0a2ffa6`).** `TenantAdmission::admit` (`axiam-core/src/models/tenant.rs`) now maps `NotFound` to `AuthenticationFailed { "tenant no longer exists" }`, so a tombstoned tenant and a never-created one get the same answer. REST refuses `401 authentication_failed`. The gRPC admission layer decides on unverified claims, so it answers `UNAUTHENTICATED "invalid or expired token"`, the interceptor's exact wording, and leaks no tenant existence. The AMQP authz consumer publishes a signed denial and adds no new `reason_code`. Doc comments are corrected on `TenantAdmission`, `tenant_accepts_principals`, `admit_principals`/`admit_principal_tenant` and the gRPC `tenant_admission` module. No caller needed the old behaviour, so `admit` stays strict.
+>
+> **Callers (step 2).** Every caller takes the tenant id from a verified credential, so every one must refuse `NotFound`:
+> - REST `admit_credential` (user branch, console and device/CIBA approval pages);
+> - REST `AuthenticatedServiceAccount` and the `AuthenticatedPrincipal` machine branch (the audit's sink);
+> - REST UMA PAT (`handlers/uma.rs:66`) and SSF receiver (`handlers/ssf.rs:279`), via `admit_token_tenant`;
+> - gRPC `GrpcTenantAdmissionService` (`server.rs:333`);
+> - AMQP `process_authz_request`;
+> - `AuthService::admit_tenant`, reached from directory login, `complete_authenticated_login`, `refresh`, `create_session_and_tokens` and `provision_directory_account`;
+> - federation `oidc::admit_tenant`, reached from OIDC, OAuth2 and SAML.
+>
+> Bootstrap, tenant creation, organization creation and the CLI never call `admit`. The OAuth2 token endpoint uses `live_tenant`, which already refused `NotFound`.
+>
+> **Caches (step 5).** `admit` reads `TenantRepository::get_by_id` uncached, so the refusal applies at the next request on every replica. A test pins this: `the_admission_refuses_a_deleted_tenant_on_a_replica_that_cached_it` uses two repositories with separate `RecordCache`s. Token issuance through `live_tenant` can still mint on another replica for up to `record_cache_ttl_secs` (default 5 s) after a delete. `admit` refuses such a token at its first use.
+>
+> **Tests.**
+> - `tenant_suspension_test` (4 new): deleted tenant (never-created tenant gets an identical body), suspend-then-delete, UMA and SSF extractors, the cached-replica case.
+> - `grpc_authz_test` (2 new): `CheckAccess` refuses a deleted tenant's user and machine tokens, and refuses after suspend-then-delete.
+> - `authz_consumer_test`: `a_deleted_tenants_request_is_denied`.
+> - The gRPC unit test `a_call_naming_no_stored_tenant_falls_through` pinned the vulnerable behaviour. It is rewritten as `a_call_with_no_credential_falls_through` and `a_call_naming_no_stored_tenant_is_refused_alike`.
+> - Green after the fix: `tenant_suspension_test` 24, `m2m_management_test` 16, `tenant_test` 11, `org_scope_gaps_test` 4, `sec095_federated_login_gate_test` 15, `tenant_scoped_roles_test` 34, `grpc_authz_test` 14, axiam-api-grpc lib 54, `authz_consumer_test` 14, axiam-core lib 580.
+> - fmt and clippy `-D warnings` are clean on the four crates touched.
+>
+> **Observed on unfixed code.**
+> - REST: a deleted tenant's machine token got `200` on `GET /api/v1/service-accounts`. After suspend-then-delete it got 403, then 200.
+> - REST UMA `resource_set` answered `200 []`.
+> - gRPC: a deleted tenant's user token still got `CheckAccess allowed: true`.
+> - AMQP: a request for the deleted tenant was published `"allowed":true`.
+>
+> **Not anticipated by the plan.**
+> 1. The gRPC layer decides on unverified claims, hence the copied 401 wording.
+> 2. gRPC session checking is opt-in, so a deleted tenant's *user* tokens were also admitted there.
+> 3. The AMQP authz consumer was a third affected door.
+> 4. A federation callback for a tenant deleted mid-login now fails closed as a 500 (`FederationError::Internal`) rather than a 401. Before the fix, it would have provisioned a user into the deleted tenant.
+> 5. The 5 s issuance window through the record cache, described above.
+
 ### SB-04 — Bound an RFC 7592 update by the registration's provenance (C6, low)
 
 - **Issue:** [#932](https://github.com/ilpanich/axiam/issues/932) · **Executor: Sonnet 5.5**
@@ -246,6 +284,8 @@ uniform 401 is correct.
    response type changes, follow ground rule 5.
 6. Update `docs/admin/dynamic-client-registration.md` (§ on PUT and on the mode
    ladder).
+
+> **EXECUTED (2026-12-17, commit `bff6d26`).** Added `oauth2_client.registered_with_initial_access_token: bool` to the `OAuth2Client` model and to `CreateOAuth2Client` (both `#[serde(default)]`). Schema v123 is strictly additive: `DEFINE FIELD IF NOT EXISTS … TYPE bool DEFAULT false`, with no backfill. `create_with_registration_access_token` persists the flag. `register_inner` step 5 sets it only after `consume_by_token_hash` succeeds, and the `UPDATE` in `replace_dcr_registration` does not touch it. `validate_update` refuses a request that holds the CIBA grant when the stored row lacks it and the flag is false (`400 invalid_client_metadata`). The flag appears in no RFC 7591/7592 response and no request body can set it. No admin response type changed, so ground rule 5 does not apply. `docs/admin/dynamic-client-registration.md` was updated (the PUT section and the mode ladder). **Existing rows** read `false`: a client registered through an IAT before this change cannot newly add CIBA through a PUT; an administrator can still grant it through the admin API, and a CIBA-holding row keeps its grant across updates. **Tests:** `dynamic_registration_test` `sb04_*` (the audit case, two controls, a legacy-row case), the `axiam-oauth2` unit test `sb04_an_update_is_bounded_by_the_registrations_provenance`, and the `axiam-db` repository round-trip and v123 schema tests. **Observed on unfixed code:** the audit test failed with `left: 200, right: 400`; the PUT body came back with `urn:openid:params:grant-type:ciba` and `backchannel_token_delivery_mode: poll`. Both controls passed. After the fix: `dynamic_registration_test` 46/46, lib tests `axiam-core` 580, `axiam-oauth2` 679, `axiam-db` 368, plus `cimd_test`, `ciba_test` and `oauth2_client_test`; fmt and clippy (`-D warnings`) are clean on the five touched crates. **Not anticipated by the plan:** the flag is a required field of two struct literals, so about 40 test and source files needed a one-line edit. The legacy-row, repository and unit tests go beyond the plan's list.
 
 ---
 
@@ -607,6 +647,14 @@ The review gates of waves 6 and 7 found five items outside the plan. The maintai
 - **O-5:** the Python OPAQUE loader treats Cygwin and MSYS like Windows.
 
 **SB-30 decision (2026-12-17):** the maintainer chose to keep the breaking `Consumer::consume` signature. The next PHP SDK release is a major version.
+
+**O-6 (2026-12-17, maintainer request):** the docs publish job of the C, C++, Kotlin and Swift SDKs runs under a `docs` environment (c `66c6acf`, cpp `7022398`, kotlin `ccf0d24`, swift `d18c4bb`). Reviewers and the `v*`/`main` deployment rule are hosted settings.
+
+**Execution decisions (2026-12-17, maintainer):**
+
+- **D-SPEED:** no `cargo clean` between lead tasks SB-08 to SB-22 unless free disk drops below about 12 GB. Every lead still runs its validation test on unfixed code.
+- **Tiered testing.** FULL (every lib and integration test binary of each touched crate, scoped clippy and fmt): SB-08, SB-09, SB-10, SB-13, SB-14, SB-16, SB-18, SB-20. LIGHT (validation test, the fix's tests, the nearest test binary, scoped clippy and fmt): SB-11, SB-12, SB-15, SB-17, SB-19, SB-21, SB-22. After SB-22, an end gate runs the full tests of crates touched only by LIGHT tasks, plus workspace clippy.
+- **One pull request for `ilpanich/axiam`,** opened after SB-22, the end gate and the wrap-up. The session branch is pushed after each task; review gates stay per wave.
 
 ## 6. Wrap-up
 

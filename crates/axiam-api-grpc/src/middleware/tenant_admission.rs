@@ -22,9 +22,13 @@
 //! a tenant whose stored status does not admit principals
 //! (`axiam_core::models::tenant::tenant_accepts_principals`).
 //!
-//! An undecodable token, and a tenant that is not stored, fall through: the
-//! interceptor refuses the first, and the second is a tombstoned or unknown
-//! tenant, whose sessions and clients are revoked elsewhere.
+//! An undecodable token falls through: the interceptor refuses it. A token
+//! naming a tenant that is not stored — tombstoned or never created — is
+//! refused here `UNAUTHENTICATED` (SB-03, C3): nothing behind this listener
+//! reads the tenant row, and the session check is opt-in, so a deleted
+//! tenant's tokens would otherwise keep working until they expire. The answer
+//! is the interceptor's own for a token it cannot accept, word for word, so a
+//! caller holding a forged token learns nothing about which tenants exist.
 //!
 //! # A datastore error refuses
 //!
@@ -63,6 +67,16 @@ use uuid::Uuid;
 fn suspended_response() -> Response<tonic::body::Body> {
     tonic::Status::permission_denied(format!("tenant_suspended: {}", AxiamError::TenantSuspended))
         .into_http()
+}
+
+/// The status a call is answered with when its token names a tenant that is
+/// not stored (SB-03, C3).
+///
+/// The interceptor's answer to a token it cannot verify, word for word
+/// (`middleware::auth`): this layer decides on unverified claims, and a forged
+/// token must not tell a tenant that never existed from one that does.
+fn unknown_tenant_response() -> Response<tonic::body::Body> {
+    tonic::Status::unauthenticated("invalid or expired token").into_http()
 }
 
 /// The status a call is answered with when its tenant cannot be read.
@@ -148,11 +162,18 @@ where
         let tenants = Arc::clone(&self.tenants);
 
         Box::pin(async move {
-            // Admitted or not stored: passed on. Suspended: refused. Not
+            // Admitted: passed on. Suspended or not stored: refused. Not
             // readable: refused too (see the module docs).
             if let Some(tenant_id) = tenant {
                 match tenants.admit(tenant_id).await {
                     Ok(()) => {}
+                    Err(AxiamError::AuthenticationFailed { .. }) => {
+                        tracing::debug!(
+                            %tenant_id,
+                            "grpc: denying a call naming a tenant that no longer exists (SB-03)"
+                        );
+                        return Ok(unknown_tenant_response());
+                    }
                     Err(AxiamError::TenantSuspended) => {
                         tracing::debug!(
                             %tenant_id,
@@ -404,31 +425,59 @@ mod tests {
         assert_eq!(reached, 0, "the service must not run");
     }
 
-    /// Nothing to check is not this layer's to refuse: no credential (health,
-    /// reflection), or a tenant that is not stored, falls through to the
-    /// interceptor and the services.
+    /// Nothing to check is not this layer's to refuse: a call with no
+    /// credential (health, reflection) falls through to the interceptor and
+    /// the services.
     #[tokio::test]
-    async fn a_call_naming_no_stored_tenant_falls_through() {
+    async fn a_call_with_no_credential_falls_through() {
         let config = test_config();
         let (repo, _) = tenant_store().await;
         let tenants: Arc<dyn TenantAdmission> = Arc::new(repo);
 
         let (status, _, reached) = through_the_layer(
-            Arc::clone(&tenants),
+            tenants,
             Request::builder()
                 .body(tonic::body::Body::empty())
                 .expect("request builds"),
-            config.clone(),
-        )
-        .await;
-        assert_eq!((status, reached), (None, 1), "no credential");
-
-        let (status, _, reached) = through_the_layer(
-            tenants,
-            bearer_request(&config, Uuid::new_v4(), AUD_USER),
             config,
         )
         .await;
-        assert_eq!((status, reached), (None, 1), "unknown tenant");
+        assert_eq!((status, reached), (None, 1), "no credential");
+    }
+
+    /// SB-03 (C3): a token naming a tenant that is not stored — deleted, or
+    /// never created — is refused `UNAUTHENTICATED` with the interceptor's own
+    /// words for a token it cannot accept, the same for both, and the service
+    /// never runs. Both fell through before the fix, so a deleted tenant's
+    /// tokens kept working on this listener until they expired.
+    #[tokio::test]
+    async fn a_call_naming_no_stored_tenant_is_refused_alike() {
+        let config = test_config();
+        let (repo, tenant_id) = tenant_store().await;
+        let tenants: Arc<dyn TenantAdmission> = Arc::new(repo.clone());
+        repo.delete(tenant_id).await.unwrap();
+
+        let mut answers = Vec::new();
+        for (case, tenant) in [("deleted", tenant_id), ("never created", Uuid::new_v4())] {
+            for aud in [AUD_USER, AUD_M2M] {
+                let (status, message, reached) = through_the_layer(
+                    Arc::clone(&tenants),
+                    bearer_request(&config, tenant, aud),
+                    config.clone(),
+                )
+                .await;
+                assert_eq!(
+                    status.as_deref(),
+                    Some((tonic::Code::Unauthenticated as i32).to_string().as_str()),
+                    "{case} tenant, {aud}: UNAUTHENTICATED"
+                );
+                assert_eq!(reached, 0, "{case} tenant, {aud}: the service must not run");
+                answers.push(message);
+            }
+        }
+        assert!(
+            answers.windows(2).all(|w| w[0] == w[1]),
+            "one answer for a deleted and a never-created tenant: {answers:?}"
+        );
     }
 }

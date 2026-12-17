@@ -1440,3 +1440,188 @@ async fn scim_token_resolution_logs_an_unreadable_tenant_as_unavailable() {
     );
     assert!(text.contains("tenant_unavailable"), "{text}");
 }
+
+// ---------------------------------------------------------------------------
+// SB-03 (C3): a deleted tenant's credentials are refused at every door
+// ---------------------------------------------------------------------------
+
+/// Export the tenant's audit trail and `DELETE` it, as the organization
+/// administrator, through the API (`204`).
+macro_rules! delete_tenant {
+    ($app:expr, $fx:expr, $admin_token:expr) => {{
+        use actix_web::http::Method;
+        let tenant_path = format!(
+            "/api/v1/organizations/{}/tenants/{}",
+            $fx.org_id, $fx.tenant
+        );
+        let (status, body) = send(
+            &$app,
+            Method::POST,
+            &format!("{tenant_path}/audit-export"),
+            &$admin_token,
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "audit export: {body}");
+        let (status, body) = send(
+            &$app,
+            Method::DELETE,
+            &tenant_path,
+            &$admin_token,
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, 204, "tenant delete: {body}");
+    }};
+}
+
+/// A service account's machine token for `tenant`.
+fn machine_token(auth: &AuthConfig, tenant: Uuid, org_id: Uuid) -> String {
+    axiam_auth::token::issue_service_account_client_credentials_token(
+        Uuid::new_v4(),
+        tenant,
+        org_id,
+        &[],
+        auth,
+    )
+    .unwrap()
+}
+
+/// SB-03 (C3), the report's regression test: a service account's machine
+/// token, which no session backs, is refused `401` once its tenant is deleted.
+/// It answered `200` before the fix: the tombstoned tenant reads as not found,
+/// and the admission let "not found" through. A tenant that never existed gets
+/// the same answer, so the refusal does not tell the two apart.
+#[actix_rt::test]
+async fn a_deleted_tenants_service_account_token_is_refused() {
+    let fx = fixture().await;
+    let auth = test_auth_config();
+    let admin_token = session_backed_token(&fx.db, &auth, fx.admin, fx.org_tenant, fx.org_id).await;
+    let app = app!(fx.db, auth);
+    let machine = machine_token(&auth, fx.tenant, fx.org_id);
+    let path = "/api/v1/service-accounts";
+
+    let (status, body) = get_with!(app, path, machine);
+    assert_eq!(status, 200, "while the tenant is live: {body}");
+
+    delete_tenant!(app, fx, admin_token);
+
+    let (status, deleted) = get_with!(app, path, machine);
+    assert_eq!(status, 401, "a deleted tenant's machine token: {deleted}");
+    assert_eq!(deleted["error"], "authentication_failed", "{deleted}");
+
+    let never = machine_token(&auth, Uuid::new_v4(), fx.org_id);
+    let (status, unknown) = get_with!(app, path, never);
+    assert_eq!(
+        status, 401,
+        "a never-created tenant's machine token: {unknown}"
+    );
+    assert_eq!(
+        deleted, unknown,
+        "a deleted tenant and one that never existed answer alike"
+    );
+}
+
+/// SB-03 (C3): suspending and then deleting a tenant keeps its machine token
+/// refused. Before the fix the suspension refused it `403 tenant_suspended`
+/// and the deletion re-admitted it (`200`).
+#[actix_rt::test]
+async fn a_suspended_then_deleted_tenants_service_account_token_stays_refused() {
+    let fx = fixture().await;
+    let auth = test_auth_config();
+    let admin_token = session_backed_token(&fx.db, &auth, fx.admin, fx.org_tenant, fx.org_id).await;
+    let app = app!(fx.db, auth);
+    let machine = machine_token(&auth, fx.tenant, fx.org_id);
+    let path = "/api/v1/service-accounts";
+
+    assert_eq!(get_with!(app, path, machine).0, 200);
+
+    set_status!(app, fx, admin_token, "Suspended");
+    let (status, body) = get_with!(app, path, machine);
+    assert_eq!(status, 403, "suspended: {body}");
+    assert_eq!(body["error"], "tenant_suspended", "suspended: {body}");
+
+    delete_tenant!(app, fx, admin_token);
+    let (status, body) = get_with!(app, path, machine);
+    assert_eq!(status, 401, "suspended, then deleted: {body}");
+    assert_eq!(body["error"], "authentication_failed", "{body}");
+}
+
+/// SB-03 (C3): the UMA Protection API and the SSF stream-management API take
+/// an OAuth2 client's token, which no session backs either; their extractors
+/// refuse a deleted tenant's tokens `401`.
+#[actix_rt::test]
+async fn the_uma_and_ssf_extractors_refuse_a_deleted_tenants_tokens() {
+    use actix_web::http::Method;
+
+    let fx = fixture().await;
+    let auth = test_auth_config();
+    let admin_token = session_backed_token(&fx.db, &auth, fx.admin, fx.org_tenant, fx.org_id).await;
+    let app = app!(fx.db, auth);
+    let client_token = |scope: &str| {
+        axiam_auth::token::issue_client_credentials_token(
+            &fx.client_id,
+            fx.tenant,
+            fx.org_id,
+            &[scope.to_owned()],
+            &auth,
+        )
+        .unwrap()
+    };
+    let pat = client_token(axiam_core::models::uma::UMA_PROTECTION_SCOPE);
+    let receiver = client_token(axiam_core::models::ssf::SSF_MANAGE_SCOPE);
+    let uma = "/uma2/rreg/resource_set";
+    let ssf = "/ssf/v1/stream";
+
+    let (status, body) = send(&app, Method::GET, uma, &pat, None, None).await;
+    assert_eq!(status, 200, "UMA while live: {body}");
+
+    delete_tenant!(app, fx, admin_token);
+
+    for (path, token) in [(uma, &pat), (ssf, &receiver)] {
+        let (status, body) = send(&app, Method::GET, path, token, None, None).await;
+        assert_eq!(status, 401, "{path} on a deleted tenant: {body}");
+        assert_eq!(body["error"], "authentication_failed", "{path}: {body}");
+    }
+}
+
+/// SB-03 (C3), step 5: the admission reads past every tenant cache. Two
+/// repositories over one datastore, each with its own record caches, stand
+/// for two replicas; the second has the tenant row cached when the first
+/// deletes the tenant. Its cached read still serves the row until the TTL,
+/// and its admission refuses the tenant at once all the same, because the
+/// admission is an uncached read.
+#[actix_rt::test]
+async fn the_admission_refuses_a_deleted_tenant_on_a_replica_that_cached_it() {
+    use axiam_core::models::tenant::TenantAdmission;
+    use axiam_db::RecordCaches;
+
+    let fx = fixture().await;
+    let replica = |db: &Surreal<TestDb>| {
+        SurrealTenantRepository::new(db.clone()).with_record_caches(Arc::new(RecordCaches::new(
+            std::time::Duration::from_secs(3600),
+            16,
+        )))
+    };
+    let deleting = replica(&fx.db);
+    let other = replica(&fx.db);
+
+    other
+        .get_by_id_cached(fx.tenant)
+        .await
+        .expect("cached while live");
+    other.admit(fx.tenant).await.expect("admitted while live");
+
+    deleting.delete(fx.tenant).await.unwrap();
+
+    assert!(
+        other.get_by_id_cached(fx.tenant).await.is_ok(),
+        "the other replica's record cache still holds the row"
+    );
+    match other.admit(fx.tenant).await {
+        Err(axiam_core::error::AxiamError::AuthenticationFailed { .. }) => {}
+        outcome => panic!("the other replica must refuse the deleted tenant, got {outcome:?}"),
+    }
+}

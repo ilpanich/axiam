@@ -341,10 +341,13 @@ pub trait TenantScopeResolver: Send + Sync {
     /// ([`axiam_core::models::tenant::tenant_accepts_principals`]).
     ///
     /// `Err(TenantSuspended)` refuses the request; a tenant that is not stored
-    /// is `Ok` (a tombstoned tenant's sessions are gone and its clients
-    /// refused elsewhere); a datastore error is that error, so "could not
-    /// tell" never reads as an admission. The default admits: a resolver that
-    /// cannot tell (a test double) changes nothing.
+    /// — tombstoned or never created, one answer for both — is
+    /// `Err(AuthenticationFailed)`, `401` (SB-03, C3: a service account's
+    /// machine token and an OAuth2 client's token have no session for the
+    /// tombstone to revoke, so this is the check that refuses them); a
+    /// datastore error is that error, so "could not tell" never reads as an
+    /// admission. The default admits: a resolver that cannot tell (a test
+    /// double) changes nothing.
     ///
     /// One tenant read per authenticated request, uncached: the only tenant
     /// cache in the process (`tenant_org_cache`) holds the organization
@@ -382,7 +385,8 @@ impl<C: Connection> TenantScopeResolver for axiam_db::SurrealTenantRepository<C>
     }
 }
 
-/// SA-13 (N16, D-3): refuse a principal whose own tenant is suspended.
+/// SA-13 (N16, D-3): refuse a principal whose own tenant is suspended, and
+/// (SB-03, C3) one whose tenant no longer exists.
 ///
 /// Asked of the tenant the principal **lives in** (`principal_tenant_id`), not
 /// the one a request acts on: an organization principal acting on a suspended

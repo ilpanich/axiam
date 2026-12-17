@@ -386,9 +386,10 @@ jobs:
     # directory or an application directory, so a planted VCRUNTIME140.dll would
     # run inside the host process. Set here, in this job's env, rather than in
     # .cargo/config.toml, so no other crate, target or developer build changes.
-    # `matrix.rustflags` is unset (empty) for every other target.
+    # Target-scoped variable: it applies only to x86_64-pc-windows-msvc, so a
+    # set-but-empty RUSTFLAGS cannot override build.rustflags for other targets.
     env:
-      RUSTFLAGS: ${{ matrix.rustflags }}
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: ${{ matrix.rustflags }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31  # stable (2026-03-27)

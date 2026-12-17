@@ -45,11 +45,11 @@ mkcrl_dated "$T/mk21" 21 "$T/lists/L21.der" "$(at -43200)" "$(at 43200)" || { ec
 mkcrl_dated "$T/mk22" 22 "$T/lists/L22.der" "$(at -90000)" "$(at -3600)" || { echo "cannot make a list"; exit 99; }
 : >"$T/ctl"; : >"$T/req.log"
 python3 "$HERE/crl-stub.py" "$T/ctl" "$T/req.log" "$T/port" 2>/dev/null & SRVPID=$!
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -s "$T/port" ] && break; sleep 0.25; done
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [[ -s "$T/port" ]] && break; sleep 0.25; done
 PORT=$(cat "$T/port" 2>/dev/null) || { echo "the stand-in did not start"; exit 99; }
 URL=http://127.0.0.1:$PORT/crl
 
-ctl() { : >"$T/ctl"; while [ $# -gt 0 ]; do printf '%s\t%s\n' "$1" "$2" >>"$T/ctl"; shift 2; done; }
+ctl() { : >"$T/ctl"; while [[ $# -gt 0 ]]; do printf '%s\t%s\n' "$1" "$2" >>"$T/ctl"; shift 2; done; }
 serve() { # serve <n> <etag> [extra k v ...]
   n=$1; e=$2; shift 2; ctl file "$T/lists/L$n.der" etag "$e" "$@"; }
 newcap() { CAPATH=$T/cap.$((++capn)); mkdir -p "$CAPATH"; }
@@ -168,7 +168,7 @@ SH
 chmod +x "$T/shim/openssl"
 # A PATH without flock, for the directory lock.
 mkdir -p "$T/noflock"
-for f in /usr/bin/* /usr/sbin/*; do b=${f##*/}; [ "$b" = flock ] || [ "$b" = openssl ] || ln -sf "$f" "$T/noflock/$b" 2>/dev/null; done
+for f in /usr/bin/* /usr/sbin/*; do b=${f##*/}; [[ "$b" = flock ]] || [[ "$b" = openssl ]] || ln -sf "$f" "$T/noflock/$b" 2>/dev/null; done
 cp "$T/shim/openssl" "$T/noflock/openssl"
 NOFLOCK_PATH="$T/noflock"
 FLOCK_PATH="$T/shim:$PATH"
@@ -184,7 +184,7 @@ race() { # race <PATH>: list 1 is installed; A (slowed) fetches list 2, B starts
   wait $pa; rcA=$?
 }
 for variant in flock mkdir; do
-  if [ $variant = flock ]; then P=$FLOCK_PATH; else P=$NOFLOCK_PATH; fi
+  if [[ $variant = flock ]]; then P=$FLOCK_PATH; else P=$NOFLOCK_PATH; fi
   race "$P"
   t "02/$variant: both exit 0" '[ $rcA -eq 0 ] && [ $rcB -eq 0 ]'
   t "02/$variant: installed list and state agree (sha)" '[ "$(sed -n 3p "$(statefile)")" = "$(sha "$(installed)")" ]'
@@ -230,7 +230,7 @@ t "02/mkdir: a garbled owner file -> stale, broken, installed" '[ $rc -eq 0 ] &&
 # lock released on SIGTERM
 newcap; serve 1 '"t1"'; ctl file "$T/lists/L1.der" etag '"t1"' delay 3
 env PATH="$NOFLOCK_PATH" HOME="$T/home" FETCH_CRL_ALLOW_HTTP=1 "$SH" "$SCRIPT" "$URL" "$CA" "$CAPATH" >/dev/null 2>&1 & pk=$!
-sleep 1; held=0; [ -d "$(lockdir)" ] && held=1
+sleep 1; held=0; [[ -d "$(lockdir)" ]] && held=1
 kill -TERM $pk; wait $pk 2>/dev/null; sleep 0.3
 t "02/mkdir: the lock is held while running and removed after SIGTERM" '[ $held -eq 1 ] && [ ! -e "$(lockdir)" ]'
 # flock: held lock -> exit 0
@@ -321,7 +321,7 @@ t "07: an unreadable installed list does not turn a refusal into exit 3" '[ $rc 
 # A run that finds the lock held still reads the installed list's age (R111W5-02):
 # the check is read-only, so it needs no lock. "Nothing touched": the same files with
 # the same contents in capath, and no request made.
-snap() { (cd "$CAPATH" && for f in $(ls -A | sort); do [ -f "$f" ] && printf '%s %s\n' "$f" "$(sha "$f")"; done; ls -A | sort); }
+snap() { (cd "$CAPATH" && for f in $(ls -A | sort); do [[ -f "$f" ]] && printf '%s %s\n' "$f" "$(sha "$f")"; done; ls -A | sort); }
 hold_flock() { : >>"$(statefile).lock"; flock "$(statefile).lock" sleep 5 & holder=$!; sleep 1; }
 release_flock() { kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; }
 newcap; serve 20 '"t20"'; run; before=$(snap); hold_flock; run

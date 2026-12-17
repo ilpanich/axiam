@@ -36,7 +36,7 @@ mkdir -p "$BIN_DIR"
 # --- clone ------------------------------------------------------------------
 clone() { # <dir> <url>
   local dir="$1" url="$2"
-  if [ -d "$dir/.git" ]; then
+  if [[ -d "$dir/.git" ]]; then
     log "$(basename "$dir") already cloned — skipping"
   else
     log "cloning $(basename "$dir") ..."
@@ -49,7 +49,7 @@ clone "$RTK_DIR"   "https://github.com/rtk-ai/rtk.git"
 clone "$RUFLO_DIR" "https://github.com/ruvnet/ruflo.git"
 
 # --- RTK: build the token-reduction CLI -------------------------------------
-if [ -x "$RTK_DIR/target/release/rtk" ]; then
+if [[ -x "$RTK_DIR/target/release/rtk" ]]; then
   log "rtk already built — skipping"
 else
   log "building rtk (release) ..."
@@ -59,23 +59,23 @@ ln -sf "$RTK_DIR/target/release/rtk" "$BIN_DIR/rtk"
 log "rtk -> $BIN_DIR/rtk"
 
 # --- GSD: install skills/commands/agents/hooks into ~/.claude ---------------
-if [ -d "$GSD_DIR/node_modules" ]; then
+if [[ -d "$GSD_DIR/node_modules" ]]; then
   log "gsd deps already installed — skipping npm install"
 else
   log "installing gsd deps ..."
-  ( cd "$GSD_DIR" && npm install --no-audit --no-fund )
+  ( cd "$GSD_DIR" && npm install --ignore-scripts --no-audit --no-fund )
 fi
 log "installing GSD for Claude Code (global) ..."
 ( cd "$GSD_DIR" && node bin/install.js --claude --global ) || warn "GSD install reported warnings (non-fatal)"
 
 # --- RuFlo: install deps + build the v3 CLI (drives the MCP server) ---------
-if [ -d "$RUFLO_DIR/node_modules" ]; then
+if [[ -d "$RUFLO_DIR/node_modules" ]]; then
   log "ruflo deps already installed — skipping npm install"
 else
   log "installing ruflo deps ..."
-  ( cd "$RUFLO_DIR" && npm install --no-audit --no-fund )
+  ( cd "$RUFLO_DIR" && npm install --ignore-scripts --no-audit --no-fund )
 fi
-if [ -f "$RUFLO_DIR/v3/@claude-flow/cli/dist/src/index.js" ]; then
+if [[ -f "$RUFLO_DIR/v3/@claude-flow/cli/dist/src/index.js" ]]; then
   log "ruflo v3 cli already built — skipping"
 else
   log "building ruflo v3 cli ..."

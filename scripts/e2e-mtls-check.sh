@@ -69,7 +69,7 @@ CODE=$(curl -sk -c "$JAR" -D "$HDRS" -o /dev/null -w '%{http_code}' \
   -H 'Content-Type: application/json' \
   -d "{\"org_slug\":\"$ORG_SLUG\",\"username_or_email\":\"$ADMIN_EMAIL\",\"password\":\"$ADMIN_PASSWORD\"}" \
   "$AXIAM_URL/api/v1/auth/login")
-[ "$CODE" = "200" ] || { fail "sign-in returned $CODE"; exit 1; }
+[[ "$CODE" = "200" ]] || { fail "sign-in returned $CODE"; exit 1; }
 CSRF=$(grep -i '^x-csrf-token:' "$HDRS" | tail -1 | tr -d '\r' | cut -d' ' -f2-)
 ORG_ID=$(curl -sk -b "$JAR" "$AXIAM_URL/api/v1/organizations" \
   | jq -r --arg s "$ORG_SLUG" '(.items // .) | map(select(.slug == $s)) | .[0].id // empty')
@@ -81,7 +81,7 @@ api() { # method path [body]
   local m="$1" p="$2" b="${3:-}"
   local -a a=(-sk -b "$JAR" -X "$m" -H 'Content-Type: application/json'
               -H "X-CSRF-Token: $CSRF" -H "X-Axiam-Tenant: $TENANT_ID")
-  [ -n "$b" ] && a+=(-d "$b")
+  [[ -n "$b" ]] && a+=(-d "$b")
   curl "${a[@]}" -o "$WORK/resp.json" -w '%{http_code}' "$AXIAM_URL$p"
 }
 
@@ -97,11 +97,11 @@ info "client certificate has to be issued here rather than looked up"
 # present, because flagging is what the native-mTLS bundle is built from.
 ANCHOR_ID=$(curl -sk -b "$JAR" "$AXIAM_URL/api/v1/organizations/$ORG_ID/ca-certificates" \
   | jq -r 'map(select(.mtls_trust_anchor == true)) | .[0].id // empty' 2>/dev/null)
-if [ -z "$ANCHOR_ID" ]; then
+if [[ -z "$ANCHOR_ID" ]]; then
   CODE=$(api POST "/api/v1/organizations/$ORG_ID/ca-certificates" \
     "{\"subject\":\"mx-mtls-anchor-$STAMP\",\"key_algorithm\":\"Ed25519\",\"validity_days\":90}")
   ANCHOR_ID=$(jq -r '.id // empty' "$WORK/resp.json")
-  [ -n "$ANCHOR_ID" ] || { fail "could not mint a CA (HTTP $CODE): $(head -c 200 "$WORK/resp.json")"; exit 1; }
+  [[ -n "$ANCHOR_ID" ]] || { fail "could not mint a CA (HTTP $CODE): $(head -c 200 "$WORK/resp.json")"; exit 1; }
   api PUT "/api/v1/organizations/$ORG_ID/ca-certificates/$ANCHOR_ID/mtls-trust-anchor" '{"enabled":true}' >/dev/null
 fi
 pass "trusted anchor CA: $ANCHOR_ID"
@@ -109,7 +109,7 @@ pass "trusted anchor CA: $ANCHOR_ID"
 # A second CA that is deliberately NOT an anchor.
 UNTRUSTED_ID=$(curl -sk -b "$JAR" "$AXIAM_URL/api/v1/organizations/$ORG_ID/ca-certificates" \
   | jq -r 'map(select(.mtls_trust_anchor != true)) | .[0].id // empty' 2>/dev/null)
-if [ -z "$UNTRUSTED_ID" ]; then
+if [[ -z "$UNTRUSTED_ID" ]]; then
   api POST "/api/v1/organizations/$ORG_ID/ca-certificates" \
     "{\"subject\":\"mx-mtls-untrusted-$STAMP\",\"key_algorithm\":\"Ed25519\",\"validity_days\":90}" >/dev/null
   UNTRUSTED_ID=$(jq -r '.id // empty' "$WORK/resp.json")
@@ -121,7 +121,7 @@ issue() {
   local name="$1" ca="$2" code
   code=$(api POST "/api/v1/certificates" \
     "{\"issuer_ca_id\":\"$ca\",\"subject\":\"$name\",\"cert_type\":\"Service\",\"key_algorithm\":\"Ed25519\",\"validity_days\":30}")
-  if [ "$code" != "201" ] && [ "$code" != "200" ]; then
+  if [[ "$code" != "201" ]] && [[ "$code" != "200" ]]; then
     fail "issuing $name returned HTTP $code: $(head -c 200 "$WORK/resp.json")"
     return 1
   fi
@@ -130,7 +130,7 @@ issue() {
   jq -r '.public_cert_pem // .certificate.public_cert_pem // empty' "$WORK/resp.json" > "$WORK/$name.crt"
   jq -r '.private_key_pem // empty'        "$WORK/resp.json" > "$WORK/$name.key"
   jq -r '.id'                              "$WORK/resp.json" > "$WORK/$name.id"
-  [ -s "$WORK/$name.crt" ] || { fail "$name: no certificate PEM in the response"; return 1; }
+  [[ -s "$WORK/$name.crt" ]] || { fail "$name: no certificate PEM in the response"; return 1; }
   return 0
 }
 
@@ -142,39 +142,39 @@ create_sa() {
 }
 
 SA_ID=$(create_sa "mx-mtls-sa-$STAMP")
-[ -n "$SA_ID" ] && pass "service account: $SA_ID" || fail "could not create a service account"
+[[ -n "$SA_ID" ]] && pass "service account: $SA_ID" || fail "could not create a service account"
 
 issue "bound-$STAMP"     "$ANCHOR_ID"    && pass "issued bound-$STAMP under the trusted anchor"
 issue "unbound-$STAMP"   "$ANCHOR_ID"    && pass "issued unbound-$STAMP (bound to nothing)"
 issue "revoked-$STAMP"   "$ANCHOR_ID"    && pass "issued revoked-$STAMP"
-[ -n "$UNTRUSTED_ID" ] && issue "untrusted-$STAMP" "$UNTRUSTED_ID" \
+[[ -n "$UNTRUSTED_ID" ]] && issue "untrusted-$STAMP" "$UNTRUSTED_ID" \
   && pass "issued untrusted-$STAMP under the CA that is not an anchor"
 
 # The untrusted certificate is bound to its OWN service account on purpose.
 # Unbound, it would be refused — but for the wrong reason, and the assertion
 # "a certificate under an untrusted CA is refused" would pass without testing
 # trust at all. Binding it removes the other explanation.
-if [ -s "$WORK/untrusted-$STAMP.id" ]; then
+if [[ -s "$WORK/untrusted-$STAMP.id" ]]; then
   SA_UNTRUSTED=$(create_sa "mx-mtls-sa-untrusted-$STAMP")
-  [ -n "$SA_UNTRUSTED" ] && api POST "/api/v1/service-accounts/$SA_UNTRUSTED/bind-certificate" \
+  [[ -n "$SA_UNTRUSTED" ]] && api POST "/api/v1/service-accounts/$SA_UNTRUSTED/bind-certificate" \
     "{\"certificate_id\":\"$(cat "$WORK/untrusted-$STAMP.id")\"}" >/dev/null \
     && pass "untrusted-$STAMP is bound, so a refusal can only be about trust"
 fi
 
 # Bind one, revoke another.
-if [ -n "$SA_ID" ] && [ -s "$WORK/bound-$STAMP.id" ]; then
+if [[ -n "$SA_ID" ]] && [[ -s "$WORK/bound-$STAMP.id" ]]; then
   CODE=$(api POST "/api/v1/service-accounts/$SA_ID/bind-certificate" \
     "{\"certificate_id\":\"$(cat "$WORK/bound-$STAMP.id")\"}")
-  [ "$CODE" -lt 300 ] && pass "bound-$STAMP is bound to the service account" \
+  [[ "$CODE" -lt 300 ]] && pass "bound-$STAMP is bound to the service account" \
                       || fail "binding returned HTTP $CODE: $(head -c 200 "$WORK/resp.json")"
 fi
-if [ -s "$WORK/revoked-$STAMP.id" ]; then
+if [[ -s "$WORK/revoked-$STAMP.id" ]]; then
   CODE=$(api POST "/api/v1/certificates/$(cat "$WORK/revoked-$STAMP.id")/revoke" '{}')
-  [ "$CODE" -lt 300 ] && pass "revoked-$STAMP is revoked" || fail "revoke returned HTTP $CODE"
+  [[ "$CODE" -lt 300 ]] && pass "revoked-$STAMP is revoked" || fail "revoke returned HTTP $CODE"
   # Bind it too: a revoked certificate that is ALSO unbound would be refused for
   # the wrong reason, and the assertion would pass without testing revocation.
   SA2=$(create_sa "mx-mtls-sa-revoked-$STAMP")
-  [ -n "$SA2" ] && api POST "/api/v1/service-accounts/$SA2/bind-certificate" \
+  [[ -n "$SA2" ]] && api POST "/api/v1/service-accounts/$SA2/bind-certificate" \
     "{\"certificate_id\":\"$(cat "$WORK/revoked-$STAMP.id")\"}" >/dev/null
 fi
 
@@ -194,9 +194,9 @@ info "POST /api/v1/auth/device with X-Client-Certificate — the path this stack
 info "exposes, since TLS terminates at the reverse proxy. AXIAM still performs"
 info "its own fingerprint, revocation, validity, chain and binding checks."
 
-if [ -s "$WORK/bound-$STAMP.crt" ]; then
+if [[ -s "$WORK/bound-$STAMP.crt" ]]; then
   CODE=$(device_auth "$WORK/bound-$STAMP.crt")
-  if [ "$CODE" = "200" ]; then
+  if [[ "$CODE" = "200" ]]; then
     # `DeviceAuthResponse` carries an access token, not the principal — so the
     # question "which account did it resolve to?" is answered by the token's
     # own `sub` claim, which is what every downstream authorization decision
@@ -205,14 +205,14 @@ if [ -s "$WORK/bound-$STAMP.crt" ]; then
     RESOLVED=$(jq -r '.access_token' "$WORK/dev.json" \
       | cut -d. -f2 \
       | python3 -c 'import sys,base64,json; p=sys.stdin.read().strip(); p+="="*(-len(p)%4); print(json.loads(base64.urlsafe_b64decode(p)).get("sub",""))' 2>/dev/null)
-    if [ "$RESOLVED" = "$SA_ID" ]; then
+    if [[ "$RESOLVED" = "$SA_ID" ]]; then
       pass "a bound certificate authenticates AS THE ACCOUNT IT IS BOUND TO (token sub = $RESOLVED)"
     else
       fail "a bound certificate authenticated, but its token's sub is '$RESOLVED', not $SA_ID"
     fi
     AUD=$(jq -r '.access_token' "$WORK/dev.json" | cut -d. -f2 \
       | python3 -c 'import sys,base64,json; p=sys.stdin.read().strip(); p+="="*(-len(p)%4); print(json.loads(base64.urlsafe_b64decode(p)).get("aud",""))' 2>/dev/null)
-    [ "$AUD" = "axiam:m2m" ] \
+    [[ "$AUD" = "axiam:m2m" ]] \
       && pass "and the token carries the machine audience ($AUD), not a user one" \
       || fail "the device token's audience is '$AUD'; a certificate identifies a machine, so it must be axiam:m2m"
   else
@@ -220,23 +220,23 @@ if [ -s "$WORK/bound-$STAMP.crt" ]; then
   fi
 fi
 
-if [ -s "$WORK/unbound-$STAMP.crt" ]; then
+if [[ -s "$WORK/unbound-$STAMP.crt" ]]; then
   CODE=$(device_auth "$WORK/unbound-$STAMP.crt")
-  [ "$CODE" != "200" ] \
+  [[ "$CODE" != "200" ]] \
     && pass "a certificate bound to no service account is refused (HTTP $CODE)" \
     || fail "a certificate bound to NO service account authenticated (HTTP 200)"
 fi
 
-if [ -s "$WORK/revoked-$STAMP.crt" ]; then
+if [[ -s "$WORK/revoked-$STAMP.crt" ]]; then
   CODE=$(device_auth "$WORK/revoked-$STAMP.crt")
-  [ "$CODE" != "200" ] \
+  [[ "$CODE" != "200" ]] \
     && pass "a revoked certificate is refused (HTTP $CODE)" \
     || fail "a REVOKED certificate authenticated (HTTP 200) — revocation has no effect here"
 fi
 
-if [ -s "$WORK/untrusted-$STAMP.crt" ]; then
+if [[ -s "$WORK/untrusted-$STAMP.crt" ]]; then
   CODE=$(device_auth "$WORK/untrusted-$STAMP.crt")
-  if [ "$CODE" != "200" ]; then
+  if [[ "$CODE" != "200" ]]; then
     pass "a certificate under a CA that is not a trust anchor is refused (HTTP $CODE)"
   else
     fail "a certificate under a CA that is NOT flagged as an mTLS trust anchor authenticated.
@@ -248,13 +248,13 @@ if [ -s "$WORK/untrusted-$STAMP.crt" ]; then
 fi
 
 # --- unbinding must take effect immediately -------------------------------
-if [ -n "$SA_ID" ] && [ -s "$WORK/bound-$STAMP.id" ]; then
+if [[ -n "$SA_ID" ]] && [[ -s "$WORK/bound-$STAMP.id" ]]; then
   echo
   echo "== Revoking the binding ==================================================="
   CODE=$(api DELETE "/api/v1/service-accounts/$SA_ID" "")
-  if [ "$CODE" -lt 300 ]; then
+  if [[ "$CODE" -lt 300 ]]; then
     AFTER=$(device_auth "$WORK/bound-$STAMP.crt")
-    [ "$AFTER" != "200" ] \
+    [[ "$AFTER" != "200" ]] \
       && pass "deleting the service account stops its certificate authenticating (HTTP $AFTER)" \
       || fail "the certificate still authenticates after its service account was deleted"
   else
@@ -266,12 +266,12 @@ fi
 echo
 echo "== Native mTLS (TLS handshake) ============================================"
 TLS_ON=$(docker exec axiam-server printenv AXIAM__SERVER__TLS__ENABLED 2>/dev/null || echo "")
-if [ "$TLS_ON" = "true" ]; then
+if [[ "$TLS_ON" = "true" ]]; then
   info "direct TLS is enabled; presenting the certificate at the handshake"
   CODE=$(curl -s -o "$WORK/mtls.json" -w '%{http_code}' \
     --cert "$WORK/bound-$STAMP.crt" --key "$WORK/bound-$STAMP.key" -k \
     -X POST "$AXIAM_URL/api/v1/auth/device" || echo "000")
-  [ "$CODE" = "200" ] && pass "a client certificate authenticates over a real TLS handshake" \
+  [[ "$CODE" = "200" ]] && pass "a client certificate authenticates over a real TLS handshake" \
                       || fail "native mTLS returned HTTP $CODE: $(head -c 200 "$WORK/mtls.json")"
 else
   info "this server does not terminate TLS (AXIAM__SERVER__TLS__ENABLED is not
@@ -289,4 +289,4 @@ echo
 echo "==========================================================================="
 printf 'mTLS checks: \033[32m%d passed\033[0m, \033[31m%d failed\033[0m, \033[33m%d unverified\033[0m\n' \
   "$PASS" "$FAIL" "$UNVERIFIED"
-[ "$FAIL" -eq 0 ]
+[[ "$FAIL" -eq 0 ]]

@@ -37,24 +37,24 @@ fi
 # the built entrypoint is the cheap, dependency-free staleness test.
 sdk_dist_stale() {
   local entry="$SIBLING_SDK/dist/node/index.mjs"
-  [ -f "$entry" ] || return 0
-  [ -n "$(find "$SIBLING_SDK/src" "$SIBLING_SDK/package.json" -newer "$entry" -print -quit 2>/dev/null)" ]
+  [[ -f "$entry" ]] || return 0
+  [[ -n "$(find "$SIBLING_SDK/src" "$SIBLING_SDK/package.json" -newer "$entry" -print -quit 2>/dev/null)" ]]
 }
 
-if [ -f "$SIBLING_SDK/package.json" ] && sdk_dist_stale; then
+if [[ -f "$SIBLING_SDK/package.json" ]] && sdk_dist_stale; then
   echo "[typescript] sibling SDK dist/ is missing or older than its src/ — rebuilding (npm install + tsup)" >&2
-  ( cd "$SIBLING_SDK" && npm install --no-audit --no-fund --quiet \
-    && { npx --no-install tsup 2>/dev/null || npx tsup; } ) >&2
+  ( cd "$SIBLING_SDK" && npm install --ignore-scripts --no-audit --no-fund --quiet \
+    && npx --no-install tsup ) >&2
 fi
 
-if [ ! -d "$HERE/node_modules/axiam-sdk" ]; then
-  if [ -f "$SIBLING_SDK/package.json" ]; then
+if [[ ! -d "$HERE/node_modules/axiam-sdk" ]]; then
+  if [[ -f "$SIBLING_SDK/package.json" ]]; then
     echo "[typescript] axiam-sdk not linked in node_modules — npm install $SIBLING_SDK" >&2
-    ( cd "$HERE" && npm install --no-audit --no-fund --quiet ) >&2
+    ( cd "$HERE" && npm install --ignore-scripts --no-audit --no-fund --quiet ) >&2
   fi
 fi
 
-if [ ! -d "$HERE/node_modules/axiam-sdk" ]; then
+if [[ ! -d "$HERE/node_modules/axiam-sdk" ]]; then
   echo "[typescript] axiam-sdk still not resolvable after 'npm install $SIBLING_SDK' — is the sibling checkout present?" >&2
   # shellcheck disable=SC1091
   source "$HERE/../_pending.sh"; emit_pending typescript

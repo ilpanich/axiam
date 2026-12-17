@@ -33,7 +33,7 @@ mkdir -p "$OUT"
 # variable -> default reference, read from the compose files
 declare -A DEFAULT
 while IFS='|' read -r var ref; do
-  [ -n "$var" ] && DEFAULT["$var"]="$ref"
+  [[ -n "$var" ]] && DEFAULT["$var"]="$ref"
 done < <(python3 -I - "$BENCH" <<'PY'
 import glob, os, re, sys
 bench = sys.argv[1]
@@ -45,7 +45,7 @@ for k, v in sorted(seen.items()):
     print(f"{k}|{v}")
 PY
 )
-[ "${#DEFAULT[@]}" -ge 6 ] || { echo "[pull] found only ${#DEFAULT[@]} BENCH_*_IMAGE variables in the compose files (expected at least 6) — did the image: lines change shape?" >&2; exit 1; }
+[[ "${#DEFAULT[@]}" -ge 6 ]] || { echo "[pull] found only ${#DEFAULT[@]} BENCH_*_IMAGE variables in the compose files (expected at least 6) — did the image: lines change shape?" >&2; exit 1; }
 
 # the AXIAM image's default is the workspace version, exactly as `bench-up` derives it
 VER="$(grep -m1 '^version' "$BENCH/../Cargo.toml" | cut -d'"' -f2)"
@@ -70,11 +70,11 @@ for var in $(printf '%s\n' "${!DEFAULT[@]}" | sort); do
   digest="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" \
               | sed 's#^docker\.io/library/##; s#^docker\.io/##' \
               | grep -F "$repo@" | head -1 || true)"
-  if [ -z "$digest" ]; then
+  if [[ -z "$digest" ]]; then
     # a mirror pulled under a different name still has exactly one RepoDigest
     digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "$ref" 2>/dev/null || true)"
   fi
-  [ -n "$digest" ] && [ "$digest" != "<no value>" ] || { echo "[pull] $ref has no RepoDigest (a locally built image?) — a run must measure a pulled image" >&2; exit 1; }
+  [[ -n "$digest" ]] && [[ "$digest" != "<no value>" ]] || { echo "[pull] $ref has no RepoDigest (a locally built image?) — a run must measure a pulled image" >&2; exit 1; }
   printf '%-26s %-52s %s\n' "$var" "$ref" "${digest#*@}" >> "$OUT/images.txt"
   printf 'export %s=%s\n' "$var" "$digest" >> "$OUT/pinned-images.sh"
 done

@@ -83,5 +83,5 @@ for deny in dry-run seed; do
   fi
 done
 
-[ "$fail" -eq 0 ] || { echo "[pack-selftest] FAILED" >&2; exit 1; }
+[[ "$fail" -eq 0 ]] || { echo "[pack-selftest] FAILED" >&2; exit 1; }
 echo "[pack-selftest] OK — $(printf '%s\n' "$LIST" | wc -l | tr -d ' ') files selected; investigation artifacts kept, dry-run/seed excluded."

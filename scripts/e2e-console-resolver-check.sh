@@ -98,8 +98,8 @@ start_backend() {
         -e TAG="$1" "$STANDIN_IMAGE" python3 -c "$STANDIN" >/dev/null
 }
 
-console_running() { [ "$(docker inspect -f '{{.State.Running}}' axiam-console 2>/dev/null)" = true ]; }
-spa_up() { console_running && [ "$(status "$PORT" /)" = 200 ]; }
+console_running() { [[ "$(docker inspect -f '{{.State.Running}}' axiam-console 2>/dev/null)" = true ]]; }
+spa_up() { console_running && [[ "$(status "$PORT" /)" = 200 ]]; }
 served_by() { case "$(body "$1" /api/health)" in "$2 /api/health") return 0 ;; *) return 1 ;; esac; }
 
 cleanup
@@ -122,7 +122,7 @@ esac
 
 for p in /api/health /oauth2/token /.well-known/openid-configuration; do
     s=$(status "$PORT" "$p")
-    [ "$s" = 502 ] || fail "$p answered $s with no backend, expected 502"
+    [[ "$s" = 502 ]] || fail "$p answered $s with no backend, expected 502"
     pass "$p is 502 while the backend is absent"
 done
 
@@ -134,12 +134,12 @@ pass "backend A reached with no console restart"
 for p in '/api/health' '/api' '/api?q=1' '/api/v1/a%2Fb/../c?x=1%20y&z' '/api//double' \
          '/oauth2/token?grant_type=x' '/.well-known/openid-configuration'; do
     got=$(body "$PORT" "$p")
-    [ "$got" = "A $p" ] || fail "$p reached the backend as '${got#A }'"
+    [[ "$got" = "A $p" ]] || fail "$p reached the backend as '${got#A }'"
     pass "$p reaches the backend unchanged"
 done
 
 s=$(status "$PORT" /oauth2-clients)
-[ "$s" = 200 ] && [ "$(body "$PORT" /oauth2-clients)" != "A /oauth2-clients" ] \
+[[ "$s" = 200 ]] && [[ "$(body "$PORT" /oauth2-clients)" != "A /oauth2-clients" ]] \
     || fail "/oauth2-clients is an SPA route and must not be proxied"
 pass "/oauth2-clients stays with the SPA"
 
@@ -147,7 +147,7 @@ pass "/oauth2-clients stays with the SPA"
 docker rm -f axiam-server >/dev/null
 start_backend B "$B_IP"
 wait_for "the console to follow the backend to its new address" served_by "$PORT" B
-[ "$(docker inspect -f '{{.State.StartedAt}}' axiam-console)" = "$started_at" ] \
+[[ "$(docker inspect -f '{{.State.StartedAt}}' axiam-console)" = "$started_at" ]] \
     || fail "the console was restarted; the test proves nothing"
 pass "backend recreated on a new IP is found with no console restart"
 

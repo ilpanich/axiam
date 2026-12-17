@@ -80,7 +80,7 @@ ok()   { printf '\033[32m[b5-rp-logout-app] PASS:\033[0m %s\n' "$*"; }
 fail() { printf '\033[31m[b5-rp-logout-app] FAIL:\033[0m %s\n' "$*" >&2; exit 1; }
 
 cleanup() {
-  if [ -n "${SERVER_PID}" ]; then
+  if [[ -n "${SERVER_PID}" ]]; then
     kill "${SERVER_PID}" 2>/dev/null || true
   fi
   rm -f "${JAR}" "${SERVER_LOG}"
@@ -98,12 +98,12 @@ api_expect() {
   tmp="$(mktemp)"
   local args=(-sS -o "${tmp}" -w '%{http_code}' -X "${method}" -c "${JAR}" -b "${JAR}"
     -H "Content-Type: application/json")
-  [ -n "${csrf}" ] && args+=(-H "X-CSRF-Token: ${csrf}")
-  [ -n "${body}" ] && args+=(-d "${body}")
+  [[ -n "${csrf}" ]] && args+=(-H "X-CSRF-Token: ${csrf}")
+  [[ -n "${body}" ]] && args+=(-d "${body}")
   status=$(curl "${args[@]}" "${AXIAM_URL}${path}")
   resp="$(cat "${tmp}")"
   rm -f "${tmp}"
-  if [ "${status}" != "${want_status}" ]; then
+  if [[ "${status}" != "${want_status}" ]]; then
     fail "${method} ${path} -> ${status} (wanted ${want_status}): ${resp}"
   fi
   printf '%s' "${resp}"
@@ -112,9 +112,9 @@ api_expect() {
 log "waiting for ${AXIAM_URL}/health ..."
 for i in $(seq 1 30); do
   status=$(curl -s -o /dev/null -w '%{http_code}' "${AXIAM_URL}/health" 2>/dev/null || true)
-  [ "${status}" = "200" ] && break
+  [[ "${status}" = "200" ]] && break
   sleep 2
-  [ "${i}" = "30" ] && fail "AXIAM server never became healthy"
+  [[ "${i}" = "30" ]] && fail "AXIAM server never became healthy"
 done
 
 # ---------------------------------------------------------------------------
@@ -140,11 +140,11 @@ rm -f "${LOGIN_OUT}"
 # the one shape that cannot be diagnosed from a log.
 ADMIN_CSRF=$(grep -i '^x-csrf-token:' "${HEADERS}" | tail -1 | tr -d '\r' | cut -d' ' -f2- || true)
 rm -f "${HEADERS}"
-[ -n "${ADMIN_CSRF}" ] || fail "no X-CSRF-Token on the admin login response (HTTP ${LOGIN_STATUS}): ${LOGIN_BODY}"
+[[ -n "${ADMIN_CSRF}" ]] || fail "no X-CSRF-Token on the admin login response (HTTP ${LOGIN_STATUS}): ${LOGIN_BODY}"
 TENANT_ID=$(printf '%s' "${LOGIN_BODY}" | jq -r '.user.tenant_id')
-[ "${TENANT_ID}" != "null" ] || fail "login did not return a tenant_id"
+[[ "${TENANT_ID}" != "null" ]] || fail "login did not return a tenant_id"
 
-if [ -n "${BACKCHANNEL_DELIVERY}" ]; then
+if [[ -n "${BACKCHANNEL_DELIVERY}" ]]; then
   log "registering this app as an AXIAM OAuth2 client (back-channel uri: ${RP_BACKCHANNEL_URL}/backchannel-logout)"
   CLIENT_JSON=$(api_expect POST "${ADMIN_CSRF}" /api/v1/oauth2-clients \
     "{\"name\":\"b5-rp-logout-app-${RUN_ID}\",\"redirect_uris\":[\"${RP_URL}/callback\"],\"grant_types\":[\"authorization_code\",\"refresh_token\"],\"scopes\":[\"openid\",\"profile\"],\"post_logout_redirect_uris\":[\"${RP_URL}/\"],\"backchannel_logout_uri\":\"${RP_BACKCHANNEL_URL}/backchannel-logout\"}" \
@@ -192,9 +192,9 @@ SERVER_PID=$!
 
 for i in $(seq 1 20); do
   status=$(curl -s -o /dev/null -w '%{http_code}' "${RP_URL}/health" 2>/dev/null || true)
-  [ "${status}" = "200" ] && break
+  [[ "${status}" = "200" ]] && break
   sleep 1
-  if [ "${i}" = "20" ]; then
+  if [[ "${i}" = "20" ]]; then
     cat "${SERVER_LOG}" >&2
     fail "RP app never became healthy"
   fi
@@ -245,7 +245,7 @@ ok "RP-Initiated Logout complete: session ended, redirected back with no session
 #    "Delivery" — up to 3 attempts, 500ms/2s backoff), so poll briefly
 #    rather than asserting instantaneously.
 # ---------------------------------------------------------------------------
-if [ -z "${BACKCHANNEL_DELIVERY}" ]; then
+if [[ -z "${BACKCHANNEL_DELIVERY}" ]]; then
   log "SKIPPED: back-channel delivery needs an https receiver (set RP_BACKCHANNEL_URL=https://...); the refusal of plain http was proved at registration"
   log "RP-Initiated Logout and login proved end to end; Back-Channel Logout proved at registration only."
   exit 0
@@ -254,13 +254,13 @@ log "polling ${RP_URL}/internal/backchannel-log for the logout token AXIAM shoul
 BACKCHANNEL_OK=""
 for i in $(seq 1 10); do
   COUNT=$(curl -sS "${RP_URL}/internal/backchannel-log" | jq -r '.verified_jti_count')
-  if [ "${COUNT}" -ge 1 ] 2>/dev/null; then
+  if [[ "${COUNT}" -ge 1 ]] 2>/dev/null; then
     BACKCHANNEL_OK=1
     break
   fi
   sleep 1
 done
-if [ -z "${BACKCHANNEL_OK}" ]; then
+if [[ -z "${BACKCHANNEL_OK}" ]]; then
   cat "${SERVER_LOG}" >&2
   # The app log above distinguishes the two causes, which is why it prints an
   # arrival line before validating anything:

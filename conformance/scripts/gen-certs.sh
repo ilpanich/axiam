@@ -35,7 +35,7 @@ cd "$DIR"
 echo "[conformance/gen-certs] writing throwaway client certs to $DIR"
 
 # --- a CA, for the tls_client_auth variant --------------------------------
-if [ ! -f ca.key ]; then
+if [[ ! -f ca.key ]]; then
   openssl genrsa -out ca.key 4096 2>/dev/null
   openssl req -x509 -new -key ca.key -sha256 -days 3650 -out ca.crt \
     -subj "/CN=AXIAM Conformance Test CA/O=axiam-conformance" 2>/dev/null
@@ -43,7 +43,7 @@ if [ ! -f ca.key ]; then
 fi
 
 # --- client 1: PKI mTLS ---------------------------------------------------
-if [ ! -f client-mtls.key ]; then
+if [[ ! -f client-mtls.key ]]; then
   openssl req -newkey rsa:2048 -nodes -keyout client-mtls.key -out client-mtls.csr \
     -subj "/CN=axiam-conformance-mtls/O=axiam-conformance" 2>/dev/null
   openssl x509 -req -in client-mtls.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
@@ -54,7 +54,7 @@ if [ ! -f client-mtls.key ]; then
 fi
 
 # --- client 2: self-signed ------------------------------------------------
-if [ ! -f client-self-signed.key ]; then
+if [[ ! -f client-self-signed.key ]]; then
   openssl req -x509 -newkey rsa:2048 -nodes \
     -keyout client-self-signed.key -out client-self-signed.crt -days "$DAYS" \
     -subj "/CN=axiam-conformance-self-signed/O=axiam-conformance" \
@@ -80,7 +80,7 @@ GATEWAY_IP="${GATEWAY_IP:-172.17.0.1}"
 # finishing an interactive module reaches the same server as `localhost`. Both
 # names must be in the certificate or one of the two audiences breaks, and
 # which one broke is not obvious from the error either audience reports.
-if [ ! -f server.key ]; then
+if [[ ! -f server.key ]]; then
   openssl req -newkey rsa:2048 -nodes -keyout server.key -out server.csr \
     -subj "/CN=host.docker.internal/O=axiam-conformance" 2>/dev/null
   openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial \

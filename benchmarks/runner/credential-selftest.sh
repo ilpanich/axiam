@@ -189,7 +189,7 @@ for p in problems:
     print(p)
 PY
 )" || py_out="could not run the credential scanner: python3 failed"
-if [ -n "$py_out" ]; then
+if [[ -n "$py_out" ]]; then
   while IFS= read -r line; do say "$line"; done <<<"$py_out"
 fi
 
@@ -207,16 +207,16 @@ command -v openssl >/dev/null || { say "openssl is required"; exit 1; }
       for name in $(bench_creds_spec "$tgt" | awk '{print $1}'); do unset "$name"; done
       bench_creds_load "$tgt" >/dev/null 2>&1
       f="$(bench_creds_file "$tgt")"
-      [ "$(stat -c %a "$f")" = "600" ] || { echo "stack file for $tgt is mode $(stat -c %a "$f"), not 600"; exit 1; }
+      [[ "$(stat -c %a "$f")" = "600" ]] || { echo "stack file for $tgt is mode $(stat -c %a "$f"), not 600"; exit 1; }
       first=""
       while read -r name kind; do
-        [ -n "$name" ] || continue
+        [[ -n "$name" ]] || continue
         v="${!name:-}"
-        [ -n "$v" ] || { echo "$tgt: $name is empty after bench_creds_load"; exit 1; }
+        [[ -n "$v" ]] || { echo "$tgt: $name is empty after bench_creds_load"; exit 1; }
         case "$kind" in
           pw) [[ "$v" =~ ^Bn-[0-9a-f]{32}-Aa1$ ]] || { echo "$tgt: $name does not have the generated password shape"; exit 1; } ;;
-          hex16) [ "${#v}" -eq 32 ] || { echo "$tgt: $name must be exactly 32 characters (Zitadel's masterkey), is ${#v}"; exit 1; } ;;
-          hex64) [ "${#v}" -eq 64 ] || { echo "$tgt: $name must be 64 hex characters, is ${#v}"; exit 1; } ;;
+          hex16) [[ "${#v}" -eq 32 ]] || { echo "$tgt: $name must be exactly 32 characters (Zitadel's masterkey), is ${#v}"; exit 1; } ;;
+          hex64) [[ "${#v}" -eq 64 ]] || { echo "$tgt: $name must be 64 hex characters, is ${#v}"; exit 1; } ;;
         esac
         first="$first$name=$v;"
       done < <(bench_creds_spec "$tgt")
@@ -224,24 +224,24 @@ command -v openssl >/dev/null || { say "openssl is required"; exit 1; }
       for name in $(bench_creds_spec "$tgt" | awk '{print $1}'); do unset "$name"; done
       bench_creds_load "$tgt" >/dev/null 2>&1
       second=""
-      while read -r name kind; do [ -n "$name" ] && second="$second$name=${!name};"; done < <(bench_creds_spec "$tgt")
-      [ "$first" = "$second" ] || { echo "$tgt: a second bench_creds_load changed the credentials"; exit 1; }
+      while read -r name kind; do [[ -n "$name" ]] && second="$second$name=${!name};"; done < <(bench_creds_spec "$tgt")
+      [[ "$first" = "$second" ]] || { echo "$tgt: a second bench_creds_load changed the credentials"; exit 1; }
       # an exported value wins, and is what the file records
       for name in $(bench_creds_spec "$tgt" | awk '{print $1}'); do unset "$name"; done
       rm -f "$f"
       one="$(bench_creds_spec "$tgt" | awk 'NR==1{print $1}')"
       export "$one=operator'chose \$this"
       bench_creds_load "$tgt" >/dev/null 2>&1
-      [ "${!one}" = "operator'chose \$this" ] || { echo "$tgt: an exported $one did not win over the generated value"; exit 1; }
+      [[ "${!one}" = "operator'chose \$this" ]] || { echo "$tgt: an exported $one did not win over the generated value"; exit 1; }
       unset "$one"; . "$f"
-      [ "${!one}" = "operator'chose \$this" ] || { echo "$tgt: the stack file did not record the exported $one verbatim"; exit 1; }
+      [[ "${!one}" = "operator'chose \$this" ]] || { echo "$tgt: the stack file did not record the exported $one verbatim"; exit 1; }
       # under GitHub Actions every value is registered with the scrubber
       for name in $(bench_creds_spec "$tgt" | awk '{print $1}'); do unset "$name"; done
       masked="$(GITHUB_ACTIONS=true bench_creds_load "$tgt" 2>/dev/null | grep -c '^::add-mask::' || true)"
       want="$(bench_creds_spec "$tgt" | wc -l)"
-      [ "$masked" -eq "$want" ] || { echo "$tgt: $masked of $want credentials were registered with ::add-mask::"; exit 1; }
+      [[ "$masked" -eq "$want" ]] || { echo "$tgt: $masked of $want credentials were registered with ::add-mask::"; exit 1; }
       bench_creds_remove "$tgt"
-      [ ! -e "$f" ] || { echo "$tgt: bench_creds_remove left the stack file"; exit 1; }
+      [[ ! -e "$f" ]] || { echo "$tgt: bench_creds_remove left the stack file"; exit 1; }
     ) || exit 1
   done
 ) > "$T/creds.out" 2>&1 || { say "runner/bench-creds.sh misbehaves:"; sed 's/^/    /' "$T/creds.out" >&2; }
@@ -252,7 +252,7 @@ command -v openssl >/dev/null || { say "openssl is required"; exit 1; }
   for tgt in axiam keycloak zitadel authentik; do
     compose="$BENCH/targets/$tgt/docker-compose.yml"
     while read -r name kind; do
-      [ -n "$name" ] || continue
+      [[ -n "$name" ]] || continue
       # BENCH_PASSWORD and BENCH_ADMIN_PASSWORD are provisioned by the seed, not read
       # by a compose file.
       case "$name" in BENCH_PASSWORD|BENCH_ADMIN_PASSWORD) continue ;; esac
@@ -261,7 +261,7 @@ command -v openssl >/dev/null || { say "openssl is required"; exit 1; }
     done < <(bench_creds_spec "$tgt")
   done
 ) > "$T/names.out" 2>&1 || true
-if [ -s "$T/names.out" ]; then while IFS= read -r line; do say "$line"; done < "$T/names.out"; fi
+if [[ -s "$T/names.out" ]]; then while IFS= read -r line; do say "$line"; done < "$T/names.out"; fi
 
 # --- 4b: every file holding a credential is private FROM CREATION (P23W6-03) ---------
 # Mode 600 set after the bytes are written leaves a window in which the file is the
@@ -279,11 +279,11 @@ if [ -s "$T/names.out" ]; then while IFS= read -r line; do say "$line"; done < "
   mkdir -p "$BENCH_SEED_DIR"; : > "$(bench_creds_file keycloak)"; chmod 644 "$(bench_creds_file keycloak)"
   bench_creds_load keycloak >/dev/null 2>&1
   m="$(stat -c %a "$(bench_creds_file keycloak)")"
-  [ "$m" = "600" ] || echo "a pre-existing empty stack file kept mode $m when the credentials were written into it"
+  [[ "$m" = "600" ]] || echo "a pre-existing empty stack file kept mode $m when the credentials were written into it"
   rm -rf "$BENCH_SEED_DIR"
   bench_creds_load keycloak >/dev/null 2>&1
   m="$(stat -c %a "$BENCH_SEED_DIR")"
-  [ "$m" = "700" ] || echo "bench-creds.sh created the seed directory mode $m, not 700"
+  [[ "$m" = "700" ]] || echo "bench-creds.sh created the seed directory mode $m, not 700"
   # seed.sh's write_seed, run as it is written, with chmod observed: the file must
   # already be 600 when chmod is reached.
   SEED_ENV="$T/modes/seed.env"; TARGET=keycloak; BENCH_USERNAME=u; BENCH_PASSWORD=x
@@ -292,9 +292,9 @@ if [ -s "$T/names.out" ]; then while IFS= read -r line; do say "$line"; done < "
   eval "$(sed -n '/^seed_env_extra_credentials() {/,/^}/p; /^write_seed() {/,/^}/p' "$HERE/seed.sh")"
   write_seed >/dev/null
   m="$(cat "$T/modes/at-chmod" 2>/dev/null || echo none)"
-  [ "$m" = "600" ] || echo "seed.sh's write_seed created the seed env mode $m and only then made it 600"
+  [[ "$m" = "600" ]] || echo "seed.sh's write_seed created the seed env mode $m and only then made it 600"
 ) > "$T/modes.out" 2>&1 || echo "the file-mode checks could not run" >> "$T/modes.out"
-if [ -s "$T/modes.out" ]; then while IFS= read -r line; do say "$line"; done < "$T/modes.out"; fi
+if [[ -s "$T/modes.out" ]]; then while IFS= read -r line; do say "$line"; done < "$T/modes.out"; fi
 
 # --- 6: no generated credential reaches a cell's meta.json (P23W6-01) ---------------
 # meta.json's `axiam_env` copies the server container's AXIAM__* environment and redacts
@@ -328,7 +328,7 @@ PATH="$T/meta/bin:$PATH" STUB_VALUE="$stub_value" BENCH_SKIP_SEED_CHECK=1 BENCH_
   bash "$HERE/run-benchmark.sh" --target axiam --profile p0-plaintext --scenario jwks_fetch --dry-run \
   > "$T/meta/runner.log" 2>&1 || true
 meta_file="$(find "$T/meta/out" -name '*.meta.json' 2>/dev/null | head -1)"
-if [ -z "$meta_file" ]; then
+if [[ -z "$meta_file" ]]; then
   say "the stubbed AXIAM cell wrote no meta.json (the runner died before recording it?)"
 else
   if grep -rqF -- "$stub_value" "$T/meta/out"; then
@@ -349,5 +349,5 @@ down="$(awk '/^bench-down:/{f=1} f&&/^# Dump a target/{exit} f' "$BENCH/justfile
 grep -q 'bench_creds_remove' <<<"$down" || say "bench-down no longer removes the per-run credentials (.seed/<target>.stack.env)"
 grep -q 'bulk.env' <<<"$down" || say "bench-down no longer removes .seed/<target>.bulk.env — a scaled-fixture record would outlive its datastore and mislabel later cells"
 
-[ "$fail" -eq 0 ] || { echo "[credential-selftest] FAILED" >&2; exit 1; }
+[[ "$fail" -eq 0 ]] || { echo "[credential-selftest] FAILED" >&2; exit 1; }
 echo "[credential-selftest] OK — every compose credential is a required variable, no script/scenario/SDK bench carries a credential default, the scanner flags its witnesses, and bench-creds.sh generates, persists, masks and removes per-run credentials for all four targets."

@@ -47,14 +47,14 @@ OUT="$(python3 "$HERE/median.py" --runs "$TMP/sdk-run-1" "$TMP/sdk-run-2" "$TMP/
 RC=$?
 set -e
 
-[ "$RC" -ne 0 ] || { echo "[median-selftest] expected a non-zero exit for an incomplete merge, got 0" >&2; fail=1; }
+[[ "$RC" -ne 0 ]] || { echo "[median-selftest] expected a non-zero exit for an incomplete merge, got 0" >&2; fail=1; }
 printf '%s\n' "$OUT" | grep -q "sdk-run-2" || {
   echo "[median-selftest] the missing pass (sdk-run-2) is not named in the output:" >&2
   printf '%s\n' "$OUT" >&2; fail=1; }
 
 CS="$TMP/merged/sdk/p2-tls13/csharp.json"
 GO="$TMP/merged/sdk/p2-tls13/go.json"
-[ -f "$CS" ] && [ -f "$GO" ] || { echo "[median-selftest] merged records were not written despite the failure exit — the report must still be produced" >&2; fail=1; }
+[[ -f "$CS" ]] && [[ -f "$GO" ]] || { echo "[median-selftest] merged records were not written despite the failure exit — the report must still be produced" >&2; fail=1; }
 
 python3 - "$CS" "$GO" <<'PY' || fail=1
 import json, sys
@@ -79,5 +79,5 @@ python3 "$HERE/median.py" --runs "$TMP/sdk-run-1" "$TMP/sdk-run-2" "$TMP/sdk-run
   --out "$TMP/merged2" --allow-partial >/dev/null 2>&1 || {
   echo "[median-selftest] --allow-partial should exit 0" >&2; fail=1; }
 
-[ "$fail" -eq 0 ] || { echo "[median-selftest] FAILED" >&2; exit 1; }
+[[ "$fail" -eq 0 ]] || { echo "[median-selftest] FAILED" >&2; exit 1; }
 echo "[median-selftest] OK — an absent pass is named, fails the merge, and still writes the records."

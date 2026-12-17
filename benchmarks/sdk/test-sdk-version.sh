@@ -27,7 +27,7 @@ source "$HERE/_sdkversion.sh"
 
 fail=0
 check() {  # check <label> <got> <want>
-  if [ "$2" != "$3" ]; then
+  if [[ "$2" != "$3" ]]; then
     echo "[sdkversion-selftest] $1: got '$2', want '$3'" >&2
     fail=1
   fi
@@ -122,16 +122,16 @@ SIBLINGS="$HERE/../../.."
 resolved=0
 for lang in rust typescript python go java kotlin csharp php swift c cpp; do
   repo="$SIBLINGS/$(_sdk_repo_dir "$lang")"
-  [ -d "$repo" ] || continue
+  [[ -d "$repo" ]] || continue
   v="$(resolve_sdk_version "$lang")"
-  if [ -z "$v" ]; then
+  if [[ -z "$v" ]]; then
     echo "[sdkversion-selftest] $lang: sibling checkout at $repo resolved to nothing" >&2
     fail=1
   else
     resolved=$((resolved + 1))
   fi
 done
-if [ "$resolved" -gt 0 ]; then
+if [[ "$resolved" -gt 0 ]]; then
   echo "[sdkversion-selftest] resolved $resolved sibling SDK checkout(s) found beside this repo"
 fi
 
@@ -153,5 +153,5 @@ for lang in rust typescript python go java kotlin csharp php swift c cpp; do
     echo "[sdkversion-selftest] $lang/run.sh no longer exports AXIAM_SDK_VERSION" >&2; fail=1; }
 done
 
-[ "$fail" -eq 0 ] || { echo "[sdkversion-selftest] FAILED" >&2; exit 1; }
+[[ "$fail" -eq 0 ]] || { echo "[sdkversion-selftest] FAILED" >&2; exit 1; }
 echo "[sdkversion-selftest] OK — every bench reports the SDK checkout it was built against."

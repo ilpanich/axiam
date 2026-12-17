@@ -19,12 +19,12 @@ emit_pending() {
   # fallback is now a *shape*, not a version: `unknown`, which is honest and
   # cannot silently age.
   local ver="${AXIAM_SDK_VERSION:-}"
-  if [ -z "$ver" ]; then
+  if [[ -z "$ver" ]]; then
     # shellcheck source=/dev/null
     source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_sdkversion.sh"
     ver="$(resolve_sdk_version "$sdk")"
   fi
-  [ -n "$ver" ] || ver="unknown"
+  [[ -n "$ver" ]] || ver="unknown"
   cat <<EOF
 {
   "schema": "axiam.sdk-bench/v1",
@@ -50,6 +50,6 @@ EOF
 }
 
 # Allow direct invocation.
-if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
+if [[ "${BASH_SOURCE[0]}" = "${0}" ]]; then
   emit_pending "${1:?usage: _pending.sh <sdk-name>}"
 fi

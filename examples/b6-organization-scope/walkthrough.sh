@@ -67,13 +67,13 @@ api_expect() {
   tmp="$(mktemp)"
   local args=(-sS -o "${tmp}" -w '%{http_code}' -X "${method}" -c "${jar}" -b "${jar}"
     -H "Content-Type: application/json")
-  [ -n "${csrf}" ]  && args+=(-H "X-CSRF-Token: ${csrf}")
-  [ -n "${tenant}" ] && args+=(-H "X-Axiam-Tenant: ${tenant}")
-  [ -n "${body}" ]  && args+=(-d "${body}")
+  [[ -n "${csrf}" ]]  && args+=(-H "X-CSRF-Token: ${csrf}")
+  [[ -n "${tenant}" ]] && args+=(-H "X-Axiam-Tenant: ${tenant}")
+  [[ -n "${body}" ]]  && args+=(-d "${body}")
   status=$(curl "${args[@]}" "${AXIAM_URL}${path}")
   resp="$(cat "${tmp}")"
   rm -f "${tmp}"
-  if [ "${status}" != "${want_status}" ]; then
+  if [[ "${status}" != "${want_status}" ]]; then
     fail "${method} ${path} -> ${status} (wanted ${want_status}): ${resp}"
   fi
   printf '%s' "${resp}"
@@ -82,9 +82,9 @@ api_expect() {
 log "waiting for ${AXIAM_URL}/health ..."
 for i in $(seq 1 30); do
   status=$(curl -s -o /dev/null -w '%{http_code}' "${AXIAM_URL}/health" 2>/dev/null || true)
-  [ "${status}" = "200" ] && break
+  [[ "${status}" = "200" ]] && break
   sleep 2
-  [ "${i}" = "30" ] && fail "server never became healthy"
+  [[ "${i}" = "30" ]] && fail "server never became healthy"
 done
 
 # ---------------------------------------------------------------------------
@@ -101,10 +101,10 @@ ORG_LOGIN=$(curl -sS -D "${HDRS}" -c "${ORG_JAR}" -H "Content-Type: application/
   "${AXIAM_URL}/api/v1/auth/login")
 ORG_CSRF=$(grep -i '^x-csrf-token:' "${HDRS}" | tail -1 | tr -d '\r' | cut -d' ' -f2-)
 rm -f "${HDRS}"
-[ -n "${ORG_CSRF}" ] || fail "no X-CSRF-Token on the login response: ${ORG_LOGIN}"
+[[ -n "${ORG_CSRF}" ]] || fail "no X-CSRF-Token on the login response: ${ORG_LOGIN}"
 
 ORG_LEVEL=$(printf '%s' "${ORG_LOGIN}" | jq -r '.user.organization_level')
-[ "${ORG_LEVEL}" = "true" ] \
+[[ "${ORG_LEVEL}" = "true" ]] \
   || fail "expected organization_level=true, got ${ORG_LEVEL}: ${ORG_LOGIN}"
 ORG_TENANT_ID=$(printf '%s' "${ORG_LOGIN}" | jq -r '.user.tenant_id')
 ok "signed in with no tenant; organization_level=true (org tenant ${ORG_TENANT_ID})"
@@ -112,7 +112,7 @@ ok "signed in with no tenant; organization_level=true (org tenant ${ORG_TENANT_I
 # The organization id, needed to create tenants under it.
 ORG_ID=$(api_expect GET "${ORG_JAR}" "" /api/v1/organizations '' 200 \
   | jq -r 'if type == "array" then .[0].id else .items[0].id end')
-[ "${ORG_ID}" != "null" ] || fail "could not resolve the organization id"
+[[ "${ORG_ID}" != "null" ]] || fail "could not resolve the organization id"
 
 # ---------------------------------------------------------------------------
 # 2. Create a tenant.
@@ -164,7 +164,7 @@ ADMIN_ID=$(printf '%s' "${ORG_LOGIN}" | jq -r '.user.id')
 
 ME_WHILE_SWITCHED=$(api_expect GET "${ORG_JAR}" "" "/api/v1/users/${ADMIN_ID}" '' 200 "${TENANT_B}")
 ME_TENANT=$(printf '%s' "${ME_WHILE_SWITCHED}" | jq -r '.tenant_id')
-[ "${ME_TENANT}" = "${ORG_TENANT_ID}" ] \
+[[ "${ME_TENANT}" = "${ORG_TENANT_ID}" ]] \
   || fail "own profile must come back from the organization scope, got ${ME_TENANT}"
 ok "own profile loads, and reports the tenant it actually lives in"
 
@@ -212,7 +212,7 @@ api_expect PUT "${ORG_JAR}" "${ORG_CSRF}" "/api/v1/users/${TA_USER}" \
 # roles, since without them there would be nothing here to assign.
 ROLES=$(api_expect GET "${ORG_JAR}" "" '/api/v1/roles?search=super-admin' '' 200 "${TENANT_A}")
 TA_ROLE=$(printf '%s' "${ROLES}" | jq -r '.items[] | select(.name == "super-admin") | .id')
-if [ -z "${TA_ROLE}" ] || [ "${TA_ROLE}" = "null" ]; then
+if [[ -z "${TA_ROLE}" ]] || [[ "${TA_ROLE}" = "null" ]]; then
   fail "tenant ${TENANT_A_SLUG} has no seeded super-admin role: ${ROLES}"
 fi
 ok "the new tenant was seeded with its default roles"
@@ -231,7 +231,7 @@ TA_LOGIN=$(curl -sS -D "${HDRS}" -c "${TA_JAR}" -H "Content-Type: application/js
   "${AXIAM_URL}/api/v1/auth/login")
 rm -f "${HDRS}"
 TA_LEVEL=$(printf '%s' "${TA_LOGIN}" | jq -r '.user.organization_level')
-[ "${TA_LEVEL}" = "false" ] \
+[[ "${TA_LEVEL}" = "false" ]] \
   || fail "a tenant user must not be organization_level: ${TA_LOGIN}"
 ok "tenant admin signed in; organization_level=false"
 
@@ -275,7 +275,7 @@ api_expect PUT "${ORG_JAR}" "${ORG_CSRF}" "/api/v1/users/${SA_USER}" \
 # assignment names the tenants it reaches.
 ORG_ROLES=$(api_expect GET "${ORG_JAR}" "" '/api/v1/roles?search=super-admin' '' 200)
 ORG_ROLE=$(printf '%s' "${ORG_ROLES}" | jq -r '.items[] | select(.name == "super-admin") | .id')
-if [ -z "${ORG_ROLE}" ] || [ "${ORG_ROLE}" = "null" ]; then
+if [[ -z "${ORG_ROLE}" ]] || [[ "${ORG_ROLE}" = "null" ]]; then
   fail "the organization scope has no super-admin role: ${ORG_ROLES}"
 fi
 
@@ -290,16 +290,16 @@ SA_LOGIN=$(curl -sS -D "${HDRS}" -c "${SA_JAR}" -H "Content-Type: application/js
   "${AXIAM_URL}/api/v1/auth/login")
 SA_CSRF=$(grep -i '^x-csrf-token:' "${HDRS}" | tail -1 | tr -d '\r' | cut -d' ' -f2-)
 rm -f "${HDRS}"
-[ -n "${SA_CSRF}" ] || fail "no X-CSRF-Token on the login response: ${SA_LOGIN}"
+[[ -n "${SA_CSRF}" ]] || fail "no X-CSRF-Token on the login response: ${SA_LOGIN}"
 SA_LEVEL=$(printf '%s' "${SA_LOGIN}" | jq -r '.user.organization_level')
-[ "${SA_LEVEL}" = "true" ] \
+[[ "${SA_LEVEL}" = "true" ]] \
   || fail "the restricted account must still be organization_level: ${SA_LOGIN}"
 ok "signed in; organization_level=true, and yet:"
 
 log "  /auth/me reports the tenants it reaches, and withholds the wildcard"
 SA_ME=$(api_expect GET "${SA_JAR}" "" /api/v1/auth/me '' 200 "${TENANT_A}")
 SA_REACH=$(printf '%s' "${SA_ME}" | jq -r '.user.reachable_tenant_ids | join(",")')
-[ "${SA_REACH}" = "${TENANT_A}" ] \
+[[ "${SA_REACH}" = "${TENANT_A}" ]] \
   || fail "reachable_tenant_ids should be exactly ${TENANT_A}, got '${SA_REACH}'"
 # `*` short-circuits every client-side permission check. Emitting it for an
 # account the server refuses organization-level actions is how an admin UI ends

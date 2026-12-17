@@ -29,7 +29,7 @@ CERT_MARGIN_SECS="${BENCH_CERT_MARGIN_SECS:-172800}"
 certs_still_valid() {
   local f
   for f in ca.crt server.crt client.crt; do
-    [ -f "$f" ] || return 1
+    [[ -f "$f" ]] || return 1
     openssl x509 -in "$f" -noout -checkend "$CERT_MARGIN_SECS" >/dev/null 2>&1 || return 1
   done
   # Chain-verify rather than trust three independent expiry checks: a partial
@@ -38,7 +38,7 @@ certs_still_valid() {
   openssl verify -CAfile ca.crt server.crt >/dev/null 2>&1 || return 1
   openssl verify -CAfile ca.crt client.crt >/dev/null 2>&1 || return 1
 }
-if [ -f ca.crt ] && [ "${1:-}" != "--force" ]; then
+if [[ -f ca.crt ]] && [[ "${1:-}" != "--force" ]]; then
   if certs_still_valid; then
     echo "[gen-certs] certs already exist in $DIR and are valid (use --force to regenerate)"
     exit 0

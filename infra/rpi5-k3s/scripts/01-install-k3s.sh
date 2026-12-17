@@ -71,7 +71,7 @@ else
     # The installer is piped from the network, which is how k3s is distributed.
     # It is pinned to an exact version rather than taking whatever is current
     # the day it runs.
-    curl -sfL https://get.k3s.io \
+    curl -sfL --proto '=https' --tlsv1.2 https://get.k3s.io \
         | INSTALL_K3S_VERSION="$K3S_VERSION" \
           INSTALL_K3S_EXEC="server --disable traefik --disable servicelb --write-kubeconfig-mode 0600" \
           sh -
@@ -125,7 +125,7 @@ elif command -v terraform >/dev/null 2>&1; then
 else
     say "Installing OpenTofu $TOFU_VERSION"
     tmpzip="$(mktemp --suffix=.zip)"
-    if curl --fail --location --silent --show-error --retry 3 \
+    if curl --fail --location --silent --show-error --retry 3 --proto '=https' --tlsv1.2 \
             --output "$tmpzip" \
             "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/tofu_${TOFU_VERSION}_linux_${ARCH_SUFFIX}.zip"; then
         tmpdir="$(mktemp -d)"
@@ -148,7 +148,7 @@ if command -v helm >/dev/null 2>&1; then
 else
     say "Installing helm $HELM_VERSION (optional)"
     tmptgz="$(mktemp --suffix=.tgz)"
-    if curl --fail --location --silent --show-error --retry 2 \
+    if curl --fail --location --silent --show-error --retry 2 --proto '=https' --tlsv1.2 \
             --output "$tmptgz" \
             "https://get.helm.sh/helm-${HELM_VERSION}-linux-${ARCH_SUFFIX}.tar.gz"; then
         tmpdir="$(mktemp -d)"

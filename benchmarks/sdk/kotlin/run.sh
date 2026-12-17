@@ -48,13 +48,13 @@ command -v java >/dev/null || { source "$HERE/../_pending.sh"; emit_pending kotl
 
 OUT=""
 OK=0
-if [ -x "$HERE/gradlew" ] && OUT="$("$HERE/gradlew" -q --console=plain run </dev/null)"; then
+if [[ -x "$HERE/gradlew" ]] && OUT="$("$HERE/gradlew" -q --console=plain run </dev/null)"; then
   OK=1
 elif command -v gradle >/dev/null && OUT="$(gradle -q --console=plain run </dev/null)"; then
   OK=1
 fi
 
-if [ "$OK" -ne 1 ]; then
+if [[ "$OK" -ne 1 ]]; then
   source "$HERE/../_pending.sh"
   emit_pending kotlin
   exit 0

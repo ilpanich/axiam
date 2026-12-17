@@ -58,7 +58,7 @@ POLL_MS="${POLL_MS:-200}"
 # (runner/bench-creds.sh) and written into the seed env by `bench-seed`; there is
 # no default. Take it from the environment, else from the seed env.
 ADMIN_EMAIL="${BENCH_ADMIN_EMAIL:-admin@bench.dev}"
-if [ -z "${BENCH_ADMIN_PASSWORD:-}" ] && [ -f "${BENCH_SEED_DIR:-$BENCH_ROOT/.seed}/axiam.seed.env" ]; then
+if [[ -z "${BENCH_ADMIN_PASSWORD:-}" ]] && [[ -f "${BENCH_SEED_DIR:-$BENCH_ROOT/.seed}/axiam.seed.env" ]]; then
   # shellcheck disable=SC1090
   BENCH_ADMIN_PASSWORD="$(. "${BENCH_SEED_DIR:-$BENCH_ROOT/.seed}/axiam.seed.env" >/dev/null 2>&1; printf '%s' "${BENCH_ADMIN_PASSWORD:-}")"
 fi
@@ -76,7 +76,7 @@ command -v docker >/dev/null || die "docker is required (out-of-band DB write)"
 
 # --- fixtures ---------------------------------------------------------------
 SEED_ENV="$BENCH_ROOT/.seed/axiam.seed.env"
-[ -f "$SEED_ENV" ] || die "missing $SEED_ENV — run 'just target=axiam bench-seed' first"
+[[ -f "$SEED_ENV" ]] || die "missing $SEED_ENV — run 'just target=axiam bench-seed' first"
 # shellcheck disable=SC1090
 source "$SEED_ENV"
 : "${BENCH_TENANT_SLUG:?}" "${BENCH_ORG_SLUG:?}" "${BENCH_USERNAME:?}" "${BENCH_PASSWORD:?}"
@@ -88,8 +88,8 @@ CACHE_ENABLED="$(srv_env | sed -n 's/^AXIAM__AUTHZ__DECISION_CACHE_ENABLED=//p')
 TTL_SECS="${TTL_SECS:-$(srv_env | sed -n 's/^AXIAM__AUTHZ__DECISION_CACHE_TTL_SECS=//p')}"
 TTL_SECS="${TTL_SECS:-5}"
 EXPECT_CACHE="${EXPECT_CACHE:-${CACHE_ENABLED:-unknown}}"
-[ "$EXPECT_CACHE" = "true" ] && EXPECT_CACHE=on
-[ "$EXPECT_CACHE" = "false" ] && EXPECT_CACHE=off
+[[ "$EXPECT_CACHE" = "true" ]] && EXPECT_CACHE=on
+[[ "$EXPECT_CACHE" = "false" ]] && EXPECT_CACHE=off
 case "$EXPECT_CACHE" in on|off) ;; *) die "cannot determine cache state (set EXPECT_CACHE=on|off)";; esac
 note "target=$BASE  cache=$EXPECT_CACHE  ttl=${TTL_SECS}s  poll=${POLL_MS}ms"
 
@@ -97,7 +97,7 @@ DB_USER="$(srv_env | sed -n 's/^AXIAM__DB__USERNAME=//p')"
 DB_PASS="$(srv_env | sed -n 's/^AXIAM__DB__PASSWORD=//p')"
 DB_NS="$(srv_env | sed -n 's/^AXIAM__DB__NAMESPACE=//p')"; DB_NS="${DB_NS:-axiam}"
 DB_DB="$(srv_env | sed -n 's/^AXIAM__DB__DATABASE=//p')"; DB_DB="${DB_DB:-axiam}"
-[ -n "$DB_USER" ] && [ -n "$DB_PASS" ] || die "could not read DB credentials from $SERVER_CONTAINER"
+[[ -n "$DB_USER" ]] && [[ -n "$DB_PASS" ]] || die "could not read DB credentials from $SERVER_CONTAINER"
 
 # Run one SQL statement straight against the datastore, bypassing AXIAM
 # entirely — this is how the invalidation event is suppressed in test B.
@@ -124,7 +124,7 @@ csrf_of() { awk -F'\t' '$6=="axiam_csrf"{v=$7} END{print v}' "$1"; }
 api() {  # JAR METHOD PATH [BODY] -> body, then "\n<http_code>"
   local jar="$1" method="$2" path="$3" data="${4:-}" csrf
   csrf="$(csrf_of "$jar")"
-  if [ -n "$data" ]; then
+  if [[ -n "$data" ]]; then
     curl -sSk -b "$jar" -c "$jar" -X "$method" "$BASE$path" -H 'Content-Type: application/json' \
       -H "X-CSRF-Token: $csrf" -d "$data" -w $'\n%{http_code}'
   else
@@ -139,7 +139,7 @@ check() {
   resp=$(api "$USER_JAR" POST /api/v1/authz/check \
     "{\"action\":\"read\",\"resource_id\":\"$BENCH_RESOURCE_ID\"}")
   code="${resp##*$'\n'}"; body="${resp%$'\n'*}"
-  [ "$code" = "200" ] || { echo "err:$code"; return; }
+  [[ "$code" = "200" ]] || { echo "err:$code"; return; }
   # NB: `.allowed // empty` is WRONG here — jq's `//` treats `false` as empty,
   # so a deny would read as a malformed body.
   case "$(echo "$body" | jq -r 'if .allowed == true then "allow" elif .allowed == false then "deny" else "err" end')" in
@@ -154,7 +154,7 @@ login "$USER_JAR" "$BENCH_USERNAME" "$BENCH_PASSWORD" || die "benchuser login fa
 
 ROLE_ID=$(api "$ADMIN_JAR" GET /api/v1/roles | sed '$d' \
   | jq -r --arg n "$ROLE_NAME" '[.. | objects | select(.name==$n) | .id] | first // empty')
-[ -n "$ROLE_ID" ] || die "role '$ROLE_NAME' not found — is the stack seeded?"
+[[ -n "$ROLE_ID" ]] || die "role '$ROLE_NAME' not found — is the stack seeded?"
 note "role=$ROLE_ID user=$BENCH_SUBJECT_ID resource=$BENCH_RESOURCE_ID"
 
 grant() {  # (re-)assign the seeded role; also a cache-invalidating mutation
@@ -172,7 +172,7 @@ revoke_via_api() {
   resp=$(api "$ADMIN_JAR" DELETE \
     "/api/v1/roles/$ROLE_ID/users/$BENCH_SUBJECT_ID?resource_id=$BENCH_RESOURCE_ID")
   code="${resp##*$'\n'}"
-  [ "$code" = "204" ] || die "REST revocation returned HTTP $code (expected 204): ${resp%$'\n'*}"
+  [[ "$code" = "204" ]] || die "REST revocation returned HTTP $code (expected 204): ${resp%$'\n'*}"
   left=$(db_sql "SELECT count() FROM has_role WHERE in = user:\`$BENCH_SUBJECT_ID\` GROUP ALL;")
   case "$left" in
     *'"count":0'*|'[[]]'|'[]') : ;;
@@ -188,15 +188,15 @@ revoke_out_of_band() {  # no handler runs -> no invalidation event
 # ===========================================================================
 note "--- A: event-driven invalidation (REST role unassign) ---"
 grant
-[ "$(check)" = allow ] || die "precondition failed: seeded user is not allowed before revocation"
-[ "$(check)" = allow ] || die "precondition failed: second check not allowed (entry not cacheable?)"
+[[ "$(check)" = allow ]] || die "precondition failed: seeded user is not allowed before revocation"
+[[ "$(check)" = allow ]] || die "precondition failed: second check not allowed (entry not cacheable?)"
 note "A: entry warm (two consecutive allows)"
 
 t_rev=$(now_ms)
 revoke_via_api
 a_decision="$(check)"
 t_dec=$(now_ms)
-if [ "$a_decision" = deny ]; then
+if [[ "$a_decision" = deny ]]; then
   pass "A: deny served $((t_dec - t_rev)) ms after the REST revocation (invalidation hook fired end to end)"
 else
   fail "A: expected deny immediately after revocation, got '$a_decision' — the invalidate_subject hook did not reach the cache over the wire"
@@ -207,9 +207,9 @@ fi
 # ===========================================================================
 note "--- B: suppressed invalidation (out-of-band DB delete) ---"
 grant
-[ "$(check)" = allow ] || die "precondition failed: re-grant did not restore the allow"
+[[ "$(check)" = allow ]] || die "precondition failed: re-grant did not restore the allow"
 t_insert=$(now_ms)   # this check was the miss that (re-)inserted the entry
-[ "$(check)" = allow ] || die "precondition failed: entry not warm before the out-of-band delete"
+[[ "$(check)" = allow ]] || die "precondition failed: entry not warm before the out-of-band delete"
 
 revoke_out_of_band
 left=$(db_sql "SELECT count() FROM has_role WHERE in = user:\`$BENCH_SUBJECT_ID\` GROUP ALL;")
@@ -231,18 +231,18 @@ while :; do
     deny)  t_first_deny=$t_now; break ;;
     err:*) die "unexpected response during poll: $d" ;;
   esac
-  [ "$t_now" -gt "$deadline" ] && break
+  [[ "$t_now" -gt "$deadline" ]] && break
   sleep "$(awk -v m="$POLL_MS" 'BEGIN{printf "%.3f", m/1000}')"
 done
 
-if [ -z "$t_first_deny" ]; then
+if [[ -z "$t_first_deny" ]]; then
   fail "B: still allowing $(( (t_now - t_insert) / 1000 ))s after the out-of-band revocation — the TTL bound did not hold"
 else
   age_ms=$((t_first_deny - t_insert))
   since_del=$((t_first_deny - t_del))
   note "B: first deny at entry-age ${age_ms} ms (${since_del} ms after the DB delete); stale allows observed: $stale_allows"
-  if [ "$EXPECT_CACHE" = on ]; then
-    if [ "$stale_allows" -lt 1 ]; then
+  if [[ "$EXPECT_CACHE" = on ]]; then
+    if [[ "$stale_allows" -lt 1 ]]; then
       fail "B: no stale allow observed with the cache ON — the suppression or the warm-up did not work, so the TTL bound was not actually exercised"
     else
       pass "B: stale allow observed ($stale_allows polls) — the suppressed-event window is real"
@@ -250,13 +250,13 @@ else
     # The entry is stamped at INSERT and a hit does not refresh it, so the
     # bound is measured from t_insert, not from the delete. 1.5 s of slack
     # covers one clamped request (p50 ~1 s on a rate-limit-clamped host).
-    if [ "$age_ms" -le $((TTL_SECS * 1000 + 1500)) ]; then
+    if [[ "$age_ms" -le $((TTL_SECS * 1000 + 1500)) ]]; then
       pass "B: stale allow bounded by the TTL (${age_ms} ms <= ${TTL_SECS}s + 1.5s slack)"
     else
       fail "B: stale allow outlived the TTL (${age_ms} ms > ${TTL_SECS}s + 1.5s slack)"
     fi
   else
-    if [ "$stale_allows" -eq 0 ]; then
+    if [[ "$stale_allows" -eq 0 ]]; then
       pass "B (control, cache OFF): the very first check after the out-of-band delete already denied — no stale window without the cache"
     else
       fail "B (control, cache OFF): $stale_allows stale allow(s) with the cache disabled — something other than the decision cache is caching decisions"
@@ -267,10 +267,10 @@ fi
 # --- restore the fixture so the stack stays usable for benchmarking ---------
 grant
 restored="$(check)"
-[ "$restored" = allow ] && note "fixture restored (allow)" || fail "could not restore the seeded assignment (got '$restored')"
+[[ "$restored" = allow ]] && note "fixture restored (allow)" || fail "could not restore the seeded assignment (got '$restored')"
 
 echo
-if [ "$FAILURES" -eq 0 ]; then
+if [[ "$FAILURES" -eq 0 ]]; then
   note "ALL CHECKS PASSED (cache=$EXPECT_CACHE)"
 else
   note "$FAILURES CHECK(S) FAILED (cache=$EXPECT_CACHE)"

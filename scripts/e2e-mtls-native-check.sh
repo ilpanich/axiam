@@ -92,7 +92,7 @@ docker inspect "$SRC_CONTAINER" >/dev/null 2>&1 || {
 
 WORK=$(mktemp -d)
 cleanup() {
-  if [ "${KEEP_SIDECAR:-0}" = "1" ]; then
+  if [[ "${KEEP_SIDECAR:-0}" = "1" ]]; then
     info "KEEP_SIDECAR=1 — leaving $SIDECAR running on :$TLS_PORT"
   else
     docker rm -f "$SIDECAR" >/dev/null 2>&1
@@ -109,20 +109,20 @@ CODE=$(curl -sk -c "$JAR" -D "$HDRS" -o /dev/null -w '%{http_code}' \
   -H 'Content-Type: application/json' \
   -d "{\"org_slug\":\"$ORG_SLUG\",\"username_or_email\":\"$ADMIN_EMAIL\",\"password\":\"$ADMIN_PASSWORD\"}" \
   "$AXIAM_URL/api/v1/auth/login")
-[ "$CODE" = "200" ] || { fail "sign-in returned $CODE"; exit 1; }
+[[ "$CODE" = "200" ]] || { fail "sign-in returned $CODE"; exit 1; }
 CSRF=$(grep -i '^x-csrf-token:' "$HDRS" | tail -1 | tr -d '\r' | cut -d' ' -f2-)
 ORG_ID=$(curl -sk -b "$JAR" "$AXIAM_URL/api/v1/organizations" \
   | jq -r --arg s "$ORG_SLUG" '(.items // .) | map(select(.slug == $s)) | .[0].id // empty')
 TENANT_ID=$(curl -sk -b "$JAR" "$AXIAM_URL/api/v1/organizations/$ORG_ID/tenants" \
   | jq -r --arg s "$TENANT_SLUG" '(.items // .) | map(select(.slug == $s)) | .[0].id // empty')
-[ -n "$ORG_ID" ] && [ -n "$TENANT_ID" ] || { fail "could not resolve org/tenant"; exit 1; }
+[[ -n "$ORG_ID" ]] && [[ -n "$TENANT_ID" ]] || { fail "could not resolve org/tenant"; exit 1; }
 pass "org=$ORG_ID tenant=$TENANT_ID"
 
 api() { # method path [body]
   local m="$1" p="$2" b="${3:-}"
   local -a a=(-sk -b "$JAR" -X "$m" -H 'Content-Type: application/json'
               -H "X-CSRF-Token: $CSRF" -H "X-Axiam-Tenant: $TENANT_ID")
-  [ -n "$b" ] && a+=(-d "$b")
+  [[ -n "$b" ]] && a+=(-d "$b")
   curl "${a[@]}" -o "$WORK/resp.json" -w '%{http_code}' "$AXIAM_URL$p"
 }
 
@@ -135,11 +135,11 @@ info "issued here, not looked up: a private key is returned once, at generation"
 
 ANCHOR_ID=$(curl -sk -b "$JAR" "$AXIAM_URL/api/v1/organizations/$ORG_ID/ca-certificates" \
   | jq -r 'map(select(.mtls_trust_anchor == true)) | .[0].id // empty' 2>/dev/null)
-if [ -z "$ANCHOR_ID" ]; then
+if [[ -z "$ANCHOR_ID" ]]; then
   api POST "/api/v1/organizations/$ORG_ID/ca-certificates" \
     "{\"subject\":\"mx-native-anchor-$STAMP\",\"key_algorithm\":\"Ed25519\",\"validity_days\":90}" >/dev/null
   ANCHOR_ID=$(jq -r '.id // empty' "$WORK/resp.json")
-  [ -n "$ANCHOR_ID" ] || { fail "could not mint a CA"; exit 1; }
+  [[ -n "$ANCHOR_ID" ]] || { fail "could not mint a CA"; exit 1; }
   api PUT "/api/v1/organizations/$ORG_ID/ca-certificates/$ANCHOR_ID/mtls-trust-anchor" \
     '{"enabled":true}' >/dev/null
 fi
@@ -147,7 +147,7 @@ pass "trusted anchor CA: $ANCHOR_ID"
 
 UNTRUSTED_ID=$(curl -sk -b "$JAR" "$AXIAM_URL/api/v1/organizations/$ORG_ID/ca-certificates" \
   | jq -r 'map(select(.mtls_trust_anchor != true)) | .[0].id // empty' 2>/dev/null)
-if [ -z "$UNTRUSTED_ID" ]; then
+if [[ -z "$UNTRUSTED_ID" ]]; then
   api POST "/api/v1/organizations/$ORG_ID/ca-certificates" \
     "{\"subject\":\"mx-native-untrusted-$STAMP\",\"key_algorithm\":\"Ed25519\",\"validity_days\":90}" >/dev/null
   UNTRUSTED_ID=$(jq -r '.id // empty' "$WORK/resp.json")
@@ -162,7 +162,7 @@ issue() { # <name> <issuer-ca-id>
   jq -r '.public_cert_pem // .certificate.public_cert_pem // empty' "$WORK/resp.json" > "$WORK/$name.crt"
   jq -r '.private_key_pem // empty' "$WORK/resp.json" > "$WORK/$name.key"
   jq -r '.id' "$WORK/resp.json" > "$WORK/$name.id"
-  [ -s "$WORK/$name.crt" ] && [ -s "$WORK/$name.key" ] || { fail "$name: no cert/key in the response"; return 1; }
+  [[ -s "$WORK/$name.crt" ]] && [[ -s "$WORK/$name.key" ]] || { fail "$name: no cert/key in the response"; return 1; }
 }
 
 create_sa() { api POST "/api/v1/service-accounts" "{\"name\":\"$1\",\"description\":\"native mtls check\"}" >/dev/null
@@ -170,7 +170,7 @@ create_sa() { api POST "/api/v1/service-accounts" "{\"name\":\"$1\",\"descriptio
 bind_cert() { api POST "/api/v1/service-accounts/$1/bind-certificate" "{\"certificate_id\":\"$2\"}"; }
 
 SA_ID=$(create_sa "mx-native-sa-$STAMP")
-[ -n "$SA_ID" ] || { fail "could not create a service account"; exit 1; }
+[[ -n "$SA_ID" ]] || { fail "could not create a service account"; exit 1; }
 pass "service account: $SA_ID"
 
 issue "native-bound-$STAMP" "$ANCHOR_ID" || exit 1
@@ -197,7 +197,7 @@ fi
 # Under the CA that was never flagged — and bound, so a refusal cannot be
 # explained by a missing binding.
 SA_UNTRUSTED=$(create_sa "mx-native-sa-untrusted-$STAMP")
-if [ -n "$UNTRUSTED_ID" ] && issue "native-untrusted-$STAMP" "$UNTRUSTED_ID"; then
+if [[ -n "$UNTRUSTED_ID" ]] && issue "native-untrusted-$STAMP" "$UNTRUSTED_ID"; then
   bind_cert "$SA_UNTRUSTED" "$(cat "$WORK/native-untrusted-$STAMP.id")" >/dev/null
   pass "native-untrusted-$STAMP issued under the non-anchor CA and bound"
 fi
@@ -217,7 +217,7 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
 chmod 644 "$TLSDIR/server.key" "$TLSDIR/server.pem"
 
 NETWORK=$(docker inspect "$SRC_CONTAINER" --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}' | head -1)
-[ -n "$NETWORK" ] || { fail "could not resolve the stack network"; exit 1; }
+[[ -n "$NETWORK" ]] || { fail "could not resolve the stack network"; exit 1; }
 info "network: $NETWORK"
 
 # Reuse the running server's own environment verbatim. Copying the values by
@@ -248,7 +248,7 @@ info "inherited ${#ENV_ARGS[@]} environment entries from $SRC_CONTAINER"
 # anchors) — the server reads its secrets over both before it serves anything.
 MOUNT_ARGS=()
 while IFS= read -r m; do
-  [ -n "$m" ] && MOUNT_ARGS+=(-v "$m")
+  [[ -n "$m" ]] && MOUNT_ARGS+=(-v "$m")
 done < <(docker inspect "$SRC_CONTAINER" \
   --format '{{range .Mounts}}{{if eq .Type "bind"}}{{.Source}}:{{.Destination}}:ro{{println}}{{end}}{{end}}')
 
@@ -278,7 +278,7 @@ for _ in $(seq 1 60); do
   if curl -sk -o /dev/null --max-time 3 "$TLS_URL/health" 2>/dev/null; then READY=1; break; fi
   sleep 1
 done
-[ "$READY" = "1" ] && pass "the sidecar answers over TLS on :$TLS_PORT" || {
+[[ "$READY" = "1" ]] && pass "the sidecar answers over TLS on :$TLS_PORT" || {
   fail "the sidecar never became ready"; docker logs "$SIDECAR" 2>&1 | tail -40; exit 1; }
 
 LOG="$WORK/sidecar.log"
@@ -342,9 +342,9 @@ sub_of() { # decode the access token's `sub`
 }
 
 CODE=$(device_native "native-bound-$STAMP")
-if [ "$CODE" = "200" ]; then
+if [[ "$CODE" = "200" ]]; then
   SUB=$(sub_of)
-  if [ "$SUB" = "$SA_ID" ]; then
+  if [[ "$SUB" = "$SA_ID" ]]; then
     pass "the handshake-verified certificate authenticated as its bound account ($SUB)"
   else
     fail "authenticated, but as '$SUB' rather than the bound account '$SA_ID'"
@@ -352,7 +352,7 @@ if [ "$CODE" = "200" ]; then
   AUD=$(jq -r '.access_token' "$WORK/dev.json" | cut -d. -f2 | tr '_-' '/+' \
     | { read -r p; printf '%s' "$p$(printf '=%.0s' $(seq $(( (4 - ${#p} % 4) % 4 ))))"; } \
     | base64 -d 2>/dev/null | jq -r '.aud // empty')
-  [ "$AUD" = "axiam:m2m" ] && pass "the token carries aud=$AUD, not a user audience" \
+  [[ "$AUD" = "axiam:m2m" ]] && pass "the token carries aud=$AUD, not a user audience" \
                            || fail "expected aud=axiam:m2m, got '${AUD:-<none>}'"
 else
   fail "expected 200 from the native path, got HTTP $CODE: $(head -c 200 "$WORK/dev.json")"
@@ -363,12 +363,12 @@ echo
 echo "== 3. A certificate under a CA that is not an anchor is refused by rustls ="
 info "this is a TRANSPORT failure — the connection never becomes an HTTP request"
 
-if [ -s "$WORK/native-untrusted-$STAMP.crt" ]; then
+if [[ -s "$WORK/native-untrusted-$STAMP.crt" ]]; then
   CODE=$(device_native "native-untrusted-$STAMP")
   CURL_RC=$?
-  if [ "$CODE" = "000" ]; then
+  if [[ "$CODE" = "000" ]]; then
     pass "the handshake was refused before any HTTP status ($(tr -d '\n' < "$WORK/curl.err" | cut -c1-110))"
-  elif [ "$CODE" = "200" ]; then
+  elif [[ "$CODE" = "200" ]]; then
     fail "a certificate under a CA that was never flagged AUTHENTICATED (HTTP 200)"
   else
     fail "expected a handshake failure; got HTTP $CODE (rc=$CURL_RC)"
@@ -383,7 +383,7 @@ echo "== 4. AXIAM's own checks still run on top of the handshake ===============
 info "a revoked certificate is chain-valid, so rustls accepts it; the refusal"
 info "has to come from axiam-pki"
 
-if [ -s "$WORK/native-revoked-$STAMP.crt" ]; then
+if [[ -s "$WORK/native-revoked-$STAMP.crt" ]]; then
   CODE=$(device_native "native-revoked-$STAMP")
   case "$CODE" in
     401|403) pass "a revoked certificate completed the handshake and was refused (HTTP $CODE)" ;;
@@ -402,17 +402,17 @@ echo "== 5. A header cannot override the verified peer certificate =============
 info "present native-bound over TLS, and native-other (a DIFFERENT, equally"
 info "valid, equally bound certificate) in the header — the verified one wins"
 
-if [ -s "$WORK/native-other-$STAMP.crt" ] && [ -n "$SA_OTHER" ]; then
+if [[ -s "$WORK/native-other-$STAMP.crt" ]] && [[ -n "$SA_OTHER" ]]; then
   SPOOF=$(jq -sRr @uri < "$WORK/native-other-$STAMP.crt")
   CODE=$(curl -s --cacert "$TLSDIR/server.pem" \
     --cert "$WORK/native-bound-$STAMP.crt" --key "$WORK/native-bound-$STAMP.key" \
     -H "X-Client-Certificate: $SPOOF" \
     -X POST "$TLS_URL/api/v1/auth/device" -o "$WORK/dev.json" -w '%{http_code}')
-  if [ "$CODE" = "200" ]; then
+  if [[ "$CODE" = "200" ]]; then
     SUB=$(sub_of)
-    if [ "$SUB" = "$SA_ID" ]; then
+    if [[ "$SUB" = "$SA_ID" ]]; then
       pass "the header was ignored; the identity is the handshake's ($SUB)"
-    elif [ "$SUB" = "$SA_OTHER" ]; then
+    elif [[ "$SUB" = "$SA_OTHER" ]]; then
       fail "the X-Client-Certificate header OVERRODE the rustls-verified certificate \
 — a spoofable identity on the native path"
     else
@@ -439,7 +439,7 @@ CODE=$(curl -sk -c "$JAR" -D "$HDRS" -o /dev/null -w '%{http_code}' \
   -H 'Content-Type: application/json' \
   -d "{\"org_slug\":\"$ORG_SLUG\",\"username_or_email\":\"$ADMIN_EMAIL\",\"password\":\"$ADMIN_PASSWORD\"}" \
   "$AXIAM_URL/api/v1/auth/login")
-if [ "$CODE" = "200" ]; then
+if [[ "$CODE" = "200" ]]; then
   CSRF=$(grep -i '^x-csrf-token:' "$HDRS" | tail -1 | tr -d '\r' | cut -d' ' -f2-)
 else
   fail "could not re-authenticate before the reload assertion (HTTP $CODE)"
@@ -447,7 +447,7 @@ fi
 
 CODE=$(api PUT "/api/v1/organizations/$ORG_ID/ca-certificates/$ANCHOR_ID/mtls-trust-anchor" \
   '{"enabled":false}')
-if [ "$CODE" -lt 300 ] 2>/dev/null; then
+if [[ "$CODE" -lt 300 ]] 2>/dev/null; then
   # The toggle went through the proxy-path server; the sidecar shares the
   # database but holds its own listener, so give it its own reload.
   docker restart "$SIDECAR" >/dev/null 2>&1
@@ -455,10 +455,10 @@ if [ "$CODE" -lt 300 ] 2>/dev/null; then
     curl -sk -o /dev/null --max-time 3 "$TLS_URL/health" 2>/dev/null && break; sleep 1
   done
   CODE=$(device_native "native-bound-$STAMP")
-  if [ "$CODE" = "000" ]; then
+  if [[ "$CODE" = "000" ]]; then
     pass "with the anchor un-flagged, the same certificate is refused at the handshake"
     RELOAD_OK=1
-  elif [ "$CODE" = "200" ]; then
+  elif [[ "$CODE" = "200" ]]; then
     fail "un-flagging the anchor did not stop the certificate authenticating"
   else
     fail "expected a handshake refusal after un-flagging; got HTTP $CODE"
@@ -471,13 +471,13 @@ fi
 # scripts and the Playwright matrix depend on.
 api PUT "/api/v1/organizations/$ORG_ID/ca-certificates/$ANCHOR_ID/mtls-trust-anchor" \
   '{"enabled":true}' >/dev/null
-if [ "$RELOAD_OK" = "1" ]; then
+if [[ "$RELOAD_OK" = "1" ]]; then
   docker restart "$SIDECAR" >/dev/null 2>&1
   for _ in $(seq 1 60); do
     curl -sk -o /dev/null --max-time 3 "$TLS_URL/health" 2>/dev/null && break; sleep 1
   done
   CODE=$(device_native "native-bound-$STAMP")
-  [ "$CODE" = "200" ] && pass "re-flagging the anchor restores it" \
+  [[ "$CODE" = "200" ]] && pass "re-flagging the anchor restores it" \
                       || fail "re-flagging did not restore the certificate (HTTP $CODE)"
 fi
 info "anchor $ANCHOR_ID left flagged, as the rest of the suite expects"
@@ -487,4 +487,4 @@ echo
 echo "=========================================================================="
 printf 'native mTLS: \033[32m%d passed\033[0m, \033[31m%d failed\033[0m, \033[33m%d unverified\033[0m\n' \
   "$PASS" "$FAIL" "$UNVERIFIED"
-[ "$FAIL" -eq 0 ]
+[[ "$FAIL" -eq 0 ]]

@@ -74,7 +74,7 @@ esac
 # an error for the first one (the server), a skip for the rest.
 LIVE=""
 for c in $CONTAINERS; do
-  if [ "$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null || true)" = "true" ]; then
+  if [[ "$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null || true)" = "true" ]]; then
     LIVE="${LIVE:+$LIVE }$c"
   fi
 done
@@ -82,16 +82,16 @@ FIRST="${CONTAINERS%% *}"
 case " $LIVE " in *" $FIRST "*) ;; *) echo "[resting] $FIRST is not running — bring the stack up first (just target=$TARGET bench-up)" >&2; exit 1 ;; esac
 
 DEPLOY="${DEPLOY:-}"
-if [ -z "$DEPLOY" ]; then
+if [[ -z "$DEPLOY" ]]; then
   DEPLOY=n/a
-  if [ "$TARGET" = "axiam" ]; then
+  if [[ "$TARGET" = "axiam" ]]; then
     amqp="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' bench-axiam-server 2>/dev/null | sed -n 's/^AXIAM__AMQP__ENABLED=//p' | head -1)"
     case "$amqp" in false|FALSE|False|0) DEPLOY=minimal ;; *) DEPLOY=full ;; esac
   fi
 fi
 
 SUFFIX=""
-[ "$DEPLOY" != minimal ] || SUFFIX="-minimal"
+[[ "$DEPLOY" != minimal ]] || SUFFIX="-minimal"
 OUT="${3:-$BENCH/results/resting/$TARGET$SUFFIX}"
 mkdir -p "$OUT"
 SAMPLES="$OUT/$STAGE-samples.csv"
@@ -101,7 +101,7 @@ META="$OUT/$STAGE-meta.json"
 PROC_OK=1
 host_pid_of() { docker top "$1" -eo pid 2>/dev/null | tail -n +2 | tr -d ' ' | grep -E '^[0-9]+$' || true; }
 probe_pid="$(host_pid_of "$FIRST" | head -1)"
-if [ -z "$probe_pid" ] || [ ! -r "/proc/$probe_pid/status" ]; then
+if [[ -z "$probe_pid" ]] || [[ ! -r "/proc/$probe_pid/status" ]]; then
   PROC_OK=0
   echo "[resting] WARN: host /proc is not readable for the container's processes (Docker Desktop, or a remote daemon?) — recording the cgroup working set only; rss_kib and rss_anon_kib will read NA." >&2
 fi
@@ -109,7 +109,7 @@ fi
 container_rss() {  # NAME -> "rss_kib,rss_anon_kib"
   local total=0 anon=0 p v a
   for p in $(host_pid_of "$1"); do
-    [ -r "/proc/$p/status" ] || continue
+    [[ -r "/proc/$p/status" ]] || continue
     v="$(awk '/^VmRSS:/ {print $2}' "/proc/$p/status" 2>/dev/null || true)"
     a="$(awk '/^RssAnon:/ {print $2}' "/proc/$p/status" 2>/dev/null || true)"
     total=$(( total + ${v:-0} )); anon=$(( anon + ${a:-0} ))
@@ -130,10 +130,10 @@ sleep "$SETTLE"
 
 echo "epoch_s,container,rss_kib,rss_anon_kib,cgroup_working_set_kib" > "$SAMPLES"
 END=$(( $(date +%s) + DURATION ))
-while [ "$(date +%s)" -lt "$END" ]; do
+while [[ "$(date +%s)" -lt "$END" ]]; do
   ts="$(date +%s)"
   for c in $LIVE; do
-    if [ "$PROC_OK" = 1 ]; then r="$(container_rss "$c")"; else r="NA,NA"; fi
+    if [[ "$PROC_OK" = 1 ]]; then r="$(container_rss "$c")"; else r="NA,NA"; fi
     echo "$ts,$c,$r,$(stats_kib "$c")" >> "$SAMPLES"
   done
   sleep "$INTERVAL"
@@ -144,18 +144,18 @@ done
   echo "{"
   echo "  \"target\": \"$TARGET\", \"deploy_profile\": \"$DEPLOY\", \"stage\": \"$STAGE\","
   echo "  \"measured\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\", \"settle_secs\": $SETTLE, \"duration_secs\": $DURATION, \"interval_secs\": $INTERVAL,"
-  echo "  \"load\": \"none (at rest)\", \"rss_source\": \"$([ "$PROC_OK" = 1 ] && echo /proc || echo cgroup-only)\","
+  echo "  \"load\": \"none (at rest)\", \"rss_source\": \"$([[ "$PROC_OK" = 1 ]] && echo /proc || echo cgroup-only)\","
   echo "  \"host_kernel\": \"$(uname -r)\", \"docker_version\": \"$(docker version --format '{{.Server.Version}}' 2>/dev/null || echo unknown)\","
   echo "  \"containers\": ["
   first=1
   for c in $LIVE; do
-    [ "$first" = 1 ] || echo ","
+    [[ "$first" = 1 ]] || echo ","
     first=0
     img="$(docker inspect -f '{{.Config.Image}}' "$c")"
     # RepoDigests is a property of the image, not of the container.
     dig="$(docker image inspect -f '{{index .RepoDigests 0}}' "$(docker inspect -f '{{.Image}}' "$c")" 2>/dev/null || true)"
     dig="${dig#*@}"
-    [ -n "$dig" ] && [ "$dig" != "<no value>" ] || dig="$(docker inspect -f '{{.Image}}' "$c")"
+    [[ -n "$dig" ]] && [[ "$dig" != "<no value>" ]] || dig="$(docker inspect -f '{{.Image}}' "$c")"
     nano="$(docker inspect -f '{{.HostConfig.NanoCpus}}' "$c")"
     mem="$(docker inspect -f '{{.HostConfig.Memory}}' "$c")"
     started="$(docker inspect -f '{{.State.StartedAt}}' "$c")"

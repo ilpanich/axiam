@@ -39,17 +39,17 @@ SIBLING_SDK="${AXIAM_JAVA_SDK_DIR:-$HERE/../../../../axiam-java-sdk}"
 # Reading the version straight out of the sibling pom means a checkout bump is
 # picked up automatically, with no pom.xml edit here.
 MVN_ARGS=()
-if [ -f "$SIBLING_SDK/pom.xml" ]; then
+if [[ -f "$SIBLING_SDK/pom.xml" ]]; then
   # First <version> under <project> (the sibling's own), not a dependency's:
   # stop at the first match, which in a standard pom is the project version.
   SDK_VERSION="$(sed -n 's:.*<version>\(.*\)</version>.*:\1:p' "$SIBLING_SDK/pom.xml" | head -1)"
-  if [ -n "$SDK_VERSION" ]; then
+  if [[ -n "$SDK_VERSION" ]]; then
     MVN_ARGS+=("-Daxiam.sdk.version=$SDK_VERSION")
     # Install that exact version into ~/.m2 if it isn't there yet. Cheap when
     # it already is (a single directory test), and it is what makes a fresh
     # laptop work with no manual `mvn install` step.
     M2_JAR="$HOME/.m2/repository/io/github/ilpanich/axiam-sdk/$SDK_VERSION"
-    if [ ! -d "$M2_JAR" ]; then
+    if [[ ! -d "$M2_JAR" ]]; then
       echo "[java] axiam-sdk $SDK_VERSION not in ~/.m2 — installing from $SIBLING_SDK" >&2
       mvn -q -f "$SIBLING_SDK/pom.xml" install -DskipTests -Djacoco.skip=true >&2
     fi
@@ -57,7 +57,7 @@ if [ -f "$SIBLING_SDK/pom.xml" ]; then
 fi
 
 if ! mvn -q -e "${MVN_ARGS[@]}" dependency:resolve >/dev/null 2>&1; then
-  if [ -f "$SIBLING_SDK/pom.xml" ]; then
+  if [[ -f "$SIBLING_SDK/pom.xml" ]]; then
     echo "[java] axiam-sdk dependency not resolvable — installing from $SIBLING_SDK" >&2
     mvn -q -f "$SIBLING_SDK/pom.xml" install -DskipTests -Djacoco.skip=true >&2
   fi

@@ -40,7 +40,7 @@ conf_load
 USER_EMAIL="${CONFORMANCE_USER:-conformance-user@axiam.dev}"
 USER_NAME="${USER_EMAIL%%@*}"
 USER_PASS="${CONFORMANCE_USER_PASSWORD:-}"
-if [ -z "$USER_PASS" ]; then
+if [[ -z "$USER_PASS" ]]; then
   # Generated rather than defaulted to a literal: this account can complete an
   # authorization and mint tokens, and a password committed in a repository is
   # one somebody eventually points at something that matters. It is written
@@ -50,7 +50,7 @@ fi
 
 # lib-admin may already be initialised when sourced from register-clients.sh;
 # calling it again would prompt a second time.
-if [ -z "${_ADMIN_MODE:-}" ]; then admin_login; fi
+if [[ -z "${_ADMIN_MODE:-}" ]]; then admin_login; fi
 
 TENANT_QS="?tenant_id=${AXIAM_TENANT_ID}"
 
@@ -60,12 +60,12 @@ RESP=$(axiam_api POST "/api/v1/users$TENANT_QS" "$(jq -n \
   '{username: $u, email: $e, password: $p}')")
 USER_ID=$(jq -r '.id // empty' <<<"$RESP")
 
-if [ -z "$USER_ID" ]; then
+if [[ -z "$USER_ID" ]]; then
   # Re-running the registrar must not be a hard error: iterating on a plan
   # means running this repeatedly, and the account outlives the iteration.
   USER_ID=$(axiam_api GET "/api/v1/users$TENANT_QS&search=$USER_NAME" \
     | jq -r --arg e "$USER_EMAIL" '(.items // .) | map(select(.email == $e)) | .[0].id // empty')
-  [ -n "$USER_ID" ] || { echo "[register-user] could not create or find the user: $RESP" >&2; exit 1; }
+  [[ -n "$USER_ID" ]] || { echo "[register-user] could not create or find the user: $RESP" >&2; exit 1; }
   echo "[register-user]   already existed: $USER_ID"
 else
   echo "[register-user]   created: $USER_ID"
@@ -120,13 +120,13 @@ VERIFY=$(axiam_api GET "/scim/v2/Users/$USER_ID$TENANT_QS")
 GOT_PHONE=$(jq -r '.phoneNumbers[0].value // empty' <<<"$VERIFY")
 GOT_ADDRESS=$(jq -r '.addresses[0].formatted // .addresses[0].streetAddress // empty' <<<"$VERIFY")
 GOT_NAME=$(jq -r '.name.formatted // empty' <<<"$VERIFY")
-if [ -z "$GOT_NAME" ]; then
+if [[ -z "$GOT_NAME" ]]; then
   # `oidcc-claims-essential` asks for `name` as an ESSENTIAL claim, and
   # UserInfo can only release what SCIM provisioned into metadata.scim.
   echo "[register-user] SCIM stored no name.formatted — oidcc-claims-essential needs it" >&2
   exit 1
 fi
-if [ -z "$GOT_PHONE" ] || [ -z "$GOT_ADDRESS" ]; then
+if [[ -z "$GOT_PHONE" ]] || [[ -z "$GOT_ADDRESS" ]]; then
   echo "[register-user] the SCIM patch reported success and stored nothing." >&2
   echo "[register-user]   phoneNumbers: ${GOT_PHONE:-<absent>}" >&2
   echo "[register-user]   addresses:    ${GOT_ADDRESS:-<absent>}" >&2
@@ -177,14 +177,14 @@ PROFILE_VERIFY=$(axiam_api GET "/api/v1/users/$USER_ID$TENANT_QS")
 MISSING=""
 for claim in middle_name nickname profile picture website gender birthdate zoneinfo locale; do
   got=$(jq -r --arg c "$claim" '.metadata.oidc[$c] // empty' <<<"$PROFILE_VERIFY")
-  [ -z "$got" ] && MISSING="$MISSING $claim"
+  [[ -z "$got" ]] && MISSING="$MISSING $claim"
 done
 # The SCIM bucket must have survived the wholesale metadata replacement.
 STILL_NAMED=$(jq -r '.metadata.scim.formatted // empty' <<<"$PROFILE_VERIFY")
-if [ -n "$MISSING" ] || [ -z "$STILL_NAMED" ]; then
+if [[ -n "$MISSING" ]] || [[ -z "$STILL_NAMED" ]]; then
   echo "[register-user] the profile-claim write did not stick." >&2
-  [ -n "$MISSING" ] && echo "[register-user]   missing:$MISSING" >&2
-  [ -z "$STILL_NAMED" ] && echo "[register-user]   metadata.scim.formatted was lost in the merge" >&2
+  [[ -n "$MISSING" ]] && echo "[register-user]   missing:$MISSING" >&2
+  [[ -z "$STILL_NAMED" ]] && echo "[register-user]   metadata.scim.formatted was lost in the merge" >&2
   echo "[register-user] oidcc-scope-profile and -scope-all cannot pass without these." >&2
   exit 1
 fi

@@ -28,11 +28,11 @@ while IFS= read -r -d '' f; do
   DOC_FILES+=("$f")
 done < <(find docs -type f -name '*.md' -print0 | sort -z)
 
-if [ -f claude_dev/security-audit.md ]; then
+if [[ -f claude_dev/security-audit.md ]]; then
   DOC_FILES+=("claude_dev/security-audit.md")
 fi
 
-if [ "${#DOC_FILES[@]}" -eq 0 ]; then
+if [[ "${#DOC_FILES[@]}" -eq 0 ]]; then
   echo "check-doc-links: no doc files found to scan (expected docs/**/*.md)" >&2
   exit 1
 fi
@@ -48,7 +48,7 @@ for doc in "${DOC_FILES[@]}"; do
   # -E: extended regex; the target group excludes ')' and whitespace to
   # avoid swallowing trailing prose.
   while IFS= read -r target; do
-    [ -z "$target" ] && continue
+    [[ -z "$target" ]] && continue
 
     # Skip external / non-filesystem targets.
     case "$target" in
@@ -59,11 +59,11 @@ for doc in "${DOC_FILES[@]}"; do
 
     # Strip a trailing #anchor fragment, if present.
     target_path="${target%%#*}"
-    [ -z "$target_path" ] && continue
+    [[ -z "$target_path" ]] && continue
 
     resolved="$doc_dir/$target_path"
 
-    if [ ! -e "$resolved" ]; then
+    if [[ ! -e "$resolved" ]]; then
       echo "BROKEN LINK: $doc -> $target (resolved: $resolved)"
       broken=$((broken + 1))
     fi
@@ -71,7 +71,7 @@ for doc in "${DOC_FILES[@]}"; do
   done < <(grep -oE '\]\([^) ]+\)' "$doc" | sed -E 's/^\]\((.*)\)$/\1/')
 done
 
-if [ "$broken" -gt 0 ]; then
+if [[ "$broken" -gt 0 ]]; then
   echo ""
   echo "check-doc-links: $broken broken link(s) out of $checked checked across ${#DOC_FILES[@]} file(s)." >&2
   exit 1

@@ -1,0 +1,8 @@
+# The certification window (runbook §11.3). Layered by axiam-tech-up ONLY while
+# ~/axiam-tech/window.on exists (`axiam-tech-up --window on|off`). A separate
+# file because an empty AXIAM__RATE_LIMIT__* value is not "the default".
+services:
+  axiam-server:
+    environment:
+      AXIAM__RATE_LIMIT__LOGIN_PER_MIN: "600"
+      AXIAM__RATE_LIMIT__END_SESSION_PER_MIN: "600"

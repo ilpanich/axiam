@@ -1,0 +1,29 @@
+# axiam.tech: what differs from docker/docker-compose.prod.yml and
+# docker/profiles/prod-security.env. Written by install.sh from
+# infra/axiam-tech-vm/host/compose.override.yml.tmpl; every value is argued in
+# claude_dev/axiam-tech-vm-runbook.md (§1.2, §1.4, §9.2).
+services:
+  axiam-server:
+    # The container's healthcheck must verify the public leaf by name: probing
+    # https://127.0.0.1:8090 (the default) fails the hostname check against a
+    # certificate for @ISSUER_HOST@, and the server reads "unhealthy" for ever.
+    # Inside the container the issuer resolves to the Docker host, where Caddy
+    # (443) and the published back channel (@MTLS_PORT@) answer, so a call the
+    # server makes to its own public URL also takes the public path.
+    extra_hosts:
+      - "@ISSUER_HOST@:host-gateway"
+    ports:
+      # The mTLS back channel. IPv4 only (§1.4). The same listener as :8090.
+      - "0.0.0.0:@MTLS_PORT@:8090"
+    environment:
+      AXIAM__AUTH__JWT_ISSUER: "https://@ISSUER_HOST@"
+      AXIAM__AUTH__OAUTH2_ISSUER_URL: "https://@ISSUER_HOST@"
+      # RFC 8705 §5: certificate clients are sent here.
+      AXIAM__AUTH__OAUTH2_MTLS_BASE_URL: "https://@ISSUER_HOST@:@MTLS_PORT@"
+      # The certification tenant (§11.2); empty until it exists. Set it with
+      # `axiam-tech-up --tenant <uuid>`.
+      AXIAM__AUTH__OAUTH2_DEFAULT_TENANT_ID: "${AXIAM_CERT_TENANT_ID:-}"
+      # tls_client_auth certificates chain to this bundle; the self-signed
+      # variant needs none (optional_self_signed).
+      AXIAM__SERVER__TLS__CLIENT_CA_PATH: "/etc/axiam/server-tls/client-ca.pem"
+      AXIAM_HEALTHCHECK_URL: "https://@ISSUER_HOST@:@MTLS_PORT@/health"

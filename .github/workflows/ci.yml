@@ -190,6 +190,12 @@ jobs:
       - name: Conformance scripts refuse non-numeric knobs
         run: bash conformance/scripts/tests/validate_inputs_test.sh
 
+      # The harness can drive the Foundation's hosted suite with a bearer token
+      # (P-2). The token must never reach curl's command line, an http URL or
+      # the local suite whose TLS is not verified, and -k must stay local-only.
+      - name: Conformance scripts talk to the suite safely
+        run: bash conformance/scripts/tests/suite_client_test.sh
+
   build:
     name: Build
     runs-on: ubuntu-latest
@@ -353,12 +359,22 @@ jobs:
       # its crate is a blind spot waiting for that crate to come back. Failing the
       # job is what makes them get deleted. `command-arguments` lands after the
       # `check` subcommand, which is where this flag belongs.
-      - name: cargo deny
-        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa  # v2
+      #
+      # Installed as a checksum-verified binary rather than through
+      # EmbarkStudios/cargo-deny-action: that action is a Dockerfile action
+      # built `FROM rust:…-alpine` on Docker Hub during job setup, before any
+      # step can point Docker at a mirror, so a Docker Hub rate limit failed
+      # this whole job without running a single check. Same cargo-deny version
+      # (0.22.2) and the same arguments the action passed.
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579  # v2.91.0
         with:
-          command: check
-          arguments: --all-features
-          command-arguments: -D advisory-not-detected
+          tool: cargo-deny@0.22.2
+
+      - name: cargo deny
+        run: >-
+          cargo-deny --log-level warn --manifest-path ./Cargo.toml --all-features
+          check -D advisory-not-detected
 
       # --- npm audit ---
       # `npm audit` POSTs the lockfile to registry.npmjs.org's audit endpoint on
@@ -583,6 +599,14 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      # Docker Hub rate-limits the shared runner addresses; pull through
+      # mirror.gcr.io first (see .github/actions/docker-hub-mirror).
+      - name: Docker Hub mirror
+        uses: ./.github/actions/docker-hub-mirror
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
+
       # Measured on a failing run: after `cargo test --workspace` the runner
       # had 4.4G free of 145G and `target/` alone was 104G; the next feature
       # set (`-p axiam-amqp`, below) then needed fresh dependency artifacts and
@@ -1019,6 +1043,14 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      # Docker Hub rate-limits the shared runner addresses; pull through
+      # mirror.gcr.io first (see .github/actions/docker-hub-mirror).
+      - name: Docker Hub mirror
+        uses: ./.github/actions/docker-hub-mirror
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Start backend services (built from PR source)
         # --build forces the server image to be built from this PR's source code.

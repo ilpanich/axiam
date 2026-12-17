@@ -1,6 +1,6 @@
 # Fix plan — security audit of 2026-12-16
 
-> **Status: NOT STARTED.** Source report:
+> **Status: IN PROGRESS (started 2026-12-17).** Source report:
 > [`security-audit-2026-12-16.md`](security-audit-2026-12-16.md). As each task
 > lands, add an `EXECUTED` block at the head of its section (what shipped, which
 > tests went in, what the plan did not anticipate), in the form
@@ -332,6 +332,20 @@ run for every server, Go and PHP lead.
 
 The orchestrator asks these once, at the start of the session, and records the
 answers here. The default in the last column applies if you do not answer.
+
+> **Answered 2026-12-17** by the maintainer, at the start of the execution
+> session. All five were answered explicitly; no default was applied by
+> omission. D-1 **extends** the default: besides step-up, a changed email
+> address must be verified with the same rule as the first email verification
+> before it takes effect. D-2 to D-5 are the defaults.
+>
+> | ID | Answer |
+> |---|---|
+> | D-1 | Yes, the same rule as `change_password`, **and** the new email address must be verified (same rule as the first email verification) before it is used. |
+> | D-2 | Refuse with 409 while any tenant exists. |
+> | D-3 | Yes: `token.pre_issue` on every grant that mints an access token; `login.post_auth` on external exchange. |
+> | D-4 | Yes, as hardening: resolve an absolute path, or require `AXIAM_OPAQUE_LIBRARY`. |
+> | D-5 | Yes, so MFA must be enforced on the local path. |
 
 | ID | Task | Question | Default |
 |---|---|---|---|

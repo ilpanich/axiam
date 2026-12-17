@@ -146,3 +146,85 @@ conf_require_uint() {
     return 2
   fi
 }
+
+# ---------------------------------------------------------------------------
+# Talking to the suite: the local pinned one, or the hosted one (P-2)
+# ---------------------------------------------------------------------------
+#
+# The harness was written against the pinned suite on this host
+# (`just conformance-up`), which serves upstream's self-signed certificate and
+# needs no credential. A certification run may instead be driven against the
+# Foundation's hosted suite, https://www.certification.openid.net
+# (claude_dev/axiam-tech-vm-runbook.md §11), which differs in exactly two ways:
+#
+#   1. its API wants `Authorization: Bearer <token>` (the token from the user
+#      page of the hosted suite), supplied here as SUITE_API_TOKEN; and
+#   2. it presents a publicly trusted certificate, so there is no reason to
+#      skip verification — and a bearer token must never travel over a
+#      connection that skipped it.
+#
+# So verification is skipped ONLY for the local suite's own host names, and a
+# token is refused outright unless the suite URL is https and verified.
+#
+# Exports: suite_is_local, suite_curl_init (fills SUITE_CURL), suite_curl_cleanup.
+
+# The names the pinned local suite is reached by. Nothing else is "local".
+SUITE_LOCAL_HOSTS="localhost.emobix.co.uk localhost 127.0.0.1 ::1 host.docker.internal"
+
+# suite_is_local URL — 0 when URL's host is one of SUITE_LOCAL_HOSTS.
+suite_is_local() {
+  local host
+  host="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.urlsplit(sys.argv[1]).hostname or "")' "$1" 2>/dev/null)" || return 1
+  [ -n "$host" ] || return 1
+  case " $SUITE_LOCAL_HOSTS " in *" $host "*) return 0 ;; esac
+  return 1
+}
+
+# suite_curl_init URL
+#
+# Sets the global array SUITE_CURL to the curl command every call to the suite
+# uses. Returns 2, with one line on stderr, when the combination is unsafe:
+#
+#   - SUITE_API_TOKEN set and URL not https, or URL a local suite (whose TLS is
+#     not verified): the token would be sent where it can be read or spoofed;
+#   - SUITE_API_TOKEN not a plain token (anything outside the RFC 6750 b64token
+#     alphabet, e.g. a newline that would forge a second header).
+#
+# The token goes into a mode-600 file passed as `-H @file`, never onto curl's
+# command line, where every user on the machine could read it in `ps`. The
+# caller must arrange `trap suite_curl_cleanup EXIT` to remove the file.
+suite_curl_init() {
+  local url="$1"
+  SUITE_CURL=(curl -sS)
+  SUITE_CURL_HEADER_FILE=""
+  if suite_is_local "$url"; then
+    # The pinned suite's certificate is upstream's and self-signed. Scoped to
+    # the harness's conversation with the suite; the suite's connections to
+    # AXIAM verify normally, which is what the tests are about.
+    SUITE_CURL+=(-k)
+  fi
+  [ -n "${SUITE_API_TOKEN:-}" ] || return 0
+
+  local re='^[A-Za-z0-9._~+/=-]+$'
+  if ! [[ "$SUITE_API_TOKEN" =~ $re ]]; then
+    echo "SUITE_API_TOKEN is not a plain bearer token (RFC 6750 b64token); refusing to send it" >&2
+    return 2
+  fi
+  case "$url" in
+    https://*) ;;
+    *) echo "SUITE_API_TOKEN is set but SUITE_BASE_URL is not https; refusing to send it" >&2; return 2 ;;
+  esac
+  if suite_is_local "$url"; then
+    echo "SUITE_API_TOKEN is set for a local suite, whose TLS is not verified; unset it" >&2
+    return 2
+  fi
+  SUITE_CURL_HEADER_FILE="$(umask 077 && mktemp)"
+  printf 'Authorization: Bearer %s\n' "$SUITE_API_TOKEN" > "$SUITE_CURL_HEADER_FILE"
+  SUITE_CURL+=(-H "@$SUITE_CURL_HEADER_FILE")
+}
+
+suite_curl_cleanup() {
+  if [ -n "${SUITE_CURL_HEADER_FILE:-}" ]; then
+    rm -f "$SUITE_CURL_HEADER_FILE"
+  fi
+}

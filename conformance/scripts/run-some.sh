@@ -50,10 +50,11 @@ BASE="${SUITE_BASE_URL:-https://localhost.emobix.co.uk:8442}"
 OUT="${RUN_SOME_OUT:-$HERE/.run/some}"
 mkdir -p "$OUT"
 
-# `-k` is scoped to the harness's own loopback conversation with the suite, for
-# the reason run-plan.sh gives: the suite's certificate is upstream's, and the
-# TLS under test is the suite verifying AXIAM, which is a different process.
-CURL=(curl -sS -k)
+# The local pinned suite or the hosted one: verification, and the hosted
+# suite's bearer token, are decided in one place (lib-env.sh, suite_curl_init).
+trap suite_curl_cleanup EXIT
+suite_curl_init "$BASE" || exit 2
+CURL=("${SUITE_CURL[@]}")
 
 RENDERED="$HERE/.run/$(basename "$PLAN_TEMPLATE")"
 bash "$SCRIPTS/render-plan.sh" "$PLAN_TEMPLATE" "$RENDERED" >/dev/null

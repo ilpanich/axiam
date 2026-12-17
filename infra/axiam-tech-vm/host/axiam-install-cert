@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# axiam-install-cert <fullchain.pem> <privkey.pem>
+#
+# Installs one TLS leaf for its two consumers and tells both to reload it
+# (runbook §7.3). Called by certbot's deploy hook after every renewal, and once
+# by install.sh. Installed to /usr/local/sbin by install.sh; @AXIAM_DIR@ is
+# replaced there with the checkout's path.
+set -euo pipefail
+(( $# == 2 )) || { echo "usage: axiam-install-cert <fullchain.pem> <privkey.pem>" >&2; exit 2; }
+FULLCHAIN="$1"; KEY="$2"
+AXIAM_TLS="@AXIAM_DIR@/docker/.secrets/server-tls"
+
+# Refuse a pair that does not match: a half-written pair must never replace a good one.
+[[ "$(openssl x509 -in "$FULLCHAIN" -noout -pubkey | openssl sha256)" == \
+   "$(openssl pkey -in "$KEY" -pubout | openssl sha256)" ]] || { echo "key does not match leaf" >&2; exit 1; }
+
+# 1. Caddy. The packaged unit runs Caddy as the unprivileged user `caddy` from
+#    the start (it never runs as root), so the key is readable by group caddy
+#    and nobody else. A root-only key stops Caddy from starting at all.
+#    The directory stays 0755: the certificate is public, the key's own mode
+#    protects it, and axiam-tech-up (the operator) checks the leaf is there.
+CADDY_GROUP="$(getent group caddy >/dev/null && echo caddy || echo root)"
+install -d -o root -g root -m 0755 /etc/axiam/tls
+install -o root -g "$CADDY_GROUP" -m 0644 "$FULLCHAIN" /etc/axiam/tls/fullchain.pem
+install -o root -g "$CADDY_GROUP" -m 0640 "$KEY"       /etc/axiam/tls/privkey.pem
+if systemctl is-active --quiet caddy; then systemctl reload caddy; fi
+
+# 2. axiam-server: distroless, non-root uid 65532. Match the owner instead of
+#    loosening the key's mode. client-ca.pem in the same directory is left alone.
+install -d -o 65532 -g 65532 -m 0750 "$AXIAM_TLS"
+install -o 65532 -g 65532 -m 0644 "$FULLCHAIN" "$AXIAM_TLS/fullchain.pem"
+install -o 65532 -g 65532 -m 0600 "$KEY"       "$AXIAM_TLS/privkey.pem"
+
+# 3. SIGHUP re-reads the pair for the REST and gRPC listeners; the server's
+#    hourly poll is the safety net when the container is down right now.
+docker kill -s HUP axiam-server >/dev/null 2>&1 || true
+logger -t axiam-install-cert "installed $(openssl x509 -in "$FULLCHAIN" -noout -enddate)"

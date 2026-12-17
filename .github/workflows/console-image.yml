@@ -40,6 +40,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
+      # Docker Hub rate-limits the shared runner addresses; pull through
+      # mirror.gcr.io first (see .github/actions/docker-hub-mirror).
+      - name: Docker Hub mirror
+        uses: ./.github/actions/docker-hub-mirror
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_TOKEN }}
+
       - name: Build the frontend image (renders the template and runs nginx -t)
         run: docker build -f docker/Dockerfile.frontend -t axiam-frontend:ci .
 

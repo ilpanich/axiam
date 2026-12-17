@@ -49,7 +49,25 @@ stack, [`docker/docker-compose.minimal.yml`](../../docker/docker-compose.minimal
    already exported.
 4. Brings Vault up, initialises, unseals and seeds it, then exports the root
    token as `AXIAM__AUTH__VAULT_TOKEN`.
-5. Starts `docker compose -f docker/docker-compose.prod.yml up -d`.
+5. Starts `docker compose -f docker/docker-compose.prod.yml up -d`, plus
+   `-f "$AXIAM_COMPOSE_OVERRIDE"` when that variable is set (below).
+
+**A deployment override file.** `prod-up` passes `-f` explicitly, which turns
+off Compose's own override mechanisms (`COMPOSE_FILE`, `compose.override.yml`).
+To layer settings that belong to one deployment and not to the repository (a
+published port, the issuer URL, an extra `AXIAM__…` key), keep them in a file
+**outside** the checkout and name it:
+
+```bash
+AXIAM_COMPOSE_OVERRIDE="$HOME/axiam-deploy/compose.override.yml" just prod-up
+```
+
+`just prod-down` and `just prod-clean` honour the same variable, so they act on
+what `prod-up` started. A path that does not exist stops the recipe rather than
+being skipped. Compose merges the file over the base one: `environment:` keys
+win, and `ports:` entries are added. The
+[`axiam.tech` runbook](../../claude_dev/axiam-tech-vm-runbook.md) §9.2 is a
+worked example.
 
 `axiam-server` and `axiam-frontend` are **pulled** from the project's public
 GitHub registry (`ghcr.io/ilpanich/axiam/server`, `.../frontend`) — the same

@@ -92,6 +92,31 @@ which re-dispatches the task to Opus 5.5. It does not widen the task on its own.
 
 ### SB-01 — Ask the organization permission where the act lands (C1, medium)
 
+> **EXECUTED (2026-12-17, commit `85814d8`). C1 reproduced and fixed.** Both scope guards now take the handler's own action as a mandatory parameter and ask it again where the act lands:
+> - `require_organization_principal` asks in the organization scope: acting tenant = `principal_tenant_id`, `SubjectScope::Tenant`, so no `tenant_scope` assignment applies.
+> - `require_organization_principal_for_tenant` asks in the path tenant with `SubjectScope::Organization { principal_tenant_id }`, after the reach check and before the suspension check. Its existing `TenantAction` parameter is renamed `access`.
+>
+> All 24 call sites pass their handler's own `RequirePermission` action: organizations ×3, tenants ×5, settings ×2, email_config ×4, ca_certificates ×8, audit ×1, mds ×1. The decision cache already keys on the acting tenant and subject scope, and a unit test now pins it. No API type or OpenAPI change; no migration. Docs: `docs/admin/organization-scope.md` gains "A grant answers only where it applies". Threat model: T-204 is amended (Axiam.json, threat-model-stride.md, regenerated website/src/threatModel.ts); entry counts are unchanged.
+>
+> **Tests.** In `tenant_test.rs`:
+> - `a_grant_restricted_to_tenant_a_does_not_act_on_tenant_b_through_the_header`
+> - `a_grant_restricted_to_tenant_a_does_not_act_on_the_organization_through_the_header`, which includes the shared `email_config` pin: A's own tenant email config stays reachable.
+> - `organization_operators_keep_their_acts_after_the_c1_fix`: the bootstrap super-admin with and without the header, and super-admin[B] acting on B.
+>
+> In `organization_scope_consistency_test.rs`: `every_scope_guard_re_asks_its_handlers_own_action` and `the_handler_scan_reads_the_action_each_guard_passes`. In `axiam-authz`: `decision_cache::tests::the_acting_tenant_and_the_subject_scope_are_part_of_the_key` (pin). Twenty further org-route integration binaries pass unchanged.
+>
+> **Observed on unfixed code.**
+> - super-admin[A] + viewer[B], header A: exported B's audit (200, receipt written) and minted B's signing CA (201).
+> - super-admin[A] + unscoped viewer, header A: created a tenant (201), rewrote the org settings (200), and passed every guard on the org email config (404).
+>
+> All of these are 403 after the fix.
+>
+> **Not anticipated by the plan.**
+> - The name clash on the existing `action: TenantAction` parameter, renamed `access`.
+> - 24 call sites, not about 20.
+> - Each api-rest integration binary is about 2 GB, and `surrealdb-core` was OOM-killed under parallel builds, so tests ran one binary at a time at `-j 1`/`-j 2`.
+> - The threat-model change is an amendment of T-204, not a new entry.
+
 - **Issue:** [#929](https://github.com/ilpanich/axiam/issues/929) · **Executor: Opus 5.5**
 - **Why Opus:** the fix changes the signature and semantics of the two guards
   every organization-level handler calls (about 20 call sites in
@@ -228,6 +253,10 @@ uniform 401 is correct.
 
 ### SB-05 — Correct the CONTRACT §12.8 scope sentence (prerequisite of C4, C5)
 
+> **EXECUTED (2026-12-17, steps 1–2 in `ilpanich/axiam` commit `1acc57d` (worktree; cherry-picked onto the session branch)).** §12.8's scope sentence now lists seven SDKs that ship login glue; Go is the addition. A read of Rust, Swift, C and C++ confirmed none of them exports login-glue handlers: Rust has only `OidcStateStore`, and the others match only in examples. Contract bumped to **1.72**: Breaking Changes Log entry "§12.8 now binds the Go SDK; no new rule", new §34.16, footer version line. Tests: none (documentation only). Not anticipated by the plan: `website/src/contractAnchors.ts` (`CONTRACT_VERSION` and the 34.16 anchor) and the root `CHANGELOG.md` also carry the contract version and were updated. The 1.68 conformance table in §34.15 still says "six with login glue" and was left as is, because it is historical. Step 3 (re-sync) is recorded below.
+>
+> **Step 3 (re-sync), 2026-12-17.** `CONTRACT.md` 1.72 was re-vendored byte-identical into all eleven SDK repositories: rust `13828c1`, typescript `f04a477`, python `072b809`, java `b262ed9`, kotlin `5a463aa`, csharp `4228f70`, php `c9baf6c`, go `e6ff1db`, swift `1dc107d`, c `3f4fc4e`, cplusplus `e574384`. Each repository's CHANGELOG has an Unreleased line. README version headlines were bumped where the 1.71 re-sync had touched them (python, java, go, php; plus typescript and swift, which name the vendored version). Before the re-sync, axiam commit `a73517e` corrected CONTRACT §8b's PHP row to name `Consumer::consume` and `AmqpLibAuthzTransport::connect`, after the SB-30 decision. This is a documentation correction within 1.72.
+
 - **Issues:** referenced by [go-sdk #125](https://github.com/ilpanich/axiam-go-sdk/issues/125)
   and [#126](https://github.com/ilpanich/axiam-go-sdk/issues/126) · **Executor: Sonnet 5.5**
 
@@ -244,6 +273,8 @@ uniform 401 is correct.
    SDK changes behaviour.
 
 ### SB-06 — Bind the Go OIDC callback to the browser that started the login (C4, low)
+
+> **EXECUTED (2026-12-17, `ilpanich/axiam-go-sdk` commit `054c2c8`).** Added `OidcStateEntry.BindingDigest`. `OidcLoginHandler` draws 32 bytes from `crypto/rand` and sets them as `__Host-axiam_oidc_bind` (HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age 600; no Domain). It falls back to `axiam_oidc_bind` without Secure only when `redirect_uri` is an http loopback address. It stores the SHA-256 digest of the value on the entry. `OidcCallbackHandler` clears the cookie on every response, consumes the entry first, and compares digests with `subtle.ConstantTimeCompare`. A missing cookie, a wrong cookie or a digest-less entry gets the uniform 401 (byte-identical to an unknown state), with no code exchange and no `OnSuccess`. Tests (`middleware/oidc_login_test.go`): `TestOidcCallback_{NoBindingCookieIs401,WrongBindingCookieIs401,FallbackNameIgnoredOnHTTPS,EntryWithoutDigestIs401,RefusalConsumesTheEntry,RefusalBodyIsUniform,SameBrowserSucceedsAndClearsCookie,LoopbackUsesFallbackName}`, `TestOidcLoginHandler_SetsBindingCookieAndDigest`. Five existing callback tests were rewritten to present a bound cookie. Observed on unfixed code: a callback with no cookie or a wrong cookie got `status = 200, want 401, body={"authenticated":true,…}`, ran the code exchange and called `OnSuccess`; the login route set no cookie. README, example and CHANGELOG updated, including that a custom `OidcStateStore` must persist `BindingDigest`. Not anticipated by the plan: the 400 and IdP-error callback responses also clear the cookie (§12.8 rule 1d); logins in flight across an upgrade carry no digest and are refused, which the CHANGELOG records.
 
 - **Issue:** [go-sdk #125](https://github.com/ilpanich/axiam-go-sdk/issues/125) · **Executor: Sonnet 5.5**
 - **Why Sonnet:** §12.8 rules 1–2 are a complete specification, and six SDKs
@@ -269,6 +300,8 @@ uniform 401 is correct.
    field: say so in the release notes.
 
 ### SB-07 — Validate `return_to` in the Go login glue (C5, low)
+
+> **EXECUTED (2026-12-17, `ilpanich/axiam-go-sdk` commit `a45a0e8`).** `return_to` is honoured only as a same-origin path (`safeReturnTo`: one leading `/`, not `//` or `/\`, no `\`, no U+0000–U+001F or U+007F). It is checked when the entry is built, where a refused value is dropped, and again before `http.Redirect`. New optional `OidcLoginOptions.ReturnToAllowed` is consulted only for values the default rule refuses; a predicate that panics counts as a refusal. The "never validated here" doc comment is replaced, and README, example and CHANGELOG are updated. Tests: `TestOidcLoginHandler_DropsUnsafeReturnTo`, `TestOidcCallbackHandler_DoesNotFollowUnsafeStoredReturnTo`, `TestOidcReturnToAllowed_WidensOnlyRefusedValues`. Refused: `https://evil.example/x`, `//evil.example/x`, `/\evil.example`, `/a\b`, CR, LF, NUL, DEL, `relative/path`, `javascript:alert(1)`. Followed: `/dashboard?x=1`. Observed on unfixed code: every unsafe value was stored verbatim and followed (`status=302 Location="https://evil.example/x"`). Not anticipated by the plan: a refused value falls back to `SuccessRedirect` or the handler's existing default (a 200 JSON summary, per CONTRACT §12.8 rule 3), not to `/`.
 
 - **Issue:** [go-sdk #126](https://github.com/ilpanich/axiam-go-sdk/issues/126) · **Executor: Sonnet 5.5**
 - Run in the same session as SB-06, as a second commit: both edit
@@ -476,6 +509,104 @@ Only what the report does not already say.
   verify.
 - **SB-31 (N26, N27).** Covers C, C++, Python, PHP, Swift, Java, Kotlin and
   C#. Linux is not affected.
+
+### 5.7 Executed lead tasks
+
+EXECUTED blocks for the lead tasks, in task order. Server leads (SB-08 to SB-22) are added as they run.
+
+#### SB-23
+
+> **EXECUTED (2026-12-17). Lead N9: REPRODUCED and fixed.** Commits: axiam `6ab5990` (cherry-picked); c `724eef4`; cplusplus `9806956`; csharp `5cb3c2c`; go `5739b65`; java `6b4139d`; kotlin `be0307a`; php `9c9c565`; python `f675055`; rust `ccc75c6`; swift `b4a3b8b`; typescript `4dd585c`. Every `verify-tag-on-main` gate (18 sites in 12 repositories, including axiam's `docs-publish.yml` and `release-opaque.yml` and the SDKs' own docs-publish gates) now fetches `+refs/heads/main:refs/remotes/origin/main --no-tags` and runs `git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main`. The Swift gate (`git branch -r --contains | grep 'origin/main$'`) is rewritten to the same form. Validation: the audit's local recipe (a bare origin, an off-main commit carrying the release tag and a tag named `origin/main`, checkout emulated with all heads and tags). Observed on unfixed code: `warning: refname 'origin/main' is ambiguous.` and the old gate exited 0, so the off-main tag passed. The fixed gate exits 1. actionlint is clean on every touched workflow. Not anticipated by the plan: the Swift gate used a different construct; the C/C++ `--depth` fetches were dropped (not needed after a full checkout). Hosted half (§5.4): a tag ruleset forbidding tags and branches named `origin/*`.
+
+#### SB-24
+
+> **EXECUTED (2026-12-17, axiam commit `12363b0` (cherry-picked)). Lead N8: repository-side half fixed; hosted half is the maintainer's.** `release.yml` declares `environment: production` on `build-images` (reads DOCKERHUB_TOKEN), `merge-images` (cosign keyless sign and attest), `publish-dockerhub`, `attest-artifacts` and `release`. The documented verification (`claude_dev/publishing-and-secrets.md` §4.1, the axiam.tech runbook, `docs/deployment/README.md`) now uses an exact `--certificate-identity …/release.yml@refs/tags/vX.Y.Z` (or a regexp anchored on `refs/tags/v<semver>`) and `gh attestation verify --signer-workflow … --source-ref refs/tags/vX.Y.Z`. Validation: by inspection and actionlint; there is no executable test. The observation that the old documented regexp accepts `release.yml` at any ref is the report's source trace. Not anticipated by the plan: five jobs are gated rather than two, so a release run may need several approvals. Hosted half: the `production` environment needs required reviewers and a `v*` deployment-ref rule, with DOCKERHUB_TOKEN moved into it. Until then GitHub auto-creates the environment without protection. `release-opaque.yml` already uses an environment of the same name.
+
+#### SB-25
+
+> **EXECUTED (2026-12-17, commits go `c37557e`, php `1318f73`, swift `607b1cc`). Lead N10: confirmed by inspection; documentation corrected, no behaviour change.** In all three SDKs the tag push is the release: the Go proxy and sum DB, Packagist's webhook, SwiftPM resolving the tag. The `verify-tag-on-main` job runs after publication and cannot withdraw a version. Its workflow comments presented it as a release control. They now describe it as a detective check and name the hosted `v*` tag ruleset as the only pre-publication control. None of the three repositories has a RELEASING.md or other doc that mentions the gate, so only workflow comments changed. Validation: inspection and actionlint. Hosted half: a `v*` tag-creation ruleset on axiam-go-sdk, axiam-php-sdk and axiam-swift-sdk.
+
+#### SB-26
+
+> **EXECUTED (2026-12-17, commits java `663521d`, kotlin `d98a71a`). Lead N11: confirmed by inspection and fixed on the repository side.** RELEASING.md in both repositories now verifies with an exact `--certificate-identity 'https://github.com/ilpanich/axiam-<lang>-sdk/.github/workflows/sdk-ci-<lang>.yml@refs/tags/v<version>'`, and `gh attestation verify` with `--signer-workflow … --source-ref refs/tags/v<version>`. The same-repo pull-request jobs (java `verify-sigstore`, kotlin `sigstore-sign-gate`) lose `id-token: write` and no longer sign keyless (java `-Dsigstore.skip=true`, kotlin drops `-Psigstore.enabled=true`). They keep ephemeral PGP signing, and their job ids are unchanged, so required checks still match. Only the tag-triggered `publish` jobs (environment `maven-central`) sign keyless. Validation: inspection and actionlint. Not anticipated by the plan: the pull-request dry run of the keyless chain is gone, so RELEASING.md says to treat the first release after a plugin change as a dry run. The python, rust, csharp, c and cplusplus RELEASING docs still document `gh attestation verify --repo` only; they are outside this task's scope and are left for a follow-up. Hosted half: the `v*` tag ruleset.
+
+#### SB-27
+
+> **EXECUTED (2026-12-17, `ilpanich/axiam-c-sdk` commit `818f106`). Lead N20: REPRODUCED and fixed.** The C SDK guard now applies CONTRACT §3a. New method-aware entry points `axiam_require_{auth,role,access,access_uma,auth_mcp,access_mcp}_ex(client, method, …)` record where the credential came from. For a cookie credential on a method other than GET/HEAD/OPTIONS, they require `X-CSRF-Token` to equal the `axiam_csrf` cookie (compared in constant time); otherwise they answer 403 before verification and before any authz call. Bearer is exempt. The original entry points delegate with method NULL and refuse every cookie credential with 403. Cookie names are now matched exactly on a pair boundary, not by substring. The SDK is bumped 1.5.7 → 1.6.0 (CMake/CPACK, `AXIAM_VERSION` macros, vcpkg, conan, Doxyfile). Tests: new `tests/test_guard_csrf.c` runs the §3a four-case vector on all six guards, plus old-entry-point, exact-name and empty-token cases. Rewritten (ground rule 2): `test_guard.c::test_cookie_sourced_token` and two cookie tests in `test_guard_branches.c`, which pinned cookie-only success. Observed on unfixed code: `test_guard_csrf.c:66: FAIL: Expected 200 to be not equal to 200` (a cookie-only POST was admitted). After the fix, all 93 ctest tests pass. Not anticipated by the plan: existing tests pinned the vulnerable behaviour; libcurl dev headers had to be installed; the vendored `openapi.json` and `management-registry.json` still carry spec 1.5.7 (server-synced, not regenerated here); SOVERSION is unchanged because the change is additive.
+
+#### SB-28
+
+> **EXECUTED (2026-12-17, `ilpanich/axiam-swift-sdk` commit `0a91214`). Lead N21: REPRODUCED and fixed (doc-backed, CONTRACT §3a).** Swift 6.3 was installed locally from download.swift.org, so the failure was observed here and not left to CI. On unfixed code, a cookie-only state-changing request through `requireAuth()` with no `X-CSRF-Token` was admitted. `AxiamRequestContext` gains an additive `method: String?`. `AxiamRequestAuthenticator.authenticate`, which every guard reaches, now applies §3a: a cookie-sourced credential on a method other than GET/HEAD/OPTIONS needs `X-CSRF-Token` equal to `axiam_csrf` (compared in constant time), otherwise `AuthzError` (403). An unknown (nil) method is treated as state-changing and fails closed. The check runs before verification and before any authz call. Bearer is exempt. Tests: `GuardTests.testAuthenticateFromCookie` asserted cookie-only success; it is rewritten as `testAuthenticateFromCookieOnSafeMethod` (ground rule 2). Five new §3a tests cover all four guards with POST/PUT/PATCH/DELETE/lowercase/nil (0 authz calls, 0 JWKS fetches), matching/mismatched/missing CSRF, the Bearer exemption and safe methods. About 40 existing cookie-only test sites now declare `method: "GET"`. After the fix, `swift test` ran 1595 tests with 0 failures. CI observes it in the Linux `build-test` job of `sdk-ci-swift.yml`. Not anticipated by the plan: adapters that build a context without the method now get 403 on cookie credentials (behaviour change, documented in README and CHANGELOG). No version bump, because this repository records versions in its release commits.
+
+#### SB-29
+
+> **EXECUTED (2026-12-17, `ilpanich/axiam-php-sdk` commit `d2e1315`). Lead N6: REPRODUCED and fixed.** With firebase/php-jwt v7.3.1, two forged DPoP proofs verified on unfixed code. Each carried `"alg":"HS256"` in its jwk and was MACed with that jwk's public key as the HMAC secret. The first used an OKP jwk with the padded base64 text of `x` as the secret. The second used an EC P-256 jwk. Both passed `verifyProof` and the `cnf.jkt` check (`Failed asserting that exception of type AuthError is thrown`). Raw-byte and base64url secrets were refused. Fix: `DpopVerifier::verifyProof` pins the algorithm to the key type (EdDSA, ES256 or PS256). A jwk `alg` that is present and contradicts the key type is refused. The header `alg` must equal the algorithm derived from the key type. `alg` is stripped before `JWK::parseKey`, and the parsed key's algorithm is asserted. Tests (`tests/DpopProofTest.php`): `testCheck2JwkAlgHs256WithPublicKeyAsHmacSecretIsRefused` (3 encodings), `testCheck2EcJwkAlgHs256WithPublicKeyAsHmacSecretIsRefused`, `testCheck2JwkAlgThatContradictsKeyTypeIsRefused`, `testCheck2HeaderAlgThatDiffersFromKeyTypeIsRefused`, `testCheck2JwkAlgMatchingKeyTypeIsAccepted`. Full PHPUnit suite: 2525 tests pass, 2 skipped (skipped before the change too). Not anticipated by the plan: the OKP secret that works is the padded base64 text of `x`, not the raw bytes. Composer here needs `--prefer-source` because GitHub dist downloads get 403. phpstan and php-cs-fixer could not be installed, so CI runs them.
+
+#### SB-30
+
+> **EXECUTED (2026-12-17, `ilpanich/axiam-php-sdk` commit `6e6d806`; review follow-up `e383797`). Lead N22: REPRODUCED and fixed (doc-backed, CONTRACT §8b rules 1 and 7).** On unfixed code, a loopback listener received the plaintext AMQP protocol header (`414d515000000901`) from `Consumer::consume()`, which opened php-amqplib's plain-TCP `AMQPStreamConnection`.
+>
+> **Fix.** `Consumer::consume(string $url, string $queue, callable $handler, ?string $caFile = null)` connects through the new `Amqp\AmqpsConnection::open()`. That validates the URL with `AmqpLibReactorTransport::parseAmqpsUrl` before any socket opens and always connects with `setIsSecure`, `setSslVerify` and `setSslVerifyName`. After the review gate it also pins the TLS 1.2|1.3 client crypto method, so the "TLS 1.2 floor" holds. `amqp://` is refused, loopback included. The reactor transport has no insecure opt-in, so none was added. `AmqpLibAuthzTransport::connect($url, $caFile)` is the new rule-7 constructor. The worker reads `AMQP_URL` and `AMQP_CA_FILE`.
+>
+> **Breaking public signature change.** The old `consume(host, port, user, pass, vhost, queue, handler)` is gone, and so are the worker's `AMQP_HOST/PORT/USER/PASS/VHOST` variables. The maintainer approved this on 2026-12-17 ("keep breaking signature") over an additive alternative. The CHANGELOG marks it **Breaking**, and the next PHP SDK release needs a major version.
+>
+> **Tests:** `tests/AmqpsEnforcementTest.php` (9 tests) plus a crypto-method config test. Before the fix they failed with `TypeError` against the old signature; after the fix they pass. Full suite: 2549 tests OK.
+>
+> **Not anticipated by the plan:** `AuthzRequester`/`AmqpLibAuthzTransport` also needed an amqps constructor. CONTRACT §8b's rule-7 index row for PHP names only the reactor transport; it is updated in the axiam contract re-sync.
+
+#### SB-31
+
+> **EXECUTED (2026-12-17; commits c `467b39f`, cplusplus `f9c64cc`, python `89afa53`, php `17ffea0`, swift `05e8275`, java `0651554`, kotlin `a8871a2`, csharp `7c6556d`). Leads N26/N27: macOS/Windows half BLOCKED (no macOS or Windows runner, here or in any repository's CI); fixed as hardening per D-4. A related relative-path case REPRODUCED on Linux.**
+>
+> **What changed.** None of the eight binding SDKs hands the OPAQUE library to the platform loader by a bare or relative name on macOS or Windows any more. Resolution is a pure function with the platform injected:
+> - C/C++: `axiam_opaque_library_path` / `detail::library_path`
+> - Python: `_candidate_names`
+> - PHP: `candidatePathsFor`, a new public static method (additive)
+> - Swift: `candidatePaths(platform:…)`
+> - Java/Kotlin: `libraryTarget`
+> - C#: `Choose`
+>
+> **The rule.** `AXIAM_OPAQUE_LIBRARY` (or Java/Kotlin `-Daxiam.opaque.library`) must be absolute on every platform; on Windows that means drive-qualified or UNC. When it is set it is the only candidate, and a relative value is refused. When it is unset, macOS and Windows load only by absolute path from a location the SDK controls:
+> - C, C++ and Swift look beside the image that holds the SDK (dladdr + realpath).
+> - C# looks in `AppContext.BaseDirectory`, loading with `NativeLibrary.TryLoad(…, SafeDirectories | UseDllDirectoryForDependencies)`. Its resolver throws instead of returning `Zero`, so the runtime does not fall back to bare-name probing.
+> - Python, PHP, Java and Kotlin require the variable.
+>
+> Otherwise OPAQUE reports itself unavailable with an error that names the variable. Linux keeps the loader's own search: `LD_DEBUG=libs` showed the bare name never searches the working directory, and a planted copy was not loaded. A failing override no longer falls back to default probing.
+>
+> **Tests.** Every SDK gained relative-override, per-platform candidate and absent-message tests. Tests that pinned bare names were rewritten (ground rule 2): Python `test_candidate_names_are_platform_specific`, PHP and Swift `testThePlatformDefaultNamesTheLibrary`. All touched suites pass:
+> - C ctest 93/93
+> - C++ 1735 cases
+> - Python 2800
+> - PHP 2547
+> - Swift opaque filter 58
+> - Java `mvn verify` 1790
+> - Kotlin test + koverVerify
+> - C# 1827 on net10.0
+>
+> **Observed on unfixed code.**
+> - The dyld/LoadLibrary working-directory resolution itself was not observable (plan §5.2).
+> - On Linux, C, C++, PHP, Java, Kotlin and C# loaded a real stub library from a *relative* `AXIAM_OPAQUE_LIBRARY`, resolved against the working directory. The report did not anticipate this.
+> - Python's injected-platform test failed with `['libaxiam_opaque_ffi.dylib'] == []`.
+> - Swift's failed with `["./libaxiam_opaque_ffi.so"] != []`.
+>
+> **Not anticipated by the plan.**
+> 1. The relative-override case reproduces on Linux in six SDKs.
+> 2. The C and C++ SDKs are dlopen-only, so LoadLibraryEx flags apply only to C#.
+> 3. For Java and Kotlin, the real exposure is the JVM's default `java.library.path`, which includes `.` on macOS and Windows.
+> 4. Swift's Linux Glibc module does not export `dladdr`, so the Darwin directory lookup will first compile on a macOS build.
+> 5. Three checks are left to CI: PHPStan, C# net11.0, and that Swift Darwin branch.
+
+### 5.8 Out-of-plan items (approved 2026-12-17)
+
+The review gates of waves 6 and 7 found five items outside the plan. The maintainer approved fixing them in this session:
+
+- **O-1:** a tag-on-main gate on the docs workflows of the C, C++, Kotlin and Swift SDKs; manual runs from `main` only.
+- **O-2:** a static C runtime for the Windows OPAQUE FFI DLL, scoped to the Windows MSVC target, with a CI step that fails the build if the DLL imports the VC++ runtime (axiam `a137795`, `46e729a`).
+- **O-3:** the Swift release job never prints the CocoaPods token (hardening; it was never echoed). The C and C++ attestation jobs run under a `release` environment.
+- **O-4:** the Java and Kotlin PR signing gate no longer makes assertions that check nothing.
+- **O-5:** the Python OPAQUE loader treats Cygwin and MSYS like Windows.
+
+**SB-30 decision (2026-12-17):** the maintainer chose to keep the breaking `Consumer::consume` signature. The next PHP SDK release is a major version.
 
 ## 6. Wrap-up
 

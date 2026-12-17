@@ -172,7 +172,7 @@ data:
   # The trust anchor for that listener. The in-cluster CA is not in the image's
   # root store, and there is deliberately no verification-skip option: the token
   # presented on every fetch is a bearer credential for the OPAQUE setup key.
-  # Mount `ca.crt` from the Secret k8s/certs/ writes — see that directory.
+  # The Deployment mounts `ca.crt` from the `vault-tls` Secret k8s/certs/ writes.
   #
   # It is also, without further configuration, the anchor used for CA SIGNING
   # KEY custody: `custodians_from_env` inherits AXIAM__AUTH__VAULT_ADDR, _TOKEN
@@ -180,7 +180,7 @@ data:
   # defaults the custodian to `vault` because an operator who wired up an
   # address and a token did so in order to use it.
   # (crates/axiam-pki/src/ca_key_store.rs, `vault_endpoint_from`.)
-  # AXIAM__AUTH__VAULT_CA_CERT_PATH: "/etc/axiam/vault-tls/ca.crt"
+  AXIAM__AUTH__VAULT_CA_CERT_PATH: "/etc/axiam/vault-tls/ca.crt"
   # ---------------------------------------------------------------------
   # K8S-F7: the five settings every real deployment MUST supply, and which no
   # cluster-independent default can be right about

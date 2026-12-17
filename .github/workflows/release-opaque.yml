@@ -396,7 +396,7 @@ jobs:
           echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
 
       - name: Build
-        run: cargo build -p axiam-opaque-ffi --release --target ${{ matrix.target }}
+        run: cargo build --locked -p axiam-opaque-ffi --release --target ${{ matrix.target }}
 
       # Only where the artifact can actually run — a cross-compiled aarch64
       # library cannot be exercised on an x86 runner, and pretending otherwise

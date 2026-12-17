@@ -14,10 +14,8 @@ spec:
   # reaches its first secret fetch, and dies reporting that it cannot talk to
   # Vault — on a Vault that is running, unsealed and healthy.
   #
-  # This policy shipped missing entirely, which was harmless only because
-  # `k8s/server/deployment.yml` pins `AXIAM__AUTH__SECRET_PROVIDER: "file"`
-  # inline and so never dials Vault. `k8s/server/configmap.yml` documents
-  # `vault` as the production provider; the moment an operator follows it, this
+  # The server uses the `vault` secret provider (`k8s/server/configmap.yml`;
+  # the Deployment no longer overrides it), so it dials Vault at startup and this
   # policy is what makes the deployment work.
   podSelector:
     matchLabels:

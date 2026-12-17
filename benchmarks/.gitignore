@@ -23,7 +23,6 @@ sdk/java/target/
 sdk/csharp/bin/
 sdk/csharp/obj/
 sdk/php/vendor/
-sdk/php/composer.lock
 sdk/cpp/build/
 sdk/c/build/
 sdk/kotlin/build/
@@ -32,4 +31,3 @@ sdk/swift/.build/
 # H8: python venv + node_modules created on demand by run.sh, not committed
 sdk/python/.venv/
 sdk/typescript/node_modules/
-sdk/typescript/package-lock.json

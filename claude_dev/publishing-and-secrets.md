@@ -196,11 +196,25 @@ gh attestation verify axiam-server-x86_64-linux.tar.gz --repo ilpanich/axiam \
   --source-ref refs/tags/v1.0.0
 ```
 
-**Hosted half (not enforceable from the repository).** `release.yml` runs its signing,
-attesting and publishing jobs under `environment: production`. The environment must exist
-with required reviewers and a deployment-ref rule limited to `v*` tags, and `DOCKERHUB_TOKEN`
-belongs in that environment's secrets, not in the repository's. Together with a `v*` tag
-ruleset (maintainers only) this is what binds the signing identity to a protected ref.
+**Hosted half (not enforceable from the repository).** `release.yml` runs the jobs that hold
+a production write secret or mint signatures/attestations (`merge-images`, `publish-dockerhub`,
+`attest-artifacts`) under `environment: production`; one release therefore needs approval for
+those three jobs. The environment must exist with required reviewers and a deployment-ref
+rule allowing **both** `v*` and `axiam-opaque-v*` tags: `release-opaque.yml` (`publish-crate`,
+`publish-wasm`) uses the same `production` environment, and the crates.io and npm Trusted
+Publishing bindings name it. Do not rename it. The environment protects secrets and adds
+reviewer approval; it does not by itself bind the signing identity. That binding is the `v*`
+tag ruleset (maintainers only) plus the exact `@refs/tags/v...` identity verifiers check.
+
+**Docker Hub credentials are split.**
+- `DOCKERHUB_TOKEN` (write scope) belongs in the `production` environment's secrets only,
+  not in the repository's. Only `publish-dockerhub` reads it.
+- `DOCKERHUB_PULL_TOKEN` (a **read-only** Docker Hub access token) is a repository secret,
+  read by CI jobs and `build-images` through `.github/actions/docker-hub-mirror` for
+  rate-limit login on pulls. It is optional: without it pulls are anonymous. There is
+  deliberately no fallback to `DOCKERHUB_TOKEN`, so pull-request-reachable jobs never see the
+  write token. Maintainer action: create the read-only token, add it as `DOCKERHUB_PULL_TOKEN`,
+  and move `DOCKERHUB_TOKEN` from repository secrets into the `production` environment.
 
 ### 4.2 PyPI — Python SDK (no secret, but one-time config) → `axiam-python-sdk`
 

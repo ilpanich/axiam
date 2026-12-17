@@ -12,7 +12,7 @@ must resolve to a commit **reachable from the default branch** of the repository
 it names.
 
   * Commits claimed in **this** repo are checked with
-    ``git merge-base --is-ancestor <sha> <base-ref>`` (default ``origin/main``).
+    ``git merge-base --is-ancestor <sha> <base-ref>`` (default ``refs/remotes/origin/main``).
   * Commits claimed in an **SDK** repo cannot be checked locally — this
     repository has no clone of them. If a GitHub token is present they are
     checked over the API; otherwise each such row is reported **SKIPPED, by
@@ -28,7 +28,7 @@ Usage:
 
 Environment:
     REMEDIATION_BASE_REF   git ref the local claims must be reachable from
-                           (default: ``origin/main``).
+                           (default: ``refs/remotes/origin/main``).
     GITHUB_TOKEN / GH_TOKEN
                            token used for the SDK-repo checks. Absent ⇒ those
                            rows are reported SKIPPED.
@@ -53,7 +53,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DOCS = [REPO_ROOT / "claude_dev" / "security-analysis-2026-08-02.md"]
 
-BASE_REF = os.environ.get("REMEDIATION_BASE_REF", "origin/main")
+BASE_REF = os.environ.get("REMEDIATION_BASE_REF", "refs/remotes/origin/main")
 GITHUB_ORG = os.environ.get("GITHUB_ORG", "ilpanich")
 GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
 

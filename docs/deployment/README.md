@@ -80,8 +80,10 @@ uncomment the `build:` blocks on those two services in
 The same two images are mirrored to **Docker Hub** as
 `docker.io/<namespace>/axiam-server` and `docker.io/<namespace>/axiam-frontend`
 when the repository is configured for it: `DOCKERHUB_USERNAME` (a repository
-variable or secret), the `DOCKERHUB_TOKEN` secret, and optionally
-`DOCKERHUB_NAMESPACE` (variable or secret).
+variable or secret), the write-scope `DOCKERHUB_TOKEN` secret (stored in the `production`
+environment, not as a repository secret), and optionally `DOCKERHUB_NAMESPACE` (variable or
+secret). CI jobs use a separate read-only `DOCKERHUB_PULL_TOKEN` repository secret for
+rate-limit login on pulls; it is optional and never falls back to the write token.
 `release.yml`'s `publish-dockerhub` job copies the signed GHCR manifest list by
 digest with `oras copy -r` (the image together with its signature referrer) rather than rebuilding, so the Docker Hub tag has the
 same digest and the same cosign signature as the GHCR one — verify either with

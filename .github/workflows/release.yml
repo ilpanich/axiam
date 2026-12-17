@@ -119,13 +119,9 @@ jobs:
     name: Build ${{ matrix.image }} (${{ matrix.platform }})
     needs: verify-tag-on-main
     runs-on: ${{ matrix.runner }}
-    # SB-24 (N8): the job that signs, attests or pushes with a registry
-    # credential runs under the `production` environment. The environment (a
-    # hosted setting) carries the required reviewers and a deployment-ref rule
-    # limited to `v*` tags, and holds DOCKERHUB_TOKEN, so a workflow run from
-    # any other ref can neither mint the release signing identity nor read the
-    # Docker Hub credential.
-    environment: production
+    # build-images holds only the read-only DOCKERHUB_PULL_TOKEN (rate-limit
+    # login for base-image pulls) and pushes to GHCR with GITHUB_TOKEN, so it
+    # does not enter the `production` environment.
     permissions:
       contents: read
       packages: write
@@ -161,7 +157,7 @@ jobs:
         uses: ./.github/actions/docker-hub-mirror
         with:
           username: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
-          token: ${{ secrets.DOCKERHUB_TOKEN }}
+          token: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
@@ -300,12 +296,15 @@ jobs:
     name: Merge + sign ${{ matrix.image }} (multi-arch)
     needs: build-images
     runs-on: ubuntu-latest
-    # SB-24 (N8): the job that signs, attests or pushes with a registry
-    # credential runs under the `production` environment. The environment (a
-    # hosted setting) carries the required reviewers and a deployment-ref rule
-    # limited to `v*` tags, and holds DOCKERHUB_TOKEN, so a workflow run from
-    # any other ref can neither mint the release signing identity nor read the
-    # Docker Hub credential.
+    # SB-24 (N8): this job holds a production write secret or mints a
+    # signature/attestation, so it runs under the `production` environment (a
+    # hosted setting: required reviewers, deployment refs limited to `v*` tags
+    # and `axiam-opaque-v*` tags, DOCKERHUB_TOKEN stored there). The
+    # environment protects the secret and adds reviewer approval; it does NOT by
+    # itself bind the signing identity. That binding is the `v*` tag ruleset
+    # (maintainers only) plus the exact `@refs/tags/v...` identity that
+    # verifiers check. One release needs approval for three jobs:
+    # merge-images, publish-dockerhub and attest-artifacts.
     environment: production
     permissions:
       contents: read
@@ -462,7 +461,10 @@ jobs:
   #
   # Configuration (Settings → Secrets and variables → Actions):
   #   DOCKERHUB_USERNAME   the account that pushes; a variable or a secret
-  #   DOCKERHUB_TOKEN      a Docker Hub access token with write scope; a secret
+  #   DOCKERHUB_TOKEN      a Docker Hub access token with write scope; a secret in
+  #                        the `production` environment ONLY (not a repository secret)
+  #   DOCKERHUB_PULL_TOKEN a read-only token, repository secret, used by CI jobs and
+  #                        build-images for rate-limit login on pulls; optional
   #   DOCKERHUB_NAMESPACE  optional, a variable or a secret; the organization or
   #                        user the repositories live under (default: the username)
   # The username is not sensitive and reads best as a variable (a secret is
@@ -479,12 +481,15 @@ jobs:
     name: Mirror ${{ matrix.image }} to Docker Hub
     needs: merge-images
     runs-on: ubuntu-latest
-    # SB-24 (N8): the job that signs, attests or pushes with a registry
-    # credential runs under the `production` environment. The environment (a
-    # hosted setting) carries the required reviewers and a deployment-ref rule
-    # limited to `v*` tags, and holds DOCKERHUB_TOKEN, so a workflow run from
-    # any other ref can neither mint the release signing identity nor read the
-    # Docker Hub credential.
+    # SB-24 (N8): this job holds a production write secret or mints a
+    # signature/attestation, so it runs under the `production` environment (a
+    # hosted setting: required reviewers, deployment refs limited to `v*` tags
+    # and `axiam-opaque-v*` tags, DOCKERHUB_TOKEN stored there). The
+    # environment protects the secret and adds reviewer approval; it does NOT by
+    # itself bind the signing identity. That binding is the `v*` tag ruleset
+    # (maintainers only) plus the exact `@refs/tags/v...` identity that
+    # verifiers check. One release needs approval for three jobs:
+    # merge-images, publish-dockerhub and attest-artifacts.
     environment: production
     permissions:
       contents: read
@@ -790,12 +795,15 @@ jobs:
     name: Attest release artifacts
     needs: [build-binary, sbom]
     runs-on: ubuntu-latest
-    # SB-24 (N8): the job that signs, attests or pushes with a registry
-    # credential runs under the `production` environment. The environment (a
-    # hosted setting) carries the required reviewers and a deployment-ref rule
-    # limited to `v*` tags, and holds DOCKERHUB_TOKEN, so a workflow run from
-    # any other ref can neither mint the release signing identity nor read the
-    # Docker Hub credential.
+    # SB-24 (N8): this job holds a production write secret or mints a
+    # signature/attestation, so it runs under the `production` environment (a
+    # hosted setting: required reviewers, deployment refs limited to `v*` tags
+    # and `axiam-opaque-v*` tags, DOCKERHUB_TOKEN stored there). The
+    # environment protects the secret and adds reviewer approval; it does NOT by
+    # itself bind the signing identity. That binding is the `v*` tag ruleset
+    # (maintainers only) plus the exact `@refs/tags/v...` identity that
+    # verifiers check. One release needs approval for three jobs:
+    # merge-images, publish-dockerhub and attest-artifacts.
     environment: production
     permissions:
       contents: read
@@ -843,13 +851,9 @@ jobs:
     name: Create GitHub Release
     needs: [merge-images, build-binary, sbom]
     runs-on: ubuntu-latest
-    # SB-24 (N8): the job that signs, attests or pushes with a registry
-    # credential runs under the `production` environment. The environment (a
-    # hosted setting) carries the required reviewers and a deployment-ref rule
-    # limited to `v*` tags, and holds DOCKERHUB_TOKEN, so a workflow run from
-    # any other ref can neither mint the release signing identity nor read the
-    # Docker Hub credential.
-    environment: production
+    # No `environment:` here: GITHUB_TOKEN (contents: write) is the only
+    # credential, and the job is gated transitively by `needs:` on merge-images
+    # and build-binary/sbom; see merge-images for the approval note.
     permissions:
       contents: write   # create the GitHub Release and upload its assets
     steps:

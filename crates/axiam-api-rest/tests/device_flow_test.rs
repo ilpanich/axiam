@@ -180,6 +180,7 @@ async fn create_device_client(
         browser_sso: false,
         allowed_resources: Vec::new(),
         managed_by: axiam_core::models::oauth2_client::ManagedBy::Admin,
+        registered_with_initial_access_token: false,
         ciba: Default::default(),
         default_idp: None,
     };
@@ -2031,6 +2032,7 @@ async fn redeem_code_grant_token(
             browser_sso: false,
             allowed_resources: Vec::new(),
             managed_by: axiam_core::models::oauth2_client::ManagedBy::Admin,
+            registered_with_initial_access_token: false,
             ciba: Default::default(),
             default_idp: None,
         })

@@ -188,6 +188,7 @@ async fn ciba_client(db: &Surreal<TestDb>, tenant_id: Uuid) -> CibaClient {
             browser_sso: false,
             allowed_resources: Vec::new(),
             managed_by: ManagedBy::Admin,
+            registered_with_initial_access_token: false,
             ciba: CibaClientMetadata {
                 backchannel_token_delivery_mode: Some(CibaDeliveryMode::Poll),
                 ..Default::default()

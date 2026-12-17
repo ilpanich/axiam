@@ -1062,6 +1062,7 @@ async fn oauth2_client_crud() {
             browser_sso: false,
             allowed_resources: Vec::new(),
             managed_by: axiam_core::models::oauth2_client::ManagedBy::Admin,
+            registered_with_initial_access_token: false,
             ciba: Default::default(),
             default_idp: None,
         })
@@ -1137,6 +1138,7 @@ async fn oauth2_client_secret_hash_is_upgraded_with_a_compare_and_swap() {
             browser_sso: false,
             allowed_resources: Vec::new(),
             managed_by: axiam_core::models::oauth2_client::ManagedBy::Admin,
+            registered_with_initial_access_token: false,
             ciba: Default::default(),
             default_idp: None,
         })

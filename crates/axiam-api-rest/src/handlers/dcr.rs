@@ -230,7 +230,7 @@ async fn register_inner<C: Connection + Clone>(
         crate::handlers::oauth2_clients::validate_redirect_uris(&req.redirect_uris)
             .map_err(|e| DcrError::InvalidRedirectUri(e.0.to_string()))?;
     }
-    let validated = dcr::validate(tenant_id, &req, &policy)?;
+    let mut validated = dcr::validate(tenant_id, &req, &policy)?;
 
     // 4 — the per-tenant ceiling. After validation so that a malformed
     // request is told what is wrong with it rather than being turned away at
@@ -286,6 +286,9 @@ async fn register_inner<C: Connection + Clone>(
         if spent.is_none() {
             return Err(DcrError::InitialAccessTokenRequired);
         }
+        // SB-04 (C6) — the row records that an administrator authorised it,
+        // which is what lets a later RFC 7592 update add the CIBA grant.
+        validated.create.registered_with_initial_access_token = true;
     }
 
     // 6 — write, then audit.

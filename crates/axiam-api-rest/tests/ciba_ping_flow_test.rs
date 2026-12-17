@@ -278,6 +278,7 @@ fn ping_client(tenant_id: Uuid, endpoint: &str) -> CreateOAuth2Client {
         browser_sso: false,
         allowed_resources: Vec::new(),
         managed_by: ManagedBy::Admin,
+        registered_with_initial_access_token: false,
         ciba: CibaClientMetadata {
             backchannel_token_delivery_mode: Some(CibaDeliveryMode::Ping),
             backchannel_client_notification_endpoint: Some(endpoint.to_owned()),

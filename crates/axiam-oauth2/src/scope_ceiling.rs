@@ -240,6 +240,7 @@ mod tests {
         let mut client = OAuth2Client {
             scopes: s(&["openid"]),
             managed_by: ManagedBy::Admin,
+            registered_with_initial_access_token: false,
             ..test_client()
         };
         assert_eq!(apply_to_client(&policy, &mut client).await.unwrap(), None);
@@ -284,6 +285,7 @@ mod tests {
             updated_at: chrono::Utc::now(),
             allowed_resources: Vec::new(),
             managed_by: ManagedBy::Admin,
+            registered_with_initial_access_token: false,
             last_authorized_at: None,
             ciba: Default::default(),
             default_idp: None,

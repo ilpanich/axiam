@@ -240,6 +240,7 @@ fn client_input(tenant_id: Uuid, ciba: CibaClientMetadata) -> CreateOAuth2Client
         browser_sso: false,
         allowed_resources: Vec::new(),
         managed_by: ManagedBy::Admin,
+        registered_with_initial_access_token: false,
         ciba,
         default_idp: None,
     }

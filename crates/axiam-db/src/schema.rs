@@ -643,6 +643,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "key_algorithm_ecdsa_p384_p521",
         sql: SCHEMA_V122,
     },
+    Migration {
+        version: 123,
+        name: "oauth2_client_registered_with_initial_access_token",
+        sql: SCHEMA_V123,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -6026,9 +6031,55 @@ DEFINE FIELD OVERWRITE key_algorithm ON TABLE certificate TYPE string \
     ASSERT $value IN ['Rsa4096', 'Ed25519', 'EcdsaP384', 'EcdsaP521'];
 ";
 
+// -----------------------------------------------------------------------
+// Schema v123 — the provenance of a dynamic registration (SB-04, C6)
+// -----------------------------------------------------------------------
+//
+// `oauth2_client.registered_with_initial_access_token`: whether the client was
+// registered by presenting (and spending) an initial access token. D-62 admits
+// the CIBA grant only on such a registration, and an RFC 7592 `PUT` has to know
+// whether the row it replaces was one, because a tenant that tightened from
+// `anonymous` to `initial_access_token` leaves earlier anonymous registrants
+// holding a live management token.
+//
+// **Strictly additive.** One `DEFINE FIELD IF NOT EXISTS … DEFAULT false`, no
+// backfill. Every existing row reads `false`, which is the safe answer: it is
+// the claim "no initial access token is on record". A client registered
+// through one before this version therefore cannot add CIBA by `PUT` either;
+// an administrator can still give it the grant. Inventing `true` for a row
+// whose registration cannot be reconstructed would be the over-grant this
+// column exists to prevent.
+const SCHEMA_V123: &str = "\
+DEFINE FIELD IF NOT EXISTS registered_with_initial_access_token ON TABLE oauth2_client \
+    TYPE bool DEFAULT false;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SB-04 (C6) — v123 is the one provenance column on `oauth2_client`,
+    /// defaulting to `false`, additive, with no backfill.
+    #[test]
+    fn v123_adds_only_the_registration_provenance_column() {
+        let statements: Vec<&str> = SCHEMA_V123
+            .split(';')
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        assert_eq!(statements.len(), 1);
+        assert!(statements[0].contains(
+            "registered_with_initial_access_token ON TABLE oauth2_client \
+    TYPE bool DEFAULT false"
+        ));
+        for forbidden in ["UPDATE", "REMOVE", "DELETE", "OVERWRITE", "INDEX"] {
+            assert!(
+                !SCHEMA_V123.contains(forbidden),
+                "v123 must not contain {forbidden}: additive DDL, no backfill"
+            );
+        }
+        assert!(is_additive(SCHEMA_V123));
+    }
 
     /// v122 widens the two `key_algorithm` assertions to the four
     /// `KeyAlgorithm` values, still names the two every existing row carries,
@@ -8346,8 +8397,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&122),
-            "v122 is the newest migration (`ca_certificate.key_algorithm` and \
+            Some(&123),
+            "v123 is the newest migration (`oauth2_client.registered_with_initial_access_token`, \
+             `bool DEFAULT false`, the provenance of a dynamic registration, additive, no \
+             backfill); v122 was (`ca_certificate.key_algorithm` and \
              `certificate.key_algorithm` admit `EcdsaP384` and `EcdsaP521`, an OVERWRITE that \
              rewrites no row); v121 was (SA-43, h08-authn-recovery — \
              `user.mfa_pending_secret`, the unconfirmed TOTP secret, optional, absent reading \

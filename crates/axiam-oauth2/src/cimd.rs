@@ -575,6 +575,7 @@ pub fn validate(
             // D5 — forced. A document cannot claim to be an administrator's
             // client, because this value is built here rather than echoed.
             managed_by: ManagedBy::Cimd,
+            registered_with_initial_access_token: false,
             ciba: Default::default(),
             default_idp: None,
         },

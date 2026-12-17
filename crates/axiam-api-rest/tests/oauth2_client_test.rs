@@ -717,6 +717,7 @@ async fn deleting_a_client_voids_its_device_grants_and_ciba_requests() {
                 browser_sso: false,
                 allowed_resources: Vec::new(),
                 managed_by: ManagedBy::Cimd,
+                registered_with_initial_access_token: false,
                 ciba: Default::default(),
                 default_idp: None,
             },
@@ -1910,6 +1911,7 @@ async fn an_update_that_does_not_touch_the_backchannel_logout_uri_leaves_a_legac
             browser_sso: false,
             allowed_resources: Vec::new(),
             managed_by: ManagedBy::Admin,
+            registered_with_initial_access_token: false,
             ciba: Default::default(),
             default_idp: None,
         })
@@ -1985,6 +1987,7 @@ async fn seed_managed_client_holding(
             browser_sso: false,
             allowed_resources: resources.iter().map(|r| (*r).to_owned()).collect(),
             managed_by,
+            registered_with_initial_access_token: false,
             ciba: Default::default(),
             default_idp: None,
         })

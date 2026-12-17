@@ -222,6 +222,7 @@ async fn the_client_lookup_is_served_from_the_caches_and_dropped_by_a_client_wri
             browser_sso: false,
             allowed_resources: Vec::new(),
             managed_by: ManagedBy::Admin,
+            registered_with_initial_access_token: false,
             ciba: Default::default(),
             default_idp: None,
         })

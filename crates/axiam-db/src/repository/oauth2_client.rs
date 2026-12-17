@@ -128,6 +128,10 @@ struct OAuth2ClientRow {
     managed_by: Option<String>,
     #[surreal(default)]
     last_authorized_at: Option<DateTime<Utc>>,
+    // SB-04 (C6), schema v123. Rows written before it read `false`: no initial
+    // access token is on record for them.
+    #[surreal(default)]
+    registered_with_initial_access_token: bool,
     // G-7. Rows written before schema v80 have neither; absent is a client
     // without the CIBA grant, which is what every such row is.
     #[surreal(default)]
@@ -206,6 +210,10 @@ struct OAuth2ClientRowWithId {
     managed_by: Option<String>,
     #[surreal(default)]
     last_authorized_at: Option<DateTime<Utc>>,
+    // SB-04 (C6), schema v123. Rows written before it read `false`: no initial
+    // access token is on record for them.
+    #[surreal(default)]
+    registered_with_initial_access_token: bool,
     // G-7. Rows written before schema v80 have neither; absent is a client
     // without the CIBA grant, which is what every such row is.
     #[surreal(default)]
@@ -394,6 +402,7 @@ impl OAuth2ClientRow {
             allowed_resources: self.allowed_resources,
             managed_by: decode_managed_by(self.managed_by.as_deref())?,
             last_authorized_at: self.last_authorized_at,
+            registered_with_initial_access_token: self.registered_with_initial_access_token,
             ciba: decode_ciba(
                 self.backchannel_token_delivery_mode.as_deref(),
                 self.backchannel_client_notification_endpoint,
@@ -446,6 +455,7 @@ impl OAuth2ClientRowWithId {
             allowed_resources: self.allowed_resources,
             managed_by: decode_managed_by(self.managed_by.as_deref())?,
             last_authorized_at: self.last_authorized_at,
+            registered_with_initial_access_token: self.registered_with_initial_access_token,
             ciba: decode_ciba(
                 self.backchannel_token_delivery_mode.as_deref(),
                 self.backchannel_client_notification_endpoint,
@@ -514,6 +524,7 @@ const CREATE_CLIENT: &str = "CREATE type::record('oauth2_client', $id) SET \
                  browser_sso = $browser_sso, \
                  allowed_resources = $allowed_resources, \
                  managed_by = $managed_by, \
+                 registered_with_initial_access_token = $registered_with_iat, \
                  registration_access_token_hash = $registration_access_token_hash, \
                  backchannel_token_delivery_mode = $ciba_mode, \
                  backchannel_client_notification_endpoint = $ciba_endpoint, \
@@ -756,6 +767,12 @@ impl<C: Connection> SurrealOAuth2ClientRepository<C> {
             // arriving at `POST /oauth2/register` cannot claim `admin`,
             // because the handler builds this value rather than echoing one.
             .bind(("managed_by", input.managed_by.as_str().to_owned()))
+            // SB-04 (C6) — recorded for a registration that spent an initial
+            // access token; every other create path leaves it `false`.
+            .bind((
+                "registered_with_iat",
+                input.registered_with_initial_access_token,
+            ))
             .bind((
                 "registration_access_token_hash",
                 registration_access_token_hash.map(str::to_owned),
@@ -1975,6 +1992,7 @@ mod tests {
             browser_sso: false,
             allowed_resources: vec!["https://mcp.example.com/mcp".into()],
             managed_by,
+            registered_with_initial_access_token: false,
             ciba: Default::default(),
             default_idp: None,
         }
@@ -2102,6 +2120,58 @@ mod tests {
                     .is_none()
             );
         }
+    }
+
+    /// SB-04 (C6) — the provenance flag is stored with the row, survives a
+    /// replacement (which must not be able to launder it either way), and reads
+    /// `false` for a row created without it.
+    #[tokio::test]
+    async fn the_registration_provenance_flag_is_stored_and_survives_replacement() {
+        let db = setup_db().await;
+        let tenant = tenant_in(&db, "t").await;
+        let repo = SurrealOAuth2ClientRepository::new(db);
+
+        let (plain, _) = repo
+            .create_with_registration_access_token(
+                public_client(tenant, ManagedBy::Dcr),
+                "plain",
+                MAX,
+            )
+            .await
+            .unwrap()
+            .expect("under the ceiling");
+        assert!(!plain.registered_with_initial_access_token);
+
+        let mut with_iat = public_client(tenant, ManagedBy::Dcr);
+        with_iat.registered_with_initial_access_token = true;
+        let (client, _) = repo
+            .create_with_registration_access_token(with_iat, "iat", MAX)
+            .await
+            .unwrap()
+            .expect("under the ceiling");
+        assert!(client.registered_with_initial_access_token);
+
+        let read = repo
+            .get_by_client_id(tenant, &client.client_id)
+            .await
+            .unwrap();
+        assert!(read.registered_with_initial_access_token);
+
+        let replaced = repo
+            .replace_dcr_registration(
+                tenant,
+                &client.client_id,
+                "iat",
+                "iat2",
+                replacement("http://127.0.0.1/other"),
+            )
+            .await
+            .unwrap()
+            .expect("the current token replaces");
+        assert!(
+            replaced.registered_with_initial_access_token,
+            "a replacement leaves the provenance as it found it"
+        );
     }
 
     /// Replacement rotates: the old digest is dead the moment the new one is

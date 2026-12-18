@@ -1,4 +1,5 @@
 import api from "@/lib/api";
+import { actingTenantConfig } from "@/lib/activeTenant";
 import type {
   OpaqueKsf,
   OpaqueMode,
@@ -679,11 +680,13 @@ export const settingsService = {
    * to `null` so "inherits everything" is a value the caller can render.
    */
   async getTenantOverride(
-    tenantId: string
+    tenantId: string,
+    actingTenantId?: string
   ): Promise<TenantSettingsOverride | null> {
     try {
       const res = await api.get<TenantSettingsOverride>(
-        `/api/v1/tenants/${tenantId}/settings`
+        `/api/v1/tenants/${tenantId}/settings`,
+        actingTenantConfig(actingTenantId)
       );
       return res.data;
     } catch (err) {
@@ -697,23 +700,46 @@ export const settingsService = {
   /** PUT /api/v1/tenants/{id}/settings — replace the sparse override set. */
   async setTenantOverride(
     tenantId: string,
-    data: TenantSettingsOverride
+    data: TenantSettingsOverride,
+    actingTenantId?: string
   ): Promise<TenantSettingsOverride> {
     const res = await api.put<TenantSettingsOverride>(
       `/api/v1/tenants/${tenantId}/settings`,
-      data
+      data,
+      actingTenantConfig(actingTenantId)
     );
     return res.data;
   },
 
   /** DELETE /api/v1/tenants/{id}/settings — inherit the org baseline entirely. */
-  async deleteTenantOverride(tenantId: string): Promise<void> {
-    await api.delete(`/api/v1/tenants/${tenantId}/settings`);
+  async deleteTenantOverride(
+    tenantId: string,
+    actingTenantId?: string
+  ): Promise<void> {
+    await api.delete(
+      `/api/v1/tenants/${tenantId}/settings`,
+      actingTenantConfig(actingTenantId)
+    );
   },
 
   /** GET /api/v1/settings — effective (merged) tenant security settings. */
   async getSettings(): Promise<SecuritySettings> {
     const res = await api.get<SecuritySettings>("/api/v1/settings");
+    return res.data;
+  },
+
+  /**
+   * The effective settings of `tenantId`, acting as that tenant for the one
+   * call. For a detail page showing a tenant other than the one selected in the
+   * topbar, where `getSettings` would describe the wrong tenant. A separate
+   * method rather than a parameter: `getSettings` is passed bare as a query
+   * function, and react-query would hand it its context object.
+   */
+  async getTenantEffectiveSettings(tenantId: string): Promise<SecuritySettings> {
+    const res = await api.get<SecuritySettings>(
+      "/api/v1/settings",
+      actingTenantConfig(tenantId)
+    );
     return res.data;
   },
 

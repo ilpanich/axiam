@@ -127,7 +127,7 @@ describe("TenantSecurityOverridePanel", () => {
         require_symbols: false,
         password_history_count: 5,
         hibp_check_enabled: true,
-      })
+      }, { headers: { "X-Axiam-Tenant": "t1" } })
     );
     // No MFA, lockout, token, certificate, OPAQUE or privacy keys anywhere: an
     // absent field inherits, which is the entire point of the endpoint.
@@ -248,7 +248,7 @@ describe("TenantSecurityOverridePanel", () => {
     );
 
     await waitFor(() =>
-      expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/tenants/t1/settings")
+      expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/tenants/t1/settings", { headers: { "X-Axiam-Tenant": "t1" } })
     );
   });
 
@@ -382,7 +382,7 @@ describe("TenantSecurityOverridePanel — every group", () => {
         require_symbols: true,
         password_history_count: 10,
         hibp_check_enabled: true,
-      })
+      }, { headers: { "X-Axiam-Tenant": "t1" } })
     );
     expect(await screen.findByRole("status")).toHaveTextContent("Saved.");
   });
@@ -407,7 +407,7 @@ describe("TenantSecurityOverridePanel — every group", () => {
       expect(apiMock.put).toHaveBeenCalledWith("/api/v1/tenants/t1/settings", {
         mfa_enforced: true,
         mfa_challenge_lifetime_secs: 120,
-      })
+      }, { headers: { "X-Axiam-Tenant": "t1" } })
     );
   });
 
@@ -431,7 +431,7 @@ describe("TenantSecurityOverridePanel — every group", () => {
         lockout_duration_secs: 900,
         lockout_backoff_multiplier: 3,
         max_lockout_duration_secs: 7200,
-      })
+      }, { headers: { "X-Axiam-Tenant": "t1" } })
     );
   });
 
@@ -451,7 +451,7 @@ describe("TenantSecurityOverridePanel — every group", () => {
       expect(apiMock.put).toHaveBeenCalledWith("/api/v1/tenants/t1/settings", {
         access_token_lifetime_secs: 300,
         refresh_token_lifetime_secs: 86400,
-      })
+      }, { headers: { "X-Axiam-Tenant": "t1" } })
     );
   });
 
@@ -473,7 +473,7 @@ describe("TenantSecurityOverridePanel — every group", () => {
       expect(apiMock.put).toHaveBeenCalledWith("/api/v1/tenants/t1/settings", {
         email_verification_required: true,
         email_verification_grace_period_hours: 2,
-      })
+      }, { headers: { "X-Axiam-Tenant": "t1" } })
     );
   });
 
@@ -495,7 +495,7 @@ describe("TenantSecurityOverridePanel — every group", () => {
       expect(apiMock.put).toHaveBeenCalledWith("/api/v1/tenants/t1/settings", {
         default_cert_validity_days: 90,
         max_cert_validity_days: 180,
-      })
+      }, { headers: { "X-Axiam-Tenant": "t1" } })
     );
   });
 
@@ -517,7 +517,7 @@ describe("TenantSecurityOverridePanel — every group", () => {
     await waitFor(() =>
       expect(apiMock.put).toHaveBeenCalledWith("/api/v1/tenants/t1/settings", {
         admin_notifications_enabled: true,
-      })
+      }, { headers: { "X-Axiam-Tenant": "t1" } })
     );
   });
 
@@ -544,7 +544,7 @@ describe("TenantSecurityOverridePanel — every group", () => {
         opaque_mode: "optional",
         opaque_suite: "ristretto255_sha512",
         opaque_ksf: "argon2id",
-      })
+      }, { headers: { "X-Axiam-Tenant": "t1" } })
     );
   });
 
@@ -564,7 +564,7 @@ describe("TenantSecurityOverridePanel — every group", () => {
     await waitFor(() =>
       expect(apiMock.put).toHaveBeenCalledWith("/api/v1/tenants/t1/settings", {
         deletion_grace_period_days: 7,
-      })
+      }, { headers: { "X-Axiam-Tenant": "t1" } })
     );
   });
 
@@ -588,7 +588,7 @@ describe("TenantSecurityOverridePanel — every group", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save Overrides" }));
 
     await waitFor(() =>
-      expect(apiMock.put).toHaveBeenCalledWith("/api/v1/tenants/t1/settings", {})
+      expect(apiMock.put).toHaveBeenCalledWith("/api/v1/tenants/t1/settings", {}, { headers: { "X-Axiam-Tenant": "t1" } })
     );
   });
 
@@ -747,7 +747,7 @@ describe("TenantSecurityOverridePanel — dynamic registration and CIMD", () => 
     await waitFor(() => expect(apiMock.put).toHaveBeenCalledTimes(1));
     expect(apiMock.put).toHaveBeenCalledWith("/api/v1/tenants/t1/settings", {
       cimd: effectiveWithOidc.oidc.cimd,
-    });
+    }, { headers: { "X-Axiam-Tenant": "t1" } });
   });
 
   it("sends all six DCR fields when that group is checked", async () => {
@@ -770,7 +770,7 @@ describe("TenantSecurityOverridePanel — dynamic registration and CIMD", () => 
       external_client_allowed_resources: ["https://mcp.example.com/mcp"],
       dcr_max_clients: 5,
       dcr_unused_client_ttl_days: 7,
-    });
+    }, { headers: { "X-Axiam-Tenant": "t1" } });
   });
 
   it("re-checks the groups a stored override already touches", async () => {

@@ -15,6 +15,7 @@ import {
 } from "@/services/emailConfig";
 import { getApiErrorMessage } from "@/lib/apiError";
 import { usePermissions } from "@/hooks/usePermissions";
+import { TenantPanelLoadError } from "./TenantPanelLoadError";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -661,7 +662,14 @@ type OverrideToggles = {
  * blank one meaning "set it to empty" are different intentions, and guessing
  * between them silently changes what mail this tenant sends.
  */
-export function TenantEmailConfigPanel({ tenantId }: { tenantId: string }) {
+export function TenantEmailConfigPanel({
+  tenantId,
+  tenantName,
+}: {
+  tenantId: string;
+  /** For the "no access" message and the switch action. */
+  tenantName?: string;
+}) {
   const queryClient = useQueryClient();
   const { can } = usePermissions();
   const canWrite = can("email_config:write");
@@ -673,7 +681,7 @@ export function TenantEmailConfigPanel({ tenantId }: { tenantId: string }) {
     error: loadError,
   } = useQuery({
     queryKey: ["tenant-email-config", tenantId],
-    queryFn: () => emailConfigService.getTenantOverride(tenantId),
+    queryFn: () => emailConfigService.getTenantOverride(tenantId, tenantId),
   });
 
   const [form, setForm] = useState<EmailFormState>(EMPTY_FORM);
@@ -733,7 +741,7 @@ export function TenantEmailConfigPanel({ tenantId }: { tenantId: string }) {
 
   const saveMutation = useMutation({
     mutationFn: (payload: EmailConfigOverride) =>
-      emailConfigService.setTenantOverride(tenantId, payload),
+      emailConfigService.setTenantOverride(tenantId, payload, tenantId),
     onSuccess: () => {
       void queryClient.invalidateQueries({
         queryKey: ["tenant-email-config", tenantId],
@@ -747,7 +755,7 @@ export function TenantEmailConfigPanel({ tenantId }: { tenantId: string }) {
   });
 
   const deleteMutation = useMutation({
-    mutationFn: () => emailConfigService.deleteTenantOverride(tenantId),
+    mutationFn: () => emailConfigService.deleteTenantOverride(tenantId, tenantId),
     onSuccess: () => {
       void queryClient.invalidateQueries({
         queryKey: ["tenant-email-config", tenantId],
@@ -824,15 +832,15 @@ export function TenantEmailConfigPanel({ tenantId }: { tenantId: string }) {
   // so viewing a sibling tenant 403s here rather than showing empty toggles.
   if (isError) {
     return (
-      <div className="glass-card max-w-2xl">
-        <p role="alert" className="text-sm text-destructive">
-          Could not load this tenant's email overrides
-          {loadError instanceof Error ? `: ${loadError.message}` : "."} Email
-          configuration is readable only for your own tenant.
-        </p>
-      </div>
+      <TenantPanelLoadError
+        error={loadError}
+        tenantId={tenantId}
+        tenantName={tenantName}
+        what="email overrides"
+      />
     );
   }
+
 
   return (
     <div className="glass-card max-w-2xl">
@@ -969,7 +977,7 @@ export function TenantEmailConfigPanel({ tenantId }: { tenantId: string }) {
       {canWrite && (
         <div className="mt-4 pt-4 border-t border-primary/10 space-y-1">
           <SelfTestButton
-            send={() => emailConfigService.sendTenantTest(tenantId)}
+            send={() => emailConfigService.sendTenantTest(tenantId, tenantId)}
           />
           <p className="text-xs text-muted-foreground">
             Sends through this tenant's effective configuration — its own

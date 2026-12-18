@@ -43,7 +43,14 @@ api.interceptors.request.use(
         // The tenant an organization-level principal is acting on, when it has
     // switched. Read here rather than held here — see `lib/activeTenant`.
     const activeTenant = getActiveTenant();
-    if (activeTenant && config.headers) {
+    // An explicit header wins: a panel showing a tenant other than the selected
+    // one names it per call (see `actingTenantConfig`), and overwriting that
+    // with the topbar selection would send the request to the wrong tenant.
+    if (
+      activeTenant &&
+      config.headers &&
+      !config.headers[ACTIVE_TENANT_HEADER]
+    ) {
       config.headers[ACTIVE_TENANT_HEADER] = activeTenant;
     }
     return config;

@@ -4771,35 +4771,26 @@ async fn handle_uma_ticket<C: Connection + Clone>(
     // is a property of the REGISTRATION, so it cannot be decided before the
     // lookup — `authenticate_client` decides it, and answers the same
     // `invalid_client` for "no credential" as for "wrong credential".
-    let Some(client_id) = form.client_id.as_deref() else {
-        return build_oauth2_error_response(&OAuth2Error::InvalidClient(
-            "the uma-ticket grant requires client authentication".into(),
-        ));
-    };
-
-    let client = match state
-        .oauth2
-        .token_service
-        .authenticate_client(tenant_id, client_id, form.client_secret.as_deref(), ctx)
-        .await
-    {
-        Ok(client) => client,
-        Err(e) => return build_oauth2_error_response(&e),
-    };
-
+    //
     // T21.2 — a public client may not obtain an RPT. The uma-ticket grant
     // mints a token naming a requesting party on the strength of the calling
     // client's identity, and a public client's identity is a `client_id`
     // anybody who has seen one of its authorization requests knows. The admin
     // API cannot refuse this combination at registration — `uma-ticket` is not
     // a registrable grant type — so the refusal has to be here.
-    if client.token_endpoint_auth_method.is_public() {
-        return build_oauth2_error_response(&OAuth2Error::UnauthorizedClient(
-            "a public client (token_endpoint_auth_method: none) cannot use the uma-ticket \
-             grant: it presents no credential, and an RPT must be attributable"
-                .into(),
-        ));
-    }
+    let client = match authenticate_attributable_client(
+        tenant_id,
+        &form,
+        state,
+        ctx,
+        "uma-ticket",
+        "an RPT",
+    )
+    .await
+    {
+        Ok(client) => client,
+        Err(response) => return *response,
+    };
 
     // Counted after authentication, keyed by the authenticated client — the
     // same reasoning as the token-exchange bucket: an unauthenticated caller
@@ -4810,26 +4801,14 @@ async fn handle_uma_ticket<C: Connection + Clone>(
         chrono::Utc::now(),
         state.rate_limit_cfg.uma_ticket_per_min,
     ) {
-        return HttpResponse::TooManyRequests()
-            .append_header(("Cache-Control", "no-store"))
-            .json(OAuth2ErrorResponse {
-                error: "slow_down".into(),
-                error_description: "uma-ticket rate limit exceeded for this client".into(),
-            });
+        return slow_down("uma-ticket rate limit exceeded for this client");
     }
 
     // SEC-096: the same two gates the token-exchange grant now runs, for the
     // same reason — an RPT is an access token, and a `fapi2` client must not
     // be able to obtain an unconstrained one through the grant nobody wired
     // the profile gate into.
-    if let Err(e) = axiam_oauth2::fapi::enforce_token_request(&client, ctx.evidence()) {
-        return build_oauth2_error_response(&e);
-    }
-    let cnf = match state
-        .oauth2
-        .token_service
-        .certificate_binding_for(&client, ctx)
-    {
+    let cnf = match profile_and_binding(&client, state, ctx) {
         Ok(cnf) => cnf,
         Err(e) => return build_oauth2_error_response(&e),
     };
@@ -4997,6 +4976,74 @@ fn uma_refusal_response(e: UmaError) -> HttpResponse {
     build_oauth2_error_response(&uma_error_to_oauth2(e))
 }
 
+/// The client of a grant whose token must be attributable — the uma-ticket
+/// and token-exchange grants: `client_id` is required up front and the client
+/// authenticated (SEC-093), then a public client is refused (T21.2), since it
+/// presents no credential.
+///
+/// `grant` names the grant in the refusals; `attributable` is what must be
+/// attributable (`an RPT`). `Err` carries the response to answer with, boxed
+/// for the reason [`AuthorizeRefusal`] is: an inline `HttpResponse` is past
+/// `clippy::result_large_err`'s threshold.
+async fn authenticate_attributable_client<C: Connection + Clone>(
+    tenant_id: Uuid,
+    form: &TokenRequest,
+    state: &web::Data<AppState<C>>,
+    ctx: &TokenRequestContext,
+    grant: &str,
+    attributable: &str,
+) -> Result<axiam_core::models::oauth2_client::OAuth2Client, Box<HttpResponse>> {
+    let Some(client_id) = form.client_id.as_deref() else {
+        return Err(Box::new(build_oauth2_error_response(
+            &OAuth2Error::InvalidClient(format!(
+                "the {grant} grant requires client authentication"
+            )),
+        )));
+    };
+
+    let client = state
+        .oauth2
+        .token_service
+        .authenticate_client(tenant_id, client_id, form.client_secret.as_deref(), ctx)
+        .await
+        .map_err(|e| Box::new(build_oauth2_error_response(&e)))?;
+
+    if client.token_endpoint_auth_method.is_public() {
+        return Err(Box::new(build_oauth2_error_response(
+            &OAuth2Error::UnauthorizedClient(format!(
+                "a public client (token_endpoint_auth_method: none) cannot use the {grant} \
+                 grant: it presents no credential, and {attributable} must be attributable"
+            )),
+        )));
+    }
+    Ok(client)
+}
+
+/// The `429 slow_down` of a grant's own rate-limit bucket.
+fn slow_down(description: &str) -> HttpResponse {
+    HttpResponse::TooManyRequests()
+        .append_header(("Cache-Control", "no-store"))
+        .json(OAuth2ErrorResponse {
+            error: "slow_down".into(),
+            error_description: description.into(),
+        })
+}
+
+/// SEC-096's two gates for a grant that mints an access token outside the
+/// three ordinary grants: the registration's FAPI profile, re-checked, then
+/// the confirmation claim (`cnf`) the client earned on this request.
+fn profile_and_binding<C: Connection + Clone>(
+    client: &axiam_core::models::oauth2_client::OAuth2Client,
+    state: &web::Data<AppState<C>>,
+    ctx: &TokenRequestContext,
+) -> Result<Option<axiam_auth::token::CnfClaim>, OAuth2Error> {
+    axiam_oauth2::fapi::enforce_token_request(client, ctx.evidence())?;
+    state
+        .oauth2
+        .token_service
+        .certificate_binding_for(client, ctx)
+}
+
 /// Map a [`UmaError`] onto the OAuth2 error shape the token endpoint answers.
 fn uma_error_to_oauth2(e: UmaError) -> OAuth2Error {
     match e {
@@ -5020,33 +5067,24 @@ async fn handle_token_exchange<C: Connection + Clone>(
 ) -> HttpResponse {
     // SEC-093 — see `handle_uma_ticket` for why only `client_id` is required
     // before the lookup.
-    let Some(client_id) = form.client_id.as_deref() else {
-        return build_oauth2_error_response(&OAuth2Error::InvalidClient(
-            "the token-exchange grant requires client authentication".into(),
-        ));
-    };
-
-    let client = match state
-        .oauth2
-        .token_service
-        .authenticate_client(tenant_id, client_id, form.client_secret.as_deref(), ctx)
-        .await
-    {
-        Ok(client) => client,
-        Err(e) => return build_oauth2_error_response(&e),
-    };
-
+    //
     // T21.2 — and a public client may not exchange. The admin API refuses the
     // grant at registration; this is the request-time half, so a row that
     // acquired the combination another way is refused here too rather than
     // minting a token for an audience on the strength of a `client_id`.
-    if client.token_endpoint_auth_method.is_public() {
-        return build_oauth2_error_response(&OAuth2Error::UnauthorizedClient(
-            "a public client (token_endpoint_auth_method: none) cannot use the token-exchange \
-             grant: it presents no credential, and an exchange must be attributable"
-                .into(),
-        ));
-    }
+    let client = match authenticate_attributable_client(
+        tenant_id,
+        &form,
+        state,
+        ctx,
+        "token-exchange",
+        "an exchange",
+    )
+    .await
+    {
+        Ok(client) => client,
+        Err(response) => return *response,
+    };
 
     // B3: the exchange's own bucket, applied here rather than as route
     // middleware because `/oauth2/token` serves every grant and actix
@@ -5068,12 +5106,7 @@ async fn handle_token_exchange<C: Connection + Clone>(
         chrono::Utc::now(),
         state.rate_limit_cfg.token_exchange_per_min,
     ) {
-        return HttpResponse::TooManyRequests()
-            .append_header(("Cache-Control", "no-store"))
-            .json(OAuth2ErrorResponse {
-                error: "slow_down".into(),
-                error_description: "token-exchange rate limit exceeded for this client".into(),
-            });
+        return slow_down("token-exchange rate limit exceeded for this client");
     }
 
     // SEC-096, gate 1: the profile the REGISTRATION declares, re-checked at
@@ -5082,20 +5115,13 @@ async fn handle_token_exchange<C: Connection + Clone>(
     // client could obtain an unconstrained token through this grant while
     // being refused one through the other three, which is a conformance
     // failure and an authentication downgrade in the same request.
-    if let Err(e) = axiam_oauth2::fapi::enforce_token_request(&client, ctx.evidence()) {
-        return build_oauth2_error_response(&e);
-    }
-
+    //
     // SEC-096, gate 2: the confirmation claim the EXCHANGING client earned on
     // this request. `None` for every client that registered no binding, so
     // this is byte-identical to the pre-SEC-096 response for them; for a
     // client that registered binding and presented nothing it refuses rather
     // than laundering a bound token into an unbound one.
-    let cnf = match state
-        .oauth2
-        .token_service
-        .certificate_binding_for(&client, ctx)
-    {
+    let cnf = match profile_and_binding(&client, state, ctx) {
         Ok(cnf) => cnf,
         Err(e) => return build_oauth2_error_response(&e),
     };

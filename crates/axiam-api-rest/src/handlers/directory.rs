@@ -46,18 +46,16 @@
 //! has the wrong type is not echoed back in a `400` (serde's own message quotes
 //! the offending value).
 
-use actix_web::error::JsonPayloadError;
 use actix_web::{HttpRequest, HttpResponse, web};
 use axiam_core::error::AxiamError;
-use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
+use axiam_core::models::audit::AuditOutcome;
 use axiam_core::models::directory::{
     CONNECTION_MOVED_WITHOUT_SECRET, DirectoryConfig, DirectoryKind, GroupMapping,
     NewDirectoryConfig, UserAttributeMap,
 };
 use axiam_core::models::opaque::OpaqueMode;
 use axiam_core::repository::{
-    AuditLogRepository, DirectoryConfigRepository, DirectorySyncStateRepository,
-    SettingsRepository, UserRepository,
+    DirectoryConfigRepository, DirectorySyncStateRepository, SettingsRepository, UserRepository,
 };
 use axiam_directory::GuardError;
 use axiam_directory::config::{
@@ -387,24 +385,10 @@ pub(crate) fn scrub_serde_message(raw: &str) -> String {
 /// The JSON extractor configuration of the routes that carry a bind secret:
 /// the ordinary 64 KiB limit and an error handler that never echoes a value.
 pub fn directory_json_config() -> web::JsonConfig {
-    web::JsonConfig::default().limit(65_536).error_handler(
-        |err: JsonPayloadError, _req: &HttpRequest| {
-            let message = match &err {
-                JsonPayloadError::Deserialize(inner) => format!(
-                    "the request body is not a valid directory configuration: {}",
-                    scrub_serde_message(&inner.to_string())
-                ),
-                JsonPayloadError::ContentType => {
-                    "the request body must be application/json".to_string()
-                }
-                JsonPayloadError::Overflow { .. }
-                | JsonPayloadError::OverflowKnownLength { .. } => {
-                    "the request body is too large".to_string()
-                }
-                _ => "the request body could not be read".to_string(),
-            };
-            AxiamApiError(AxiamError::Validation { message }).into()
-        },
+    super::common::json_config(
+        65_536,
+        "directory configuration",
+        super::common::SerdeDetail::Scrubbed,
     )
 }
 
@@ -418,14 +402,11 @@ fn require_own_tenant(
     tenant_id: Uuid,
     what: &str,
 ) -> Result<(), AxiamApiError> {
-    if tenant_id != user.tenant_id {
-        return Err(AxiamApiError(AxiamError::AuthorizationDenied {
-            reason: format!("cannot {what} for a different tenant"),
-            action: None,
-            resource_id: None,
-        }));
-    }
-    Ok(())
+    super::common::require_own_tenant(
+        user,
+        tenant_id,
+        &format!("cannot {what} for a different tenant"),
+    )
 }
 
 /// The machine-readable name of an address-guard rule, for the audit row.
@@ -566,42 +547,16 @@ fn connection_moved(old: Option<&DirectoryConfig>, new: &NewDirectoryConfig) -> 
     })
 }
 
-/// One audit row for a configuration change, never failing the request: the
-/// write it describes has been done, or refused, already.
-#[allow(clippy::too_many_arguments)] // an audit row is this wide
-async fn audit<C: Connection + Clone>(
-    state: &AppState<C>,
-    http_req: &HttpRequest,
-    user: &AuthenticatedUser,
-    tenant_id: Uuid,
-    action: &str,
-    resource_id: Option<Uuid>,
-    outcome: AuditOutcome,
-    metadata: serde_json::Value,
-) {
-    if let Err(error) = state
-        .audit_repo
-        .append(CreateAuditLogEntry {
-            tenant_id,
-            actor_id: user.user_id,
-            actor_type: ActorType::User,
-            action: action.to_string(),
-            resource_id,
-            outcome,
-            ip_address: client_ip(http_req),
-            metadata: Some(metadata),
-            organization_id: None,
-        })
-        .await
-    {
-        tracing::error!(
-            target: "axiam::directory",
-            %tenant_id,
-            action,
-            %error,
-            "a directory configuration audit row could not be written"
-        );
-    }
+/// Log an audit row that could not be written; the request goes on (see
+/// [`super::common::append_user_audit_or_log`]).
+fn log_audit_failure(tenant_id: Uuid, action: &str, error: &AxiamError) {
+    tracing::error!(
+        target: "axiam::directory",
+        %tenant_id,
+        action,
+        %error,
+        "a directory configuration audit row could not be written"
+    );
 }
 
 /// `409` when an enabled directory would sit under an effective
@@ -693,7 +648,7 @@ async fn write_config<C: Connection + Clone>(
             rule = guard_rule(&error),
             "a directory write was refused by the address guard"
         );
-        audit(
+        super::common::append_user_audit_or_log(
             state,
             http_req,
             user,
@@ -707,6 +662,7 @@ async fn write_config<C: Connection + Clone>(
                 "changed_fields": changed,
                 "secret_replaced": secret_replaced,
             }),
+            log_audit_failure,
         )
         .await;
         return Err(AxiamApiError(AxiamError::Validation { message }));
@@ -810,7 +766,7 @@ async fn write_config<C: Connection + Clone>(
     if let (Some(count), Some(object)) = (live_accounts, metadata.as_object_mut()) {
         object.insert("live_directory_accounts".into(), count.into());
     }
-    audit(
+    super::common::append_user_audit_or_log(
         state,
         http_req,
         user,
@@ -819,6 +775,7 @@ async fn write_config<C: Connection + Clone>(
         Some(config.id),
         AuditOutcome::Success,
         metadata,
+        log_audit_failure,
     )
     .await;
     Ok((config, created))
@@ -833,7 +790,7 @@ async fn audit_connection_refusal<C: Connection + Clone>(
     resource_id: Option<Uuid>,
     changed: &[&'static str],
 ) {
-    audit(
+    super::common::append_user_audit_or_log(
         state,
         http_req,
         user,
@@ -847,6 +804,7 @@ async fn audit_connection_refusal<C: Connection + Clone>(
             "changed_fields": changed,
             "secret_replaced": false,
         }),
+        log_audit_failure,
     )
     .await;
 }
@@ -1033,7 +991,7 @@ pub async fn delete_directory<C: Connection + Clone>(
     state.directory.sync_state_repo.delete(tenant_id).await?;
 
     if let Some(stored) = stored {
-        audit(
+        super::common::append_user_audit_or_log(
             &state,
             &http_req,
             &user,
@@ -1045,6 +1003,7 @@ pub async fn delete_directory<C: Connection + Clone>(
                 "enabled_before": stored.enabled,
                 "live_directory_accounts": live_accounts,
             }),
+            log_audit_failure,
         )
         .await;
     }

@@ -447,6 +447,70 @@ pub async fn cookie_response_from_output<C: Connection + Clone>(
 // Handlers
 // -----------------------------------------------------------------------
 
+/// The tenant a sign-in names within the organization `org_id`, shared by
+/// `POST /auth/login` and the OPAQUE login — the two login paths must resolve
+/// a workspace identically or a client that can reach one cannot reach the
+/// other.
+///
+/// `tenant_id` wins over `tenant_slug`. With neither, the sign-in is at
+/// organization level: the organization tenant is where organization-level
+/// principals live, so resolving to it means the credential lookup that
+/// follows finds exactly those users and nobody else. A tenant user who omits
+/// the tenant is simply not found in it, which is the right answer and the same
+/// enumeration-safe 401 as a wrong password — a tenant user must name their
+/// tenant, and does not learn anything by failing to. An organization that
+/// predates the migration has no organization tenant, and the same 401 covers
+/// that too: there is nobody to sign in as at organization level there.
+///
+/// SECURITY (NEW-1): credentials authenticate the user only against the
+/// tenant, and the tenant∈org binding was previously enforced only in the
+/// slug-resolution branch — a client passing raw UUIDs could bind their own
+/// tenant to a *foreign* org_id and mint a token scoped to that org
+/// (cross-organization escalation). The tenant record is therefore loaded and
+/// a mismatch with `org_id` refused. Every failure is the enumeration-safe
+/// `401 invalid credentials`.
+pub(crate) async fn resolve_login_tenant<C: Connection + Clone>(
+    state: &AppState<C>,
+    org_id: Uuid,
+    tenant_id: Option<Uuid>,
+    tenant_slug: Option<&str>,
+) -> Result<axiam_core::models::tenant::Tenant, AxiamApiError> {
+    let invalid = |_| AxiamError::AuthenticationFailed {
+        reason: "invalid credentials".into(),
+    };
+    let tenant_id = match (tenant_id, tenant_slug) {
+        (Some(id), _) => id,
+        (None, Some(slug)) => {
+            state
+                .tenant_repo
+                .get_by_slug(org_id, slug)
+                .await
+                .map_err(invalid)?
+                .id
+        }
+        (None, None) => {
+            state
+                .tenant_repo
+                .get_organization_tenant(org_id)
+                .await
+                .map_err(invalid)?
+                .id
+        }
+    };
+
+    let tenant = state
+        .tenant_repo
+        .get_by_id(tenant_id)
+        .await
+        .map_err(invalid)?;
+    if tenant.organization_id != org_id {
+        return Err(AxiamApiError(AxiamError::AuthenticationFailed {
+            reason: "invalid credentials".into(),
+        }));
+    }
+    Ok(tenant)
+}
+
 /// `POST /api/v1/auth/login`
 #[utoipa::path(
     post,
@@ -499,60 +563,12 @@ pub async fn login<C: Connection + Clone>(
             }));
         }
     };
-    let tenant_id = match (b.tenant_id, tenant_slug) {
-        (Some(id), _) => id,
-        (None, Some(slug)) => {
-            state
-                .tenant_repo
-                .get_by_slug(org_id, slug)
-                .await
-                .map_err(|_| AxiamError::AuthenticationFailed {
-                    reason: "invalid credentials".into(),
-                })?
-                .id
-        }
-        // No tenant named: sign in at organization level.
-        //
-        // The organization tenant is where organization-level principals live,
-        // so resolving to it here means the credential lookup that follows
-        // finds exactly those users and nobody else. A tenant user who omits
-        // the tenant is simply not found in it, which is the right answer and
-        // the same enumeration-safe 401 as a wrong password — a tenant user
-        // must name their tenant, and does not learn anything by failing to.
-        //
-        // An organization that predates the migration has no organization
-        // tenant, and the same 401 covers that too: there is nobody to sign in
-        // as at organization level there.
-        (None, None) => {
-            state
-                .tenant_repo
-                .get_organization_tenant(org_id)
-                .await
-                .map_err(|_| AxiamError::AuthenticationFailed {
-                    reason: "invalid credentials".into(),
-                })?
-                .id
-        }
-    };
-
     // SECURITY (NEW-1): the (tenant_id, org_id) pair must be proven consistent
-    // before it is stamped into a token. Credentials authenticate the user only
-    // against tenant_id, and the tenant∈org binding was previously enforced only
-    // in the slug-resolution branch — a client passing raw UUIDs could bind their
-    // own tenant to a *foreign* org_id and mint a token scoped to that org
-    // (cross-organization escalation). Derive the authoritative org from the
-    // tenant record and reject any mismatch (enumeration-safe 401). This also
-    // covers the MFA challenge/setup paths, whose tokens embed this org_id.
-    let tenant = state.tenant_repo.get_by_id(tenant_id).await.map_err(|_| {
-        AxiamError::AuthenticationFailed {
-            reason: "invalid credentials".into(),
-        }
-    })?;
-    if tenant.organization_id != org_id {
-        return Err(AxiamApiError(AxiamError::AuthenticationFailed {
-            reason: "invalid credentials".into(),
-        }));
-    }
+    // before it is stamped into a token — `resolve_login_tenant` derives the
+    // authoritative org from the tenant record and rejects any mismatch. This
+    // also covers the MFA challenge/setup paths, whose tokens embed this org_id.
+    let tenant = resolve_login_tenant(state.get_ref(), org_id, b.tenant_id, tenant_slug).await?;
+    let tenant_id = tenant.id;
     // SA-13 (N16, D-3): a suspended tenant's users do not sign in — but the
     // refusal comes only AFTER the credential verified (QR1-3, SR1-8). Asked
     // here, before the password, it answered `403 tenant_suspended` to any

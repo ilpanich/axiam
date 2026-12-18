@@ -569,6 +569,105 @@ async fn validate_inherit<C: Connection + Clone>(
     }
 }
 
+/// Who a role assignment is given to, as the `grant.pre_assign` payload names
+/// it: `grantee_kind`, and the grantee's id under its own key.
+struct AssignmentGrantee {
+    /// `"user"`, `"service_account"` or `"group"`.
+    kind: &'static str,
+    /// The payload key the grantee's id goes under (`"user_id"`, …).
+    id_key: &'static str,
+    /// The grantee's id.
+    id: Uuid,
+}
+
+/// The first half of every role assignment: fire the X1 `grant.pre_assign`
+/// hook, then validate the requested `inherit` and `tenant_scope` into the
+/// [`AssignmentScope`] the write stores.
+///
+/// The hook is veto-only and runs **before** the write: an approval workflow
+/// that ran after the grant existed would be reviewing access the subject
+/// already has. Its payload is the same for every grantee kind, so a four-eyes
+/// rule sees user, service-account and group grants alike.
+#[allow(clippy::too_many_arguments)]
+async fn pre_assign_and_scope<C: Connection + Clone>(
+    state: &AppState<C>,
+    principal: &AuthenticatedPrincipal,
+    grantee: AssignmentGrantee,
+    role_id: Uuid,
+    resource_id: Option<Uuid>,
+    tenant_scope: Option<Vec<Uuid>>,
+    inherit: Option<bool>,
+) -> Result<AssignmentScope, AxiamApiError> {
+    crate::reactor_hooks::grant_pre_assign(
+        &state.events.reactor_gate,
+        principal.tenant_id,
+        serde_json::json!({
+            "grantee_kind": grantee.kind,
+            (grantee.id_key): grantee.id,
+            "role_id": role_id,
+            "resource_id": resource_id,
+            // How far the grant reaches, not just what it covers: a four-eyes
+            // rule that cannot see whether a grant spans every tenant of the
+            // organization or two of them is reviewing half of it.
+            "tenant_scope": tenant_scope,
+            // And whether it reaches below its resource at all.
+            "inherit": inherit,
+            "tenant_id": principal.tenant_id,
+            // Who is asking — the half a four-eyes rule is actually about.
+            "actor_id": principal.subject_id,
+            // Which kind of principal is asking: a four-eyes rule that
+            // approves a person's grant need not approve a machine's.
+            "actor_type": principal.actor_kind(),
+        }),
+    )
+    .await?;
+
+    let inherit =
+        validate_inherit(state, principal.tenant_id, role_id, resource_id, inherit).await?;
+    Ok(AssignmentScope {
+        inherit,
+        ..validate_tenant_scope(state, principal.tenant_id, resource_id, tenant_scope).await?
+    })
+}
+
+/// The tail of every role assignment and unassignment, once the network gate
+/// has cleared `write`: the repository write, its audit row and the D7 cache
+/// `flush` run as one task, which a client that goes away does not cancel
+/// (R111W4-02 / R112W4-01).
+///
+/// Answers `204` on success, whatever the repository write returned; a write
+/// refused as stale answers the gate's `409` with its `reason_code`, any other
+/// failure its own error.
+async fn record_role_write<C, W, T>(
+    principal: &AuthenticatedPrincipal,
+    authz: &std::sync::Arc<dyn crate::authz::AuthzChecker>,
+    state: &AppState<C>,
+    write: NetworkWrite<'_>,
+    cleared: &axiam_authz::network_gate::GateClearance,
+    flush: network_gate::CacheFlush,
+    repository_write: W,
+) -> Result<HttpResponse, AxiamApiError>
+where
+    C: Connection + Clone,
+    W: std::future::Future<Output = Result<T, AxiamError>> + Send + 'static,
+    T: Send + 'static,
+{
+    if let Err(error) = network_gate::write_and_record(
+        state,
+        authz,
+        &network_gate::GateActor::principal(principal),
+        write,
+        cleared,
+        flush,
+        repository_write,
+    )
+    .await
+    {
+        return network_gate::refused_in_task(error);
+    }
+    Ok(HttpResponse::NoContent().finish())
+}
+
 // -----------------------------------------------------------------------
 // Handlers — Role ↔ User assignment
 // -----------------------------------------------------------------------
@@ -603,48 +702,20 @@ pub async fn assign_to_user<C: Connection + Clone>(
     // X1 `grant.pre_assign` — the four-eyes hook, veto-only. Before the write:
     // an approval workflow that ran after the grant existed would be reviewing
     // access the subject already has.
-    crate::reactor_hooks::grant_pre_assign(
-        &state.events.reactor_gate,
-        principal.tenant_id,
-        serde_json::json!({
-            "grantee_kind": "user",
-            "user_id": target_user,
-            "role_id": role_id,
-            "resource_id": req.resource_id,
-            // How far the grant reaches, not just what it covers: a four-eyes
-            // rule that cannot see whether a grant spans every tenant of the
-            // organization or two of them is reviewing half of it.
-            "tenant_scope": req.tenant_scope,
-            // And whether it reaches below its resource at all.
-            "inherit": req.inherit,
-            "tenant_id": principal.tenant_id,
-            // Who is asking — the half a four-eyes rule is actually about.
-            "actor_id": principal.subject_id,
-            // Which kind of principal is asking: a four-eyes rule that
-            // approves a person's grant need not approve a machine's.
-            "actor_type": principal.actor_kind(),
-        }),
-    )
-    .await?;
-
-    let inherit = validate_inherit(
+    let scope = pre_assign_and_scope(
         state.get_ref(),
-        principal.tenant_id,
+        &principal,
+        AssignmentGrantee {
+            kind: "user",
+            id_key: "user_id",
+            id: target_user,
+        },
         role_id,
         req.resource_id,
+        req.tenant_scope,
         req.inherit,
     )
     .await?;
-    let scope = AssignmentScope {
-        inherit,
-        ..validate_tenant_scope(
-            state.get_ref(),
-            principal.tenant_id,
-            req.resource_id,
-            req.tenant_scope,
-        )
-        .await?
-    };
     // §5.3 / §4.2: a network-sensitive role is assigned only by someone who
     // holds what it confers at the node it is assigned at.
     let write = NetworkWrite::RoleAssign {
@@ -664,10 +735,10 @@ pub async fn assign_to_user<C: Connection + Clone>(
     // D7: only this subject's effective permissions change — targeted flush.
     // (Assignment widens access, the safe direction, but we invalidate anyway
     // so the new grant is visible immediately rather than after the TTL.)
-    if let Err(error) = network_gate::write_and_record(
-        &state,
+    record_role_write(
+        &principal,
         authz.get_ref(),
-        &network_gate::GateActor::principal(&principal),
+        state.get_ref(),
         write,
         &cleared,
         network_gate::CacheFlush::Subject(target_user),
@@ -677,10 +748,6 @@ pub async fn assign_to_user<C: Connection + Clone>(
         },
     )
     .await
-    {
-        return network_gate::refused_in_task(error);
-    }
-    Ok(HttpResponse::NoContent().finish())
 }
 
 /// `DELETE /api/v1/roles/{role_id}/users/{user_id}`
@@ -735,10 +802,10 @@ pub async fn unassign_from_user<C: Connection + Clone>(
     // deny-override that premise no longer holds, but the conclusion does:
     // see the decision_cache module docs for why, and for the addition that
     // *can* narrow.)
-    if let Err(error) = network_gate::write_and_record(
-        &state,
+    record_role_write(
+        &principal,
         authz.get_ref(),
-        &network_gate::GateActor::principal(&principal),
+        state.get_ref(),
         write,
         &cleared,
         network_gate::CacheFlush::Subject(p.user_id),
@@ -748,10 +815,6 @@ pub async fn unassign_from_user<C: Connection + Clone>(
         },
     )
     .await
-    {
-        return network_gate::refused_in_task(error);
-    }
-    Ok(HttpResponse::NoContent().finish())
 }
 
 // -----------------------------------------------------------------------
@@ -795,47 +858,20 @@ pub async fn assign_to_service_account<C: Connection + Clone>(
     // X1 `grant.pre_assign` — the same veto-only four-eyes hook the user and
     // group paths fire, with `grantee_kind` naming which. A rule that reviews
     // human grants and silently ignores machine ones reviews the easier half.
-    crate::reactor_hooks::grant_pre_assign(
-        &state.events.reactor_gate,
-        principal.tenant_id,
-        serde_json::json!({
-            "grantee_kind": "service_account",
-            "service_account_id": req.service_account_id,
-            "role_id": role_id,
-            "resource_id": req.resource_id,
-            // How far the grant reaches, not just what it covers: a four-eyes
-            // rule that cannot see whether a grant spans every tenant of the
-            // organization or two of them is reviewing half of it.
-            "tenant_scope": req.tenant_scope,
-            // And whether it reaches below its resource at all.
-            "inherit": req.inherit,
-            "tenant_id": principal.tenant_id,
-            "actor_id": principal.subject_id,
-            // Which kind of principal is asking: a four-eyes rule that
-            // approves a person's grant need not approve a machine's.
-            "actor_type": principal.actor_kind(),
-        }),
-    )
-    .await?;
-
-    let inherit = validate_inherit(
+    let scope = pre_assign_and_scope(
         state.get_ref(),
-        principal.tenant_id,
+        &principal,
+        AssignmentGrantee {
+            kind: "service_account",
+            id_key: "service_account_id",
+            id: req.service_account_id,
+        },
         role_id,
         req.resource_id,
+        req.tenant_scope,
         req.inherit,
     )
     .await?;
-    let scope = AssignmentScope {
-        inherit,
-        ..validate_tenant_scope(
-            state.get_ref(),
-            principal.tenant_id,
-            req.resource_id,
-            req.tenant_scope,
-        )
-        .await?
-    };
     // §5.3 / §4.2: this is how a device is given `network:join`.
     let write = NetworkWrite::RoleAssign {
         role_id,
@@ -854,10 +890,10 @@ pub async fn assign_to_service_account<C: Connection + Clone>(
     // D7: the machine's own effective permissions changed — targeted flush, on
     // the same terms as the user path. The engine caches by `(tenant, subject)`
     // and does not care which table the subject came from.
-    if let Err(error) = network_gate::write_and_record(
-        &state,
+    record_role_write(
+        &principal,
         authz.get_ref(),
-        &network_gate::GateActor::principal(&principal),
+        state.get_ref(),
         write,
         &cleared,
         network_gate::CacheFlush::Subject(req.service_account_id),
@@ -873,10 +909,6 @@ pub async fn assign_to_service_account<C: Connection + Clone>(
         },
     )
     .await
-    {
-        return network_gate::refused_in_task(error);
-    }
-    Ok(HttpResponse::NoContent().finish())
 }
 
 /// `DELETE /api/v1/roles/{role_id}/service-accounts/{service_account_id}`
@@ -925,10 +957,10 @@ pub async fn unassign_from_service_account<C: Connection + Clone>(
     // D7 (REVOCATION — security critical): a cached allow must not outlive the
     // grant. See `unassign_from_user` for why this direction of staleness is the
     // dangerous one.
-    if let Err(error) = network_gate::write_and_record(
-        &state,
+    record_role_write(
+        &principal,
         authz.get_ref(),
-        &network_gate::GateActor::principal(&principal),
+        state.get_ref(),
         write,
         &cleared,
         network_gate::CacheFlush::Subject(p.service_account_id),
@@ -944,10 +976,6 @@ pub async fn unassign_from_service_account<C: Connection + Clone>(
         },
     )
     .await
-    {
-        return network_gate::refused_in_task(error);
-    }
-    Ok(HttpResponse::NoContent().finish())
 }
 
 /// `GET /api/v1/roles/{role_id}/service-accounts`
@@ -1065,47 +1093,20 @@ pub async fn assign_to_group<C: Connection + Clone>(
     // X1 `grant.pre_assign` — the group half. A role assigned to a group is
     // inherited by every member, so it is the *wider* of the two assignment
     // paths and the one a four-eyes rule most needs to see.
-    crate::reactor_hooks::grant_pre_assign(
-        &state.events.reactor_gate,
-        principal.tenant_id,
-        serde_json::json!({
-            "grantee_kind": "group",
-            "group_id": req.group_id,
-            "role_id": role_id,
-            "resource_id": req.resource_id,
-            // How far the grant reaches, not just what it covers: a four-eyes
-            // rule that cannot see whether a grant spans every tenant of the
-            // organization or two of them is reviewing half of it.
-            "tenant_scope": req.tenant_scope,
-            // And whether it reaches below its resource at all.
-            "inherit": req.inherit,
-            "tenant_id": principal.tenant_id,
-            "actor_id": principal.subject_id,
-            // Which kind of principal is asking: a four-eyes rule that
-            // approves a person's grant need not approve a machine's.
-            "actor_type": principal.actor_kind(),
-        }),
-    )
-    .await?;
-
-    let inherit = validate_inherit(
+    let scope = pre_assign_and_scope(
         state.get_ref(),
-        principal.tenant_id,
+        &principal,
+        AssignmentGrantee {
+            kind: "group",
+            id_key: "group_id",
+            id: req.group_id,
+        },
         role_id,
         req.resource_id,
+        req.tenant_scope,
         req.inherit,
     )
     .await?;
-    let scope = AssignmentScope {
-        inherit,
-        ..validate_tenant_scope(
-            state.get_ref(),
-            principal.tenant_id,
-            req.resource_id,
-            req.tenant_scope,
-        )
-        .await?
-    };
     // §4.2 rule 2: a network-sensitive role is never assigned to a group.
     let write = NetworkWrite::RoleAssign {
         role_id,
@@ -1123,10 +1124,10 @@ pub async fn assign_to_group<C: Connection + Clone>(
     // task, which a client that goes away does not cancel.
     // D7: the affected subjects are every member of the group (set unknown
     // without a query) — conservative per-tenant flush.
-    if let Err(error) = network_gate::write_and_record(
-        &state,
+    record_role_write(
+        &principal,
         authz.get_ref(),
-        &network_gate::GateActor::principal(&principal),
+        state.get_ref(),
         write,
         &cleared,
         network_gate::CacheFlush::Tenant,
@@ -1136,10 +1137,6 @@ pub async fn assign_to_group<C: Connection + Clone>(
         },
     )
     .await
-    {
-        return network_gate::refused_in_task(error);
-    }
-    Ok(HttpResponse::NoContent().finish())
 }
 
 /// `DELETE /api/v1/roles/{role_id}/groups/{group_id}`
@@ -1189,10 +1186,10 @@ pub async fn unassign_from_group<C: Connection + Clone>(
     // D7 (REVOCATION — security critical): unassigning a role from a group
     // revokes it from every member. The member set isn't known here without a
     // query, so flush the whole tenant — this must never leave a stale allow.
-    if let Err(error) = network_gate::write_and_record(
-        &state,
+    record_role_write(
+        &principal,
         authz.get_ref(),
-        &network_gate::GateActor::principal(&principal),
+        state.get_ref(),
         write,
         &cleared,
         network_gate::CacheFlush::Tenant,
@@ -1202,10 +1199,6 @@ pub async fn unassign_from_group<C: Connection + Clone>(
         },
     )
     .await
-    {
-        return network_gate::refused_in_task(error);
-    }
-    Ok(HttpResponse::NoContent().finish())
 }
 
 /// `GET /api/v1/roles/{role_id}/users`

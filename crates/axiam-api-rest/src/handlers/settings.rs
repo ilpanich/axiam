@@ -16,6 +16,13 @@ use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedUser;
 use crate::state::AppState;
 
+/// The denial reason for a caller who asks to read another organization's
+/// settings.
+const READ_OTHER_ORGANIZATION: &str = "cannot read settings for a different organization";
+/// The denial reason for a caller who asks to modify another organization's
+/// settings.
+const MODIFY_OTHER_ORGANIZATION: &str = "cannot modify settings for a different organization";
+
 /// Refuse an OPAQUE mode the running server has no keys to serve.
 ///
 /// `validate_org_settings` cannot make this check: it lives in `axiam-core`,
@@ -391,15 +398,7 @@ pub async fn get_org_settings<C: Connection + Clone>(
     let org_id = path.into_inner();
 
     // Authorization: only allow reads for the authenticated user's own org.
-    if org_id != user.org_id {
-        return Err(AxiamApiError(
-            axiam_core::error::AxiamError::AuthorizationDenied {
-                reason: "cannot read settings for a different organization".into(),
-                action: None,
-                resource_id: None,
-            },
-        ));
-    }
+    super::common::require_own_organization(&user, org_id, READ_OTHER_ORGANIZATION)?;
 
     let settings = state.settings_repo.get_org_settings(org_id).await?;
     Ok(HttpResponse::Ok().json(annotate_ssf(&state, settings).await?))
@@ -456,15 +455,7 @@ pub async fn set_org_settings<C: Connection + Clone>(
     let org_id = path.into_inner();
 
     // Authorization: only allow writes to the authenticated user's own org.
-    if org_id != user.org_id {
-        return Err(AxiamApiError(
-            axiam_core::error::AxiamError::AuthorizationDenied {
-                reason: "cannot modify settings for a different organization".into(),
-                action: None,
-                resource_id: None,
-            },
-        ));
-    }
+    super::common::require_own_organization(&user, org_id, MODIFY_OTHER_ORGANIZATION)?;
 
     let mut input = body.into_inner();
     // T21.4 — normalised **before** `validate_org_settings`, so the interlock
@@ -716,13 +707,11 @@ pub async fn get_tenant_override<C: Connection + Clone>(
         .await?;
     let tenant_id = path.into_inner();
 
-    if tenant_id != user.tenant_id {
-        return Err(AxiamApiError(AxiamError::AuthorizationDenied {
-            reason: "cannot read security settings for a different tenant".into(),
-            action: None,
-            resource_id: None,
-        }));
-    }
+    super::common::require_own_tenant(
+        &user,
+        tenant_id,
+        "cannot read security settings for a different tenant",
+    )?;
 
     match state.settings_repo.get_tenant_override(tenant_id).await? {
         Some(overrides) => Ok(HttpResponse::Ok().json(overrides)),
@@ -768,13 +757,11 @@ pub async fn set_tenant_override<C: Connection + Clone>(
         .await?;
     let tenant_id = path.into_inner();
 
-    if tenant_id != user.tenant_id {
-        return Err(AxiamApiError(AxiamError::AuthorizationDenied {
-            reason: "cannot modify security settings for a different tenant".into(),
-            action: None,
-            resource_id: None,
-        }));
-    }
+    super::common::require_own_tenant(
+        &user,
+        tenant_id,
+        "cannot modify security settings for a different tenant",
+    )?;
 
     let mut overrides = body.into_inner();
     // T21.4 — as at the organization. `validate_tenant_override` merges the
@@ -877,13 +864,11 @@ pub async fn delete_tenant_override<C: Connection + Clone>(
         .await?;
     let tenant_id = path.into_inner();
 
-    if tenant_id != user.tenant_id {
-        return Err(AxiamApiError(AxiamError::AuthorizationDenied {
-            reason: "cannot modify security settings for a different tenant".into(),
-            action: None,
-            resource_id: None,
-        }));
-    }
+    super::common::require_own_tenant(
+        &user,
+        tenant_id,
+        "cannot modify security settings for a different tenant",
+    )?;
 
     state
         .settings_repo

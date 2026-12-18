@@ -102,15 +102,7 @@ pub async fn generate<C: Connection + Clone>(
     let org_id = path.into_inner();
 
     // Authorization: only allow access to certificates in the caller's own org.
-    if org_id != user.org_id {
-        return Err(AxiamApiError(
-            axiam_core::error::AxiamError::AuthorizationDenied {
-                reason: "cannot access a different organization".into(),
-                action: None,
-                resource_id: None,
-            },
-        ));
-    }
+    require_own_org(&user, org_id)?;
 
     let req = body.into_inner();
     let input = CreateCaCertificate {
@@ -217,15 +209,7 @@ pub async fn import<C: Connection + Clone>(
 
     let org_id = path.into_inner();
 
-    if org_id != user.org_id {
-        return Err(AxiamApiError(
-            axiam_core::error::AxiamError::AuthorizationDenied {
-                reason: "cannot access a different organization".into(),
-                action: None,
-                resource_id: None,
-            },
-        ));
-    }
+    require_own_org(&user, org_id)?;
 
     let req = body.into_inner();
     let certificate = state
@@ -272,15 +256,7 @@ pub async fn list<C: Connection + Clone>(
     let org_id = path.into_inner();
 
     // Authorization: only allow access to certificates in the caller's own org.
-    if org_id != user.org_id {
-        return Err(AxiamApiError(
-            axiam_core::error::AxiamError::AuthorizationDenied {
-                reason: "cannot access a different organization".into(),
-                action: None,
-                resource_id: None,
-            },
-        ));
-    }
+    require_own_org(&user, org_id)?;
 
     let result = state
         .pki
@@ -316,15 +292,7 @@ pub async fn get<C: Connection + Clone>(
     let (org_id, id) = path.into_inner();
 
     // Authorization: only allow access to certificates in the caller's own org.
-    if org_id != user.org_id {
-        return Err(AxiamApiError(
-            axiam_core::error::AxiamError::AuthorizationDenied {
-                reason: "cannot access a different organization".into(),
-                action: None,
-                resource_id: None,
-            },
-        ));
-    }
+    require_own_org(&user, org_id)?;
 
     let result = state.pki.ca_service.get(org_id, id).await?;
     Ok(HttpResponse::Ok().json(result))
@@ -373,15 +341,7 @@ pub async fn revoke<C: Connection + Clone>(
     let (org_id, id) = path.into_inner();
 
     // Authorization: only allow revoking certificates in the caller's own org.
-    if org_id != user.org_id {
-        return Err(AxiamApiError(
-            axiam_core::error::AxiamError::AuthorizationDenied {
-                reason: "cannot access a different organization".into(),
-                action: None,
-                resource_id: None,
-            },
-        ));
-    }
+    require_own_org(&user, org_id)?;
 
     let custodian = state.pki.ca_service.revoke(org_id, id).await?;
     // The organization's own tenant, where the caller's record lives, rather
@@ -482,15 +442,7 @@ pub async fn migrate_custody<C: Connection + Clone>(
 
     let (org_id, id) = path.into_inner();
 
-    if org_id != user.org_id {
-        return Err(AxiamApiError(
-            axiam_core::error::AxiamError::AuthorizationDenied {
-                reason: "cannot access a different organization".into(),
-                action: None,
-                resource_id: None,
-            },
-        ));
-    }
+    require_own_org(&user, org_id)?;
 
     // Read the previous custody before the move, so the response can say what
     // actually changed rather than only where the key ended up.
@@ -593,15 +545,7 @@ pub async fn set_mtls_trust_anchor<C: Connection + Clone>(
 
     let (org_id, id) = path.into_inner();
 
-    if org_id != user.org_id {
-        return Err(AxiamApiError(
-            axiam_core::error::AxiamError::AuthorizationDenied {
-                reason: "cannot access a different organization".into(),
-                action: None,
-                resource_id: None,
-            },
-        ));
-    }
+    require_own_org(&user, org_id)?;
 
     let enabled = body.into_inner().enabled;
     use axiam_core::repository::CaCertificateRepository as _;
@@ -938,19 +882,9 @@ pub async fn list_intermediates<C: Connection + Clone>(
 
 /// Refuse a path that names an organization other than the caller's own.
 ///
-/// The same check the four older handlers in this module each spell out inline.
-/// Extracted here rather than restated a fifth, sixth and seventh time: this is
+/// Every handler in this module applies it, through this one function: this is
 /// the whole of the tenancy boundary on these routes, and a copy that drifted
 /// would be a copy that let one organization read another's CAs.
 fn require_own_org(user: &AuthenticatedUser, org_id: Uuid) -> Result<(), AxiamApiError> {
-    if org_id == user.org_id {
-        return Ok(());
-    }
-    Err(AxiamApiError(
-        axiam_core::error::AxiamError::AuthorizationDenied {
-            reason: "cannot access a different organization".into(),
-            action: None,
-            resource_id: None,
-        },
-    ))
+    super::common::require_own_organization(user, org_id, super::common::OTHER_ORGANIZATION)
 }

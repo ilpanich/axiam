@@ -4789,7 +4789,7 @@ async fn handle_uma_ticket<C: Connection + Clone>(
     .await
     {
         Ok(client) => client,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
 
     // Counted after authentication, keyed by the authenticated client — the
@@ -4982,7 +4982,9 @@ fn uma_refusal_response(e: UmaError) -> HttpResponse {
 /// presents no credential.
 ///
 /// `grant` names the grant in the refusals; `attributable` is what must be
-/// attributable (`an RPT`). `Err` carries the response to answer with.
+/// attributable (`an RPT`). `Err` carries the response to answer with, boxed
+/// for the reason [`AuthorizeRefusal`] is: an inline `HttpResponse` is past
+/// `clippy::result_large_err`'s threshold.
 async fn authenticate_attributable_client<C: Connection + Clone>(
     tenant_id: Uuid,
     form: &TokenRequest,
@@ -4990,10 +4992,12 @@ async fn authenticate_attributable_client<C: Connection + Clone>(
     ctx: &TokenRequestContext,
     grant: &str,
     attributable: &str,
-) -> Result<axiam_core::models::oauth2_client::OAuth2Client, HttpResponse> {
+) -> Result<axiam_core::models::oauth2_client::OAuth2Client, Box<HttpResponse>> {
     let Some(client_id) = form.client_id.as_deref() else {
-        return Err(build_oauth2_error_response(&OAuth2Error::InvalidClient(
-            format!("the {grant} grant requires client authentication"),
+        return Err(Box::new(build_oauth2_error_response(
+            &OAuth2Error::InvalidClient(format!(
+                "the {grant} grant requires client authentication"
+            )),
         )));
     };
 
@@ -5002,15 +5006,15 @@ async fn authenticate_attributable_client<C: Connection + Clone>(
         .token_service
         .authenticate_client(tenant_id, client_id, form.client_secret.as_deref(), ctx)
         .await
-        .map_err(|e| build_oauth2_error_response(&e))?;
+        .map_err(|e| Box::new(build_oauth2_error_response(&e)))?;
 
     if client.token_endpoint_auth_method.is_public() {
-        return Err(build_oauth2_error_response(
+        return Err(Box::new(build_oauth2_error_response(
             &OAuth2Error::UnauthorizedClient(format!(
                 "a public client (token_endpoint_auth_method: none) cannot use the {grant} \
                  grant: it presents no credential, and {attributable} must be attributable"
             )),
-        ));
+        )));
     }
     Ok(client)
 }
@@ -5079,7 +5083,7 @@ async fn handle_token_exchange<C: Connection + Clone>(
     .await
     {
         Ok(client) => client,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
 
     // B3: the exchange's own bucket, applied here rather than as route

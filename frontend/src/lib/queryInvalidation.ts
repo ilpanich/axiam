@@ -76,6 +76,21 @@ export const INVALIDATION_GRAPH: Record<string, readonly string[]> = {
     "role-users",
     "currentUser",
     "user-search",
+    // A lock report shows the account's state (locked, active, its address), so
+    // an update or status change on the user moves what the report says.
+    "account-lock-reports",
+  ],
+
+  // O-7: unlocking resolves the report AND changes the account it is about —
+  // status, password, credentials — which the user pages and the MFA views
+  // show. Resolving through the report must not leave them stale.
+  "account-lock-reports": [
+    "account-lock-reports",
+    "users",
+    "user",
+    "user-mfa",
+    "mfaMethods",
+    "currentUser",
   ],
 
   // Scopes live under a resource, and a scoped grant names them by id — so a

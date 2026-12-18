@@ -148,8 +148,15 @@ does not unlock a locked account either.
   service accounts it controlled, are not revoked by the lock. Revoke them under
   **PKI** if the takeover may have reached them.
 - **Upstream-managed accounts.** SCIM, directory sync and federation changes
-  send no notice (see above), and a SCIM `PUT` with `active: true` writes the
-  status it is given.
+  send no notice (see above). Nothing in SCIM reactivates a locked account
+  while its report is open: `PUT /scim/v2/Users/{id}` with `active: true` and a
+  `PATCH` that sets `active` true (path form, add or replace, or the path-less
+  value object) answer `409` in the SCIM error format, with no `scimType`
+  (RFC 7644 defines only `uniqueness` for 409), and apply nothing, so the rest
+  of the same request is dropped too. `active: false` and writes that do not
+  touch `active` still work, and a resolved report no longer blocks. SCIM has
+  no bulk endpoint (`/Bulk` is `501`). Directory sync and federation
+  just-in-time updates are not guarded.
 - **Other replicas' caches.** With the record cache enabled, a replica other
   than the one that served the report may serve the account's previous record
   from that cache for at most its lifetime. Sign-in reads the account from the

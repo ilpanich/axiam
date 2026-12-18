@@ -48,7 +48,7 @@ use actix_web::{HttpRequest, HttpResponse, web};
 use axiam_auth::password;
 use axiam_core::error::AxiamError;
 use axiam_core::models::user::{Address, CreateUser, UpdateUser, User, UserStatus};
-use axiam_core::repository::{Pagination, UserRepository};
+use axiam_core::repository::{AccountLockReportRepository, Pagination, UserRepository};
 use chrono::{DateTime, Utc};
 use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
@@ -739,6 +739,42 @@ fn require_first_party_for_own_record(user: &ScimPrincipal, id: Uuid) -> Result<
     Ok(())
 }
 
+/// `409` when `current` would be set `Active` while it has an open
+/// account-lock report (O-7c).
+///
+/// O-7b made every native reactivation path answer 409 while a report is open
+/// (only the reviewed unlock completes the credential wipe and lets the
+/// reviewer pick the reset target). A SCIM write is the same reactivation, so
+/// it is refused on the same terms: `PUT` with `active: true` and a `PATCH`
+/// that sets `active` true. `active: false` and writes that leave `active`
+/// alone are not reactivations and pass.
+///
+/// Called after the request is parsed and before anything is written, so a
+/// refusal applies nothing. No `scimType`: RFC 7644 §3.12 defines `uniqueness`
+/// as the only one for 409 and `mutability` as 400's, and neither describes
+/// this.
+async fn refuse_reactivation_with_open_report<C: Connection + Clone>(
+    state: &AppState<C>,
+    current: &User,
+) -> Result<(), ScimError> {
+    if current.status == UserStatus::Active {
+        return Ok(());
+    }
+    if state
+        .mail
+        .account_lock_report_repo
+        .has_open_report(current.tenant_id, current.id)
+        .await?
+    {
+        return Err(ScimError::new(
+            StatusCode::CONFLICT,
+            "the account is locked by an open account-lock report and cannot be \
+             reactivated through SCIM; a reviewer resolves it in AXIAM",
+        ));
+    }
+    Ok(())
+}
+
 /// `PUT /scim/v2/Users/{id}` — full replace (RFC 7644 §3.5.1).
 pub async fn replace<C: Connection + Clone>(
     http_req: HttpRequest,
@@ -753,6 +789,9 @@ pub async fn replace<C: Connection + Clone>(
     require_first_party_for_own_record(&user, id)?;
     let current = state.user_repo.get_by_id(user.tenant_id(), id).await?;
     let req = body.into_inner();
+    if req.active {
+        refuse_reactivation_with_open_report(&state, &current).await?;
+    }
     // PUT does not write the `password` it may carry (the hash is only ever
     // written by create and PATCH), but a client that sends one is told, under
     // `required`, that it cannot be set rather than that it was.
@@ -1010,6 +1049,9 @@ pub async fn patch<C: Connection + Clone>(
     require_first_party_for_own_record(&user, id)?;
     let current = state.user_repo.get_by_id(user.tenant_id(), id).await?;
     let delta = parse_user_patch(&body.into_inner())?;
+    if delta.active == Some(true) {
+        refuse_reactivation_with_open_report(&state, &current).await?;
+    }
 
     // Hash with the server-configured pepper, exactly as the bootstrap and login
     // paths do (see `axiam_api_rest::handlers::bootstrap`). Hashing with `None`

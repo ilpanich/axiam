@@ -43,6 +43,47 @@ pub struct PendingPurgeRecord {
     pub claimed_at: DateTime<Utc>,
 }
 
+/// The statements of a tenant's tombstone (#523), to run inside a
+/// transaction with `$tombstone_id` bound to the tenant's id: its sessions
+/// deleted and refresh tokens revoked, the rows that make AXIAM act for it
+/// deleted, its SCIM tokens, certificates and signing CAs revoked, and the
+/// `deleted_at` stamp. [`SurrealTenantRepository::delete`] says why each is
+/// there. Shared with the organization delete (SB-13, N2), which tombstones
+/// the organization's own scope in the transaction that deletes the
+/// organization.
+pub(crate) const TOMBSTONE_STATEMENTS: &str = "\
+     DELETE session WHERE tenant_id = $tombstone_id; \
+     UPDATE oauth2_refresh_token SET revoked = true \
+         WHERE tenant_id = $tombstone_id AND revoked = false; \
+     DELETE directory_config WHERE tenant_id = $tombstone_id; \
+     DELETE directory_sync_state WHERE tenant_id = $tombstone_id; \
+     DELETE saml_service_provider WHERE tenant_id = $tombstone_id; \
+     DELETE saml_idp_credential WHERE tenant_id = $tombstone_id; \
+     DELETE saml_authn_request WHERE tenant_id = $tombstone_id; \
+     DELETE saml_sp_session WHERE tenant_id = $tombstone_id; \
+     DELETE saml_logout_run WHERE tenant_id = $tombstone_id; \
+     DELETE ssf_event_buffer WHERE tenant_id = $tombstone_id; \
+     DELETE ssf_step_up WHERE tenant_id = $tombstone_id; \
+     DELETE ciba_request WHERE tenant_id = $tombstone_id; \
+     DELETE device_grant WHERE tenant_id = $tombstone_id; \
+     DELETE ssf_stream WHERE tenant_id = $tombstone_id; \
+     DELETE scim_target_link WHERE tenant_id = $tombstone_id; \
+     DELETE scim_target_state WHERE tenant_id = $tombstone_id; \
+     DELETE scim_target WHERE tenant_id = $tombstone_id; \
+     UPDATE scim_token SET revoked_at = time::now() \
+         WHERE tenant_id = $tombstone_id AND revoked_at = NONE; \
+     UPDATE certificate SET status = 'Revoked', \
+         revoked_at = revoked_at ?? time::now() \
+         WHERE tenant_id = $tombstone_id AND status != 'Revoked' \
+         AND not_after > time::now(); \
+     UPDATE ca_certificate SET status = 'Revoked', \
+         revoked_at = revoked_at ?? time::now() \
+         WHERE tenant_id = $tombstone_id AND status != 'Revoked' \
+         AND not_after > time::now(); \
+     UPDATE type::record('tenant', $tombstone_id) \
+         SET deleted_at = time::now(), updated_at = time::now() \
+         WHERE deleted_at = NONE;";
+
 /// D-55: bumped whenever this process creates or deletes a tenant or an
 /// organization, **after** the write commits, so a tenant count cached at an
 /// earlier generation is known to be stale at once (the SSF shared-issuer gate,
@@ -1252,42 +1293,10 @@ impl<C: Connection> TenantRepository for SurrealTenantRepository<C> {
         // a tenant that still existed, with its encrypted bind secret.
         self.db
             .current()
-            .query(
-                "BEGIN TRANSACTION; \
-                 DELETE session WHERE tenant_id = $id; \
-                 UPDATE oauth2_refresh_token SET revoked = true \
-                     WHERE tenant_id = $id AND revoked = false; \
-                 DELETE directory_config WHERE tenant_id = $id; \
-                 DELETE directory_sync_state WHERE tenant_id = $id; \
-                 DELETE saml_service_provider WHERE tenant_id = $id; \
-                 DELETE saml_idp_credential WHERE tenant_id = $id; \
-                 DELETE saml_authn_request WHERE tenant_id = $id; \
-                 DELETE saml_sp_session WHERE tenant_id = $id; \
-                 DELETE saml_logout_run WHERE tenant_id = $id; \
-                 DELETE ssf_event_buffer WHERE tenant_id = $id; \
-                 DELETE ssf_step_up WHERE tenant_id = $id; \
-                 DELETE ciba_request WHERE tenant_id = $id; \
-                 DELETE device_grant WHERE tenant_id = $id; \
-                 DELETE ssf_stream WHERE tenant_id = $id; \
-                 DELETE scim_target_link WHERE tenant_id = $id; \
-                 DELETE scim_target_state WHERE tenant_id = $id; \
-                 DELETE scim_target WHERE tenant_id = $id; \
-                 UPDATE scim_token SET revoked_at = time::now() \
-                     WHERE tenant_id = $id AND revoked_at = NONE; \
-                 UPDATE certificate SET status = 'Revoked', \
-                     revoked_at = revoked_at ?? time::now() \
-                     WHERE tenant_id = $id AND status != 'Revoked' \
-                       AND not_after > time::now(); \
-                 UPDATE ca_certificate SET status = 'Revoked', \
-                     revoked_at = revoked_at ?? time::now() \
-                     WHERE tenant_id = $id AND status != 'Revoked' \
-                       AND not_after > time::now(); \
-                 UPDATE type::record('tenant', $id) \
-                     SET deleted_at = time::now(), updated_at = time::now() \
-                     WHERE deleted_at = NONE; \
-                 COMMIT TRANSACTION;",
-            )
-            .bind(("id", id.to_string()))
+            .query(format!(
+                "BEGIN TRANSACTION; {TOMBSTONE_STATEMENTS} COMMIT TRANSACTION;"
+            ))
+            .bind(("tombstone_id", id.to_string()))
             .await
             .map_err(DbError::from)?
             .check()

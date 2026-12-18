@@ -192,6 +192,14 @@ pub trait OrganizationRepository: Send + Sync {
         id: Uuid,
         input: UpdateOrganization,
     ) -> impl Future<Output = AxiamResult<Organization>> + Send;
+    /// Delete the organization (SB-13, N2, D-2).
+    ///
+    /// Refused with [`crate::error::AxiamError::Conflict`], writing nothing,
+    /// while any tenant of the organization other than its own scope is live
+    /// (not tombstoned). Otherwise, atomically: the organization's own scope
+    /// is tombstoned as a deleted tenant is, its organization-level CA rows
+    /// and configuration are removed, and the organization row last.
+    /// `NotFound` when no such organization is stored.
     fn delete(&self, id: Uuid) -> impl Future<Output = AxiamResult<()>> + Send;
     fn list(
         &self,

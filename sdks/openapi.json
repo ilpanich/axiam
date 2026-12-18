@@ -10,7 +10,7 @@
       "name": "Apache-2.0"
     },
     "version": "1.6.0",
-    "x-axiam-spec-digest": "sha256:ca7e1a04075c787b64799fb5ef82d054b01dc710d97788a11b5779f8a6887b9d"
+    "x-axiam-spec-digest": "sha256:a2d761379a52bee59905f3d928f2ae6a52f1f180d5f54007a9ac98fd6e08d8be"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -6892,10 +6892,13 @@
         ],
         "responses": {
           "204": {
-            "description": "Organization deleted"
+            "description": "Organization deleted: its own scope is ended as a deleted tenant is (its principals' sessions, refresh tokens and certificates), and its CAs are revoked and removed, so they leave the mTLS trust store"
           },
           "404": {
             "description": "Organization not found"
+          },
+          "409": {
+            "description": "The organization still has a tenant; delete its tenants first"
           }
         },
         "security": [

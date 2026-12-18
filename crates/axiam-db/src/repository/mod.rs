@@ -109,7 +109,7 @@ pub use oauth2_registration_token::SurrealOAuth2RegistrationTokenRepository;
 pub use opaque_credential::SurrealOpaqueCredentialRepository;
 pub use opaque_directory::{CHANGED_SINCE_READ as OPAQUE_DIRECTORY_CHANGED, OpaqueDirectoryClaim};
 pub use opaque_server_setup::SurrealOpaqueServerSetupRepository;
-pub use organization::SurrealOrganizationRepository;
+pub use organization::{ORGANIZATION_HAS_TENANTS, SurrealOrganizationRepository};
 pub use password_history::SurrealPasswordHistoryRepository;
 pub use password_reset_token::SurrealPasswordResetTokenRepository;
 pub use permission::SurrealPermissionRepository;

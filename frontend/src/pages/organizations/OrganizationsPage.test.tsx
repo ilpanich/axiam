@@ -205,6 +205,28 @@ describe("OrganizationsPage", () => {
     await waitFor(() => expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/organizations/o2"));
   });
 
+  it("shows the server's refusal when the organization still has tenants", async () => {
+    // SB-13 (N2, D-2): the delete is refused `409` while a tenant is left.
+    apiMock.get.mockResolvedValue(res(orgs));
+    apiMock.delete.mockRejectedValue({
+      response: {
+        status: 409,
+        data: {
+          error: "conflict",
+          message: "this organization still has tenants. Delete each tenant first",
+        },
+      },
+    });
+    renderWithProviders(<OrganizationsPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Delete Beta LLC" }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      /still has tenants/
+    );
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
   it("shows the empty state when there are no organizations", async () => {
     apiMock.get.mockResolvedValue(res([]));
     renderWithProviders(<OrganizationsPage />);

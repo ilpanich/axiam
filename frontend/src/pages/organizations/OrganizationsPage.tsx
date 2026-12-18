@@ -18,6 +18,7 @@ import { Pencil, Trash2, Plus } from "lucide-react";
 import { Textarea } from "@/components/ui/textarea";
 import { formatDate, slugify } from "@/lib/utils";
 import { useCanActOnOrganization } from "@/lib/grantReach";
+import { getApiErrorMessage } from "@/lib/apiError";
 
 // ─── Org form (shared between create/edit) ────────────────────────────────────
 
@@ -360,11 +361,18 @@ export function OrganizationsPage() {
       {/* Delete confirm */}
       <ConfirmDialog
         open={deleteOrg !== null}
-        onClose={() => setDeleteOrg(null)}
+        onClose={() => {
+          setDeleteOrg(null);
+          deleteMutation.reset();
+        }}
         onConfirm={() => deleteOrg && deleteMutation.mutate(deleteOrg.id)}
         title="Delete Organization"
-        description={`Are you sure you want to delete "${deleteOrg?.name}"? This action cannot be undone.`}
+        description={`Are you sure you want to delete "${deleteOrg?.name}"? An organization that still has tenants cannot be deleted: delete its tenants first. Deleting it signs out and removes its organization-level accounts and revokes its CA certificates. This action cannot be undone.`}
         isLoading={deleteMutation.isPending}
+        // SB-13 (N2): the server refuses `409 conflict` while a tenant is
+        // left, and its sentence says what to do; shown in place rather than
+        // leaving the dialog open with no explanation.
+        error={deleteMutation.isError ? getApiErrorMessage(deleteMutation.error) : null}
       />
     </div>
   );

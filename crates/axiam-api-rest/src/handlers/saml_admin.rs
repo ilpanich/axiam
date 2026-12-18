@@ -41,17 +41,16 @@
 //! key field, and never from the sealed type (T-365). The core type derives no
 //! `Serialize`, so a route cannot expose the row by accident.
 
-use actix_web::error::JsonPayloadError;
 use actix_web::{HttpRequest, HttpResponse, web};
 use axiam_core::error::AxiamError;
-use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
+use axiam_core::models::audit::AuditOutcome;
 use axiam_core::models::saml_idp_credential::{
     SamlIdpCredential as StoredCredential, SamlIdpCredentialStatus as StoredStatus,
 };
 use axiam_core::models::saml_sp::{SamlServiceProvider, SamlServiceProviderInput};
 use axiam_core::repository::{
-    AuditLogRepository, PaginatedResult, Pagination, SamlServiceProviderRepository,
-    SettingsRepository, TenantRepository,
+    PaginatedResult, Pagination, SamlServiceProviderRepository, SettingsRepository,
+    TenantRepository,
 };
 use axiam_federation::saml_idp_urls::{idp_entity_id, idp_slo_url, idp_sso_url};
 use axiam_federation::saml_sp::validate_saml_service_provider_write;
@@ -65,7 +64,6 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedUser;
-use crate::extractors::client_info::client_ip;
 use crate::state::AppState;
 
 /// Audit action: a service provider was registered.
@@ -270,41 +268,25 @@ const REGISTRY_BODY_LIMIT: usize = 131_072;
 /// The limit of the metadata-parse route: a 512 KiB document, JSON-escaped.
 const PARSE_BODY_LIMIT: usize = 1_048_576;
 
-fn json_error(err: &JsonPayloadError, what: &str, scrub: bool) -> AxiamApiError {
-    let message = match err {
-        JsonPayloadError::Deserialize(inner) if scrub => format!(
-            "the request body is not a valid {what}: {}",
-            super::directory::scrub_serde_message(&inner.to_string())
-        ),
-        JsonPayloadError::Deserialize(_) => format!("the request body is not a valid {what}"),
-        JsonPayloadError::ContentType => "the request body must be application/json".to_string(),
-        JsonPayloadError::Overflow { .. } | JsonPayloadError::OverflowKnownLength { .. } => {
-            "the request body is too large".to_string()
-        }
-        _ => "the request body could not be read".to_string(),
-    };
-    AxiamApiError(AxiamError::Validation { message })
-}
-
 /// The JSON configuration of the registry and credential routes: a body limit
 /// and a `400 validation_error` for a body that cannot be read, never serde's
 /// text with a quoted value.
 pub fn registry_json_config() -> web::JsonConfig {
-    web::JsonConfig::default()
-        .limit(REGISTRY_BODY_LIMIT)
-        .error_handler(|err: JsonPayloadError, _req: &HttpRequest| {
-            json_error(&err, "SAML registry request", true).into()
-        })
+    super::common::json_config(
+        REGISTRY_BODY_LIMIT,
+        "SAML registry request",
+        super::common::SerdeDetail::Scrubbed,
+    )
 }
 
 /// The JSON configuration of `parse_sp_metadata`: a 512 KiB document fits, and
 /// the answer to a body that cannot be read says nothing about it.
 pub fn parse_json_config() -> web::JsonConfig {
-    web::JsonConfig::default()
-        .limit(PARSE_BODY_LIMIT)
-        .error_handler(|err: JsonPayloadError, _req: &HttpRequest| {
-            json_error(&err, "metadata import request", false).into()
-        })
+    super::common::json_config(
+        PARSE_BODY_LIMIT,
+        "metadata import request",
+        super::common::SerdeDetail::Omitted,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -318,14 +300,11 @@ fn require_own_tenant(
     tenant_id: Uuid,
     what: &str,
 ) -> Result<(), AxiamApiError> {
-    if tenant_id != user.tenant_id {
-        return Err(AxiamApiError(AxiamError::AuthorizationDenied {
-            reason: format!("cannot {what} for a different tenant"),
-            action: None,
-            resource_id: None,
-        }));
-    }
-    Ok(())
+    super::common::require_own_tenant(
+        user,
+        tenant_id,
+        &format!("cannot {what} for a different tenant"),
+    )
 }
 
 fn conflict(reason: &str) -> AxiamApiError {
@@ -359,20 +338,17 @@ async fn audit<C: Connection + Clone>(
     outcome: AuditOutcome,
     metadata: serde_json::Value,
 ) {
-    if let Err(error) = state
-        .audit_repo
-        .append(CreateAuditLogEntry {
-            tenant_id,
-            actor_id: user.user_id,
-            actor_type: ActorType::User,
-            action: action.to_string(),
-            resource_id,
-            outcome,
-            ip_address: client_ip(http_req),
-            metadata: Some(metadata),
-            organization_id: None,
-        })
-        .await
+    if let Err(error) = super::common::append_user_audit(
+        state,
+        http_req,
+        user,
+        tenant_id,
+        action,
+        resource_id,
+        outcome,
+        metadata,
+    )
+    .await
     {
         tracing::error!(
             target: "axiam::saml_admin",

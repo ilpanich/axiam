@@ -79,7 +79,6 @@
 
 use std::collections::BTreeSet;
 
-use actix_web::error::JsonPayloadError;
 use actix_web::{FromRequest, HttpRequest, HttpResponse, web};
 use axiam_auth::token::SubjectKind;
 use axiam_authz::types::{AccessDecision, AccessRequest, SubjectScope};
@@ -175,23 +174,10 @@ pub struct NetworkDecisionResponse {
 /// The JSON extractor of the route: a body limit and a `400` that names the
 /// offending key.
 pub fn json_config() -> web::JsonConfig {
-    web::JsonConfig::default().limit(BODY_LIMIT).error_handler(
-        |err: JsonPayloadError, _req: &HttpRequest| {
-            let message = match err {
-                JsonPayloadError::Deserialize(inner) => {
-                    format!("the request body is not a valid decision request: {inner}")
-                }
-                JsonPayloadError::ContentType => {
-                    "the request body must be application/json".to_string()
-                }
-                JsonPayloadError::Overflow { .. }
-                | JsonPayloadError::OverflowKnownLength { .. } => {
-                    "the request body is too large".to_string()
-                }
-                _ => "the request body could not be read".to_string(),
-            };
-            AxiamApiError(AxiamError::Validation { message }).into()
-        },
+    super::common::json_config(
+        BODY_LIMIT,
+        "decision request",
+        super::common::SerdeDetail::Raw,
     )
 }
 

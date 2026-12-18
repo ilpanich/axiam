@@ -275,13 +275,7 @@ pub async fn list_members<C: Connection + Clone>(
         .group_repo
         .get_members(principal.tenant_id, path.into_inner(), query.into_inner())
         .await?;
-    let items: Vec<UserResponse> = result.items.into_iter().map(UserResponse::from).collect();
-    Ok(HttpResponse::Ok().json(PaginatedResult {
-        items,
-        total: result.total,
-        offset: result.offset,
-        limit: result.limit,
-    }))
+    Ok(HttpResponse::Ok().json(super::common::map_page(result, UserResponse::from)))
 }
 
 /// `DELETE /api/v1/groups/{group_id}/members/{user_id}`

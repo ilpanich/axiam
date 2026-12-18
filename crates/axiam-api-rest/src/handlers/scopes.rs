@@ -28,6 +28,24 @@ pub struct ScopePath {
     pub scope_id: Uuid,
 }
 
+/// The scope `path` names, which must belong to the resource `path` names: a
+/// scope of another resource answers `404 Scope`, as one that does not exist.
+async fn scope_of_path<C: Connection + Clone>(
+    state: &AppState<C>,
+    tenant_id: Uuid,
+    path: &ScopePath,
+) -> Result<Scope, AxiamApiError> {
+    let scope = state.scope_repo.get_by_id(tenant_id, path.scope_id).await?;
+    if scope.resource_id != path.resource_id {
+        return Err(AxiamError::NotFound {
+            entity: "Scope".into(),
+            id: path.scope_id.to_string(),
+        }
+        .into());
+    }
+    Ok(scope)
+}
+
 // -----------------------------------------------------------------------
 // Request types
 // -----------------------------------------------------------------------
@@ -132,17 +150,7 @@ pub async fn get<C: Connection + Clone>(
     RequirePermission::new("scopes:get", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
-    let scope = state
-        .scope_repo
-        .get_by_id(principal.tenant_id, path.scope_id)
-        .await?;
-    if scope.resource_id != path.resource_id {
-        return Err(AxiamError::NotFound {
-            entity: "Scope".into(),
-            id: path.scope_id.to_string(),
-        }
-        .into());
-    }
+    let scope = scope_of_path(state.get_ref(), principal.tenant_id, &path).await?;
     Ok(HttpResponse::Ok().json(scope))
 }
 
@@ -172,17 +180,7 @@ pub async fn update<C: Connection + Clone>(
     RequirePermission::new("scopes:update", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
-    let existing = state
-        .scope_repo
-        .get_by_id(principal.tenant_id, path.scope_id)
-        .await?;
-    if existing.resource_id != path.resource_id {
-        return Err(AxiamError::NotFound {
-            entity: "Scope".into(),
-            id: path.scope_id.to_string(),
-        }
-        .into());
-    }
+    scope_of_path(state.get_ref(), principal.tenant_id, &path).await?;
     let req = body.into_inner();
     let input = UpdateScope {
         name: req.name,
@@ -227,17 +225,7 @@ pub async fn delete<C: Connection + Clone>(
     RequirePermission::new("scopes:delete", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
-    let existing = state
-        .scope_repo
-        .get_by_id(principal.tenant_id, path.scope_id)
-        .await?;
-    if existing.resource_id != path.resource_id {
-        return Err(AxiamError::NotFound {
-            entity: "Scope".into(),
-            id: path.scope_id.to_string(),
-        }
-        .into());
-    }
+    scope_of_path(state.get_ref(), principal.tenant_id, &path).await?;
     state
         .scope_repo
         .delete(principal.tenant_id, path.scope_id)

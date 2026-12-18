@@ -39,17 +39,15 @@
 //! Deleting a target removes its link rows and its delivery state; it does
 //! **not** deprovision anything downstream.
 
-use actix_web::error::JsonPayloadError;
 use actix_web::{HttpRequest, HttpResponse, web};
 use axiam_core::error::AxiamError;
-use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
+use axiam_core::models::audit::AuditOutcome;
 use axiam_core::models::scim_target::{
     DeprovisionPolicy, NewScimTarget, ScimTarget as StoredTarget, ScimTargetAuth, ScimTargetScope,
     ScimTargetState as StoredState, ScimTargetUpdate, UserNameSource,
 };
 use axiam_core::repository::{
-    AuditLogRepository, GroupRepository, PaginatedResult, Pagination, ScimTargetRepository,
-    ScimTargetStateRepository,
+    GroupRepository, PaginatedResult, Pagination, ScimTargetRepository, ScimTargetStateRepository,
 };
 use axiam_oauth2::ssf::validate_push_endpoint;
 use chrono::{DateTime, Utc};
@@ -61,7 +59,6 @@ use zeroize::Zeroizing;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedUser;
-use crate::extractors::client_info::client_ip;
 use crate::state::AppState;
 use crate::state::bundles::ScimReconcileStart;
 
@@ -266,24 +263,10 @@ fn validation(message: impl Into<String>) -> AxiamApiError {
 /// The JSON configuration of the routes: a body limit and a `400` that never
 /// quotes the body (it holds the credential).
 pub fn json_config() -> web::JsonConfig {
-    web::JsonConfig::default().limit(BODY_LIMIT).error_handler(
-        |err: JsonPayloadError, _req: &HttpRequest| {
-            let message = match err {
-                JsonPayloadError::Deserialize(inner) => format!(
-                    "the request body is not a valid SCIM target: {}",
-                    super::directory::scrub_serde_message(&inner.to_string())
-                ),
-                JsonPayloadError::ContentType => {
-                    "the request body must be application/json".to_string()
-                }
-                JsonPayloadError::Overflow { .. }
-                | JsonPayloadError::OverflowKnownLength { .. } => {
-                    "the request body is too large".to_string()
-                }
-                _ => "the request body could not be read".to_string(),
-            };
-            AxiamApiError(AxiamError::Validation { message }).into()
-        },
+    super::common::json_config(
+        BODY_LIMIT,
+        "SCIM target",
+        super::common::SerdeDetail::Scrubbed,
     )
 }
 
@@ -495,20 +478,17 @@ async fn audit<C: Connection + Clone>(
     resource_id: Uuid,
     metadata: serde_json::Value,
 ) {
-    if let Err(error) = state
-        .audit_repo
-        .append(CreateAuditLogEntry {
-            tenant_id: user.tenant_id,
-            actor_id: user.user_id,
-            actor_type: ActorType::User,
-            action: action.to_string(),
-            resource_id: Some(resource_id),
-            outcome: AuditOutcome::Success,
-            ip_address: client_ip(http_req),
-            metadata: Some(metadata),
-            organization_id: None,
-        })
-        .await
+    if let Err(error) = super::common::append_user_audit(
+        state,
+        http_req,
+        user,
+        user.tenant_id,
+        action,
+        Some(resource_id),
+        AuditOutcome::Success,
+        metadata,
+    )
+    .await
     {
         tracing::error!(
             target: "axiam::scim_target_admin",

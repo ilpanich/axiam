@@ -152,16 +152,7 @@ pub async fn list<C: Connection + Clone>(
         .webhook_repo
         .list(principal.tenant_id, pagination.into_inner())
         .await?;
-    let response = PaginatedResult {
-        items: result
-            .items
-            .into_iter()
-            .map(WebhookResponse::from)
-            .collect(),
-        total: result.total,
-        offset: result.offset,
-        limit: result.limit,
-    };
+    let response = super::common::map_page(result, WebhookResponse::from);
     Ok(HttpResponse::Ok().json(response))
 }
 

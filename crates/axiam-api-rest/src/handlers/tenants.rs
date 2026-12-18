@@ -229,6 +229,24 @@ pub struct TenantPath {
     pub tenant_id: Uuid,
 }
 
+/// The tenant `path` names, which must belong to the organization `path`
+/// names: a tenant of another organization answers `404 Tenant`, exactly as
+/// one that does not exist, so a cross-organization id reveals nothing.
+async fn tenant_of_path<C: Connection + Clone>(
+    state: &AppState<C>,
+    path: &TenantPath,
+) -> Result<Tenant, AxiamApiError> {
+    let existing = state.tenant_repo.get_by_id(path.tenant_id).await?;
+    if existing.organization_id != path.org_id {
+        return Err(AxiamError::NotFound {
+            entity: "Tenant".into(),
+            id: path.tenant_id.to_string(),
+        }
+        .into());
+    }
+    Ok(existing)
+}
+
 /// `POST /api/v1/organizations/{org_id}/tenants`
 #[utoipa::path(
     post,
@@ -257,15 +275,7 @@ pub async fn create<C: Connection + Clone>(
     crate::handlers::org_scope::require_organization_principal(&user, state.get_ref()).await?;
 
     // Authorization: only allow creating tenants under the caller's own org.
-    if path.org_id != user.org_id {
-        return Err(AxiamApiError(
-            axiam_core::error::AxiamError::AuthorizationDenied {
-                reason: "cannot access a different organization".into(),
-                action: None,
-                resource_id: None,
-            },
-        ));
-    }
+    super::common::require_own_organization(&user, path.org_id, super::common::OTHER_ORGANIZATION)?;
 
     let req = body.into_inner();
 
@@ -376,15 +386,7 @@ pub async fn list<C: Connection + Clone>(
     // Ahead of the permission check now, so a cross-organization caller still
     // gets "cannot access a different organization" rather than a reach message
     // about an organization that is not its own.
-    if path.org_id != user.org_id {
-        return Err(AxiamApiError(
-            axiam_core::error::AxiamError::AuthorizationDenied {
-                reason: "cannot access a different organization".into(),
-                action: None,
-                resource_id: None,
-            },
-        ));
-    }
+    super::common::require_own_organization(&user, path.org_id, super::common::OTHER_ORGANIZATION)?;
 
     // Reach first, because for a restricted principal it decides *where* the
     // permission question can be answered.
@@ -596,15 +598,7 @@ pub async fn get<C: Connection + Clone>(
         .await?;
 
     // Authorization: reject cross-org probing before touching the DB.
-    if path.org_id != user.org_id {
-        return Err(AxiamApiError(
-            axiam_core::error::AxiamError::AuthorizationDenied {
-                reason: "cannot access a different organization".into(),
-                action: None,
-                resource_id: None,
-            },
-        ));
-    }
+    super::common::require_own_organization(&user, path.org_id, super::common::OTHER_ORGANIZATION)?;
 
     // SA-02 (N9): the path names a tenant, and `org_id == user.org_id` is
     // passed by every principal of the organization — a tenant administrator
@@ -662,24 +656,9 @@ pub async fn update<C: Connection + Clone>(
     crate::handlers::org_scope::require_organization_principal(&user, state.get_ref()).await?;
 
     // Authorization: reject cross-org probing before touching the DB.
-    if path.org_id != user.org_id {
-        return Err(AxiamApiError(
-            axiam_core::error::AxiamError::AuthorizationDenied {
-                reason: "cannot access a different organization".into(),
-                action: None,
-                resource_id: None,
-            },
-        ));
-    }
+    super::common::require_own_organization(&user, path.org_id, super::common::OTHER_ORGANIZATION)?;
 
-    let existing = state.tenant_repo.get_by_id(path.tenant_id).await?;
-    if existing.organization_id != path.org_id {
-        return Err(AxiamError::NotFound {
-            entity: "Tenant".into(),
-            id: path.tenant_id.to_string(),
-        }
-        .into());
-    }
+    let existing = tenant_of_path(state.get_ref(), &path).await?;
     let body = body.into_inner();
     // SA-13 (OD-13b): a suspended tenant's record changes only its status —
     // the un-suspend, `{"status": "Active"}` on its own. A body that also
@@ -789,24 +768,9 @@ pub async fn delete<C: Connection + Clone>(
     crate::handlers::org_scope::require_organization_principal(&user, state.get_ref()).await?;
 
     // Authorization: reject cross-org probing before touching the DB.
-    if path.org_id != user.org_id {
-        return Err(AxiamApiError(
-            axiam_core::error::AxiamError::AuthorizationDenied {
-                reason: "cannot access a different organization".into(),
-                action: None,
-                resource_id: None,
-            },
-        ));
-    }
+    super::common::require_own_organization(&user, path.org_id, super::common::OTHER_ORGANIZATION)?;
 
-    let existing = state.tenant_repo.get_by_id(path.tenant_id).await?;
-    if existing.organization_id != path.org_id {
-        return Err(AxiamError::NotFound {
-            entity: "Tenant".into(),
-            id: path.tenant_id.to_string(),
-        }
-        .into());
-    }
+    let existing = tenant_of_path(state.get_ref(), &path).await?;
 
     // T-118: refuse unless the trail about to be destroyed was exported
     // recently. Checked BEFORE the delete, so a refusal leaves the tenant
@@ -970,13 +934,7 @@ pub async fn export_audit<C: Connection + Clone>(
         .await?;
 
     // Authorization: reject cross-org probing before touching the DB.
-    if path.org_id != user.org_id {
-        return Err(AxiamApiError(AxiamError::AuthorizationDenied {
-            reason: "cannot access a different organization".into(),
-            action: None,
-            resource_id: None,
-        }));
-    }
+    super::common::require_own_organization(&user, path.org_id, super::common::OTHER_ORGANIZATION)?;
 
     // SA-02 (N9): the export streams the named tenant's whole trail and writes
     // a receipt into it. Neither the permission (seeded to every ordinary
@@ -992,14 +950,7 @@ pub async fn export_audit<C: Connection + Clone>(
     )
     .await?;
 
-    let existing = state.tenant_repo.get_by_id(path.tenant_id).await?;
-    if existing.organization_id != path.org_id {
-        return Err(AxiamError::NotFound {
-            entity: "Tenant".into(),
-            id: path.tenant_id.to_string(),
-        }
-        .into());
-    }
+    tenant_of_path(state.get_ref(), &path).await?;
 
     audit_export_response(state.audit_repo.clone(), path.tenant_id, user.user_id).await
 }

@@ -226,6 +226,50 @@ async fn issuing_scope<C: Connection + Clone>(
     }
 }
 
+/// What a leaf issuance (`generate` or `sign_csr`) establishes before it
+/// asks the certificate service.
+struct Preflight {
+    /// The server names a `Server` certificate may carry (empty otherwise).
+    server_names: Vec<String>,
+    /// The tenant's `max_certificate_validity_days` cap, from its metadata.
+    max_validity: Option<u32>,
+    /// Which CAs of the organization this call can reach.
+    scope: IssuingScope,
+}
+
+/// The checks shared by `generate` and `sign_csr`, in their order: the bound
+/// user (see [`check_bound_user`]), the permitted server names, the tenant's
+/// validity cap, then the issuing scope.
+///
+/// The scope is the caller's own tenant's signing CA always, the organization
+/// CA only for a principal that lives in the organization scope — resolved from
+/// the caller's own record, never from the body (DF-017).
+async fn preflight<C: Connection + Clone>(
+    cert_type: &CertificateType,
+    user_id: Option<Uuid>,
+    metadata: Option<&serde_json::Value>,
+    principal: &AuthenticatedPrincipal,
+    state: &AppState<C>,
+) -> Result<Preflight, AxiamApiError> {
+    check_bound_user(cert_type, user_id, metadata, principal, state).await?;
+    let server_names = server_names_for(cert_type, principal, state).await?;
+
+    // Read tenant-level max_certificate_validity_days from metadata
+    let tenant = state.tenant_repo.get_by_id(principal.tenant_id).await?;
+    let max_validity = tenant
+        .metadata
+        .get("max_certificate_validity_days")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as u32);
+
+    let scope = issuing_scope(principal, state).await;
+    Ok(Preflight {
+        server_names,
+        max_validity,
+        scope,
+    })
+}
+
 /// `POST /api/v1/certificates`
 #[utoipa::path(
     post,
@@ -275,7 +319,11 @@ pub async fn generate<C: Connection + Clone>(
         subject_alt_names: req.subject_alt_names.unwrap_or_default(),
         user_id: req.user_id,
     };
-    check_bound_user(
+    let Preflight {
+        server_names,
+        max_validity,
+        scope,
+    } = preflight(
         &input.cert_type,
         input.user_id,
         input.metadata.as_ref(),
@@ -283,21 +331,6 @@ pub async fn generate<C: Connection + Clone>(
         state.get_ref(),
     )
     .await?;
-    let server_names = server_names_for(&input.cert_type, &principal, state.get_ref()).await?;
-
-    // Read tenant-level max_certificate_validity_days from metadata
-    let tenant = state.tenant_repo.get_by_id(principal.tenant_id).await?;
-    let max_validity = tenant
-        .metadata
-        .get("max_certificate_validity_days")
-        .and_then(|v| v.as_u64())
-        .map(|v| v as u32);
-
-    // Which CAs of the organization this call can reach: its own tenant's
-    // signing CA always, the organization CA only for a principal that lives in
-    // the organization scope. Resolved from the caller's own record, never from
-    // the body (DF-017).
-    let scope = issuing_scope(&principal, state.get_ref()).await;
 
     let bound_user = input.user_id;
     let result = state
@@ -417,7 +450,12 @@ pub async fn sign_csr<C: Connection + Clone>(
         subject_alt_names: req.subject_alt_names.unwrap_or_default(),
         user_id: req.user_id,
     };
-    check_bound_user(
+    // The same checks, tenant cap and issuing scope `generate` uses.
+    let Preflight {
+        server_names,
+        max_validity,
+        scope,
+    } = preflight(
         &input.cert_type,
         input.user_id,
         input.metadata.as_ref(),
@@ -425,17 +463,6 @@ pub async fn sign_csr<C: Connection + Clone>(
         state.get_ref(),
     )
     .await?;
-    let server_names = server_names_for(&input.cert_type, &principal, state.get_ref()).await?;
-
-    // The same tenant cap `generate` reads, from the same place.
-    let tenant = state.tenant_repo.get_by_id(principal.tenant_id).await?;
-    let max_validity = tenant
-        .metadata
-        .get("max_certificate_validity_days")
-        .and_then(|v| v.as_u64())
-        .map(|v| v as u32);
-
-    let scope = issuing_scope(&principal, state.get_ref()).await;
 
     let bound_user = input.user_id;
     let certificate = state

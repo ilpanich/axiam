@@ -161,13 +161,11 @@ pub async fn get_org_email_config<C: Connection + Clone>(
     crate::handlers::org_scope::require_organization_principal(&user, state.get_ref()).await?;
     let org_id = path.into_inner();
 
-    if org_id != user.org_id {
-        return Err(AxiamApiError(AxiamError::AuthorizationDenied {
-            reason: "cannot read email configuration for a different organization".into(),
-            action: None,
-            resource_id: None,
-        }));
-    }
+    super::common::require_own_organization(
+        &user,
+        org_id,
+        "cannot read email configuration for a different organization",
+    )?;
 
     let repo = require_email_config_repo(&state)?;
     match repo.get_org_config(org_id).await? {
@@ -214,13 +212,11 @@ pub async fn set_org_email_config<C: Connection + Clone>(
 
     let org_id = path.into_inner();
 
-    if org_id != user.org_id {
-        return Err(AxiamApiError(AxiamError::AuthorizationDenied {
-            reason: "cannot modify email configuration for a different organization".into(),
-            action: None,
-            resource_id: None,
-        }));
-    }
+    super::common::require_own_organization(
+        &user,
+        org_id,
+        "cannot modify email configuration for a different organization",
+    )?;
 
     let input = body.into_inner();
     validate_email_config(&input)?;
@@ -265,13 +261,11 @@ pub async fn delete_org_email_config<C: Connection + Clone>(
 
     let org_id = path.into_inner();
 
-    if org_id != user.org_id {
-        return Err(AxiamApiError(AxiamError::AuthorizationDenied {
-            reason: "cannot delete email configuration for a different organization".into(),
-            action: None,
-            resource_id: None,
-        }));
-    }
+    super::common::require_own_organization(
+        &user,
+        org_id,
+        "cannot delete email configuration for a different organization",
+    )?;
 
     let repo = require_email_config_repo(&state)?;
     repo.delete_org_config(org_id).await?;
@@ -308,13 +302,11 @@ pub async fn get_tenant_email_config<C: Connection + Clone>(
         .await?;
     let tenant_id = path.into_inner();
 
-    if tenant_id != user.tenant_id {
-        return Err(AxiamApiError(AxiamError::AuthorizationDenied {
-            reason: "cannot read email configuration for a different tenant".into(),
-            action: None,
-            resource_id: None,
-        }));
-    }
+    super::common::require_own_tenant(
+        &user,
+        tenant_id,
+        "cannot read email configuration for a different tenant",
+    )?;
 
     let repo = require_email_config_repo(&state)?;
     match repo.get_tenant_override(tenant_id).await? {
@@ -354,13 +346,11 @@ pub async fn set_tenant_email_config<C: Connection + Clone>(
         .await?;
     let tenant_id = path.into_inner();
 
-    if tenant_id != user.tenant_id {
-        return Err(AxiamApiError(AxiamError::AuthorizationDenied {
-            reason: "cannot modify email configuration for a different tenant".into(),
-            action: None,
-            resource_id: None,
-        }));
-    }
+    super::common::require_own_tenant(
+        &user,
+        tenant_id,
+        "cannot modify email configuration for a different tenant",
+    )?;
 
     let input = body.into_inner();
     validate_email_config_override(&input)?;
@@ -400,13 +390,11 @@ pub async fn delete_tenant_email_config<C: Connection + Clone>(
         .await?;
     let tenant_id = path.into_inner();
 
-    if tenant_id != user.tenant_id {
-        return Err(AxiamApiError(AxiamError::AuthorizationDenied {
-            reason: "cannot delete email configuration for a different tenant".into(),
-            action: None,
-            resource_id: None,
-        }));
-    }
+    super::common::require_own_tenant(
+        &user,
+        tenant_id,
+        "cannot delete email configuration for a different tenant",
+    )?;
 
     let repo = require_email_config_repo(&state)?;
     repo.delete_tenant_override(tenant_id).await?;
@@ -532,13 +520,11 @@ pub async fn test_org_email_config<C: Connection + Clone>(
 
     let org_id = path.into_inner();
 
-    if org_id != user.org_id {
-        return Err(AxiamApiError(AxiamError::AuthorizationDenied {
-            reason: "cannot test email configuration for a different organization".into(),
-            action: None,
-            resource_id: None,
-        }));
-    }
+    super::common::require_own_organization(
+        &user,
+        org_id,
+        "cannot test email configuration for a different organization",
+    )?;
 
     run_email_test(&user, &state).await
 }
@@ -571,13 +557,11 @@ pub async fn test_tenant_email_config<C: Connection + Clone>(
         .await?;
     let tenant_id = path.into_inner();
 
-    if tenant_id != user.tenant_id {
-        return Err(AxiamApiError(AxiamError::AuthorizationDenied {
-            reason: "cannot test email configuration for a different tenant".into(),
-            action: None,
-            resource_id: None,
-        }));
-    }
+    super::common::require_own_tenant(
+        &user,
+        tenant_id,
+        "cannot test email configuration for a different tenant",
+    )?;
 
     run_email_test(&user, &state).await
 }

@@ -1168,16 +1168,7 @@ pub async fn list<C: Connection + Clone>(
         .federation_config_repo
         .list(user.tenant_id, pagination.into_inner())
         .await?;
-    let response = PaginatedResult {
-        items: result
-            .items
-            .into_iter()
-            .map(FederationConfigResponse::from)
-            .collect(),
-        total: result.total,
-        offset: result.offset,
-        limit: result.limit,
-    };
+    let response = super::common::map_page(result, FederationConfigResponse::from);
     Ok(HttpResponse::Ok().json(response))
 }
 
@@ -2389,6 +2380,65 @@ pub(crate) async fn issue_sso_session<C: Connection + Clone>(
         }))
 }
 
+/// What a public (unauthenticated) federated login start names.
+struct PublicLogin<'a> {
+    redirect_uri: &'a str,
+    org_id: Option<Uuid>,
+    org_slug: Option<&'a str>,
+    tenant_id: Option<Uuid>,
+    tenant_slug: Option<&'a str>,
+    federation_config_id: Uuid,
+}
+
+/// The first steps of `oidc_start_public` and `saml_login_public`, in their
+/// order: the redirect URI is validated, the workspace resolved (`401` on a
+/// slug miss, deliberately, so the endpoint does not enumerate organizations or
+/// tenants — D-22), then the provider, which must use `protocol` (named
+/// `protocol_label` in the refusal).
+///
+/// Resolution honours org→tenant inheritance, so a tenant can start a login
+/// through a provider its organization configured. The user and the link are
+/// still created in the workspace's tenant — see `handle_callback_for`.
+async fn resolve_public_login<C: Connection + Clone>(
+    app_state: &AppState<C>,
+    login: PublicLogin<'_>,
+    protocol: FederationProtocol,
+    protocol_label: &str,
+) -> Result<
+    (
+        super::federation_login::Workspace,
+        super::federation_login::EffectiveProvider,
+    ),
+    AxiamApiError,
+> {
+    use super::federation_login::{resolve_config_for_login, resolve_workspace};
+
+    if login.redirect_uri.is_empty() {
+        return Err(validation_err("redirect_uri must not be empty"));
+    }
+    validate_redirect_uri(login.redirect_uri)?;
+
+    let workspace = resolve_workspace(
+        app_state,
+        login.org_id,
+        login.org_slug,
+        login.tenant_id,
+        login.tenant_slug,
+    )
+    .await
+    .map_err(super::federation_login::workspace_error)?;
+
+    let resolved =
+        resolve_config_for_login(app_state, workspace, login.federation_config_id).await?;
+    if resolved.config.protocol != protocol {
+        return Err(validation_err(format!(
+            "this provider does not use the {protocol_label} protocol; \
+             start the flow at the endpoint its protocol names",
+        )));
+    }
+    Ok((workspace, resolved))
+}
+
 // ---------------------------------------------------------------------------
 // POST /api/v1/auth/federation/oidc/start  (public)
 // ---------------------------------------------------------------------------
@@ -2420,38 +2470,30 @@ pub async fn oidc_start_public<C: Connection + Clone>(
 ) -> Result<HttpResponse, AxiamApiError> {
     use super::federation_login::{
         browser_binding_for_start, idp_redirect_uri_for, oidc_service,
-        require_deployment_spa_origin, resolve_config_for_login, resolve_workspace,
+        require_deployment_spa_origin,
     };
 
     let b = body.into_inner();
 
-    if b.redirect_uri.is_empty() {
-        return Err(validation_err("redirect_uri must not be empty"));
-    }
-    validate_redirect_uri(&b.redirect_uri)?;
-
     // 401 on a slug miss, deliberately, so the endpoint does not enumerate
     // organizations or tenants (D-22).
-    let workspace = resolve_workspace(
-        &app_state,
-        b.org_id,
-        b.org_slug.as_deref(),
-        b.tenant_id,
-        b.tenant_slug.as_deref(),
-    )
-    .await
-    .map_err(super::federation_login::workspace_error)?;
-
     // Resolution honours org→tenant inheritance, so a tenant can start a login
     // through a provider its organization configured. The user and the link are
     // still created in `workspace.tenant_id` — see `handle_callback_for`.
-    let resolved = resolve_config_for_login(&app_state, workspace, b.federation_config_id).await?;
-    if resolved.config.protocol != FederationProtocol::OidcConnect {
-        return Err(validation_err(
-            "this provider does not use the OpenID Connect protocol; \
-             start the flow at the endpoint its protocol names",
-        ));
-    }
+    let (workspace, resolved) = resolve_public_login(
+        &app_state,
+        PublicLogin {
+            redirect_uri: &b.redirect_uri,
+            org_id: b.org_id,
+            org_slug: b.org_slug.as_deref(),
+            tenant_id: b.tenant_id,
+            tenant_slug: b.tenant_slug.as_deref(),
+            federation_config_id: b.federation_config_id,
+        },
+        FederationProtocol::OidcConnect,
+        "OpenID Connect",
+    )
+    .await?;
 
     // R-3: the same deployment-origin rule the SAML and Apple paths apply.
     //
@@ -2673,35 +2715,26 @@ pub async fn saml_login_public<C: Connection + Clone>(
     body: web::Json<SamlLoginRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     use super::federation_login::{
-        browser_binding_for_start, require_deployment_spa_origin, resolve_config_for_login,
-        resolve_workspace, saml_acs_url,
+        browser_binding_for_start, require_deployment_spa_origin, saml_acs_url,
     };
 
     let b = body.into_inner();
 
-    if b.redirect_uri.is_empty() {
-        return Err(validation_err("redirect_uri must not be empty"));
-    }
-    validate_redirect_uri(&b.redirect_uri)?;
-
     // 401 on a slug miss (mirrors Phase 1 login and `oidc_start_public`).
-    let workspace = resolve_workspace(
+    let (workspace, resolved) = resolve_public_login(
         &app_state,
-        b.org_id,
-        b.org_slug.as_deref(),
-        b.tenant_id,
-        b.tenant_slug.as_deref(),
+        PublicLogin {
+            redirect_uri: &b.redirect_uri,
+            org_id: b.org_id,
+            org_slug: b.org_slug.as_deref(),
+            tenant_id: b.tenant_id,
+            tenant_slug: b.tenant_slug.as_deref(),
+            federation_config_id: b.federation_config_id,
+        },
+        FederationProtocol::Saml,
+        "SAML",
     )
-    .await
-    .map_err(super::federation_login::workspace_error)?;
-
-    let resolved = resolve_config_for_login(&app_state, workspace, b.federation_config_id).await?;
-    if resolved.config.protocol != FederationProtocol::Saml {
-        return Err(validation_err(
-            "this provider does not use the SAML protocol; \
-             start the flow at the endpoint its protocol names",
-        ));
-    }
+    .await?;
 
     // Generate state (SAML uses RelayState; nonce is unused for SAML).
     let state = random_base64url();

@@ -27,16 +27,15 @@
 //! 6. on a status change, a stream-updated event to the receiver (SSF §8.1.5),
 //!    when the outbox is wired.
 
-use actix_web::error::JsonPayloadError;
 use actix_web::{HttpRequest, HttpResponse, web};
 use axiam_core::error::AxiamError;
-use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
+use axiam_core::models::audit::AuditOutcome;
 use axiam_core::models::ssf::{
     NewSsfStream, SSF_MANAGE_SCOPE, SecretChange, SsfDeliveryMethod, SsfEventType, SsfStatusActor,
     SsfStream as StoredStream, SsfStreamStatus, SsfStreamUpdate, SsfSubjectFormat, canonical,
 };
 use axiam_core::repository::{
-    AuditLogRepository, OAuth2ClientRepository, PaginatedResult, Pagination, SsfStreamRepository,
+    OAuth2ClientRepository, PaginatedResult, Pagination, SsfStreamRepository,
 };
 use axiam_oauth2::ssf::{
     prepare_stream_updated, validate_audience, validate_authorization_header, validate_description,
@@ -51,7 +50,6 @@ use zeroize::Zeroizing;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedUser;
-use crate::extractors::client_info::client_ip;
 use crate::state::AppState;
 
 /// Audit action: a stream was registered.
@@ -248,40 +246,25 @@ fn validation(message: impl Into<String>) -> AxiamApiError {
 /// The JSON configuration of the routes: a body limit and a `400` that never
 /// quotes the body (it may hold the header).
 pub fn json_config() -> web::JsonConfig {
-    web::JsonConfig::default().limit(BODY_LIMIT).error_handler(
-        |err: JsonPayloadError, _req: &HttpRequest| {
-            let message = match err {
-                JsonPayloadError::Deserialize(inner) => format!(
-                    "the request body is not a valid SSF stream: {}",
-                    super::directory::scrub_serde_message(&inner.to_string())
-                ),
-                JsonPayloadError::ContentType => {
-                    "the request body must be application/json".to_string()
-                }
-                JsonPayloadError::Overflow { .. }
-                | JsonPayloadError::OverflowKnownLength { .. } => {
-                    "the request body is too large".to_string()
-                }
-                _ => "the request body could not be read".to_string(),
-            };
-            AxiamApiError(AxiamError::Validation { message }).into()
-        },
+    super::common::json_config(
+        BODY_LIMIT,
+        "SSF stream",
+        super::common::SerdeDetail::Scrubbed,
     )
 }
 
+/// `{tenant_id}` must be the caller's tenant, as for `directory` and
+/// `email_config`.
 fn require_own_tenant(
     user: &AuthenticatedUser,
     tenant_id: Uuid,
     what: &str,
 ) -> Result<(), AxiamApiError> {
-    if tenant_id != user.tenant_id {
-        return Err(AxiamApiError(AxiamError::AuthorizationDenied {
-            reason: format!("cannot {what} for a different tenant"),
-            action: None,
-            resource_id: None,
-        }));
-    }
-    Ok(())
+    super::common::require_own_tenant(
+        user,
+        tenant_id,
+        &format!("cannot {what} for a different tenant"),
+    )
 }
 
 /// The input's values, checked; the events in canonical order.
@@ -423,20 +406,17 @@ async fn audit<C: Connection + Clone>(
     resource_id: Option<Uuid>,
     metadata: serde_json::Value,
 ) {
-    if let Err(error) = state
-        .audit_repo
-        .append(CreateAuditLogEntry {
-            tenant_id,
-            actor_id: user.user_id,
-            actor_type: ActorType::User,
-            action: action.to_string(),
-            resource_id,
-            outcome: AuditOutcome::Success,
-            ip_address: client_ip(http_req),
-            metadata: Some(metadata),
-            organization_id: None,
-        })
-        .await
+    if let Err(error) = super::common::append_user_audit(
+        state,
+        http_req,
+        user,
+        tenant_id,
+        action,
+        resource_id,
+        AuditOutcome::Success,
+        metadata,
+    )
+    .await
     {
         tracing::error!(
             target: "axiam::ssf_admin",

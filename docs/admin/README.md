@@ -11,6 +11,9 @@ and permissions, and assigning roles. See also:
 [Authenticator policies](authenticator-policies.md) (WebAuthn attestation
 policy, MDS3 operations), [Reactors](reactors.md) (external hook actors —
 webhook vs. listener Reactor, failure-policy implications),
+[Account-lock reports](account-lock-reports.md) (the notice an email-address
+change sends to the previous address, the lock its link applies, and the
+reviewer's unlock under `users:review_lock_reports`),
 [Email delivery](email-delivery.md) (org/tenant inheritance, the delivery
 self-test, per-provider sender-domain requirements),
 [The browser login hop](browser-login-hop.md) (`browser_sso`: letting a

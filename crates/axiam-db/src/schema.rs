@@ -648,6 +648,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "oauth2_client_registered_with_initial_access_token",
         sql: SCHEMA_V123,
     },
+    Migration {
+        version: 124,
+        name: "email_change_notice_and_account_lock_report",
+        sql: SCHEMA_V124,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -6054,9 +6059,92 @@ DEFINE FIELD IF NOT EXISTS registered_with_initial_access_token ON TABLE oauth2_
     TYPE bool DEFAULT false;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v124 — O-7 (SB-08 review L2): email-change notices and the
+// account-lock reports their link files
+// -----------------------------------------------------------------------
+//
+// Two new tenant-scoped tables, additive DDL only (`DEFINE … IF NOT EXISTS`),
+// nothing backfilled, no existing definition restated.
+//
+// **`email_change_notice`** — one row per change of an account's email
+// address whose previous address was verified: the previous and new address,
+// the SHA-256 hash of the "this wasn't me" link's secret (never the secret),
+// its expiry (seven days) and `used_at`, set once by the redemption. The
+// record id is the change id the link carries.
+//
+// **`account_lock_report`** — one row per redeemed link, written in the same
+// transaction that spends it: the change, both addresses, when the change was
+// made and reported, `status` (`open` until a reviewer holding
+// `users:review_lock_reports` resolves it), the resolver and their note.
+// `change_id` is UNIQUE, so one link files at most one report.
+//
+// Both name a person, so both leave with the account (the two erasure paths)
+// and with the tenant (`TENANT_PURGE_ORDER`).
+const SCHEMA_V124: &str = "\
+DEFINE TABLE IF NOT EXISTS email_change_notice SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS tenant_id ON TABLE email_change_notice TYPE string;
+DEFINE FIELD IF NOT EXISTS user_id ON TABLE email_change_notice TYPE string;
+DEFINE FIELD IF NOT EXISTS old_email ON TABLE email_change_notice TYPE string;
+DEFINE FIELD IF NOT EXISTS new_email ON TABLE email_change_notice TYPE string;
+DEFINE FIELD IF NOT EXISTS token_hash ON TABLE email_change_notice TYPE string
+    ASSERT string::len($value) = 64;
+DEFINE FIELD IF NOT EXISTS created_at ON TABLE email_change_notice TYPE datetime;
+DEFINE FIELD IF NOT EXISTS expires_at ON TABLE email_change_notice TYPE datetime;
+DEFINE FIELD IF NOT EXISTS used_at ON TABLE email_change_notice TYPE option<datetime>;
+DEFINE INDEX IF NOT EXISTS idx_email_change_notice_user ON TABLE email_change_notice
+    COLUMNS tenant_id, user_id;
+DEFINE INDEX IF NOT EXISTS idx_email_change_notice_expires ON TABLE email_change_notice
+    COLUMNS expires_at;
+DEFINE TABLE IF NOT EXISTS account_lock_report SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS tenant_id ON TABLE account_lock_report TYPE string;
+DEFINE FIELD IF NOT EXISTS user_id ON TABLE account_lock_report TYPE string;
+DEFINE FIELD IF NOT EXISTS change_id ON TABLE account_lock_report TYPE string;
+DEFINE FIELD IF NOT EXISTS old_email ON TABLE account_lock_report TYPE string;
+DEFINE FIELD IF NOT EXISTS new_email ON TABLE account_lock_report TYPE string;
+DEFINE FIELD IF NOT EXISTS changed_at ON TABLE account_lock_report TYPE datetime;
+DEFINE FIELD IF NOT EXISTS reported_at ON TABLE account_lock_report TYPE datetime;
+DEFINE FIELD IF NOT EXISTS status ON TABLE account_lock_report TYPE string
+    ASSERT $value IN ['open', 'resolved'];
+DEFINE FIELD IF NOT EXISTS resolved_at ON TABLE account_lock_report TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS resolved_by ON TABLE account_lock_report TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS resolution_note ON TABLE account_lock_report TYPE option<string>
+    ASSERT $value = NONE OR string::len($value) <= 2000;
+DEFINE INDEX IF NOT EXISTS idx_account_lock_report_change ON TABLE account_lock_report
+    COLUMNS change_id UNIQUE;
+DEFINE INDEX IF NOT EXISTS idx_account_lock_report_tenant_status ON TABLE account_lock_report
+    COLUMNS tenant_id, status;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// O-7 — v124 only defines its two new tables, `IF NOT EXISTS`, and
+    /// restates or rewrites nothing.
+    #[test]
+    fn v124_is_additive_and_defines_only_its_two_tables() {
+        for statement in SCHEMA_V124
+            .split(';')
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+        {
+            assert!(
+                statement.starts_with("DEFINE TABLE IF NOT EXISTS")
+                    || statement.starts_with("DEFINE FIELD IF NOT EXISTS")
+                    || statement.starts_with("DEFINE INDEX IF NOT EXISTS"),
+                "not additive: {statement}"
+            );
+            assert!(
+                statement.contains("email_change_notice")
+                    || statement.contains("account_lock_report"),
+                "touches another table: {statement}"
+            );
+        }
+        for forbidden in ["UPDATE", "REMOVE", "DELETE", "OVERWRITE"] {
+            assert!(!SCHEMA_V124.contains(forbidden), "{forbidden} in v124");
+        }
+    }
 
     /// SB-04 (C6) — v123 is the one provenance column on `oauth2_client`,
     /// defaulting to `false`, additive, with no backfill.
@@ -8397,8 +8485,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&123),
-            "v123 is the newest migration (`oauth2_client.registered_with_initial_access_token`, \
+            Some(&124),
+            "v124 is the newest migration (O-7: the `email_change_notice` and \
+             `account_lock_report` tables, additive, no backfill); v123 was \
+             (`oauth2_client.registered_with_initial_access_token`, \
              `bool DEFAULT false`, the provenance of a dynamic registration, additive, no \
              backfill); v122 was (`ca_certificate.key_algorithm` and \
              `certificate.key_algorithm` admit `EcdsaP384` and `EcdsaP521`, an OVERWRITE that \

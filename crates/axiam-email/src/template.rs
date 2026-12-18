@@ -317,6 +317,39 @@ ignore this email and the request will expire.</p>
              If you did not expect this, do not approve it — open the link and refuse it, \
              or ignore this email and the request will expire.",
         ),
+        // O-7: the account's email address was changed. Sent to the address it
+        // had BEFORE the change (the mail consumer's one SEC-055 exception
+        // besides notification mail). `new_email` and `changed_at` come from the
+        // publisher; `action_url` is the confirmation page of the "this wasn't
+        // me" link, which locks the account only after an explicit POST, so a
+        // scanner that pre-fetches the link changes nothing.
+        TemplateKind::EmailChangeNotice => (
+            "The email address of your {{tenant_name}} account was changed",
+            r#"<!DOCTYPE html>
+<html><body>
+<h1>Your email address was changed</h1>
+<p>Hi {{username}},</p>
+<p>The email address of your <strong>{{tenant_name}}</strong> account was changed
+to <strong>{{new_email}}</strong> at {{changed_at}}. This address will no longer
+receive password resets for the account.</p>
+<p>If you made this change, you do not need to do anything.</p>
+<p>If you did <strong>not</strong> make this change, someone else may have access
+to your account. <a href="{{action_url}}">Lock my account and report it</a>: the
+account is locked, signed out everywhere, put back on this address, and your
+administrators are asked to review it.</p>
+<p>The link works once and expires at {{expiry_time}}.</p>
+</body></html>"#,
+            "Hi {{username}},\n\n\
+             The email address of your {{tenant_name}} account was changed to \
+             {{new_email}} at {{changed_at}}. This address will no longer receive \
+             password resets for the account.\n\n\
+             If you made this change, you do not need to do anything.\n\n\
+             If you did NOT make this change, lock your account and report it:\n\
+             {{action_url}}\n\n\
+             The account is locked, signed out everywhere, put back on this address, \
+             and your administrators are asked to review it. The link works once and \
+             expires at {{expiry_time}}.",
+        ),
     };
 
     EmailTemplate {
@@ -548,6 +581,28 @@ mod tests {
         let subject = render(&t.subject, &ctx);
         assert!(!subject.contains("Centre") && !subject.contains("J.Doe"));
         assert!(!subject.contains("{{"));
+    }
+
+    #[test]
+    fn builtin_email_change_notice_names_the_new_address_and_the_lock_link() {
+        let t = builtin_template(TemplateKind::EmailChangeNotice);
+        let mut ctx = full_context();
+        ctx.insert("new_email".into(), "<new>@example.test".into());
+        ctx.insert("changed_at".into(), "2026-12-18T10:00:00Z".into());
+        ctx.insert(
+            PH_ACTION_URL.into(),
+            "https://id.example/auth/email-change-report?change_id=c&token=t".into(),
+        );
+
+        let text = render(&t.text_body, &ctx);
+        assert!(text.contains("<new>@example.test"));
+        assert!(text.contains("https://id.example/auth/email-change-report?change_id=c&token=t"));
+        assert!(!text.contains("{{"));
+
+        let html = render_html(&t.html_body, &ctx);
+        assert!(html.contains("&lt;new&gt;@example.test"));
+        assert!(!html.contains("{{"));
+        assert!(!render(&t.subject, &ctx).contains("{{"));
     }
 
     // --- render_html / escape_html ---

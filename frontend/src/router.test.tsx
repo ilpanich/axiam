@@ -14,6 +14,8 @@ describe("router", () => {
     expect(topLevelPaths).toContain("/auth/forgot-password");
     expect(topLevelPaths).toContain("/auth/reset-password");
     expect(topLevelPaths).toContain("/auth/verify-email");
+    // O-7: the "this wasn't me" link of an email-change notice.
+    expect(topLevelPaths).toContain("/auth/email-change-report");
     expect(topLevelPaths).toContain("/auth/mfa-setup");
     // Where every identity provider returns the browser. It has to be public
     // and top-level: the visitor has no session yet, which is the point.
@@ -39,5 +41,7 @@ describe("router", () => {
     expect(childPaths).toContain("privacy");
     // RADIUS Live profile: gated on network:read by its ProtectedRoute.
     expect(childPaths).toContain("network");
+    // O-7: gated on users:review_lock_reports by its ProtectedRoute.
+    expect(childPaths).toContain("account-lock-reports");
   });
 });

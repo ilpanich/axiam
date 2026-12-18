@@ -1,0 +1,108 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { apiMock, res } from "@/test/apiMock";
+
+vi.mock("@/lib/api", () => ({ default: apiMock }));
+
+import { AccountLockReportsPage } from "./AccountLockReportsPage";
+import { renderWithProviders } from "@/test/renderWithProviders";
+
+const openReport = {
+  id: "r1",
+  tenant_id: "t1",
+  user_id: "u1",
+  change_id: "c1",
+  old_email: "owner@example.test",
+  new_email: "thief@example.test",
+  changed_at: "2026-12-01T10:00:00Z",
+  reported_at: "2026-12-01T11:00:00Z",
+  status: "open",
+  resolved_at: null,
+  resolved_by: null,
+  resolution_note: null,
+};
+
+const resolvedReport = {
+  ...openReport,
+  id: "r2",
+  old_email: "other@example.test",
+  status: "resolved",
+  resolved_at: "2026-12-02T09:00:00Z",
+  resolved_by: "a1",
+  resolution_note: "called the owner",
+};
+
+const page = (items: unknown[]) =>
+  res({ items, total: items.length, offset: 0, limit: 20 });
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+describe("AccountLockReportsPage", () => {
+  it("lists open reports by default", async () => {
+    apiMock.get.mockResolvedValue(page([openReport]));
+    renderWithProviders(<AccountLockReportsPage />);
+    expect(await screen.findByText("owner@example.test")).toBeInTheDocument();
+    expect(screen.getByText("thief@example.test")).toBeInTheDocument();
+    expect(apiMock.get).toHaveBeenCalledWith(
+      "/api/v1/account-lock-reports",
+      expect.objectContaining({ params: expect.objectContaining({ status: "open" }) }),
+    );
+  });
+
+  it("asks for every status when 'All' is chosen", async () => {
+    apiMock.get.mockResolvedValue(page([openReport, resolvedReport]));
+    renderWithProviders(<AccountLockReportsPage />);
+    await screen.findByText("owner@example.test");
+    await userEvent.selectOptions(screen.getByLabelText("Status"), "all");
+    await waitFor(() => {
+      const last = apiMock.get.mock.calls.at(-1)!;
+      expect(last[1].params.status).toBeUndefined();
+    });
+  });
+
+  it("unlocks an open report with a resolution note", async () => {
+    apiMock.get.mockResolvedValue(page([openReport]));
+    apiMock.post.mockResolvedValue(
+      res({
+        report: { ...openReport, status: "resolved" },
+        account_status: "Active",
+        password_reset_sent: true,
+      }),
+    );
+    renderWithProviders(<AccountLockReportsPage />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: /Review the report for owner@example.test/ }),
+    );
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("thief@example.test")).toBeInTheDocument();
+
+    // A note is required: the decision must be on the record.
+    await userEvent.click(within(dialog).getByRole("button", { name: "Unlock and reset password" }));
+    expect(await within(dialog).findByText(/Record why/)).toBeInTheDocument();
+    expect(apiMock.post).not.toHaveBeenCalled();
+
+    await userEvent.type(within(dialog).getByLabelText("Resolution note *"), "verified by phone");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Unlock and reset password" }));
+    await waitFor(() =>
+      expect(apiMock.post).toHaveBeenCalledWith("/api/v1/account-lock-reports/r1/unlock", {
+        resolution_note: "verified by phone",
+      }),
+    );
+  });
+
+  it("shows a resolved report without an unlock action", async () => {
+    apiMock.get.mockResolvedValue(page([resolvedReport]));
+    renderWithProviders(<AccountLockReportsPage />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: /Review the report for other@example.test/ }),
+    );
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("called the owner")).toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole("button", { name: "Unlock and reset password" }),
+    ).not.toBeInTheDocument();
+  });
+});

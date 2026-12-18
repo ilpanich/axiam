@@ -31,6 +31,16 @@ pub const PERMISSION_REGISTRY: &[(&str, &str)] = &[
         "users:admin",
         "Perform administrative user actions (unlock, reset MFA)",
     ),
+    // O-7: the reports an account's previous address files through the
+    // "this wasn't me" link of an email-change notice. Reading one shows both
+    // addresses; resolving one unlocks the account and mails a password reset
+    // to the restored address. Seeded to `admin` and `super-admin` (not
+    // `viewer`: the action does not end in `:list` or `:get`).
+    (
+        "users:review_lock_reports",
+        "Review the account-lock reports filed through an email-change notice, and \
+         unlock the account by resetting its password",
+    ),
     // SA-12 (N4, D-2): the gRPC `UserService/ValidateCredentials` gate. Held
     // only by a service account an operator chose — `axiam_db::seeder` gives
     // it to no default role — and refused to every user token regardless.
@@ -703,6 +713,10 @@ pub const PUBLIC_PATHS: &[&str] = &[
     "/api/docs/*",
     // GDPR delete-cancel link (emailed, public — single-use token-gated, D-09)
     "/api/v1/auth/account/delete/cancel",
+    // O-7: the "this wasn't me" link of an email-change notice, POSTed by its
+    // confirmation page. The link's single-use secret is the credential; the
+    // answer is uniform.
+    "/api/v1/auth/email-change/report",
 ];
 
 // ---------------------------------------------------------------------------
@@ -846,6 +860,22 @@ pub const ROUTE_PERMISSION_MAP: &[(&str, &str, &str)] = &[
     ("DELETE", "/api/v1/users/{user_id}", "users:delete"),
     ("POST", "/api/v1/users/{user_id}/unlock", "users:admin"),
     ("POST", "/api/v1/users/{user_id}/reset-mfa", "users:admin"),
+    // O-7: account-lock reports.
+    (
+        "GET",
+        "/api/v1/account-lock-reports",
+        "users:review_lock_reports",
+    ),
+    (
+        "GET",
+        "/api/v1/account-lock-reports/{report_id}",
+        "users:review_lock_reports",
+    ),
+    (
+        "POST",
+        "/api/v1/account-lock-reports/{report_id}/unlock",
+        "users:review_lock_reports",
+    ),
     ("GET", "/api/v1/users/{user_id}/mfa-methods", "users:get"),
     // T-254 — a session list carries the refresh-replay marker. `users:get`
     // rather than `users:admin`, matching its sibling above: the handler

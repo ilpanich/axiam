@@ -9756,7 +9756,7 @@ AXIAM never holds, and the response has no key field to return.
 |-----------|-----|------------|
 | `organizations` | 3 | `list`, `get`, `update` |
 | `tenants` | 6 | `list`, `create`, `get`, `update`, `delete`, `export_audit` |
-| `users` | 11 | `list`, `create`, `get`, `update`, `delete`, `list_mfa_methods`, `delete_mfa_method`, `reset_mfa`, `unlock`, `list_roles`, `list_sessions` |
+| `users` | 14 | `list`, `create`, `get`, `update`, `delete`, `list_mfa_methods`, `delete_mfa_method`, `reset_mfa`, `unlock`, `list_roles`, `list_sessions`, `list_lock_reports`, `get_lock_report`, `resolve_lock_report` |
 | `groups` | 12 | `list`, `create`, `get`, `update`, `delete`, `list_members`, `add_member`, `remove_member`, `list_roles`, `list_service_accounts`, `add_service_account`, `remove_service_account` |
 | `roles` | 17 | `list`, `create`, `get`, `update`, `delete`, `list_users`, `assign_to_user`, `unassign_from_user`, `list_groups`, `assign_to_group`, `unassign_from_group`, `list_permissions`, `grant_permission`, `revoke_permission`, `list_service_accounts`, `assign_to_service_account`, `unassign_from_service_account` |
 | `permissions` | 5 | `list`, `create`, `get`, `update`, `delete` |
@@ -9802,6 +9802,26 @@ twelve operations (the row above, rendered from the registry), which brings the 
 1.61 are what the registry held then. Every figure in this section other than the registry's own
 `operation_count` and `namespace_count` is a snapshot of the revision that wrote it
 (§27.0: the registry is the authority).
+
+**Account-lock reports (O-7; batched into the next contract version).** Three operations join
+`users`: `list_lock_reports` (`GET /api/v1/account-lock-reports`, optional `status` of `open` or
+`resolved`, `offset`, `limit` at most 100), `get_lock_report`
+(`GET /api/v1/account-lock-reports/{report_id}`) and `resolve_lock_report`
+(`POST /api/v1/account-lock-reports/{report_id}/unlock`, body `{ "resolution_note"?: string }`
+of at most 2000 characters, answer `UnlockResponse`). All three take the permission
+`users:review_lock_reports`, act on the caller's own tenant only (another tenant's report is
+`404`), and `resolve_lock_report` takes a console sign-in, as `mfa_enroll` does: a token minted
+for an OAuth2 client is refused `403`. A report is filed when the owner of an account's
+previous email address follows the "this wasn't me" link of the change notice that every
+address change now sends there (new mail type and template kind `email_change_notice`); the
+account is then `Locked`, signed out everywhere and back on that address. `resolve_lock_report`
+answers `409` on a report already resolved and `403` on a report about the caller's own
+account. It replaces the stored password with an unusable one, sets the account `Active`, ends
+its sessions and mails a password reset to the restored address
+(`UnlockResponse.password_reset_sent` says whether the mail was queued). The link's own
+endpoint, `POST /api/v1/auth/email-change/report`, is unauthenticated, tagged `auth` and so
+outside §27 (§27.0); it answers a constant `200 {"received": true}` whatever the link was
+worth, and an SDK has no reason to call it: the link is opened in a browser.
 
 Contract 1.60 adds **no namespace and no operation**; it adds one optional member to the
 `notification_rules` models and four server-behaviour notes

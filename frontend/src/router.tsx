@@ -33,12 +33,14 @@ import { SamlPage } from "@/pages/saml/SamlPage";
 import { NetworkAccessPage } from "@/pages/network/NetworkAccessPage";
 import { ScimTargetsPage } from "@/pages/scim-targets/ScimTargetsPage";
 import { SsfStreamsPage } from "@/pages/ssf/SsfStreamsPage";
+import { AccountLockReportsPage } from "@/pages/account-lock-reports/AccountLockReportsPage";
 import { ProfilePage } from "@/pages/profile/ProfilePage";
 import { ChangePasswordPage } from "@/pages/profile/ChangePasswordPage";
 import { MfaManagementPage } from "@/pages/profile/MfaManagementPage";
 import { ForgotPasswordPage } from "@/pages/auth/ForgotPasswordPage";
 import { ResetPasswordPage } from "@/pages/auth/ResetPasswordPage";
 import { VerifyEmailPage } from "@/pages/auth/VerifyEmailPage";
+import { EmailChangeReportPage } from "@/pages/auth/EmailChangeReportPage";
 import { MfaSetupPage } from "@/pages/auth/MfaSetupPage";
 import { SsoCallbackPage } from "@/pages/auth/SsoCallbackPage";
 import { DevicePage } from "@/pages/device/DevicePage";
@@ -67,6 +69,13 @@ export const router = createBrowserRouter([
   {
     path: "/auth/verify-email",
     element: <VerifyEmailPage />,
+  },
+  {
+    // O-7: the "this wasn't me" link of an email-change notice. Public: its
+    // visitor is the owner of the previous address, who may have no session.
+    // Rendering the page sends nothing; only its button does.
+    path: "/auth/email-change-report",
+    element: <EmailChangeReportPage />,
   },
   {
     // Where every identity provider returns the browser. Public by necessity:
@@ -341,6 +350,17 @@ export const router = createBrowserRouter([
             path: "network",
             element: <NetworkAccessPage />,
             handle: { crumb: "Network access" },
+          },
+        ],
+      },
+      {
+        // O-7: reports filed through an email-change notice, and the unlock.
+        element: <ProtectedRoute permission="users:review_lock_reports" />,
+        children: [
+          {
+            path: "account-lock-reports",
+            element: <AccountLockReportsPage />,
+            handle: { crumb: "Account-lock reports" },
           },
         ],
       },

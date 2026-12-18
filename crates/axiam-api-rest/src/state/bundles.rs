@@ -151,6 +151,9 @@ pub struct MailState<C: Connection + Clone> {
 
     // -- QUAL-07: hoisted per-request service constructions (13 call sites) --
     pub password_reset_service: PasswordResetServiceT<C>,
+    /// O-7: the email-change notices mailed to an account's previous address
+    /// and the account-lock reports their link files.
+    pub account_lock_report_repo: axiam_db::SurrealAccountLockReportRepository<C>,
 }
 
 /// Reactors, webhooks and notification rules — everything AXIAM emits outward.

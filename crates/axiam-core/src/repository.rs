@@ -6289,6 +6289,74 @@ pub trait ErasureProofRepository: Send + Sync {
 }
 
 // ---------------------------------------------------------------------------
+// Email-change notices and account-lock reports (O-7)
+// ---------------------------------------------------------------------------
+
+/// Storage of the email-change notices mailed to an account's previous address
+/// and of the reports their "this wasn't me" link files. Every method is
+/// tenant-scoped.
+pub trait AccountLockReportRepository: Send + Sync {
+    /// Record a notice: the change, its previous and new address, and the hash
+    /// of the link's secret. Returns the notice; its `id` is the change id.
+    fn create_notice(
+        &self,
+        input: crate::models::account_lock_report::CreateEmailChangeNotice,
+    ) -> impl Future<Output = AxiamResult<crate::models::account_lock_report::EmailChangeNotice>> + Send;
+
+    /// The notice `change_id` of `tenant_id`, used or not, expired or not.
+    fn get_notice(
+        &self,
+        tenant_id: Uuid,
+        change_id: Uuid,
+    ) -> impl Future<
+        Output = AxiamResult<Option<crate::models::account_lock_report::EmailChangeNotice>>,
+    > + Send;
+
+    /// Spend the notice `change_id` of `tenant_id` and file its report, in one
+    /// transaction. Only a notice that is unused, unexpired at the datastore's
+    /// clock, and whose stored hash is `token_hash` is spent; anything else is
+    /// `NotRedeemed` and writes nothing.
+    fn redeem_notice(
+        &self,
+        tenant_id: Uuid,
+        change_id: Uuid,
+        token_hash: &str,
+    ) -> impl Future<Output = AxiamResult<crate::models::account_lock_report::NoticeRedemption>> + Send;
+
+    /// The tenant's reports, newest first, optionally only those in `status`.
+    fn list_reports(
+        &self,
+        tenant_id: Uuid,
+        status: Option<crate::models::account_lock_report::AccountLockReportStatus>,
+        pagination: Pagination,
+    ) -> impl Future<
+        Output = AxiamResult<
+            PaginatedResult<crate::models::account_lock_report::AccountLockReport>,
+        >,
+    > + Send;
+
+    /// One report of the tenant. `NotFound` when the tenant has no such report.
+    fn get_report(
+        &self,
+        tenant_id: Uuid,
+        report_id: Uuid,
+    ) -> impl Future<Output = AxiamResult<crate::models::account_lock_report::AccountLockReport>> + Send;
+
+    /// Resolve an OPEN report: `Some(report)` when this call moved it to
+    /// `resolved`, `None` when it was already resolved. `NotFound` when the
+    /// tenant has no such report.
+    fn resolve_report(
+        &self,
+        tenant_id: Uuid,
+        report_id: Uuid,
+        resolved_by: Uuid,
+        resolution_note: Option<String>,
+    ) -> impl Future<
+        Output = AxiamResult<Option<crate::models::account_lock_report::AccountLockReport>>,
+    > + Send;
+}
+
+// ---------------------------------------------------------------------------
 // Mail Publisher (D-14 — thin trait for async mail enqueue)
 // ---------------------------------------------------------------------------
 

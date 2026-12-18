@@ -10,7 +10,7 @@
       "name": "Apache-2.0"
     },
     "version": "1.6.0",
-    "x-axiam-spec-digest": "sha256:c1c5eb47a939aca1caadf1654bd3a1b6bea1f1112ebbb63d04dbc6675fe55ef6"
+    "x-axiam-spec-digest": "sha256:a0622c485e534485cd145c40188a5c3f710973d7364d7dbbf69a067502372f1e"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -261,6 +261,295 @@
             }
           }
         }
+      }
+    },
+    "/api/v1/account-lock-reports": {
+      "get": {
+        "tags": [
+          "users"
+        ],
+        "summary": "`GET /api/v1/account-lock-reports`",
+        "operationId": "list",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Only reports in this status (`open` or `resolved`); all when absent.",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/AccountLockReportStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Rows to skip.",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Rows to return (at most 100; 50 when absent).",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The tenant's account-lock reports, newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "A paginated result set.",
+                  "required": [
+                    "items",
+                    "total",
+                    "offset",
+                    "limit"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "description": "A report filed by the owner of an old address through an email-change\nnotice: \"this change was not me, lock the account\".",
+                        "required": [
+                          "id",
+                          "tenant_id",
+                          "user_id",
+                          "change_id",
+                          "old_email",
+                          "new_email",
+                          "changed_at",
+                          "reported_at",
+                          "status"
+                        ],
+                        "properties": {
+                          "change_id": {
+                            "type": "string",
+                            "format": "uuid",
+                            "description": "The email change the report is about."
+                          },
+                          "changed_at": {
+                            "type": "string",
+                            "format": "date-time",
+                            "description": "When the email change was made."
+                          },
+                          "id": {
+                            "type": "string",
+                            "format": "uuid",
+                            "description": "The report id."
+                          },
+                          "new_email": {
+                            "type": "string",
+                            "description": "The address the change wrote."
+                          },
+                          "old_email": {
+                            "type": "string",
+                            "description": "The address before the change; the account was put back on it."
+                          },
+                          "reported_at": {
+                            "type": "string",
+                            "format": "date-time",
+                            "description": "When the report was filed (the link was used)."
+                          },
+                          "resolution_note": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "The reviewer's note."
+                          },
+                          "resolved_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time",
+                            "description": "When a reviewer resolved it."
+                          },
+                          "resolved_by": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "uuid",
+                            "description": "The reviewer who resolved it."
+                          },
+                          "status": {
+                            "$ref": "#/components/schemas/AccountLockReportStatus",
+                            "description": "`open` until a reviewer resolves it."
+                          },
+                          "tenant_id": {
+                            "type": "string",
+                            "format": "uuid",
+                            "description": "The tenant of the account."
+                          },
+                          "user_id": {
+                            "type": "string",
+                            "format": "uuid",
+                            "description": "The locked account."
+                          }
+                        }
+                      }
+                    },
+                    "limit": {
+                      "type": "integer",
+                      "format": "int64",
+                      "minimum": 0
+                    },
+                    "offset": {
+                      "type": "integer",
+                      "format": "int64",
+                      "minimum": 0
+                    },
+                    "total": {
+                      "type": "integer",
+                      "format": "int64",
+                      "minimum": 0
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing `users:review_lock_reports`"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/account-lock-reports/{report_id}": {
+      "get": {
+        "tags": [
+          "users"
+        ],
+        "summary": "`GET /api/v1/account-lock-reports/{report_id}`",
+        "operationId": "get",
+        "parameters": [
+          {
+            "name": "report_id",
+            "in": "path",
+            "description": "Report ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountLockReport"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing `users:review_lock_reports`"
+          },
+          "404": {
+            "description": "No such report in the tenant"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/account-lock-reports/{report_id}/unlock": {
+      "post": {
+        "tags": [
+          "users"
+        ],
+        "summary": "`POST /api/v1/account-lock-reports/{report_id}/unlock`",
+        "description": "Resolves an open report and unlocks its account by resetting the password:\nthe stored password is replaced by an unusable one (whoever changed the\naddress may know the old one), every session and refresh token is revoked,\na `Locked` account becomes `Active`, and a password-reset mail goes to the\naccount's address — the previous address the report restored.",
+        "operationId": "unlock",
+        "parameters": [
+          {
+            "name": "report_id",
+            "in": "path",
+            "description": "Report ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnlockRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Report resolved, account unlocked, reset mail enqueued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnlockResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`validation_error`: the note is longer than 2000 characters"
+          },
+          "403": {
+            "description": "Missing `users:review_lock_reports`, a token minted for an OAuth2 client, or the report is about the caller's own account"
+          },
+          "404": {
+            "description": "No such report in the tenant"
+          },
+          "409": {
+            "description": "The report is already resolved"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
       }
     },
     "/api/v1/account/consents": {
@@ -1030,6 +1319,41 @@
           },
           "401": {
             "description": "The certificate is missing, unknown, untrusted, expired, revoked, or bound to no service account. A certificate bound to no principal identifies nobody, so it is unauthenticated rather than forbidden; the body says which case it was"
+          }
+        }
+      }
+    },
+    "/api/v1/auth/email-change/report": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "`POST /api/v1/auth/email-change/report`",
+        "description": "**Public** (the link's secret is the credential). Locks the account an\nemail-change notice was sent for, puts its previous address back, ends its\nsessions and files a report for the tenant's reviewers. Answers\n`200 {\"received\": true}` whatever the link was — live, used, expired, wrong,\nanother tenant's — so the answer reveals neither the link's state nor\nwhether the account exists.",
+        "operationId": "report_email_change",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportEmailChangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Always `{\"received\": true}`. When the link was live, the account is locked, its previous address restored, its sessions and refresh tokens revoked, and a report filed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportEmailChangeResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited"
           }
         }
       }
@@ -16865,6 +17189,96 @@
   },
   "components": {
     "schemas": {
+      "AccountLockReport": {
+        "type": "object",
+        "description": "A report filed by the owner of an old address through an email-change\nnotice: \"this change was not me, lock the account\".",
+        "required": [
+          "id",
+          "tenant_id",
+          "user_id",
+          "change_id",
+          "old_email",
+          "new_email",
+          "changed_at",
+          "reported_at",
+          "status"
+        ],
+        "properties": {
+          "change_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The email change the report is about."
+          },
+          "changed_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the email change was made."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The report id."
+          },
+          "new_email": {
+            "type": "string",
+            "description": "The address the change wrote."
+          },
+          "old_email": {
+            "type": "string",
+            "description": "The address before the change; the account was put back on it."
+          },
+          "reported_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the report was filed (the link was used)."
+          },
+          "resolution_note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The reviewer's note."
+          },
+          "resolved_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When a reviewer resolved it."
+          },
+          "resolved_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The reviewer who resolved it."
+          },
+          "status": {
+            "$ref": "#/components/schemas/AccountLockReportStatus",
+            "description": "`open` until a reviewer resolves it."
+          },
+          "tenant_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The tenant of the account."
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The locked account."
+          }
+        }
+      },
+      "AccountLockReportStatus": {
+        "type": "string",
+        "description": "Whether a report still waits for a reviewer.",
+        "enum": [
+          "open",
+          "resolved"
+        ]
+      },
       "AcsEndpoint": {
         "type": "object",
         "description": "One `AssertionConsumerService` endpoint of a service provider.\n\nThe list of these is an **allow-list**, checked the way OAuth2 redirect\nURIs are: an `AuthnRequest` naming an ACS URL is honoured only when the URL\nequals one registered here, byte for byte. No globs, no prefix match.",
@@ -24947,6 +25361,44 @@
         },
         "additionalProperties": false
       },
+      "ReportEmailChangeRequest": {
+        "type": "object",
+        "description": "Body of `POST /api/v1/auth/email-change/report`: the three values the\nnotice's link carries.",
+        "required": [
+          "tenant_id",
+          "change_id",
+          "token"
+        ],
+        "properties": {
+          "change_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The change the notice was sent for."
+          },
+          "tenant_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The tenant of the account."
+          },
+          "token": {
+            "type": "string",
+            "description": "The link's secret."
+          }
+        }
+      },
+      "ReportEmailChangeResponse": {
+        "type": "object",
+        "description": "The one answer of `POST /api/v1/auth/email-change/report`.",
+        "required": [
+          "received"
+        ],
+        "properties": {
+          "received": {
+            "type": "boolean",
+            "description": "Always `true`: the answer says nothing about the link or the account."
+          }
+        }
+      },
       "RequestAuditHealth": {
         "type": "object",
         "description": "Request-audit rows that were not recorded, since this process started (T-108).\n\nThe audit middleware appends each request's row on a background worker. A row\nis lost when the worker's queue is full at the end of the request (`dropped`)\nor when the datastore refuses the append (`failed`). Both counters only go up\nand reset when the process restarts; alert on their rate, or on `recent_loss`.",
@@ -28953,6 +29405,42 @@
           "allow",
           "deny"
         ]
+      },
+      "UnlockRequest": {
+        "type": "object",
+        "description": "Body of `POST /api/v1/account-lock-reports/{report_id}/unlock`.",
+        "properties": {
+          "resolution_note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The reviewer's note: how the request was checked. Recorded on the\nreport; at most 2000 characters."
+          }
+        }
+      },
+      "UnlockResponse": {
+        "type": "object",
+        "description": "What the unlock did.",
+        "required": [
+          "report",
+          "account_status",
+          "password_reset_sent"
+        ],
+        "properties": {
+          "account_status": {
+            "$ref": "#/components/schemas/UserStatus",
+            "description": "The account's status after the unlock (`Active` unless it was in a\nstate other than `Locked`, which the unlock leaves alone)."
+          },
+          "password_reset_sent": {
+            "type": "boolean",
+            "description": "Whether a password-reset mail was enqueued to the account's address.\n`false` for an account whose password is not AXIAM's (directory or\nfederated) and when the daily reset limit refused it."
+          },
+          "report": {
+            "$ref": "#/components/schemas/AccountLockReport",
+            "description": "The resolved report."
+          }
+        }
       },
       "UpdateDirectoryConfig": {
         "type": "object",

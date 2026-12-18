@@ -48,8 +48,8 @@ pub use record_cache::{
     DEFAULT_RECORD_CACHE_MAX_ENTRIES, DEFAULT_RECORD_CACHE_TTL_SECS, RecordCaches,
 };
 pub use repository::{
-    LeaseClaim, LeaseRecord, SurrealAccountDeletionRepository, SurrealAmqpNonceRepository,
-    SurrealAssertionReplayRepository, SurrealAuditLogRepository,
+    LeaseClaim, LeaseRecord, SurrealAccountDeletionRepository, SurrealAccountLockReportRepository,
+    SurrealAmqpNonceRepository, SurrealAssertionReplayRepository, SurrealAuditLogRepository,
     SurrealAuthorizationCodeRepository, SurrealCaCertificateRepository,
     SurrealCertificateRepository, SurrealCibaRequestRepository, SurrealConsentRepository,
     SurrealDeviceGrantRepository, SurrealDirectoryConfigRepository,

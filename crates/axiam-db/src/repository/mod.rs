@@ -1,6 +1,7 @@
 //! SurrealDB repository implementations.
 
 mod account_deletion;
+mod account_lock_report;
 mod amqp_nonce_replay;
 mod audit;
 mod ca_certificate;
@@ -73,6 +74,7 @@ mod webhook;
 pub use account_deletion::{
     CancelOutcome, OwedErasureRecord, PurgeClaimOutcome, SurrealAccountDeletionRepository,
 };
+pub use account_lock_report::SurrealAccountLockReportRepository;
 pub use amqp_nonce_replay::SurrealAmqpNonceRepository;
 pub use audit::SurrealAuditLogRepository;
 pub use ca_certificate::SurrealCaCertificateRepository;

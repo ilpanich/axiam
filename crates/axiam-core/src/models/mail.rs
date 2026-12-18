@@ -27,6 +27,14 @@ pub enum MailType {
     /// (G-7, T23.7.2). Carries the client's name, its `binding_message` and a
     /// link to the approval page — never the `auth_req_id` or any token.
     CibaApproval,
+    /// The account's email address was changed (O-7). Sent to the address the
+    /// account had BEFORE the change, with a single-use link that locks the
+    /// account if its owner did not make the change.
+    ///
+    /// The one type besides `Notification` whose recipient is not the user
+    /// record's current address: by the time it is delivered the record holds
+    /// the NEW address. See the mail consumer's SEC-055 exception.
+    EmailChangeNotice,
 }
 
 impl MailType {
@@ -44,6 +52,7 @@ impl MailType {
         Self::DeletionCancel,
         Self::ExportReady,
         Self::CibaApproval,
+        Self::EmailChangeNotice,
     ];
 }
 

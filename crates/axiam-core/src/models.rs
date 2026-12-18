@@ -3,6 +3,7 @@
 //! All tenant-scoped models include a `tenant_id` field.
 //! Organization and Tenant are the top-level multi-tenancy types.
 
+pub mod account_lock_report;
 pub mod audit;
 pub mod certificate;
 pub mod ciba;

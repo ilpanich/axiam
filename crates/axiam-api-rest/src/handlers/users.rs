@@ -389,6 +389,7 @@ pub async fn get<C: Connection + Clone>(
     security(("bearer" = []))
 )]
 pub async fn update<C: Connection + Clone>(
+    http_req: HttpRequest,
     user: AuthenticatedUser,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
@@ -473,13 +474,17 @@ pub async fn update<C: Connection + Clone>(
 
     // G-5 (D-52): a status written by an administrator can disable or enable
     // the account, which is a RISC event. What it was is read before the write.
+    //
+    // O-7: so is the address, when the write carries one — read AFTER the
+    // reactor hook above, which may itself have set `email`. The previous
+    // address is told of the change (see `account_lock_reports`).
+    let before = if input.status.is_some() || input.email.is_some() {
+        state.user_repo.get_by_id(scope, target_id).await.ok()
+    } else {
+        None
+    };
     let status_before = match input.status {
-        Some(_) => state
-            .user_repo
-            .get_by_id(scope, target_id)
-            .await
-            .ok()
-            .map(|u| u.status),
+        Some(_) => before.as_ref().map(|u| u.status.clone()),
         None => None,
     };
 
@@ -549,6 +554,23 @@ pub async fn update<C: Connection + Clone>(
             updated.tenant_id,
             updated.id,
             &updated.email,
+        )
+        .await;
+    }
+
+    // O-7 (SB-08 review L2): the address the account had before the change is
+    // told, with a link that locks the account if its owner did not make the
+    // change. Self-service and administrator changes alike: an administrator's
+    // session can be stolen too, and the person whose recovery address moved
+    // is the one who can tell whether they asked for it. Only a verified
+    // previous address is told (see `notify_previous_address`).
+    if let Some(before) = before.as_ref() {
+        crate::handlers::account_lock_reports::notify_previous_address(
+            &state,
+            before,
+            &updated,
+            user.user_id,
+            &http_req,
         )
         .await;
     }

@@ -92,6 +92,10 @@ use crate::handlers;
         handlers::users::update,
         handlers::users::delete,
         handlers::users::unlock,
+        handlers::account_lock_reports::report_email_change,
+        handlers::account_lock_reports::list,
+        handlers::account_lock_reports::get,
+        handlers::account_lock_reports::unlock,
         // Groups
         handlers::groups::create,
         handlers::groups::list,
@@ -481,6 +485,12 @@ use crate::handlers;
         handlers::users::CreateUserRequest,
         handlers::users::UpdateUserRequest,
         handlers::users::UserResponse,
+        handlers::account_lock_reports::ReportEmailChangeRequest,
+        handlers::account_lock_reports::ReportEmailChangeResponse,
+        handlers::account_lock_reports::UnlockRequest,
+        handlers::account_lock_reports::UnlockResponse,
+        axiam_core::models::account_lock_report::AccountLockReport,
+        axiam_core::models::account_lock_report::AccountLockReportStatus,
         // Groups
         axiam_core::models::group::Group,
         axiam_core::models::group::CreateGroup,

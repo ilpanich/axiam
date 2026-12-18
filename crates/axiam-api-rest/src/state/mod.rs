@@ -970,6 +970,9 @@ impl<C: Connection + Clone> AppState<C> {
                 egress: axiam_email::EmailEgress::default(),
                 email_verification_service,
                 password_reset_service,
+                account_lock_report_repo: axiam_db::SurrealAccountLockReportRepository::new(
+                    db.clone(),
+                ),
             },
             events: bundles::EventsState {
                 reactor_repo,

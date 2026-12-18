@@ -530,6 +530,21 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
                             .to(handlers::gdpr::cancel_account_delete::<C>),
                     ),
             )
+            // O-7: the email-change notice's "this wasn't me" link, POSTed by
+            // its confirmation page. Public (PUBLIC_PATHS, CSRF-exempt), gated
+            // by the link's secret, limited as the other emailed-link route.
+            .service(
+                web::resource("/email-change/report")
+                    .wrap(build_governor(rate_limit_cfg.login_per_min))
+                    .wrap(RateLimitShared::<C>::new(
+                        "email_change_report",
+                        rate_limit_cfg.login_per_min,
+                    ))
+                    .route(
+                        web::post()
+                            .to(handlers::account_lock_reports::report_email_change::<C>),
+                    ),
+            )
             .service(
                 web::resource("/password/change")
                     .wrap(build_governor(rate_limit_cfg.password_reset_per_min))
@@ -1144,6 +1159,19 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
             .service(
                 web::resource("/users/{user_id}/reset-mfa")
                     .route(web::post().to(handlers::auth::reset_mfa::<C>)),
+            )
+            // O-7: account-lock reports filed through an email-change notice.
+            .service(
+                web::resource("/account-lock-reports")
+                    .route(web::get().to(handlers::account_lock_reports::list::<C>)),
+            )
+            .service(
+                web::resource("/account-lock-reports/{report_id}")
+                    .route(web::get().to(handlers::account_lock_reports::get::<C>)),
+            )
+            .service(
+                web::resource("/account-lock-reports/{report_id}/unlock")
+                    .route(web::post().to(handlers::account_lock_reports::unlock::<C>)),
             )
             .service(
                 web::resource("/users/{user_id}/mfa-methods")

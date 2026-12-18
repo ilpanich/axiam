@@ -209,55 +209,11 @@ pub async fn request_reset<C: Connection + Clone>(
         .await
     {
         Ok(Some((raw_token, user_id, expires_at))) => {
-            // Resolve org_id from tenant for the mail message.
-            // On failure, log and continue — D-15: never propagate to client.
-            let org_id = match state.tenant_repo.get_by_id(tenant_id).await {
-                Ok(tenant) => tenant.organization_id,
-                Err(e) => {
-                    tracing::warn!(
-                        error = %e,
-                        tenant_id = %tenant_id,
-                        "failed to resolve org_id for password-reset mail; using nil"
-                    );
-                    Uuid::nil()
-                }
-            };
-
-            // PHASE-DEFINING (23-RESEARCH Pattern 6 / Pitfall 3): build the
-            // action_url the same way gdpr.rs builds cancel_url — a
-            // relative-path frontend route carrying the raw token plus the
-            // resolved tenant_id UUID (Open Question 2, mirroring the
-            // already-shipped VerifyEmailPage `?token=…&tenant_id=…`).
-            // Absolute against the issuer origin: a mail client cannot
-            // resolve a relative link (it rendered as `http:///auth/…`).
-            let reset_url = state.auth_config.public_link(&format!(
-                "/auth/reset-password?token={raw_token}&tenant_id={tenant_id}"
-            ));
-
-            let msg = OutboundMailMessage {
-                mail_type: MailType::PasswordReset,
-                tenant_id,
-                org_id,
-                user_id,
-                to_address: req.email.clone(),
-                template_context: serde_json::json!({
-                    "token": raw_token,
-                    "action_url": reset_url,
-                    "expiry_time": expires_at.to_rfc3339(),
-                }),
-                attempt_count: 0,
-                enqueued_at: Utc::now(),
-            };
-
-            if let Err(e) = state.mail.mail_outbound_publisher.publish(msg).await {
-                // D-15: log warn but do NOT propagate — uniform 200 regardless
-                tracing::warn!(
-                    error = %e,
-                    "failed to enqueue password-reset email; continuing"
-                );
-            } else {
-                tracing::debug!(email = %req.email, "password reset email enqueued");
-            }
+            // D-15: the outcome of the enqueue is logged, never returned.
+            send_reset_mail(
+                &state, tenant_id, user_id, &req.email, &raw_token, expires_at,
+            )
+            .await;
         }
         Ok(None) => {
             // User not found or federated — silently ignore (D-15).
@@ -279,6 +235,75 @@ pub async fn request_reset<C: Connection + Clone>(
 
     // Always return identical 200 regardless of outcome (D-15).
     Ok(HttpResponse::Ok().json(serde_json::json!({ "sent": true })))
+}
+
+/// Enqueue the password-reset mail for a token [`PasswordResetService::
+/// initiate_reset`] minted. Two callers: `POST /auth/reset` (the user's own
+/// "forgot password") and a reviewer's unlock of a reported account (O-7,
+/// `account_lock_reports::unlock`), which must send exactly the same mail.
+/// Returns whether the mail was enqueued; a failure is logged, never
+/// propagated (D-15).
+///
+/// [`PasswordResetService::initiate_reset`]: axiam_auth::password_reset::PasswordResetService::initiate_reset
+pub(crate) async fn send_reset_mail<C: Connection + Clone>(
+    state: &AppState<C>,
+    tenant_id: Uuid,
+    user_id: Uuid,
+    email: &str,
+    raw_token: &str,
+    expires_at: chrono::DateTime<Utc>,
+) -> bool {
+    // Resolve org_id from tenant for the mail message.
+    // On failure, log and continue — D-15: never propagate to client.
+    let org_id = match state.tenant_repo.get_by_id(tenant_id).await {
+        Ok(tenant) => tenant.organization_id,
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                tenant_id = %tenant_id,
+                "failed to resolve org_id for password-reset mail; using nil"
+            );
+            Uuid::nil()
+        }
+    };
+
+    // PHASE-DEFINING (23-RESEARCH Pattern 6 / Pitfall 3): build the
+    // action_url the same way gdpr.rs builds cancel_url — a
+    // relative-path frontend route carrying the raw token plus the
+    // resolved tenant_id UUID (Open Question 2, mirroring the
+    // already-shipped VerifyEmailPage `?token=…&tenant_id=…`).
+    // Absolute against the issuer origin: a mail client cannot
+    // resolve a relative link (it rendered as `http:///auth/…`).
+    let reset_url = state.auth_config.public_link(&format!(
+        "/auth/reset-password?token={raw_token}&tenant_id={tenant_id}"
+    ));
+
+    let msg = OutboundMailMessage {
+        mail_type: MailType::PasswordReset,
+        tenant_id,
+        org_id,
+        user_id,
+        to_address: email.to_owned(),
+        template_context: serde_json::json!({
+            "token": raw_token,
+            "action_url": reset_url,
+            "expiry_time": expires_at.to_rfc3339(),
+        }),
+        attempt_count: 0,
+        enqueued_at: Utc::now(),
+    };
+
+    if let Err(e) = state.mail.mail_outbound_publisher.publish(msg).await {
+        // D-15: log warn but do NOT propagate — uniform 200 regardless
+        tracing::warn!(
+            error = %e,
+            "failed to enqueue password-reset email; continuing"
+        );
+        false
+    } else {
+        tracing::debug!(%tenant_id, %user_id, "password reset email enqueued");
+        true
+    }
 }
 
 /// Ask the audit middleware to record, beside the request row, that

@@ -179,6 +179,14 @@ NAMESPACES: dict[str, dict[str, Any]] = {
             # refresh-replay marker. Read-only: ending a session is the
             # account-lifecycle surface, not this one.
             ("list_sessions", "GET", "/api/v1/users/{user_id}/sessions"),
+            # O-7 -- reports filed when the owner of an account's previous
+            # email address followed the "this wasn't me" link of a change
+            # notice (the account is locked and back on that address).
+            # `resolve_lock_report` is the reviewer's unlock: it resolves the
+            # report, replaces the password and mails a reset link.
+            ("list_lock_reports", "GET", "/api/v1/account-lock-reports"),
+            ("get_lock_report", "GET", "/api/v1/account-lock-reports/{report_id}"),
+            ("resolve_lock_report", "POST", "/api/v1/account-lock-reports/{report_id}/unlock"),
         ],
     },
     "groups": {

@@ -1,3 +1,4 @@
+pub mod account_lock_reports;
 pub mod audit;
 pub mod auth;
 pub mod authz_check;

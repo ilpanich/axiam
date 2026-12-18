@@ -700,6 +700,16 @@ fn publisher_site(mail_type: &MailType) -> PublisherSite {
                 "expiry_time",
             ],
         },
+        MailType::EmailChangeNotice => PublisherSite {
+            file: "crates/axiam-api-rest/src/handlers/account_lock_reports.rs",
+            keys: &[
+                "change_id",
+                "new_email",
+                "changed_at",
+                "action_url",
+                "expiry_time",
+            ],
+        },
     }
 }
 
@@ -948,4 +958,125 @@ async fn every_mail_type_renders_with_no_placeholder_left_standing() {
             );
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// O-7: the email-change notice's recipient, and SEC-055 for everything else
+// ---------------------------------------------------------------------------
+
+use axiam_amqp::mail_consumer::recipient_for;
+
+fn notice_msg(
+    tenant_id: Uuid,
+    user_id: Uuid,
+    to: &str,
+    change_id: Option<Uuid>,
+) -> OutboundMailMessage {
+    let mut msg = make_msg(MailType::EmailChangeNotice, Uuid::nil(), tenant_id, 0);
+    msg.user_id = user_id;
+    msg.to_address = to.into();
+    msg.template_context = match change_id {
+        Some(id) => serde_json::json!({ "change_id": id.to_string() }),
+        None => serde_json::json!({}),
+    };
+    msg
+}
+
+/// The notice reaches the address the account had BEFORE the change — the one
+/// the message carries — and not the record's current (new) address.
+#[tokio::test]
+async fn o7_the_email_change_notice_goes_to_the_previous_address() {
+    let db = setup_db().await;
+    let tenant_id = Uuid::new_v4();
+    let user_id = seed_user(&db, tenant_id).await; // record: alice@example.com
+    let users = SurrealUserRepository::new(db.clone());
+
+    let to = recipient_for(
+        &notice_msg(
+            tenant_id,
+            user_id,
+            "previous@example.com",
+            Some(Uuid::new_v4()),
+        ),
+        &users,
+    )
+    .await
+    .expect("a well-formed notice is sent");
+    assert_eq!(to, "previous@example.com");
+}
+
+/// SEC-055 is intact for every other type: whatever `to_address` says, the
+/// recipient is the user record's address.
+#[tokio::test]
+async fn o7_sec055_still_holds_for_every_other_mail_type() {
+    let db = setup_db().await;
+    let tenant_id = Uuid::new_v4();
+    let user_id = seed_user(&db, tenant_id).await;
+    let users = SurrealUserRepository::new(db.clone());
+
+    for mail_type in MailType::ALL {
+        if matches!(
+            mail_type,
+            MailType::Notification | MailType::EmailChangeNotice
+        ) {
+            continue;
+        }
+        let mut msg = make_msg(mail_type.clone(), Uuid::nil(), tenant_id, 0);
+        msg.user_id = user_id;
+        msg.to_address = "attacker@example.net".into();
+        // Even a message that dresses up as a notice is resolved from the record.
+        msg.template_context = serde_json::json!({ "change_id": Uuid::new_v4().to_string() });
+        let to = recipient_for(&msg, &users).await.expect("resolvable user");
+        assert_eq!(
+            to, "alice@example.com",
+            "{mail_type:?} must go to the user record's address, not the message's"
+        );
+    }
+}
+
+/// The exception keeps SA-14's fail-closed rule and needs its change id.
+#[tokio::test]
+async fn o7_a_notice_without_its_change_or_account_is_not_sent() {
+    let db = setup_db().await;
+    let tenant_id = Uuid::new_v4();
+    let user_id = seed_user(&db, tenant_id).await;
+    let users = SurrealUserRepository::new(db.clone());
+
+    assert!(
+        recipient_for(
+            &notice_msg(tenant_id, user_id, "previous@example.com", None),
+            &users
+        )
+        .await
+        .is_err(),
+        "a notice that names no change is refused"
+    );
+    assert!(
+        recipient_for(
+            &notice_msg(
+                tenant_id,
+                Uuid::new_v4(),
+                "previous@example.com",
+                Some(Uuid::new_v4())
+            ),
+            &users
+        )
+        .await
+        .is_err(),
+        "a notice for no account of the tenant is refused"
+    );
+    assert!(
+        recipient_for(
+            &notice_msg(
+                Uuid::new_v4(),
+                user_id,
+                "previous@example.com",
+                Some(Uuid::new_v4())
+            ),
+            &users
+        )
+        .await
+        .is_err(),
+        "a notice naming another tenant is refused"
+    );
 }

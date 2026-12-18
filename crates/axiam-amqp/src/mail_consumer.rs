@@ -99,6 +99,7 @@ pub fn template_kind_for(mail_type: &MailType) -> TemplateKind {
         MailType::DeletionCancel => TemplateKind::DeletionScheduled,
         MailType::ExportReady => TemplateKind::ExportReady,
         MailType::CibaApproval => TemplateKind::CibaApproval,
+        MailType::EmailChangeNotice => TemplateKind::EmailChangeNotice,
     }
 }
 
@@ -212,9 +213,10 @@ where
 ///
 /// # SEC-055: Recipient resolution
 /// The `to_address` field in `OutboundMailMessage` is ignored for every type
-/// but `Notification`. The recipient is the address of the user `user_id` +
-/// `tenant_id` names; when that user cannot be read the call returns
-/// [`SendError`] and nothing is sent (SA-14).
+/// but `Notification` and `EmailChangeNotice` (see [`recipient_for`]). The
+/// recipient is the address of the user `user_id` + `tenant_id` names; when
+/// that user cannot be read the call returns [`SendError`] and nothing is sent
+/// (SA-14).
 #[allow(clippy::too_many_arguments)]
 pub async fn send_with_retry_and_audit<E, A, U, T, N, O>(
     msg: &OutboundMailMessage,
@@ -309,7 +311,7 @@ where
     // 5. SEC-055: Resolve recipient from user repository instead of trusting to_address.
     //    This prevents recipient hijacking if the AMQP message is tampered with.
     //
-    //    Notification mail is the one exception, and must be: its recipients are
+    //    Notification mail is one exception, and must be: its recipients are
     //    addresses an administrator typed into a notification rule — a security
     //    distribution list, an on-call alias — and are not users of the tenant at
     //    all. Resolving them "back" to a user would have sent every rule's mail to
@@ -323,31 +325,17 @@ where
     //    that only `NotificationDispatcher` produces `MailType::Notification`, and
     //    it reads the address straight from the rule row.
     //
+    //    O-7: the email-change notice is the other, narrower one — it must reach
+    //    the address the account had before the change, which the record no
+    //    longer holds. See [`recipient_for`].
+    //
     //    SA-14 (N3): for every other type the user record's address is the
     //    only recipient. There used to be a fallback to `to_address` when the
     //    lookup failed — a nil or unknown `user_id` — which handed the choice
     //    of recipient straight back to the message and defeated SEC-055. Every
     //    production publisher of those types names a real user, so a lookup
     //    that fails is refused as a send error: nothing is sent.
-    let resolved_address = if msg.mail_type == MailType::Notification {
-        msg.to_address.clone()
-    } else {
-        match user_repo.get_by_id(msg.tenant_id, msg.user_id).await {
-            Ok(user) => user.email,
-            Err(e) => {
-                warn!(
-                    user_id = %msg.user_id,
-                    tenant_id = %msg.tenant_id,
-                    mail_type = ?msg.mail_type,
-                    error = %e,
-                    "SEC-055/SA-14: recipient user not found — not sending"
-                );
-                return Err(SendError(
-                    "SEC-055: the recipient user could not be resolved".into(),
-                ));
-            }
-        }
-    };
+    let resolved_address = recipient_for(msg, user_repo).await?;
 
     // 6. Render HTML-safe email (D-18).
     let email_message = render_email(&template, &resolved_address, &ctx);
@@ -415,6 +403,69 @@ where
             }
         }
     }
+}
+
+/// The address a message is delivered to (SEC-055, SA-14, O-7).
+///
+/// * `Notification`: `to_address`, an address an administrator typed into a
+///   notification rule; see step 5 of [`send_with_retry_and_audit`].
+/// * `EmailChangeNotice` (O-7): `to_address` too, and only for this type. The
+///   notice exists to reach the address an account had BEFORE its email was
+///   changed, and by the time it is delivered the user record holds the NEW
+///   address: resolving the recipient from the record, as SEC-055 does for
+///   every other type, would hand the "this wasn't me" link to whoever just
+///   changed the address. The publisher (`axiam-api-rest`'s
+///   `account_lock_reports` module, the type's only producer) writes the
+///   previous address that it read from the user row and recorded in the
+///   change's `email_change_notice` row. Two guards stay: the user must still
+///   resolve in the message's tenant (SA-14's fail-closed rule, so a message
+///   naming no account sends nothing), and the message must carry the
+///   `change_id` it was published for. What protects the address itself is
+///   the internal queue's server-only signature (SA-14), as for
+///   `Notification`.
+/// * Every other type: the user record's current address, whatever
+///   `to_address` says. A failed lookup is a send error and nothing is sent.
+pub async fn recipient_for<U: UserRepository>(
+    msg: &OutboundMailMessage,
+    user_repo: &U,
+) -> Result<String, SendError> {
+    if msg.mail_type == MailType::Notification {
+        return Ok(msg.to_address.clone());
+    }
+    let user = match user_repo.get_by_id(msg.tenant_id, msg.user_id).await {
+        Ok(user) => user,
+        Err(e) => {
+            warn!(
+                user_id = %msg.user_id,
+                tenant_id = %msg.tenant_id,
+                mail_type = ?msg.mail_type,
+                error = %e,
+                "SEC-055/SA-14: recipient user not found — not sending"
+            );
+            return Err(SendError(
+                "SEC-055: the recipient user could not be resolved".into(),
+            ));
+        }
+    };
+    if msg.mail_type != MailType::EmailChangeNotice {
+        return Ok(user.email);
+    }
+    let names_its_change = msg
+        .template_context
+        .get("change_id")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok());
+    if !names_its_change || msg.to_address.trim().is_empty() {
+        warn!(
+            user_id = %msg.user_id,
+            tenant_id = %msg.tenant_id,
+            "O-7: an email-change notice without its change id or previous address — not sending"
+        );
+        return Err(SendError(
+            "O-7: an email-change notice must name its change and the previous address".into(),
+        ));
+    }
+    Ok(msg.to_address.clone())
 }
 
 /// Outcome of a [`send_with_retry_and_audit`] call.
@@ -767,6 +818,10 @@ mod mail_retry_backoff_tests {
         assert_eq!(
             template_kind_for(&MailType::CibaApproval),
             TemplateKind::CibaApproval
+        );
+        assert_eq!(
+            template_kind_for(&MailType::EmailChangeNotice),
+            TemplateKind::EmailChangeNotice
         );
         // And nothing in `MailType::ALL` is left unmapped.
         for mail_type in MailType::ALL {

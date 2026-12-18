@@ -3328,6 +3328,9 @@ where
             egress: email_outbound.clone(),
             email_verification_service: email_verification_service.clone(),
             password_reset_service: password_reset_service.clone(),
+            account_lock_report_repo: axiam_db::SurrealAccountLockReportRepository::new(
+                pool.handle_for_repo(),
+            ),
         },
         events: bundles::EventsState {
             reactor_repo: reactor_repo.clone(),

@@ -35,6 +35,7 @@ import {
   Share2,
   RadioTower,
   Router,
+  UserX,
 } from "lucide-react";
 
 interface NavItem {
@@ -175,6 +176,13 @@ export const navSections: NavSection[] = [
         label: "Users",
         icon: <Users size={18} />,
         requiredPermission: "users:list",
+      },
+      {
+        // O-7: accounts locked by the owner of their previous email address.
+        to: "/account-lock-reports",
+        label: "Account-lock reports",
+        icon: <UserX size={18} />,
+        requiredPermission: "users:review_lock_reports",
       },
       {
         to: "/groups",

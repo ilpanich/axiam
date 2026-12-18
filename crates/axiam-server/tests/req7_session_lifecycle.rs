@@ -483,8 +483,10 @@ async fn mfa_reset_revokes_sessions() {
         .expect("login");
     assert_eq!(me_status(&app, &access, &csrf).await, 200);
 
-    // Admin MFA reset — POST /api/v1/users/:id/reset-mfa.
-    // Uses AllowAllAuthzChecker, so RBAC passes for any token.
+    // Self-service MFA reset — POST /api/v1/users/:id/reset-mfa on the
+    // caller's own account. Since SB-08 (audit lead N1) removing every factor
+    // of one's own account is a step-up act: the current password is required
+    // in the body, as a password change requires it.
     let req = test::TestRequest::post()
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .uri(&format!("/api/v1/users/{user_id}/reset-mfa"))
@@ -493,6 +495,7 @@ async fn mfa_reset_revokes_sessions() {
             format!("axiam_access={access}; axiam_csrf={csrf}"),
         ))
         .insert_header(("X-CSRF-Token", csrf.clone()))
+        .set_json(serde_json::json!({ "current_password": INITIAL_PASSWORD }))
         .to_request();
     let resp = test::call_service(&app, req).await;
     let mfa_reset_status = resp.status().as_u16();

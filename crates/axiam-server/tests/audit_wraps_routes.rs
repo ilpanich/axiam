@@ -31,10 +31,15 @@ use axiam_api_rest::{RateLimitConfig, RouteOptions, SessionValidator, SurrealSci
 use axiam_audit::AuditMiddleware;
 use axiam_auth::config::AuthConfig;
 use axiam_auth::token::{AUD_USER, issue_access_token};
-use axiam_core::repository::{AuditLogFilter, AuditLogRepository, Pagination};
+use axiam_core::models::organization::CreateOrganization;
+use axiam_core::models::tenant::{CreateTenant, TenantKind};
+use axiam_core::repository::{
+    AuditLogFilter, AuditLogRepository, OrganizationRepository, Pagination, TenantRepository,
+};
 use axiam_db::{
-    SurrealAuditLogRepository, SurrealProofReplayRepository, SurrealRoleRepository,
-    SurrealScimTokenRepository, SurrealTenantRepository, SurrealUserRepository,
+    SurrealAuditLogRepository, SurrealOrganizationRepository, SurrealProofReplayRepository,
+    SurrealRoleRepository, SurrealScimTokenRepository, SurrealTenantRepository,
+    SurrealUserRepository,
 };
 use axiam_server::boot::{AppDeps, compose_app};
 use surrealdb::Surreal;
@@ -135,7 +140,30 @@ async fn a_request_to_a_federation_route_is_audited_and_keyed_on_its_principal()
     };
     let app = init_service(compose_app(deps.clone())).await;
 
-    let (user, tenant, org) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    // The token's tenant must exist: since SB-03 (C3) a credential naming a
+    // tenant with no row is refused `401` before any route runs, and that
+    // refusal is not what this test measures.
+    let org = SurrealOrganizationRepository::new(db.clone())
+        .create(CreateOrganization {
+            name: "Audit Wraps Org".into(),
+            slug: format!("audit-wraps-org-{}", Uuid::new_v4()),
+            metadata: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let tenant = SurrealTenantRepository::new(db.clone())
+        .create(CreateTenant {
+            organization_id: org,
+            kind: TenantKind::Standard,
+            name: "Audit Wraps Tenant".into(),
+            slug: format!("audit-wraps-tenant-{}", Uuid::new_v4()),
+            metadata: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let user = Uuid::new_v4();
     let token = issue_access_token(
         user,
         tenant,

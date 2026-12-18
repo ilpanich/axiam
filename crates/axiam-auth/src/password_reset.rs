@@ -79,6 +79,10 @@ where
     /// B1: Seconds to wait for a `crypto_semaphore` permit before returning a
     /// 503 backpressure error. Threaded from `AuthConfig::hash_acquire_timeout_secs`.
     hash_acquire_timeout_secs: u64,
+    /// Test-only: how many times `dummy_hash_wait` ran, so a test can assert
+    /// every `initiate_reset` outcome pays the same Argon2id cost (N24).
+    #[cfg(test)]
+    dummy_verify_count: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl<U, R, F, H, S, T> PasswordResetService<U, R, F, H, S, T>
@@ -109,6 +113,8 @@ where
             refresh_token_repo,
             crypto_semaphore,
             hash_acquire_timeout_secs,
+            #[cfg(test)]
+            dummy_verify_count: Arc::default(),
         }
     }
 
@@ -117,25 +123,25 @@ where
     /// Mirrors the SEC-026 pattern already live in `AuthService::login`
     /// exactly: acquire the shared `crypto_semaphore`, run a dummy
     /// Argon2id verify against the process-wide dummy hash (`password::equalising_dummy_verify`) inside
-    /// `spawn_blocking`, and discard the result. Called from BOTH of
-    /// `initiate_reset`'s `Ok(None)` branches (unknown email, federated
-    /// user) so those responses are time-indistinguishable from the
-    /// valid-account branch — no hand-tuned fixed-duration sleep.
+    /// `spawn_blocking`, and discard the result. Called once, up front, on EVERY
+    /// `initiate_reset` outcome (N24) — including the one that mints a token —
+    /// so no outcome is distinguishable by the presence of the Argon2id cost.
+    /// No hand-tuned fixed-duration sleep.
     async fn dummy_hash_wait(&self, pepper: Option<&str>) {
+        #[cfg(test)]
+        self.dummy_verify_count
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // B1: bound this enumeration-defence dummy hash by the crypto
         // semaphore (and its timeout) so it counts against the same
         // concurrency budget as real verifies and cannot itself become an
         // un-throttled arena allocator.
         //
         // Unlike the login not-found branch, we deliberately do NOT surface a
-        // backpressure error here: `initiate_reset`'s *valid-account* branch
-        // does no Argon2 work and never touches the semaphore, so if this path
-        // returned 503 under saturation while the valid path returned
-        // `Ok(None)`, that difference would itself be a user-enumeration oracle
-        // (D-15). Instead we bound the wait by the same timeout and, if it
+        // backpressure error here: if saturation answered 503 for some
+        // outcomes and `Ok(None)` or a minted token for others, that
+        // difference would itself be a user-enumeration oracle (D-15). Instead we bound the wait by the same timeout and, if it
         // elapses, simply skip the dummy hash and return normally — the
-        // observable result (`Ok(None)`) is identical to the valid branch
-        // regardless of load. Memory stays bounded because the permit *count*
+        // observable result is unaffected by load. Memory stays bounded because the permit *count*
         // still caps concurrent arenas even when this path skips hashing.
         let acquired = tokio::time::timeout(
             std::time::Duration::from_secs(self.hash_acquire_timeout_secs),
@@ -160,9 +166,9 @@ where
     ///
     /// Returns `Err(RateLimited)` if the daily limit is exceeded.
     ///
-    /// `pepper` is threaded through so the unknown-email and federated-user
-    /// branches can run the T-24-91 constant-time dummy Argon2 verify with
-    /// the same pepper the real hashing/verification call sites use.
+    /// `pepper` is threaded through so the T-24-91 dummy Argon2 verify, which
+    /// every outcome pays (N24), uses the same pepper as the real
+    /// hashing/verification call sites.
     pub async fn initiate_reset(
         &self,
         tenant_id: Uuid,
@@ -170,13 +176,20 @@ where
         expiry_hours: u32,
         pepper: Option<&str>,
     ) -> AxiamResult<Option<(String, Uuid, chrono::DateTime<chrono::Utc>)>> {
+        // N24 / T-24-91: every outcome pays exactly one Argon2id verify, taken
+        // here before the branches diverge. The dummy used to run only on the
+        // refusal branches while the branch that mints a token did no
+        // Argon2 work, so an unknown address answered one verify slower than a
+        // registered one: the equaliser was the oracle. Running it on all of
+        // them (unknown, federated, directory, unverified, and the one that
+        // mints) makes the dominant cost identical; what remains is DB work
+        // that is small beside an Argon2id verify.
+        self.dummy_hash_wait(pepper).await;
+
         // Look up user — silently return None if not found.
         let user = match self.user_repo.get_by_email(tenant_id, email).await {
             Ok(u) => u,
             Err(AxiamError::NotFound { .. }) => {
-                // T-24-91: constant-time dummy Argon2 verify so an unknown
-                // email is time-indistinguishable from a valid one.
-                self.dummy_hash_wait(pepper).await;
                 return Ok(None);
             }
             Err(e) => return Err(e),
@@ -189,9 +202,6 @@ where
             .get_by_user_id(tenant_id, user.id)
             .await?;
         if !links.is_empty() {
-            // T-24-91: same constant-time treatment as the unknown-email
-            // branch above — a federated account must not resolve faster.
-            self.dummy_hash_wait(pepper).await;
             return Ok(None);
         }
 
@@ -201,7 +211,6 @@ where
         // dummy verify included, so the request reveals no more about a
         // directory account than about whether an address exists.
         if user.is_directory_account() {
-            self.dummy_hash_wait(pepper).await;
             return Ok(None);
         }
 
@@ -217,7 +226,6 @@ where
         // or is reset by an administrator. Answered exactly as an unknown
         // address is, dummy verify included.
         if user.email_verified_at.is_none() {
-            self.dummy_hash_wait(pepper).await;
             return Ok(None);
         }
 
@@ -1529,9 +1537,81 @@ mod tests {
         );
     }
 
+    /// N24 (SB-12): every `initiate_reset` outcome pays exactly one Argon2id
+    /// verify, so the three branches (unknown address, known-but-unverified
+    /// address, verified address that gets a token) cannot be told apart by
+    /// the presence of that cost. Structural, not wall-clock: counts the
+    /// dummy verifies per branch.
+    #[tokio::test]
+    async fn initiate_reset_runs_one_dummy_verify_on_every_branch() {
+        use std::sync::atomic::Ordering;
+
+        let (
+            user_repo,
+            token_repo,
+            fed_repo,
+            hist_repo,
+            session_repo,
+            refresh_token_repo,
+            tid,
+            verified,
+        ) = full_setup().await;
+        let unverified = user_repo
+            .create(CreateUser {
+                tenant_id: tid,
+                username: "unverified-n24".into(),
+                email: "unverified-n24@example.com".into(),
+                password: "OldPassw0rd!Strong".into(),
+                metadata: None,
+            })
+            .await
+            .unwrap();
+        user_repo
+            .update(
+                tid,
+                unverified.id,
+                UpdateUser {
+                    email_verified_at: Some(None),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let svc = PasswordResetService::new(
+            user_repo,
+            token_repo,
+            fed_repo,
+            hist_repo,
+            session_repo,
+            refresh_token_repo,
+            Arc::new(Semaphore::new(4)),
+            5,
+        );
+
+        let mut per_branch = Vec::new();
+        for (label, email, expect_token) in [
+            ("unknown", "nobody-n24@example.com", false),
+            ("unverified", unverified.email.as_str(), false),
+            ("verified", verified.email.as_str(), true),
+        ] {
+            let before = svc.dummy_verify_count.load(Ordering::SeqCst);
+            let out = svc.initiate_reset(tid, email, 1, None).await.unwrap();
+            assert_eq!(out.is_some(), expect_token, "{label}: outcome");
+            per_branch.push((
+                label,
+                svc.dummy_verify_count.load(Ordering::SeqCst) - before,
+            ));
+        }
+        assert_eq!(
+            per_branch,
+            vec![("unknown", 1), ("unverified", 1), ("verified", 1)],
+            "every branch must pay exactly one dummy Argon2id verify"
+        );
+    }
+
     /// T-24-91 statistical timing test: sample the ineligible/unknown and
-    /// federated `Ok(None)` branches (both now run the constant-time
-    /// `dummy_hash_wait`) alongside the valid-account branch, and assert
+    /// federated `Ok(None)` branches (every branch runs the constant-time
+    /// `dummy_hash_wait` since N24) alongside the valid-account branch, and assert
     /// the ineligible branches are never anomalously fast relative to the
     /// valid branch — the exact enumeration side-channel this task closes
     /// (an attacker timing responses to distinguish "unknown email" from

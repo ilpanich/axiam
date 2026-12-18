@@ -39,10 +39,10 @@ pub struct FinishRegistrationRequest {
     pub credential_name: String,
     #[schema(value_type = Object)]
     pub response: RegisterPublicKeyCredential,
-    /// The caller's current password. Required once the account already
-    /// holds a confirmed factor (a TOTP authenticator or a passkey), so a
-    /// signed-in session alone cannot add one beside it (SB-08); not needed
-    /// to register the first factor.
+    /// The caller's current password. Required to register any passkey or
+    /// security key, the first included, so a signed-in session alone cannot
+    /// plant one (SB-08). Not needed only by an account with no local password
+    /// (a directory account) registering its first factor.
     #[serde(default)]
     pub current_password: Option<String>,
 }
@@ -435,7 +435,7 @@ async fn enforce_mds_freshness<C: Connection + Clone>(
     responses(
         (status = 201, description = "Credential registered",
          body = CredentialResponse),
-        (status = 400, description = "`validation_error`: the account already holds a confirmed factor and `current_password` is missing"),
+        (status = 400, description = "`validation_error`: `current_password` is missing (required for every factor, the first included, unless the account's password is held by a directory)"),
         (status = 401, description = "Unauthorized, or a wrong `current_password`"),
         (status = 403, description = "Denied by the tenant's attestation policy \
             (this security key model is not permitted by your organization), or \
@@ -452,19 +452,18 @@ pub async fn finish_registration<C: Connection + Clone>(
     let b = body.into_inner();
     // The caller's own account — same rule as `start_registration` above.
     let scope = user.principal_tenant_id;
-    // SB-08 (audit lead N1): a passkey added beside a confirmed factor is a
-    // second way into the account, so it needs the current password, as a
-    // password change does. Checked before the ceremony, so a refused request
-    // writes nothing.
-    if crate::handlers::auth::has_confirmed_mfa_method(&state, scope, user.user_id).await? {
-        crate::handlers::auth::require_step_up(
-            &state,
-            &user,
-            b.current_password.as_deref(),
-            "add a passkey to an account that already has a second factor",
-        )
-        .await?;
-    }
+    // SB-08 (audit lead N1) and its wave-3 review (H1): a passkey is a way
+    // into the account on its own — a discoverable one signs in without the
+    // password and survives a reset — so registering one needs the current
+    // password, the FIRST one included. Checked before the ceremony, so a
+    // refused request writes nothing.
+    crate::handlers::auth::require_enrolment_step_up(
+        &state,
+        &user,
+        b.current_password.as_deref(),
+        "register a passkey or security key on your own account",
+    )
+    .await?;
     let policy = state
         .webauthn
         .webauthn_attestation_policy_repo

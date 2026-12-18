@@ -10,7 +10,7 @@
       "name": "Apache-2.0"
     },
     "version": "1.6.0",
-    "x-axiam-spec-digest": "sha256:50f309f521843721928773ef3e11cb1ac26ee02fa46fe804c5b831961620d146"
+    "x-axiam-spec-digest": "sha256:c1c5eb47a939aca1caadf1654bd3a1b6bea1f1112ebbb63d04dbc6675fe55ef6"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -1462,7 +1462,7 @@
             }
           },
           "400": {
-            "description": "`validation_error`: the account already holds a confirmed factor and `current_password` is missing"
+            "description": "`validation_error`: `current_password` is missing (required for every factor, the first included, unless the account's password is held by a directory)"
           },
           "401": {
             "description": "Unauthorized, a wrong TOTP code, or a wrong `current_password`"
@@ -2158,7 +2158,7 @@
             }
           },
           "400": {
-            "description": "`validation_error`: the account already holds a confirmed factor and `current_password` is missing"
+            "description": "`validation_error`: `current_password` is missing (required for every factor, the first included, unless the account's password is held by a directory)"
           },
           "401": {
             "description": "Unauthorized, or a wrong `current_password`"
@@ -20497,7 +20497,7 @@
               "string",
               "null"
             ],
-            "description": "The caller's current password. Required once the account already\nholds a confirmed factor (a TOTP authenticator or a passkey), so a\nsigned-in session alone cannot add one beside it (SB-08); not needed\nto register the first factor."
+            "description": "The caller's current password. Required to register any passkey or\nsecurity key, the first included, so a signed-in session alone cannot\nplant one (SB-08). Not needed only by an account with no local password\n(a directory account) registering its first factor."
           },
           "response": {
             "type": "object"
@@ -21425,7 +21425,7 @@
               "string",
               "null"
             ],
-            "description": "The caller's current password. Required once the account already\nholds a confirmed factor (a TOTP authenticator or a passkey), so a\nsigned-in session alone cannot replace or add one (SB-08); not needed\nto enrol the first factor."
+            "description": "The caller's current password. Required to enrol any factor, the\nfirst included, so a signed-in session alone cannot plant or replace\none (SB-08). Not needed only by an account with no local password (a\ndirectory account) enrolling its first factor."
           },
           "totp_code": {
             "type": "string"

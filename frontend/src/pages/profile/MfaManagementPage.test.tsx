@@ -236,11 +236,52 @@ describe("MfaManagementPage", () => {
     expect(apiMock.delete).not.toHaveBeenCalled();
   });
 
-  it("asks for no password while the account has no factor", async () => {
+  // Wave-3 review H1: the first factor needs the step-up too, so the field is
+  // shown before any factor exists (rewritten from "asks for no password
+  // while the account has no factor", which pinned the old behaviour).
+  it("asks for the current password for the first factor too (H1)", async () => {
     apiMock.get.mockResolvedValue(res([]));
+    apiMock.post.mockImplementation((url: string) => {
+      if (url === "/api/v1/auth/mfa/enroll") {
+        return Promise.resolve(
+          res({ secret_base32: "ABC123SECRET", totp_uri: "otpauth://totp/test" })
+        );
+      }
+      if (url === "/api/v1/auth/mfa/confirm") {
+        return Promise.resolve(res(undefined));
+      }
+      return Promise.reject(new Error("unexpected " + url));
+    });
     renderWithProviders(<MfaManagementPage />);
-    await screen.findByRole("button", { name: "Set up TOTP Authenticator" });
-    expect(screen.queryByLabelText("Current password")).not.toBeInTheDocument();
+    await userEvent.type(await screen.findByLabelText("Current password"), "pw-123");
+    await userEvent.click(screen.getByRole("button", { name: "Set up TOTP Authenticator" }));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Verification Code"), "123456");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Confirm" }));
+    await waitFor(() =>
+      expect(apiMock.post).toHaveBeenCalledWith("/api/v1/auth/mfa/confirm", {
+        totp_code: "123456",
+        current_password: "pw-123",
+      })
+    );
+  });
+
+  it("clears the current password when the server refuses the change (H1)", async () => {
+    apiMock.get.mockResolvedValue(res(methods));
+    apiMock.delete.mockRejectedValue(
+      Object.assign(new Error("401"), {
+        isAxiosError: true,
+        response: { status: 401, data: { error: "authentication_failed", message: "invalid credentials" } },
+      })
+    );
+    renderWithProviders(<MfaManagementPage />);
+    const field = await screen.findByLabelText("Current password");
+    await userEvent.type(field, "wrong-pw");
+    await userEvent.click(screen.getByRole("button", { name: "Remove Phone authenticator" }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(apiMock.delete).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByLabelText("Current password")).toHaveValue(""));
   });
 
   it("replaces the authenticator only with the current password (SB-08)", async () => {
@@ -331,6 +372,24 @@ describe("MfaManagementPage — passkeys (C1)", () => {
   });
 
   it("registers a platform authenticator when 'Add a passkey' is used", async () => {
+    apiMock.get.mockResolvedValue(res([]));
+    registerMock.mockResolvedValue(undefined);
+    renderWithProviders(<MfaManagementPage />);
+
+    // H1: the first passkey carries the step-up too.
+    await userEvent.type(await screen.findByLabelText("Current password"), "pw-123");
+    await userEvent.click(
+      await screen.findByRole("button", { name: /add a passkey/i }),
+    );
+
+    await waitFor(() =>
+      expect(registerMock).toHaveBeenCalledWith("Passkey", "platform", "pw-123"),
+    );
+  });
+
+  it("sends a first passkey with an empty field as no password; the server decides (H1)", async () => {
+    // A directory account has no password to type; the server lets its first
+    // factor through and refuses every other account with a message.
     apiMock.get.mockResolvedValue(res([]));
     registerMock.mockResolvedValue(undefined);
     renderWithProviders(<MfaManagementPage />);

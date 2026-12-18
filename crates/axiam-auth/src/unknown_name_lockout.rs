@@ -21,8 +21,11 @@
 //!
 //! * **Spellings of a stored account.** A name that folds (trim, lower case) to
 //!   an existing account's username or email is refused when that account is
-//!   locked, before this table is consulted (N23 (a)); the account's own
-//!   counter, not this one, governs it.
+//!   locked, before the directory is asked (N23 (a)); the account's own
+//!   counter governs it. When the account is not locked and the directory
+//!   refuses the bind, the failure is charged to that account's counter under
+//!   the tenant policy as well as to this table (wave-3 review L4), so every
+//!   spelling draws on the same budget.
 //! * **Ignorable, width and combining variants** (U+00AD, fullwidth, U+200B,
 //!   U+0301) each get their own key here. Whether they bound guesses depends on
 //!   the directory's matching rule for the login attribute, which is outside the

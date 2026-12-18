@@ -768,6 +768,11 @@ impl<
         // how an account is displayed or matched for a successful login is
         // unchanged. A probe that fails is a database error, propagated as
         // such rather than read as "no account".
+        //
+        // Wave-3 review L4: the account found here is kept, so that a bind the
+        // directory refuses is charged to its own counter below, as a refusal
+        // of the exact spelling is.
+        let mut spelled_account = None;
         if let Some(collision) = self
             .user_repo
             .find_identity_collision(
@@ -789,6 +794,7 @@ impl<
                 self.equalising_dummy_verify().await?;
                 return Ok(None);
             }
+            spelled_account = Some(holder);
         }
         // The same shape `login_directory_account` uses: a hash permit first,
         // so saturation answers `503` exactly where every other branch does and
@@ -848,6 +854,21 @@ impl<
                         policy,
                         std::time::Instant::now(),
                     );
+                    // Wave-3 review L4: a variant spelling (`BOB`, ` bob`) of an
+                    // existing, unlocked account is a guess against that
+                    // account, so it is charged to the account's own counter
+                    // under the tenant policy, exactly as the exact spelling
+                    // is — otherwise every spelling would be a fresh budget of
+                    // guesses. The per-name key above is charged as well.
+                    if let Some(account) = spelled_account.as_ref() {
+                        crate::lockout::record_failed_login(
+                            &self.user_repo,
+                            policy,
+                            input.tenant_id,
+                            account,
+                        )
+                        .await?;
+                    }
                 }
                 Ok(None)
             }

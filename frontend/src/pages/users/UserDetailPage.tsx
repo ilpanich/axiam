@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useParams } from "react-router";
+import { Link, useParams } from "react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   userService,
@@ -24,6 +24,7 @@ import { Label } from "@/components/ui/label";
 import { Loader2, Trash2, ShieldX, Unlink } from "lucide-react";
 import { cn, formatDate } from "@/lib/utils";
 import { getApiErrorMessage } from "@/lib/apiError";
+import { useAuthStore } from "@/stores/auth";
 import { SectionCard, ToggleField } from "@/components/shared";
 import { invalidateEntity } from "@/lib/queryInvalidation";
 
@@ -177,6 +178,15 @@ export function UserDetailPage() {
       setUnlinkTarget(null);
     },
   });
+
+  // SB-08 wave-3 review (nit): on the administrator's OWN account the server
+  // treats these actions as self-service, which needs the current password
+  // (an email change, removing a method, resetting MFA). This page sends
+  // none, so it says where to make those changes instead.
+  const isSelf = useAuthStore((s) => s.user?.id) === userId;
+  const selfServiceNote =
+    "This is your own account. Changing its email or MFA methods needs your " +
+    "current password: use your profile page (Profile, or Profile → Manage MFA).";
 
   // ─── Edit state ───────────────────────────────────────────────────────────────
   const [editOpen, setEditOpen] = useState(false);
@@ -487,6 +497,14 @@ export function UserDetailPage() {
         error={editError}
         errorId="user-detail-edit-error"
       >
+        {isSelf && (
+          <p role="note" className="text-sm text-muted-foreground">
+            {selfServiceNote}{" "}
+            <Link to="/profile" className="text-primary">
+              Open your profile
+            </Link>
+          </p>
+        )}
         <EditUserForm
           email={editEmail}
           displayName={editDisplayName}
@@ -505,8 +523,17 @@ export function UserDetailPage() {
           deleteMethod && deleteMethodMutation.mutate(deleteMethod.method_id)
         }
         title="Remove MFA Method"
-        description={`Are you sure you want to remove "${deleteMethod?.name}"?`}
+        description={
+          isSelf
+            ? selfServiceNote
+            : `Are you sure you want to remove "${deleteMethod?.name}"?`
+        }
         isLoading={deleteMethodMutation.isPending}
+        error={
+          deleteMethodMutation.isError
+            ? getApiErrorMessage(deleteMethodMutation.error)
+            : null
+        }
       />
 
       {/* Unlink federated identity confirm */}
@@ -528,7 +555,11 @@ export function UserDetailPage() {
         onClose={() => setResetMfaOpen(false)}
         onConfirm={() => resetMfaMutation.mutate()}
         title="Reset MFA"
-        description="This will remove ALL MFA methods and reset the MFA state for this user. They will need to re-enroll. Are you sure?"
+        description={
+          isSelf
+            ? selfServiceNote
+            : "This will remove ALL MFA methods and reset the MFA state for this user. They will need to re-enroll. Are you sure?"
+        }
         isLoading={resetMfaMutation.isPending}
         error={
           resetMfaMutation.isError

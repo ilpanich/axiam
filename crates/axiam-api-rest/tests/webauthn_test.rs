@@ -285,6 +285,9 @@ async fn finish_registration_rejects_garbage_state_token() {
             "state_token": "not.a.jwt",
             "credential_name": "my key",
             "response": dummy_register_response_json(),
+            // SB-08 / wave-3 H1: the step-up passes, so the state token is
+            // what is refused.
+            "current_password": TEST_PASSWORD,
         }))
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .to_request();
@@ -346,6 +349,9 @@ async fn finish_registration_rejects_cross_tenant_state_token() {
             "state_token": state_token,
             "credential_name": "my key",
             "response": dummy_register_response_json(),
+            // SB-08 / wave-3 H1: B's own password, so the step-up passes and
+            // the tenant-mismatch guard is what refuses.
+            "current_password": TEST_PASSWORD,
         }))
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .to_request();

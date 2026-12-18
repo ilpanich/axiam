@@ -197,7 +197,9 @@ pub async fn opaque_login_start<C: Connection + Clone>(
         // envelope from KE2 alone and never needs `login/finish` — so this is
         // where lockout meters. See `charge_login_start`.
         Some((cred, user)) => {
-            match charge_login_start(&state, tenant_id, &user, &settings.lockout).await {
+            match charge_login_start(&state.user_repo, tenant_id, Some(&user), &settings.lockout)
+                .await
+            {
                 Some(charged) => opaque
                     .login_start(
                         &setup,
@@ -213,16 +215,23 @@ pub async fn opaque_login_start<C: Connection + Clone>(
                     .map_err(AxiamError::from)?,
             }
         }
-        None => opaque
-            .login_start_decoy(
-                &setup,
-                OpaqueKsfParams::defaults_for(policy.opaque_ksf),
-                &b.username_or_email,
-                tenant_id,
-                org_id,
-                &b.ke1,
-            )
-            .map_err(AxiamError::from)?,
+        None => {
+            // Wave-3 review L3: the same counter write and re-read the real
+            // branch makes, against a row that does not exist, so "exists and
+            // unlocked" costs no extra database round trip. The answer is
+            // always `None` here; it is discarded.
+            let _ = charge_login_start(&state.user_repo, tenant_id, None, &settings.lockout).await;
+            opaque
+                .login_start_decoy(
+                    &setup,
+                    OpaqueKsfParams::defaults_for(policy.opaque_ksf),
+                    &b.username_or_email,
+                    tenant_id,
+                    org_id,
+                    &b.ke1,
+                )
+                .map_err(AxiamError::from)?
+        }
     };
 
     // Stamped here rather than in `axiam-auth`, which holds no settings. It is
@@ -691,20 +700,46 @@ async fn lookup_user<C: Connection + Clone>(
 /// Locked, unknown and real accounts all get a `200` of the same shape; the
 /// withheld record keeps the account's own credential identifier and KSF
 /// parameters so that nothing visible without the password changes at the
-/// moment of locking. What remains is the timing of one write and one read on
-/// the real-record path, the same residual `/auth/login` carries for its
-/// failed-attempt write.
-async fn charge_login_start<C: Connection + Clone>(
-    state: &AppState<C>,
+/// moment of locking.
+///
+/// # Equal database work on every branch (wave-3 review L3)
+///
+/// The charge is a counter write and a re-read. Were only the real, unlocked
+/// branch to make them, one database round trip more would separate "exists
+/// and unlocked" from "unknown" and "locked". So the other two branches —
+/// `user` is `None` (the decoy) or names a locked account (withheld) — make the
+/// same two calls against a fresh random id: the conditional
+/// `increment_failed_logins` matches no row (`UPDATE` of a record that does not
+/// exist creates nothing, and the `WHERE` scopes it to the tenant), and the
+/// re-read answers not found. Nothing is written and nobody is charged; the
+/// results are discarded. What remains is that a write which matches a row
+/// commits and one which matches none does not — a difference inside one
+/// round trip, far below the network jitter, and the residual `/auth/login`
+/// carries for its own failed-attempt write.
+async fn charge_login_start<U: UserRepository>(
+    user_repo: &U,
     tenant_id: Uuid,
-    user: &axiam_core::models::user::User,
+    user: Option<&axiam_core::models::user::User>,
     policy: &axiam_core::models::settings::LockoutPolicy,
 ) -> Option<u32> {
-    if axiam_auth::lockout::is_locked_out(user) {
+    let Some(user) = user.filter(|u| !axiam_auth::lockout::is_locked_out(u)) else {
+        // Unknown or locked: the same two calls, against no row.
+        let nobody = Uuid::new_v4();
+        let _ = user_repo
+            .increment_failed_logins(
+                tenant_id,
+                nobody,
+                policy.max_failed_login_attempts,
+                policy.lockout_duration_secs as i64,
+                policy.lockout_backoff_multiplier,
+                policy.max_lockout_duration_secs as i64,
+            )
+            .await;
+        let _ = user_repo.get_by_id(tenant_id, nobody).await;
         return None;
-    }
+    };
     if let Err(e) =
-        axiam_auth::lockout::record_failed_login(&state.user_repo, policy, tenant_id, user).await
+        axiam_auth::lockout::record_failed_login(user_repo, policy, tenant_id, user).await
     {
         tracing::warn!(
             target: "axiam::auth",
@@ -715,7 +750,7 @@ async fn charge_login_start<C: Connection + Clone>(
         );
         return None;
     }
-    let after = match state.user_repo.get_by_id(tenant_id, user.id).await {
+    let after = match user_repo.get_by_id(tenant_id, user.id).await {
         Ok(after) => after,
         Err(e) => {
             tracing::warn!(
@@ -735,4 +770,210 @@ async fn charge_login_start<C: Connection + Clone>(
         return None;
     }
     Some(after.failed_login_attempts)
+}
+
+#[cfg(test)]
+mod tests {
+    //! Wave-3 review L3: `login/start` does the same database work whether the
+    //! name is unknown (decoy), names a locked account (withheld), or names an
+    //! unlocked one (charged). Counted structurally, not by wall clock.
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axiam_core::error::AxiamResult;
+    use axiam_core::models::settings::LockoutPolicy;
+    use axiam_core::models::user::{CreateUser, UpdateUser, User, UserStatus};
+    use axiam_core::repository::{PaginatedResult, Pagination, UserRepository};
+    use axiam_db::repository::SurrealUserRepository;
+    use surrealdb::Surreal;
+    use surrealdb::engine::local::{Db, Mem};
+    use uuid::Uuid;
+
+    use super::charge_login_start;
+
+    /// The in-memory repository, counting the two calls the charge makes.
+    struct Counting {
+        inner: SurrealUserRepository<Db>,
+        increments: AtomicUsize,
+        reads: AtomicUsize,
+    }
+
+    impl Counting {
+        fn calls(&self) -> (usize, usize) {
+            (
+                self.increments.swap(0, Ordering::SeqCst),
+                self.reads.swap(0, Ordering::SeqCst),
+            )
+        }
+    }
+
+    impl UserRepository for Counting {
+        async fn create(&self, input: CreateUser) -> AxiamResult<User> {
+            self.inner.create(input).await
+        }
+        async fn get_by_id(&self, tenant_id: Uuid, id: Uuid) -> AxiamResult<User> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            self.inner.get_by_id(tenant_id, id).await
+        }
+        async fn get_by_username(&self, tenant_id: Uuid, username: &str) -> AxiamResult<User> {
+            self.inner.get_by_username(tenant_id, username).await
+        }
+        async fn get_by_email(&self, tenant_id: Uuid, email: &str) -> AxiamResult<User> {
+            self.inner.get_by_email(tenant_id, email).await
+        }
+        async fn update(&self, tenant_id: Uuid, id: Uuid, input: UpdateUser) -> AxiamResult<User> {
+            self.inner.update(tenant_id, id, input).await
+        }
+        async fn delete(&self, tenant_id: Uuid, id: Uuid) -> AxiamResult<()> {
+            self.inner.delete(tenant_id, id).await
+        }
+        async fn update_totp_step(
+            &self,
+            tenant_id: Uuid,
+            id: Uuid,
+            step: u64,
+        ) -> AxiamResult<bool> {
+            self.inner.update_totp_step(tenant_id, id, step).await
+        }
+        async fn list(
+            &self,
+            tenant_id: Uuid,
+            pagination: Pagination,
+        ) -> AxiamResult<PaginatedResult<User>> {
+            self.inner.list(tenant_id, pagination).await
+        }
+        async fn increment_failed_logins(
+            &self,
+            tenant_id: Uuid,
+            user_id: Uuid,
+            lockout_threshold: u32,
+            base_lockout_secs: i64,
+            backoff_multiplier: f64,
+            max_lockout_secs: i64,
+        ) -> AxiamResult<()> {
+            self.increments.fetch_add(1, Ordering::SeqCst);
+            self.inner
+                .increment_failed_logins(
+                    tenant_id,
+                    user_id,
+                    lockout_threshold,
+                    base_lockout_secs,
+                    backoff_multiplier,
+                    max_lockout_secs,
+                )
+                .await
+        }
+        async fn anonymize_user(
+            &self,
+            tenant_id: Uuid,
+            user_id: Uuid,
+            email_hash: &str,
+            pseudonym: &str,
+        ) -> AxiamResult<()> {
+            self.inner
+                .anonymize_user(tenant_id, user_id, email_hash, pseudonym)
+                .await
+        }
+    }
+
+    #[tokio::test]
+    async fn l3_every_login_start_branch_makes_the_same_database_calls() {
+        let db = Surreal::new::<Mem>(()).await.unwrap();
+        db.use_ns("test").use_db("test").await.unwrap();
+        axiam_db::run_migrations(&db).await.unwrap();
+        let repo = Counting {
+            inner: SurrealUserRepository::new(db.clone()),
+            increments: AtomicUsize::new(0),
+            reads: AtomicUsize::new(0),
+        };
+        let tenant_id = Uuid::new_v4();
+        let make = |name: &'static str| {
+            let repo = &repo;
+            async move {
+                let user = repo
+                    .create(CreateUser {
+                        tenant_id,
+                        username: name.into(),
+                        email: format!("{name}@example.test"),
+                        password: axiam_test_support::test_password(),
+                        metadata: None,
+                    })
+                    .await
+                    .unwrap();
+                repo.update(
+                    tenant_id,
+                    user.id,
+                    UpdateUser {
+                        status: Some(UserStatus::Active),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let open = make("open").await;
+        let locked = make("locked").await;
+        let policy = LockoutPolicy {
+            max_failed_login_attempts: 1,
+            lockout_duration_secs: 300,
+            lockout_backoff_multiplier: 2.0,
+            max_lockout_duration_secs: 3600,
+        };
+        // Lock `locked` with one charge (threshold 1).
+        charge_login_start(&repo, tenant_id, Some(&locked), &policy).await;
+        let locked = repo.get_by_id(tenant_id, locked.id).await.unwrap();
+        assert!(axiam_auth::lockout::is_locked_out(&locked));
+        let locked_count = locked.failed_login_attempts;
+        let _ = repo.calls();
+
+        // Real, unlocked.
+        assert!(
+            charge_login_start(&repo, tenant_id, Some(&open), &policy)
+                .await
+                .is_some()
+        );
+        let real = repo.calls();
+        // Locked: withheld.
+        assert!(
+            charge_login_start(&repo, tenant_id, Some(&locked), &policy)
+                .await
+                .is_none()
+        );
+        let withheld = repo.calls();
+        // Unknown: decoy.
+        assert!(
+            charge_login_start(&repo, tenant_id, None, &policy)
+                .await
+                .is_none()
+        );
+        let decoy = repo.calls();
+
+        assert_eq!(real, (1, 1), "the charge is one write and one re-read");
+        assert_eq!(withheld, real, "a locked account costs the same calls");
+        assert_eq!(decoy, real, "an unknown name costs the same calls");
+
+        // The equalising calls touch nobody: the locked account was not
+        // charged again, and no row was written for the random id.
+        assert_eq!(
+            repo.inner
+                .get_by_id(tenant_id, locked.id)
+                .await
+                .unwrap()
+                .failed_login_attempts,
+            locked_count
+        );
+        let all = repo
+            .inner
+            .list(
+                tenant_id,
+                Pagination {
+                    limit: 100,
+                    ..Pagination::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(all.items.len(), 2, "no junk row was written");
+    }
 }

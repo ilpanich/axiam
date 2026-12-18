@@ -195,10 +195,10 @@ pub struct RefreshRequest {
 #[derive(Deserialize, utoipa::ToSchema)]
 pub struct MfaConfirmRequest {
     pub totp_code: String,
-    /// The caller's current password. Required once the account already
-    /// holds a confirmed factor (a TOTP authenticator or a passkey), so a
-    /// signed-in session alone cannot replace or add one (SB-08); not needed
-    /// to enrol the first factor.
+    /// The caller's current password. Required to enrol any factor, the
+    /// first included, so a signed-in session alone cannot plant or replace
+    /// one (SB-08). Not needed only by an account with no local password (a
+    /// directory account) enrolling its first factor.
     #[serde(default)]
     pub current_password: Option<String>,
 }
@@ -288,9 +288,55 @@ pub(crate) async fn require_step_up<C: Connection + Clone>(
     Ok(())
 }
 
+/// Step-up for enrolling a factor on the caller's OWN account from a console
+/// session: `POST /auth/mfa/confirm` and `POST /auth/webauthn/register/finish`
+/// (SB-08; wave-3 review H1).
+///
+/// Required for **every** factor, the first included, whenever the account
+/// has a local password to re-verify. A passkey is a way into the account on
+/// its own — a discoverable credential signs in with a full session through
+/// `finish_discoverable_authentication`, without the password, and survives a
+/// password reset — so a hijacked session of a victim without MFA must not be
+/// able to plant one. A first TOTP factor planted the same way holds the victim
+/// at a second factor they do not have.
+///
+/// Not affected: the forced-enrolment paths (`/auth/mfa/setup/*`,
+/// `/auth/webauthn/setup/register/*`). They take no session; their only
+/// credential is the single-use setup token that sign-in mints after the
+/// primary credential was verified, and they add a first factor only.
+///
+/// # Residual: accounts with no local password
+///
+/// A directory account (`User::is_directory_account`) has no local password —
+/// the directory holds it and `verify_current_password` refuses it — so it
+/// cannot step up. Its FIRST factor is therefore still enrolled on the session
+/// alone; once it holds a factor, later changes are refused here and go
+/// through an administrator (SB-08). An account provisioned by federation
+/// (OIDC/SAML JIT) carries an unguessable random local hash and no marker the
+/// caller cannot write (its `metadata` is self-editable), so it is NOT
+/// exempted: it is held to the step-up like any local account, fails closed,
+/// and enrols through the forced-enrolment path, an administrator, or after
+/// setting a password through a reset.
+pub(crate) async fn require_enrolment_step_up<C: Connection + Clone>(
+    state: &AppState<C>,
+    user: &AuthenticatedUser,
+    current_password: Option<&str>,
+    action: &str,
+) -> Result<(), AxiamApiError> {
+    let tenant_id = user.principal_tenant_id;
+    let account = state.user_repo.get_by_id(tenant_id, user.user_id).await?;
+    if account.is_directory_account()
+        && !has_confirmed_mfa_method(state, tenant_id, user.user_id).await?
+    {
+        return Ok(());
+    }
+    require_step_up(state, user, current_password, action).await
+}
+
 /// Whether the account already holds a confirmed second factor: a confirmed
-/// TOTP authenticator or any WebAuthn credential. Enrolling the FIRST factor
-/// needs no step-up (SB-08); every later change does.
+/// TOTP authenticator or any WebAuthn credential. A directory account's FIRST
+/// factor needs no step-up ([`require_enrolment_step_up`]); every other
+/// enrolment does.
 pub(crate) async fn has_confirmed_mfa_method<C: Connection + Clone>(
     state: &AppState<C>,
     tenant_id: Uuid,
@@ -988,7 +1034,7 @@ pub async fn enroll_mfa<C: Connection + Clone>(
     request_body = MfaConfirmRequest,
     responses(
         (status = 200, description = "MFA confirmed", body = MfaConfirmResponse),
-        (status = 400, description = "`validation_error`: the account already holds a confirmed factor and `current_password` is missing"),
+        (status = 400, description = "`validation_error`: `current_password` is missing (required for every factor, the first included, unless the account's password is held by a directory)"),
         (status = 401, description = "Unauthorized, a wrong TOTP code, or a wrong `current_password`"),
         (status = 403, description = "`authorization_denied`: a console sign-in is required; this token was minted for an OAuth2 client"),
     ),
@@ -999,19 +1045,17 @@ pub async fn confirm_mfa<C: Connection + Clone>(
     state: web::Data<AppState<C>>,
     body: web::Json<MfaConfirmRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
-    // SB-08 (audit lead N1): confirming promotes the staged secret over the
-    // confirmed one, so once the account holds a factor this is a factor
-    // replacement and needs the current password, as a password change does.
-    // Checked before the code, so a refused request consumes no TOTP step.
-    if has_confirmed_mfa_method(&state, user.principal_tenant_id, user.user_id).await? {
-        require_step_up(
-            &state,
-            &user,
-            body.current_password.as_deref(),
-            "replace or add a second factor on an account that already has one",
-        )
-        .await?;
-    }
+    // SB-08 (audit lead N1) and its wave-3 review (H1): confirming adds a
+    // factor, or replaces the confirmed one, so it needs the current password,
+    // as a password change does — the FIRST factor included. Checked before
+    // the code, so a refused request consumes no TOTP step.
+    require_enrolment_step_up(
+        &state,
+        &user,
+        body.current_password.as_deref(),
+        "enrol or replace an authenticator on your own account",
+    )
+    .await?;
     state
         .auth_service
         .confirm_mfa(user.principal_tenant_id, user.user_id, &body.totp_code)

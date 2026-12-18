@@ -798,11 +798,14 @@ Three rules:
    takeover. The request carries an additive `current_password` member:
    `PUT /users/{own id}` when `email` changes (`UpdateUserRequest`); `POST /auth/mfa/confirm`
    (`MfaConfirmRequest`) and `POST /auth/webauthn/register/finish`
-   (`FinishRegistrationRequest`) once the account already holds a confirmed factor; and
+   (`FinishRegistrationRequest`) for every factor, the first included (SB-08 review H1: a
+   passkey signs in on its own, so a session alone must not plant one); and
    `DELETE /users/{own id}/mfa-methods/{id}` and `POST /users/{own id}/reset-mfa`, which
    take an optional `StepUpRequest` body for it. Missing: `400 validation_error`. Wrong:
-   `401`, counted as a failed sign-in under the tenant's lockout policy. Enrolling the
-   first factor needs none, and the administrative forms on another user are unchanged.
+   `401`, counted as a failed sign-in under the tenant's lockout policy. Only an account
+   whose password a directory holds enrols its first factor without one; the
+   forced-enrolment `setup` endpoints, which take the setup token rather than a session, and
+   the administrative forms on another user are unchanged.
    A changed address is sent the first-verification mail and stays unverified until its
    link is followed; a password reset is never mailed to an unverified address
    (`POST /auth/reset` still answers its uniform `200`). An SDK passes `current_password`

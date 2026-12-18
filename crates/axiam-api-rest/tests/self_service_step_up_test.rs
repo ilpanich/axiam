@@ -15,8 +15,9 @@
 //! * a password reset is never mailed to an address whose `email_verified_at`
 //!   is unset;
 //! * enrolling (TOTP confirm, passkey finish), deleting or resetting an MFA
-//!   method on one's own account requires the current password once the
-//!   account holds a confirmed method. Enrolling the FIRST factor does not.
+//!   method on one's own account requires the current password. Since the
+//!   wave-3 review (H1) that includes the FIRST factor; only an account with
+//!   no local password (a directory account) enrols its first one without.
 //!
 //! An administrator acting on another user is not affected: that is the way
 //! out for a user who has lost a factor or their password.
@@ -326,10 +327,10 @@ where
     let resp = login(app, f, VICTIM_PASSWORD).await;
     assert_eq!(resp.status().as_u16(), 200, "victim signs in");
     let session = Session::from_response(&resp);
-    let (status, secret) = enroll_totp(app, &session, None, -1).await;
+    let (status, secret) = enroll_totp(app, &session, Some(VICTIM_PASSWORD), -1).await;
     assert_eq!(
         status, 200,
-        "the FIRST factor is enrolled without re-authentication"
+        "the victim enrols the FIRST factor, with the current password (H1)"
     );
     (session, secret)
 }
@@ -763,16 +764,103 @@ async fn passkey_registration_beside_a_confirmed_factor_requires_the_current_pas
     );
 }
 
+/// Wave-3 review H1 (SB-08 follow-up). The FIRST factor needs the step-up
+/// too. A passkey is a way into the account on its own: a discoverable
+/// credential signs in through `finish_discoverable_authentication` with a full
+/// session, without the password, and survives a password reset. Exempting the
+/// first one let a hijacked session of a victim without MFA plant one.
+/// (Rewritten from `first_passkey_needs_no_step_up`, which pinned that
+/// behaviour; ground rule 2.)
 #[actix_rt::test]
-async fn first_passkey_needs_no_step_up() {
+async fn first_passkey_requires_the_current_password() {
     let f = setup(true).await;
     let auth = test_auth_config();
     let recorder = RecordingPublisher::default();
     let app = test_app!(f.db, auth, recorder);
     let resp = login(&app, &f, VICTIM_PASSWORD).await;
     let session = Session::from_response(&resp);
+    let credentials = SurrealWebauthnCredentialRepository::new(f.db.clone());
 
-    assert_eq!(register_passkey(&app, &session, None).await, 201);
+    assert_eq!(
+        register_passkey(&app, &session, None).await,
+        400,
+        "no current_password: a session alone cannot plant the first passkey"
+    );
+    assert_eq!(
+        register_passkey(&app, &session, Some("wrong-password")).await,
+        401
+    );
+    assert!(
+        credentials
+            .list_by_user(f.tenant_id, f.user_id)
+            .await
+            .unwrap()
+            .is_empty(),
+        "no passkey was registered"
+    );
+    assert_eq!(
+        register_passkey(&app, &session, Some(VICTIM_PASSWORD)).await,
+        201,
+        "with the current password the first passkey is registered"
+    );
+}
+
+/// Wave-3 review H1: the first TOTP factor needs the step-up as well. An
+/// attacker's TOTP enrolled from a hijacked session would hold the victim at
+/// a second factor they do not have (a denial of service on the victim).
+#[actix_rt::test]
+async fn first_totp_requires_the_current_password() {
+    let f = setup(true).await;
+    let auth = test_auth_config();
+    let recorder = RecordingPublisher::default();
+    let app = test_app!(f.db, auth, recorder);
+    let resp = login(&app, &f, VICTIM_PASSWORD).await;
+    let session = Session::from_response(&resp);
+    let user_repo = SurrealUserRepository::new(f.db.clone());
+
+    let (status, _) = enroll_totp(&app, &session, None, -1).await;
+    assert_eq!(status, 400, "no current_password: no first TOTP factor");
+    let (status, _) = enroll_totp(&app, &session, Some("wrong-password"), -1).await;
+    assert_eq!(status, 401);
+    assert!(
+        !user_repo
+            .get_by_id(f.tenant_id, f.user_id)
+            .await
+            .unwrap()
+            .mfa_enabled,
+        "no factor was enrolled"
+    );
+    let (status, _) = enroll_totp(&app, &session, Some(VICTIM_PASSWORD), 0).await;
+    assert_eq!(status, 200);
+}
+
+/// The residual H1 keeps: a directory account has no local password to step
+/// up with (the directory holds it), so its FIRST factor is still enrolled on
+/// the session alone. Once it holds a factor, further changes are refused and
+/// go through an administrator, as SB-08 decided.
+#[actix_rt::test]
+async fn directory_account_first_factor_needs_no_step_up() {
+    let f = setup(true).await;
+    let auth = test_auth_config();
+    let recorder = RecordingPublisher::default();
+    let app = test_app!(f.db, auth, recorder);
+    let resp = login(&app, &f, VICTIM_PASSWORD).await;
+    let session = Session::from_response(&resp);
+    SurrealUserRepository::new(f.db.clone())
+        .mark_directory_account(f.tenant_id, f.user_id, "entry-uuid-1")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        register_passkey(&app, &session, None).await,
+        201,
+        "a directory account cannot step up; its first factor is exempt"
+    );
+    assert_ne!(
+        register_passkey(&app, &session, None).await,
+        201,
+        "a second factor on a directory account is not added on the session alone"
+    );
 }
 
 #[actix_rt::test]

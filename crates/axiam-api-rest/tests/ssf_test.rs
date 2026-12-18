@@ -3538,7 +3538,11 @@ async fn totp_enrolment_and_an_mfa_reset_are_credential_changes() {
     let (status, text) = send(
         &app,
         request(Method::POST, "/api/v1/auth/mfa/confirm", Some(&token))
-            .set_json(json!({"totp_code": totp.generate_current().to_string()})),
+            // SB-08 / wave-3 H1: every self enrolment carries the step-up.
+            .set_json(json!({
+                "totp_code": totp.generate_current().to_string(),
+                "current_password": test_password(),
+            })),
     )
     .await;
     assert_eq!(status, 200, "{text}");

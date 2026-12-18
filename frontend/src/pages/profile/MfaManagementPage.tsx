@@ -184,10 +184,15 @@ export function MfaManagementPage() {
   const [webauthnError, setWebauthnError] = useState<string | null>(null);
   const [pendingKind, setPendingKind] = useState<AuthenticatorKind | null>(null);
   const webauthnSupported = isWebauthnSupported();
-  // SB-08 (audit lead N1): once the account holds a confirmed factor, adding,
-  // replacing or removing one needs the current password, as changing the
-  // password does — a signed-in session alone must not be able to swap the
-  // factor for one it controls. The first factor needs none.
+  // SB-08 (audit lead N1) and its wave-3 review (H1): adding, replacing or
+  // removing a factor needs the current password, as changing the password
+  // does — a signed-in session alone must not be able to plant or swap a
+  // factor it controls. That includes the FIRST factor: a passkey signs in on
+  // its own. The one exception is an account whose password the
+  // organization's directory holds; it has nothing to type here, and the
+  // server lets its first factor through. The page cannot tell the two apart,
+  // so the field is always shown and, for the first factor only, an empty one
+  // is sent as "no password" and the server answers.
   const [currentPassword, setCurrentPassword] = useState("");
   const [stepUpError, setStepUpError] = useState<string | null>(null);
 
@@ -197,21 +202,24 @@ export function MfaManagementPage() {
     enabled: !!userId,
   });
 
-  const stepUpNeeded = methods.length > 0;
+  const hasFactor = methods.length > 0;
 
   /**
-   * The step-up to send: the typed password when one is needed, `undefined`
-   * when none is, and `null` (with the reason shown) when one is needed and
-   * the field is empty — the request is then not sent at all.
+   * The step-up to send: the typed password when there is one, `undefined`
+   * when the field is empty and the account has no factor yet (the server
+   * decides: a directory account needs none, any other account is refused
+   * with a message saying so), and `null` (with the reason shown) when the
+   * field is empty and the account already has a factor — the request is then
+   * not sent at all.
    */
   const stepUp = (): string | undefined | null => {
-    if (!stepUpNeeded) return undefined;
-    if (currentPassword === "") {
-      setStepUpError("Enter your current password to change your MFA methods.");
-      return null;
+    if (currentPassword !== "") {
+      setStepUpError(null);
+      return currentPassword;
     }
-    setStepUpError(null);
-    return currentPassword;
+    if (!hasFactor) return undefined;
+    setStepUpError("Enter your current password to change your MFA methods.");
+    return null;
   };
 
   const deleteMutation = useMutation({
@@ -222,6 +230,8 @@ export function MfaManagementPage() {
       setDeleteTarget(null);
       setCurrentPassword("");
     },
+    // A refused password is not kept around for the next attempt.
+    onError: () => setCurrentPassword(""),
   });
 
   const setupMutation = useMutation({
@@ -243,6 +253,7 @@ export function MfaManagementPage() {
       setCurrentPassword("");
     },
     onError: (err) => {
+      setCurrentPassword("");
       setTotpConfirmError(
         getApiErrorMessage(err, "Invalid or expired code. Please try again.")
       );
@@ -269,6 +280,7 @@ export function MfaManagementPage() {
       setCurrentPassword("");
     },
     onError: (err) => {
+      setCurrentPassword("");
       // A refusal from the server (a missing or wrong current password) is an
       // HTTP error with a body, not a ceremony failure: show what it says.
       if (getApiErrorStatus(err) !== undefined) {
@@ -382,33 +394,32 @@ export function MfaManagementPage() {
       {/* ------------------------------------------------------------------ */}
       {/* Step-up (SB-08)                                                     */}
       {/* ------------------------------------------------------------------ */}
-      {stepUpNeeded && (
-        <section className="glass-card p-5" aria-label="Confirm it's you">
-          <div className="space-y-2">
-            <Label htmlFor="mfa-current-password">Current password</Label>
-            <p className="text-sm text-muted-foreground">
-              Adding, replacing or removing a method needs your current password, so
-              that a signed-in session alone cannot change how this account is
-              protected.
+      <section className="glass-card p-5" aria-label="Confirm it's you">
+        <div className="space-y-2">
+          <Label htmlFor="mfa-current-password">Current password</Label>
+          <p className="text-sm text-muted-foreground">
+            Adding, replacing or removing a method needs your current password, so
+            that a signed-in session alone cannot change how this account is
+            protected. If your organization's directory manages your password,
+            leave this empty when you add your first method.
+          </p>
+          <Input
+            id="mfa-current-password"
+            type="password"
+            autoComplete="current-password"
+            value={currentPassword}
+            onChange={(e) => {
+              setCurrentPassword(e.target.value);
+              setStepUpError(null);
+            }}
+          />
+          {stepUpError && (
+            <p role="alert" className="text-sm text-destructive">
+              {stepUpError}
             </p>
-            <Input
-              id="mfa-current-password"
-              type="password"
-              autoComplete="current-password"
-              value={currentPassword}
-              onChange={(e) => {
-                setCurrentPassword(e.target.value);
-                setStepUpError(null);
-              }}
-            />
-            {stepUpError && (
-              <p role="alert" className="text-sm text-destructive">
-                {stepUpError}
-              </p>
-            )}
-          </div>
-        </section>
-      )}
+          )}
+        </div>
+      </section>
 
       {/* ------------------------------------------------------------------ */}
       {/* Add TOTP                                                            */}

@@ -259,6 +259,25 @@ describe("UserDetailPage", () => {
     expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 
+  it("points an administrator on their OWN account to the profile pages (SB-08 nit)", async () => {
+    // The server treats these as self-service and needs the current password,
+    // which this page does not collect.
+    const self: AuthUser = {
+      id: "u1",
+      username: "alice",
+      email: "alice@x.io",
+      permissions: ["*"],
+      tenant_id: "t1",
+    };
+    useAuthStore.setState({ user: self, isAuthenticated: true, isInitializing: false });
+    routeGet(defaults());
+    renderPage();
+    await userEvent.click(await screen.findByRole("button", { name: "Remove Authenticator" }));
+    expect(
+      within(screen.getByRole("dialog")).getByText(/This is your own account/)
+    ).toBeInTheDocument();
+  });
+
   it("disables Reset MFA when there are no MFA methods", async () => {
     routeGet(defaults({ [URLS.mfa]: [] }));
     renderPage();

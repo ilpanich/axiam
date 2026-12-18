@@ -2032,3 +2032,46 @@ async fn n23_a_variants_of_an_unlocked_account_are_still_decided_by_the_director
     assert!(is_invalid_credentials(&outcome));
     assert_eq!(directory.provision_calls(), 1);
 }
+
+/// **Wave-3 review L4** — a variant spelling of an UNLOCKED account that the
+/// directory refuses (`InvalidCredentials`) charges that account's own counter
+/// under the tenant lockout policy, exactly as the exact spelling does. Before,
+/// only the per-name in-memory key was charged, so `BOB`, ` bob`,
+/// `Bob@Example.com` … were each a fresh budget of guesses against `bob`.
+#[tokio::test]
+async fn l4_failed_variant_spellings_of_an_unlocked_account_lock_it() {
+    let h = harness().await;
+    let directory = StubDirectory::arc(
+        identity(ENTRY, "bob", "bob@example.com"),
+        &fresh_credential(),
+    );
+    let svc = service(&h, Some(Arc::clone(&directory)));
+
+    // The harness policy locks at 3 failures; three different spellings, so
+    // no single in-memory name key reaches its own threshold.
+    for spelled in ["BOB", " bob", "Bob@Example.com"] {
+        let outcome = svc.login(input(&h, spelled, &fresh_credential())).await;
+        assert!(is_invalid_credentials(&outcome), "{spelled:?}");
+    }
+    assert_eq!(directory.provision_calls(), 3);
+
+    let bob = h.users.get_by_id(h.tenant_id, h.local_user).await.unwrap();
+    assert_eq!(
+        bob.failed_login_attempts, 3,
+        "each refused variant spelling is charged to the account it spells"
+    );
+    assert!(
+        axiam_auth::lockout::is_locked_out(&bob),
+        "the account's own threshold locks it"
+    );
+
+    // Locked now: the right password on the exact spelling is refused, and a
+    // fourth variant never reaches the directory.
+    let outcome = svc
+        .login(input(&h, "bob", &h.local_credential.clone()))
+        .await;
+    assert!(is_invalid_credentials(&outcome));
+    let outcome = svc.login(input(&h, "bob ", &fresh_credential())).await;
+    assert!(is_invalid_credentials(&outcome));
+    assert_eq!(directory.provision_calls(), 3);
+}

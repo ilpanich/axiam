@@ -1758,7 +1758,8 @@ async fn enroll_and_confirm_mfa_then_login_requires_verify() {
             cookie_header(&[("axiam_access", &access_token), ("axiam_csrf", &csrf_token)]),
         ))
         .insert_header(("X-CSRF-Token", csrf_token.clone()))
-        .set_json(serde_json::json!({ "totp_code": "000000" }))
+        // SB-08 / wave-3 H1: every self enrolment carries the step-up.
+        .set_json(serde_json::json!({ "totp_code": "000000", "current_password": "password12345" }))
         .to_request();
     let resp = test::call_service(&app, req).await;
     assert_eq!(
@@ -1777,7 +1778,7 @@ async fn enroll_and_confirm_mfa_then_login_requires_verify() {
             cookie_header(&[("axiam_access", &access_token), ("axiam_csrf", &csrf_token)]),
         ))
         .insert_header(("X-CSRF-Token", csrf_token.clone()))
-        .set_json(serde_json::json!({ "totp_code": code }))
+        .set_json(serde_json::json!({ "totp_code": code, "current_password": "password12345" }))
         .to_request();
     let resp = test::call_service(&app, req).await;
     assert_eq!(resp.status().as_u16(), 200, "confirm_mfa must succeed");

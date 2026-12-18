@@ -2267,7 +2267,7 @@ async fn login_mfa_not_enforced_no_mfa_returns_success() {
 }
 
 #[tokio::test]
-async fn login_mfa_enforced_federated_user_skips_enforcement() {
+async fn login_mfa_enforced_local_password_of_federated_user_is_held_at_mfa_setup() {
     let (user_repo, session_repo, fed_repo, refresh_token_repo, org_id, tenant_id, user_id, db) =
         setup().await;
     let svc = AuthService::new(
@@ -2324,7 +2324,9 @@ async fn login_mfa_enforced_federated_user_skips_enforcement() {
         .await
         .unwrap();
 
-    // Login with MFA enforced — federated user should skip enforcement.
+    // SB-09 (N4, D-5): a LOCAL password sign-in of a federation-linked account
+    // faces the enforced MFA like any local account. (Federated sign-ins do
+    // not pass through `login`; see the REST federated-sign-in pin.)
     let result = svc
         .login(LoginInput {
             tenant_id,
@@ -2340,8 +2342,8 @@ async fn login_mfa_enforced_federated_user_skips_enforcement() {
         .unwrap();
 
     assert!(
-        matches!(result, LoginResult::Success(_)),
-        "expected Success for federated user"
+        matches!(result, LoginResult::MfaSetupRequired(_)),
+        "a local sign-in of a federation-linked account must be held at MFA setup"
     );
 }
 

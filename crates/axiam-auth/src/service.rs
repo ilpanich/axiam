@@ -891,7 +891,7 @@ impl<
             .await?;
 
         // 5b. MFA enforcement — if policy requires MFA but user hasn't set it up,
-        //     return a setup token (unless the user is federated).
+        //     return a setup token.
         //
         //     A reactor's `require_mfa` composes with the tenant policy by
         //     joining it, never by replacing it: it can only *add* a step-up
@@ -901,26 +901,20 @@ impl<
             .as_ref()
             .is_some_and(|policy| policy.mfa_enforced);
         if (policy_enforces_mfa || reactor_requires_mfa) && !user.mfa_enabled {
-            let links = self
-                .federation_repo
-                .get_by_user_id(tenant_id, user.id)
-                .await?;
-            // A reactor's demand is not waived for a federated user the way the
-            // tenant policy's is. The federated carve-out exists because the
-            // upstream IdP already performed the second factor; a reactor that
-            // asked for step-up *after* seeing this login has, by definition,
-            // seen that and asked anyway.
-            if links.is_empty() || reactor_requires_mfa {
-                let setup_token = self.issue_mfa_setup_token(
-                    user.id,
-                    tenant_id,
-                    org_id,
-                    user.credential_version,
-                )?;
-                return Ok(LoginResult::MfaSetupRequired(MfaSetupOutput {
-                    setup_token,
-                }));
-            }
+            // SB-09 (N4, D-5): no federation carve-out here. Every caller of
+            // this function is a *local* credential sign-in (password, OPAQUE,
+            // directory bind); the identity provider's own second factor was
+            // never part of it, so a federation link on the account says
+            // nothing about this sign-in. A linked account holding a local
+            // password (SCIM PATCH can set one) is held at MFA setup like any
+            // other local account. Federated sign-ins (OIDC/SAML callbacks)
+            // issue their session elsewhere and never reach this function, so
+            // they keep skipping the setup token.
+            let setup_token =
+                self.issue_mfa_setup_token(user.id, tenant_id, org_id, user.credential_version)?;
+            return Ok(LoginResult::MfaSetupRequired(MfaSetupOutput {
+                setup_token,
+            }));
         }
 
         // 6. Check MFA — trigger for any user with mfa_enabled, regardless

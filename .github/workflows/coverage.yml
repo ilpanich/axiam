@@ -214,9 +214,19 @@ jobs:
       - name: Enforce coverage floor
         run: |
           # Surface the achieved per-file + TOTAL coverage on the run's summary page.
+          # The summary page renders Markdown, so the table goes in a code fence
+          # (bare, its column alignment collapses) with any ANSI colour codes
+          # stripped (they would print as literal "[36m" noise).
           cargo llvm-cov report --summary-only \
             --ignore-filename-regex 'crates/axiam-server/src/main\.rs' \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+            | tee llvm-cov-summary.txt
+          {
+            echo '### Rust workspace coverage'
+            echo
+            echo '```text'
+            sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' llvm-cov-summary.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
           cargo llvm-cov report --fail-under-lines 88 \
             --ignore-filename-regex 'crates/axiam-server/src/main\.rs'
 
@@ -288,8 +298,11 @@ jobs:
         # this job printed no percentage anywhere: the threshold in
         # vitest.config.ts could be neither audited nor ratcheted against a
         # number CI had actually printed, which is the rule the rust job above
-        # states for itself. `text-summary` restores it and is teed onto the run
-        # summary page, exactly as `cargo llvm-cov report --summary-only` is.
+        # states for itself. `text-summary` restores it and goes onto the run
+        # summary page, as `cargo llvm-cov report --summary-only` does. Only the
+        # "Coverage summary" block goes there, fenced and with ANSI colour codes
+        # stripped: teeing vitest's whole coloured console output (every test
+        # line and React warning) made the page unreadable.
         #
         # `set -o pipefail` is load-bearing, not decoration. Actions runs `run:`
         # under `bash -e`, which does NOT set pipefail, and here vitest IS the
@@ -303,7 +316,15 @@ jobs:
           npx vitest run --coverage \
             --coverage.reporter=lcov \
             --coverage.reporter=text-summary \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+            | tee vitest-output.txt
+          {
+            echo '### Frontend coverage'
+            echo
+            echo '```text'
+            sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' vitest-output.txt \
+              | sed -n '/Coverage summary/,/^=\{10,\}$/p'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload lcov for SonarQube
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

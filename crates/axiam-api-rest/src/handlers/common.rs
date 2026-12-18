@@ -150,6 +150,42 @@ pub async fn append_user_audit<C: Connection + Clone>(
         .map(|_| ())
 }
 
+/// How a module logs a user audit row that could not be written: the tenant,
+/// the action and the store's error. A function of the caller's module, since a
+/// `tracing` target must be a constant at the call site.
+pub type AuditFailureLog = fn(Uuid, &str, &AxiamError);
+
+/// [`append_user_audit`], never failing the request: a store error is handed to
+/// `log`, the caller's own logging of it, and the request goes on — the write
+/// the row describes has been done, or refused, already.
+#[allow(clippy::too_many_arguments)] // an audit row is this wide, and the logger
+pub async fn append_user_audit_or_log<C: Connection + Clone>(
+    state: &AppState<C>,
+    http_req: &HttpRequest,
+    user: &AuthenticatedUser,
+    tenant_id: Uuid,
+    action: &str,
+    resource_id: Option<Uuid>,
+    outcome: AuditOutcome,
+    metadata: serde_json::Value,
+    log: AuditFailureLog,
+) {
+    if let Err(error) = append_user_audit(
+        state,
+        http_req,
+        user,
+        tenant_id,
+        action,
+        resource_id,
+        outcome,
+        metadata,
+    )
+    .await
+    {
+        log(tenant_id, action, &error);
+    }
+}
+
 /// `page` with each item converted by `convert`, its paging fields kept.
 pub fn map_page<T, U>(page: PaginatedResult<T>, convert: impl FnMut(T) -> U) -> PaginatedResult<U> {
     PaginatedResult {

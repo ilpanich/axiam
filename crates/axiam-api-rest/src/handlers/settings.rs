@@ -16,6 +16,13 @@ use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedUser;
 use crate::state::AppState;
 
+/// The denial reason for a caller who asks to read another organization's
+/// settings.
+const READ_OTHER_ORGANIZATION: &str = "cannot read settings for a different organization";
+/// The denial reason for a caller who asks to modify another organization's
+/// settings.
+const MODIFY_OTHER_ORGANIZATION: &str = "cannot modify settings for a different organization";
+
 /// Refuse an OPAQUE mode the running server has no keys to serve.
 ///
 /// `validate_org_settings` cannot make this check: it lives in `axiam-core`,
@@ -391,11 +398,7 @@ pub async fn get_org_settings<C: Connection + Clone>(
     let org_id = path.into_inner();
 
     // Authorization: only allow reads for the authenticated user's own org.
-    super::common::require_own_organization(
-        &user,
-        org_id,
-        "cannot read settings for a different organization",
-    )?;
+    super::common::require_own_organization(&user, org_id, READ_OTHER_ORGANIZATION)?;
 
     let settings = state.settings_repo.get_org_settings(org_id).await?;
     Ok(HttpResponse::Ok().json(annotate_ssf(&state, settings).await?))
@@ -452,11 +455,7 @@ pub async fn set_org_settings<C: Connection + Clone>(
     let org_id = path.into_inner();
 
     // Authorization: only allow writes to the authenticated user's own org.
-    super::common::require_own_organization(
-        &user,
-        org_id,
-        "cannot modify settings for a different organization",
-    )?;
+    super::common::require_own_organization(&user, org_id, MODIFY_OTHER_ORGANIZATION)?;
 
     let mut input = body.into_inner();
     // T21.4 — normalised **before** `validate_org_settings`, so the interlock

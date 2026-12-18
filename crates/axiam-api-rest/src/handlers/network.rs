@@ -827,6 +827,69 @@ fn write_clearance(
     })
 }
 
+/// The steps every write on an existing segment or profile takes once the gate
+/// has answered: a gate error is passed through [`after_gate`], the clearance
+/// is taken from the verdict, the stored segment (for [`PreWriteHook::Segment`])
+/// or profile (for [`PreWriteHook::Profile`]) of `segment_id` is read for the
+/// audit row's `before` — refused and audited with `refusal(Value::Null)` when
+/// it cannot be — and the veto-only pre-write hook fires for `operation`.
+///
+/// Returns the write clearance and the `before` values, in that order of side
+/// effects; the write itself, and the gate call before it, stay in the handler.
+#[allow(clippy::too_many_arguments)]
+async fn clear_existing_write<C: Connection + Clone>(
+    state: &AppState<C>,
+    http_req: &HttpRequest,
+    principal: &AuthenticatedPrincipal,
+    gate: Result<axiam_authz::network_gate::GateClearance, AxiamApiError>,
+    hook: PreWriteHook,
+    operation: &str,
+    segment_id: Uuid,
+    after: &Value,
+    refusal: &impl Fn(Value) -> Refusal,
+) -> Result<(axiam_core::models::network::NetworkWriteClearance, Value), NetworkApiError> {
+    let cleared = match gate {
+        Ok(cleared) => cleared,
+        Err(error) => {
+            return Err(after_gate(state, http_req, principal, refusal(Value::Null), error).await);
+        }
+    };
+    let clearance = write_clearance(cleared)?;
+
+    let before = match hook {
+        PreWriteHook::Segment => segment_values(&or_refuse!(
+            segments(state).get(principal.tenant_id, segment_id).await,
+            state,
+            http_req,
+            principal,
+            refusal(Value::Null)
+        )),
+        PreWriteHook::Profile => profile_values(&or_refuse!(
+            profiles(state)
+                .get_by_segment(principal.tenant_id, segment_id)
+                .await,
+            state,
+            http_req,
+            principal,
+            refusal(Value::Null)
+        )),
+    };
+
+    pre_write_hook(
+        state,
+        http_req,
+        principal,
+        hook,
+        operation,
+        Some(segment_id),
+        &before,
+        after,
+        || refusal(before.clone()),
+    )
+    .await?;
+    Ok((clearance, before))
+}
+
 fn segments<C: Connection + Clone>(state: &AppState<C>) -> SurrealNetworkSegmentRepository<C> {
     SurrealNetworkSegmentRepository::new(state.db.clone())
 }
@@ -1098,48 +1161,28 @@ pub async fn replace_segment<C: Connection + Clone>(
         after: after.clone(),
     };
 
-    let cleared = match network_gate::authorize(
-        &principal,
-        authz.get_ref().as_ref(),
-        &state,
-        NetworkWrite::SegmentUpdate {
-            segment_id: id,
-            update: &update,
-        },
-    )
-    .await
-    {
-        Ok(cleared) => cleared,
-        Err(error) => {
-            return Err(
-                after_gate(&state, &http_req, &principal, refusal(Value::Null), error).await,
-            );
-        }
-    };
-    let clearance = write_clearance(cleared)?;
-
-    let segment_repo = segments(&state);
-    let stored = or_refuse!(
-        segment_repo.get(principal.tenant_id, id).await,
+    let (clearance, before) = clear_existing_write(
         &state,
         &http_req,
         &principal,
-        refusal(Value::Null)
-    );
-    let before = segment_values(&stored);
-
-    pre_write_hook(
-        &state,
-        &http_req,
-        &principal,
+        network_gate::authorize(
+            &principal,
+            authz.get_ref().as_ref(),
+            &state,
+            NetworkWrite::SegmentUpdate {
+                segment_id: id,
+                update: &update,
+            },
+        )
+        .await,
         PreWriteHook::Segment,
         "replace",
-        Some(id),
-        &before,
+        id,
         &after,
-        || refusal(before.clone()),
+        &refusal,
     )
     .await?;
+    let segment_repo = segments(&state);
 
     let updated = match segment_repo
         .update(principal.tenant_id, id, update, &clearance)
@@ -1246,45 +1289,25 @@ pub async fn delete_segment<C: Connection + Clone>(
         after: after.clone(),
     };
 
-    let cleared = match network_gate::authorize(
-        &principal,
-        authz.get_ref().as_ref(),
-        &state,
-        NetworkWrite::SegmentDelete { segment_id: id },
-    )
-    .await
-    {
-        Ok(cleared) => cleared,
-        Err(error) => {
-            return Err(
-                after_gate(&state, &http_req, &principal, refusal(Value::Null), error).await,
-            );
-        }
-    };
-    let clearance = write_clearance(cleared)?;
-
-    let segment_repo = segments(&state);
-    let stored = or_refuse!(
-        segment_repo.get(principal.tenant_id, id).await,
+    let (clearance, before) = clear_existing_write(
         &state,
         &http_req,
         &principal,
-        refusal(Value::Null)
-    );
-    let before = segment_values(&stored);
-
-    pre_write_hook(
-        &state,
-        &http_req,
-        &principal,
+        network_gate::authorize(
+            &principal,
+            authz.get_ref().as_ref(),
+            &state,
+            NetworkWrite::SegmentDelete { segment_id: id },
+        )
+        .await,
         PreWriteHook::Segment,
         "delete",
-        Some(id),
-        &before,
+        id,
         &after,
-        || refusal(before.clone()),
+        &refusal,
     )
     .await?;
+    let segment_repo = segments(&state);
 
     or_refuse!(
         segment_repo
@@ -1537,50 +1560,28 @@ pub async fn replace_profile<C: Connection + Clone>(
         after: after.clone(),
     };
 
-    let cleared = match network_gate::authorize(
-        &principal,
-        authz.get_ref().as_ref(),
-        &state,
-        NetworkWrite::ProfileWrite {
-            segment_id,
-            input: &req.profile,
-        },
-    )
-    .await
-    {
-        Ok(cleared) => cleared,
-        Err(error) => {
-            return Err(
-                after_gate(&state, &http_req, &principal, refusal(Value::Null), error).await,
-            );
-        }
-    };
-    let clearance = write_clearance(cleared)?;
-
-    let profile_repo = profiles(&state);
-    let stored = or_refuse!(
-        profile_repo
-            .get_by_segment(principal.tenant_id, segment_id)
-            .await,
+    let (clearance, before) = clear_existing_write(
         &state,
         &http_req,
         &principal,
-        refusal(Value::Null)
-    );
-    let before = profile_values(&stored);
-
-    pre_write_hook(
-        &state,
-        &http_req,
-        &principal,
+        network_gate::authorize(
+            &principal,
+            authz.get_ref().as_ref(),
+            &state,
+            NetworkWrite::ProfileWrite {
+                segment_id,
+                input: &req.profile,
+            },
+        )
+        .await,
         PreWriteHook::Profile,
         "replace",
-        Some(segment_id),
-        &before,
+        segment_id,
         &after,
-        || refusal(before.clone()),
+        &refusal,
     )
     .await?;
+    let profile_repo = profiles(&state);
 
     let replaced = or_refuse!(
         profile_repo
@@ -1667,47 +1668,25 @@ pub async fn delete_profile<C: Connection + Clone>(
         after: after.clone(),
     };
 
-    let cleared = match network_gate::authorize(
-        &principal,
-        authz.get_ref().as_ref(),
-        &state,
-        NetworkWrite::ProfileDelete { segment_id },
-    )
-    .await
-    {
-        Ok(cleared) => cleared,
-        Err(error) => {
-            return Err(
-                after_gate(&state, &http_req, &principal, refusal(Value::Null), error).await,
-            );
-        }
-    };
-    let clearance = write_clearance(cleared)?;
-
-    let profile_repo = profiles(&state);
-    let stored = or_refuse!(
-        profile_repo
-            .get_by_segment(principal.tenant_id, segment_id)
-            .await,
+    let (clearance, before) = clear_existing_write(
         &state,
         &http_req,
         &principal,
-        refusal(Value::Null)
-    );
-    let before = profile_values(&stored);
-
-    pre_write_hook(
-        &state,
-        &http_req,
-        &principal,
+        network_gate::authorize(
+            &principal,
+            authz.get_ref().as_ref(),
+            &state,
+            NetworkWrite::ProfileDelete { segment_id },
+        )
+        .await,
         PreWriteHook::Profile,
         "delete",
-        Some(segment_id),
-        &before,
+        segment_id,
         &after,
-        || refusal(before.clone()),
+        &refusal,
     )
     .await?;
+    let profile_repo = profiles(&state);
 
     or_refuse!(
         profile_repo

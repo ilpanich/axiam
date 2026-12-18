@@ -547,39 +547,16 @@ fn connection_moved(old: Option<&DirectoryConfig>, new: &NewDirectoryConfig) -> 
     })
 }
 
-/// One audit row for a configuration change, never failing the request: the
-/// write it describes has been done, or refused, already.
-#[allow(clippy::too_many_arguments)] // an audit row is this wide
-async fn audit<C: Connection + Clone>(
-    state: &AppState<C>,
-    http_req: &HttpRequest,
-    user: &AuthenticatedUser,
-    tenant_id: Uuid,
-    action: &str,
-    resource_id: Option<Uuid>,
-    outcome: AuditOutcome,
-    metadata: serde_json::Value,
-) {
-    if let Err(error) = super::common::append_user_audit(
-        state,
-        http_req,
-        user,
-        tenant_id,
+/// Log an audit row that could not be written; the request goes on (see
+/// [`super::common::append_user_audit_or_log`]).
+fn log_audit_failure(tenant_id: Uuid, action: &str, error: &AxiamError) {
+    tracing::error!(
+        target: "axiam::directory",
+        %tenant_id,
         action,
-        resource_id,
-        outcome,
-        metadata,
-    )
-    .await
-    {
-        tracing::error!(
-            target: "axiam::directory",
-            %tenant_id,
-            action,
-            %error,
-            "a directory configuration audit row could not be written"
-        );
-    }
+        %error,
+        "a directory configuration audit row could not be written"
+    );
 }
 
 /// `409` when an enabled directory would sit under an effective
@@ -671,7 +648,7 @@ async fn write_config<C: Connection + Clone>(
             rule = guard_rule(&error),
             "a directory write was refused by the address guard"
         );
-        audit(
+        super::common::append_user_audit_or_log(
             state,
             http_req,
             user,
@@ -685,6 +662,7 @@ async fn write_config<C: Connection + Clone>(
                 "changed_fields": changed,
                 "secret_replaced": secret_replaced,
             }),
+            log_audit_failure,
         )
         .await;
         return Err(AxiamApiError(AxiamError::Validation { message }));
@@ -788,7 +766,7 @@ async fn write_config<C: Connection + Clone>(
     if let (Some(count), Some(object)) = (live_accounts, metadata.as_object_mut()) {
         object.insert("live_directory_accounts".into(), count.into());
     }
-    audit(
+    super::common::append_user_audit_or_log(
         state,
         http_req,
         user,
@@ -797,6 +775,7 @@ async fn write_config<C: Connection + Clone>(
         Some(config.id),
         AuditOutcome::Success,
         metadata,
+        log_audit_failure,
     )
     .await;
     Ok((config, created))
@@ -811,7 +790,7 @@ async fn audit_connection_refusal<C: Connection + Clone>(
     resource_id: Option<Uuid>,
     changed: &[&'static str],
 ) {
-    audit(
+    super::common::append_user_audit_or_log(
         state,
         http_req,
         user,
@@ -825,6 +804,7 @@ async fn audit_connection_refusal<C: Connection + Clone>(
             "changed_fields": changed,
             "secret_replaced": false,
         }),
+        log_audit_failure,
     )
     .await;
 }
@@ -1011,7 +991,7 @@ pub async fn delete_directory<C: Connection + Clone>(
     state.directory.sync_state_repo.delete(tenant_id).await?;
 
     if let Some(stored) = stored {
-        audit(
+        super::common::append_user_audit_or_log(
             &state,
             &http_req,
             &user,
@@ -1023,6 +1003,7 @@ pub async fn delete_directory<C: Connection + Clone>(
                 "enabled_before": stored.enabled,
                 "live_directory_accounts": live_accounts,
             }),
+            log_audit_failure,
         )
         .await;
     }

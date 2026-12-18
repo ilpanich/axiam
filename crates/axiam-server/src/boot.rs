@@ -40,8 +40,8 @@ use axiam_core::outbound::OutboundKind;
 use axiam_core::repository::ServiceAccountRepository;
 use axiam_db::attestation_metadata_source::MdsAttestationMetadataSource;
 use axiam_db::{
-    DbConfig, SurrealAccountDeletionRepository, SurrealAmqpNonceRepository,
-    SurrealAssertionReplayRepository, SurrealAuditLogRepository,
+    DbConfig, SurrealAccountDeletionRepository, SurrealAccountLockReportRepository,
+    SurrealAmqpNonceRepository, SurrealAssertionReplayRepository, SurrealAuditLogRepository,
     SurrealAuthorizationCodeRepository, SurrealCaCertificateRepository,
     SurrealCertificateRepository, SurrealDeviceGrantRepository, SurrealEmailConfigRepository,
     SurrealEmailTemplateRepository, SurrealEmailVerificationTokenRepository,
@@ -2573,6 +2573,9 @@ where
         // "activate your {{tenant_name}} account".
         let mail_tenant_repo = SurrealTenantRepository::new(db_handle.clone());
         let mail_org_repo = SurrealOrganizationRepository::new(db_handle.clone());
+        // L4: the EmailChangeNotice recipient exception is checked against its
+        // notice record before any mail leaves.
+        let mail_notice_repo = SurrealAccountLockReportRepository::new(db_handle.clone());
         if let Some(amqp) = &amqp {
             let mail_channel = amqp
                 .create_channel()
@@ -2594,6 +2597,7 @@ where
                     mail_template_repo,
                     mail_tenant_repo,
                     mail_org_repo,
+                    mail_notice_repo,
                 )
                 .await;
                 died.raise("AMQP mail consumer");
@@ -2608,6 +2612,7 @@ where
                 mail_template_repo,
                 mail_tenant_repo,
                 mail_org_repo,
+                mail_notice_repo,
             );
         }
         tracing::info!("Mail consumer spawned");
@@ -3183,6 +3188,10 @@ where
     .with_rate_limit_buckets(Arc::new(axiam_db::SurrealRateLimitBucketRepository::new(
         db_handle.clone(),
     )))
+    // O-7b (L5): email-change notices dead for more than thirty days.
+    .with_email_change_notices(Arc::new(axiam_db::SurrealAccountLockReportRepository::new(
+        db_handle.clone(),
+    )))
     // T-470: `vault_pki` revocations a revoke request could not forward.
     .with_vault_revocations(Arc::new(cert_service.clone()))
     .with_step_for_tests(opts.cleanup_step_for_tests.take());
@@ -3328,9 +3337,16 @@ where
             egress: email_outbound.clone(),
             email_verification_service: email_verification_service.clone(),
             password_reset_service: password_reset_service.clone(),
-            account_lock_report_repo: axiam_db::SurrealAccountLockReportRepository::new(
-                pool.handle_for_repo(),
-            ),
+            account_lock_report_repo: {
+                let repo =
+                    axiam_db::SurrealAccountLockReportRepository::new(pool.handle_for_repo());
+                // O-7b: the redemption writes the user row, so it forgets the
+                // cached copy the user repository would otherwise serve.
+                match &record_caches {
+                    Some(c) => repo.with_record_caches(Arc::clone(c)),
+                    None => repo,
+                }
+            },
         },
         events: bundles::EventsState {
             reactor_repo: reactor_repo.clone(),

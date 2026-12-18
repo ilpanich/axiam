@@ -9,34 +9,54 @@
 //!
 //! The link opens a confirmation page in the console; nothing happens until the
 //! page POSTs to [`report_email_change`], so a mail scanner that pre-fetches
-//! the link changes nothing. The POST, when the link is live:
+//! the link changes nothing. The link's secret travels in the URL fragment
+//! (`#token=`), which no server or proxy log sees (O-7b). The POST, when the
+//! link is live and its tenant is not deleted:
 //!
-//! 1. spends the link and files an [`AccountLockReport`] in one transaction;
-//! 2. locks the account (`UserStatus::Locked`), puts the old address back and
-//!    marks it verified — it just proved control, and the unlock's reset mail
-//!    must not go to whoever changed it;
+//! 1. in ONE transaction (O-7b, L2; the repository's `redeem_notice`): spends
+//!    the link, voids every other unused notice of the account (H2a), locks
+//!    the account (`UserStatus::Locked`), puts the old address back marked
+//!    verified unless another account holds it — then the current address is
+//!    unverified instead (H2b) — deletes the account's pending reset and
+//!    verification links, and files an [`AccountLockReport`] marked
+//!    `lock_incomplete`. No link is redeemed while the account already has
+//!    an open report;
+//! 2. wipes the credentials (D-a) through the paths the rest of AXIAM uses: the
+//!    password is replaced through the user repository (which drops the OPAQUE
+//!    record and moves the credential epoch), and every TOTP secret and
+//!    WebAuthn credential goes through `MfaMethodService::reset_mfa`, the code
+//!    behind `POST /users/{id}/reset-mfa`;
 //! 3. ends every session, session refresh token and OAuth2 refresh token
-//!    (`AuthService::revoke_all_sessions`, the routine password reset and
-//!    account deletion use) and drops the subject's cached authorization;
-//! 4. writes the audit trail.
+//!    (`AuthService::revoke_all_sessions`) and drops the subject's cached
+//!    authorization;
+//! 4. clears `lock_incomplete` only when 2 and 3 all succeeded; otherwise the
+//!    failure is logged and audited (`account.lock_incomplete`) and the flag
+//!    stays, so the unlock completes the wipe first (fail closed);
+//! 5. writes the audit trail.
 //!
 //! Whatever happened, the POST answers the same `200 {"received": true}`.
 //!
 //! A reviewer holding `users:review_lock_reports` lists and reads the reports
-//! and unlocks the account ([`unlock`]): the report is resolved, the password
-//! is replaced by an unusable one (whoever changed the address may know the
-//! old one), the account is made `Active`, and a password-reset mail goes to
-//! the restored address. Whether the request is legitimate is the reviewer's
-//! call; AXIAM gives them the record and the audit trail.
+//! and unlocks the account ([`unlock`]), choosing where the reset mail goes
+//! (D-b): back to the report's old address (`restore_previous`, refused 409
+//! while another account holds it) or to its new one (`reject_report`). The
+//! unlock completes the wipe, puts the account on the chosen address, marked
+//! verified, replaces the password, makes the account `Active`, resolves the
+//! report LAST (L3: an unlock that fails part-way leaves it open for a retry)
+//! and mails the reset to that address and no other. Whether the request is
+//! legitimate is the reviewer's call, checked out of band; AXIAM gives them
+//! the record and the audit trail.
 //!
 //! A locked account cannot unlock itself: sign-in refuses `Locked`, and a
-//! password reset writes the password without touching the status.
+//! password reset writes the password without touching the status. While a
+//! report is open, the legacy `POST /users/{id}/unlock` and a
+//! `PUT /users/{id}` that sets `Active` answer 409 ([`refuse_if_open_report`]).
 
 use actix_web::{HttpRequest, HttpResponse, web};
 use axiam_core::error::AxiamError;
 use axiam_core::models::account_lock_report::{
     AccountLockReport, AccountLockReportStatus, CreateEmailChangeNotice,
-    EMAIL_CHANGE_NOTICE_VALIDITY_DAYS, EmailChangeNotice, NoticeRedemption,
+    EMAIL_CHANGE_NOTICE_VALIDITY_DAYS, EmailChangeNotice, NoticeRedemption, UnlockOutcome,
 };
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::mail::{MailType, OutboundMailMessage};
@@ -71,6 +91,9 @@ pub const AUDIT_ACCOUNT_LOCKED: &str = "account.locked";
 pub const AUDIT_REPORT_RESOLVED: &str = "account.lock_report_resolved";
 /// Audit action: a reviewer unlocked the account.
 pub const AUDIT_ACCOUNT_UNLOCKED: &str = "account.unlocked";
+/// Audit action: a step of the lock (password, factors, sessions) failed; the
+/// report stays `lock_incomplete` and the unlock completes it (O-7b, L2).
+pub const AUDIT_LOCK_INCOMPLETE: &str = "account.lock_incomplete";
 
 /// The longest resolution note a reviewer may write (the column's ASSERT).
 const MAX_NOTE_LEN: usize = 2000;
@@ -122,8 +145,14 @@ pub struct ListReportsQuery {
 }
 
 /// Body of `POST /api/v1/account-lock-reports/{report_id}/unlock`.
-#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct UnlockRequest {
+    /// Where the password-reset mail goes, and so which address the account
+    /// is put on, verified: `restore_previous` (the report's `old_email`; the
+    /// report is genuine) or `reject_report` (the report's `new_email`; the
+    /// change was genuine). Required. Verify the person out of band, never
+    /// through either mailbox.
+    pub outcome: UnlockOutcome,
     /// The reviewer's note: how the request was checked. Recorded on the
     /// report; at most 2000 characters.
     #[serde(default)]
@@ -138,10 +167,42 @@ pub struct UnlockResponse {
     /// The account's status after the unlock (`Active` unless it was in a
     /// state other than `Locked`, which the unlock leaves alone).
     pub account_status: UserStatus,
-    /// Whether a password-reset mail was enqueued to the account's address.
-    /// `false` for an account whose password is not AXIAM's (directory or
-    /// federated) and when the daily reset limit refused it.
+    /// Whether a password-reset mail was enqueued to the address `outcome`
+    /// chose. `false` for an account whose password is not AXIAM's (directory
+    /// or federated) and when the daily reset limit refused it.
     pub password_reset_sent: bool,
+}
+
+// ---------------------------------------------------------------------------
+// The guard of the other reactivation paths (D-a)
+// ---------------------------------------------------------------------------
+
+/// `409` while `user_id` has an open account-lock report (O-7b, D-a).
+///
+/// Called by the legacy `POST /api/v1/users/{id}/unlock` and by
+/// `PUT /api/v1/users/{id}` when it would set the account `Active`: while a
+/// report is open, only the report's own unlock (which completes the
+/// credential wipe and lets the reviewer choose the reset target) reactivates
+/// the account. The legacy paths would re-enable whatever credential the
+/// person who changed the address knows or planted.
+pub(crate) async fn refuse_if_open_report<C: Connection + Clone>(
+    state: &AppState<C>,
+    tenant_id: Uuid,
+    user_id: Uuid,
+) -> Result<(), AxiamError> {
+    if state
+        .mail
+        .account_lock_report_repo
+        .has_open_report(tenant_id, user_id)
+        .await?
+    {
+        return Err(AxiamError::Conflict {
+            reason: "the account is locked by an open account-lock report; resolve it with \
+                     POST /api/v1/account-lock-reports/{id}/unlock"
+                .into(),
+        });
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -203,8 +264,11 @@ pub(crate) async fn notify_previous_address<C: Connection + Clone>(
         .await
         .map(|t| t.organization_id)
         .unwrap_or_else(|_| Uuid::nil());
+    // O-7b: the secret goes in the fragment, which the browser keeps to
+    // itself: no access log, proxy or `Referer` carries it. The landing page
+    // reads `#token=` (and still `?token=` from links mailed before).
     let report_url = state.auth_config.public_link(&format!(
-        "/auth/email-change-report?tenant_id={}&change_id={}&token={raw_token}",
+        "/auth/email-change-report?tenant_id={}&change_id={}#token={raw_token}",
         after.tenant_id, notice.id
     ));
     let msg = OutboundMailMessage {
@@ -291,12 +355,23 @@ async fn redeem_and_lock<C: Connection + Clone>(
     http_req: &HttpRequest,
     req: &ReportEmailChangeRequest,
 ) -> Result<(), AxiamError> {
+    // L5: a deleted (tombstoned) tenant's notices are dead at once. SB-03's
+    // admission reads a tombstone as "no such tenant". A suspended tenant is
+    // still served: locking an account is protective, and a suspension is
+    // lifted with the accounts as they were.
+    match axiam_core::models::tenant::TenantAdmission::admit(&state.tenant_repo, req.tenant_id)
+        .await
+    {
+        Ok(()) | Err(AxiamError::TenantSuspended) => {}
+        Err(_) => return Ok(()),
+    }
+
     let token_hash = crate::handlers::gdpr::sha256_hex(&req.token);
     let repo = &state.mail.account_lock_report_repo;
 
     // Read by (tenant, change id), compare the hash in constant time. The
     // redemption below checks it again inside its write, together with
-    // "unused" and "unexpired" at the datastore's clock.
+    // "unused", "unexpired" (at the datastore's clock) and "no open report".
     let Some(notice) = repo.get_notice(req.tenant_id, req.change_id).await? else {
         return Ok(());
     };
@@ -309,6 +384,9 @@ async fn redeem_and_lock<C: Connection + Clone>(
         return Ok(());
     }
 
+    // One transaction: spent, siblings voided, account locked and its address
+    // restored (or unverified), its pending links deleted, the report filed
+    // `lock_incomplete`.
     let (notice, report) = match repo
         .redeem_notice(req.tenant_id, req.change_id, &token_hash)
         .await?
@@ -333,12 +411,13 @@ async fn redeem_and_lock<C: Connection + Clone>(
     )
     .await;
 
-    lock_account(state, authz, &notice, &report, ip).await
+    complete_lock(state, authz, &notice, &report, ip).await
 }
 
-/// Lock the account a report was filed for, restore its previous address and
-/// end every bearer credential it holds.
-async fn lock_account<C: Connection + Clone>(
+/// The rest of the lock, after the redemption's transaction locked the account
+/// (O-7b, D-a and L2): wipe the credentials, end every bearer credential, and
+/// record whether all of it happened.
+async fn complete_lock<C: Connection + Clone>(
     state: &AppState<C>,
     authz: &AuthzData,
     notice: &EmailChangeNotice,
@@ -346,54 +425,44 @@ async fn lock_account<C: Connection + Clone>(
     ip: Option<String>,
 ) -> Result<(), AxiamError> {
     let (tenant_id, user_id) = (notice.tenant_id, notice.user_id);
-    let current = state.user_repo.get_by_id(tenant_id, user_id).await?;
-    if matches!(current.status, UserStatus::Deleted | UserStatus::Anonymized) {
+    let repo = &state.mail.account_lock_report_repo;
+    let account = match state.user_repo.get_by_id(tenant_id, user_id).await {
+        Ok(account) => account,
+        // Gone or erased: nothing is left to wipe.
+        Err(AxiamError::NotFound { .. }) => {
+            let _ = repo.set_lock_incomplete(tenant_id, report.id, false).await;
+            return Ok(());
+        }
+        Err(other) => {
+            record_lock_incomplete(state, report, &["read_account"], ip).await;
+            return Err(other);
+        }
+    };
+    if matches!(account.status, UserStatus::Deleted | UserStatus::Anonymized) {
+        let _ = repo.set_lock_incomplete(tenant_id, report.id, false).await;
         return Ok(());
     }
 
-    // The previous address comes back, verified: following the link proved
-    // control of it, and the unlock's reset mail goes to it. A write of the
-    // address also deletes the account's unconsumed verification and reset
-    // tokens (the repository's item A), so a pending link to the new address
-    // dies with the change.
-    let restore = UpdateUser {
-        status: Some(UserStatus::Locked),
-        email: (current.email != notice.old_email).then(|| notice.old_email.clone()),
-        email_verified_at: Some(Some(Utc::now())),
-        ..Default::default()
-    };
-    let (locked, restored) = match state.user_repo.update(tenant_id, user_id, restore).await {
-        Ok(user) => (user, true),
-        // The previous address now belongs to another account of the tenant
-        // (the unique index): lock without restoring, so the account is still
-        // stopped; the reviewer sees both addresses on the report.
-        Err(AxiamError::AlreadyExists { .. }) | Err(AxiamError::Conflict { .. }) => {
-            let user = state
-                .user_repo
-                .update(
-                    tenant_id,
-                    user_id,
-                    UpdateUser {
-                        status: Some(UserStatus::Locked),
-                        ..Default::default()
-                    },
-                )
-                .await?;
-            (user, false)
-        }
-        Err(other) => return Err(other),
-    };
-
-    // Every session, session refresh token and OAuth2 refresh token; the
-    // access tokens are session-bound and die with their session.
-    let revocation = state
-        .auth_service
-        .revoke_all_sessions(tenant_id, user_id)
+    let failed = wipe_credentials(state, authz, tenant_id, user_id, true).await;
+    state
+        .ssf
+        .emitter
+        .account_disabled(tenant_id, &account)
         .await;
-    if let Err(error) = authz.get_ref().invalidate_subject(tenant_id, user_id).await {
-        tracing::error!(%tenant_id, %user_id, %error, "O-7: authz cache not invalidated");
+
+    let mut failed: Vec<&'static str> = failed;
+    if failed.is_empty()
+        && let Err(error) = repo.set_lock_incomplete(tenant_id, report.id, false).await
+    {
+        tracing::error!(
+            %tenant_id, %user_id, report_id = %report.id, %error,
+            "O-7b: the lock completed but the report still reads lock_incomplete"
+        );
+        failed.push("report_flag");
     }
-    state.ssf.emitter.account_disabled(tenant_id, &locked).await;
+    if !failed.is_empty() && failed != ["report_flag"] {
+        record_lock_incomplete(state, report, &failed, ip.clone()).await;
+    }
 
     append_audit(
         state,
@@ -407,12 +476,123 @@ async fn lock_account<C: Connection + Clone>(
             "user_id": user_id,
             "report_id": report.id,
             "change_id": notice.id,
-            "previous_address_restored": restored,
-            "sessions_revoked": revocation.is_ok(),
+            "previous_address_restored": report.previous_address_restored,
+            "lock_complete": failed.is_empty(),
         }),
     )
     .await;
-    revocation
+    Ok(())
+}
+
+/// The lock could not finish: the report keeps `lock_incomplete` (the
+/// redemption set it), and the failure is logged and audited (O-7b, L2).
+async fn record_lock_incomplete<C: Connection + Clone>(
+    state: &AppState<C>,
+    report: &AccountLockReport,
+    failed: &[&'static str],
+    ip: Option<String>,
+) {
+    tracing::error!(
+        tenant_id = %report.tenant_id,
+        user_id = %report.user_id,
+        report_id = %report.id,
+        failed_steps = ?failed,
+        "O-7b: the account is locked but the lock is incomplete; the unlock completes it"
+    );
+    if let Err(error) = state
+        .audit_repo
+        .append(CreateAuditLogEntry {
+            tenant_id: report.tenant_id,
+            actor_id: report.user_id,
+            actor_type: ActorType::System,
+            action: AUDIT_LOCK_INCOMPLETE.to_owned(),
+            resource_id: Some(report.user_id),
+            outcome: AuditOutcome::Failure,
+            ip_address: ip,
+            metadata: Some(serde_json::json!({
+                "user_id": report.user_id,
+                "report_id": report.id,
+                "failed_steps": failed,
+            })),
+            organization_id: None,
+        })
+        .await
+    {
+        tracing::error!(%error, "O-7b: audit row not written");
+    }
+}
+
+/// Remove every credential the account holds and end every bearer credential
+/// (O-7b, D-a). Every step runs whatever the others did; the names of the
+/// steps that failed are returned.
+///
+/// * The password (`scramble_password`), through the user repository's write
+///   of the hash: the same path the unlock takes, which deletes the OPAQUE
+///   record and moves the credential epoch in its transaction. A directory
+///   account has no local password (the repository refuses one); its
+///   directory password is a documented residual.
+/// * Every TOTP secret (confirmed or pending) and every WebAuthn credential,
+///   through `MfaMethodService::reset_mfa`, the code behind
+///   `POST /users/{id}/reset-mfa`. A tenant that enforces MFA makes the owner
+///   enrol again at the next sign-in.
+/// * Every session, session refresh token and OAuth2 refresh token, and the
+///   subject's cached authorization decisions.
+async fn wipe_credentials<C: Connection + Clone>(
+    state: &AppState<C>,
+    authz: &AuthzData,
+    tenant_id: Uuid,
+    user_id: Uuid,
+    scramble_password: bool,
+) -> Vec<&'static str> {
+    let mut failed = Vec::new();
+    if scramble_password {
+        match state.user_repo.get_by_id(tenant_id, user_id).await {
+            Ok(account) if account.is_directory_account() => {}
+            Ok(_) => {
+                let pepper = state.auth_config.pepper.as_ref().map(|p| p.expose_secret());
+                let written = match axiam_auth::password::hash_password(&generate_token(), pepper) {
+                    Ok(hash) => state
+                        .user_repo
+                        .update(
+                            tenant_id,
+                            user_id,
+                            UpdateUser {
+                                password_hash: Some(hash),
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                        .map(|_| ()),
+                    Err(e) => Err(AxiamError::Crypto(e.to_string())),
+                };
+                if let Err(error) = written {
+                    tracing::error!(%tenant_id, %user_id, %error, "O-7b: password not scrambled");
+                    failed.push("password");
+                }
+            }
+            Err(error) => {
+                tracing::error!(%tenant_id, %user_id, %error, "O-7b: account not read");
+                failed.push("password");
+            }
+        }
+    }
+    if let Err(error) = state.mfa_method_service.reset_mfa(tenant_id, user_id).await {
+        tracing::error!(%tenant_id, %user_id, %error, "O-7b: MFA factors not removed");
+        failed.push("mfa_factors");
+    }
+    if let Err(error) = state
+        .auth_service
+        .revoke_all_sessions(tenant_id, user_id)
+        .await
+    {
+        tracing::error!(%tenant_id, %user_id, %error, "O-7b: sessions not revoked");
+        failed.push("sessions");
+    }
+    if let Err(error) = authz.get_ref().invalidate_subject(tenant_id, user_id).await {
+        tracing::error!(%tenant_id, %user_id, %error, "O-7b: authz cache not invalidated");
+        failed.push("authz_cache");
+    }
+    failed
 }
 
 // ---------------------------------------------------------------------------
@@ -486,11 +666,15 @@ pub async fn get<C: Connection + Clone>(
 
 /// `POST /api/v1/account-lock-reports/{report_id}/unlock`
 ///
-/// Resolves an open report and unlocks its account by resetting the password:
-/// the stored password is replaced by an unusable one (whoever changed the
-/// address may know the old one), every session and refresh token is revoked,
-/// a `Locked` account becomes `Active`, and a password-reset mail goes to the
-/// account's address — the previous address the report restored.
+/// Unlocks the account of an open report, sending the password reset to the
+/// address the reviewer chose (`outcome`, O-7b D-b): the report's `old_email`
+/// (`restore_previous`) or its `new_email` (`reject_report`), and no other.
+/// In order: the lock's credential wipe is completed (every TOTP secret and
+/// WebAuthn credential, every session and refresh token); the account is put
+/// on the chosen address, marked verified, its password replaced by an
+/// unusable one, and a `Locked` account made `Active`; the report is resolved
+/// LAST (L3), so an unlock that fails part-way leaves it open and can simply
+/// be retried; then the reset mail is sent.
 #[utoipa::path(
     post,
     path = "/api/v1/account-lock-reports/{report_id}/unlock",
@@ -498,11 +682,11 @@ pub async fn get<C: Connection + Clone>(
     params(("report_id" = Uuid, Path, description = "Report ID")),
     request_body = UnlockRequest,
     responses(
-        (status = 200, description = "Report resolved, account unlocked, reset mail enqueued", body = UnlockResponse),
-        (status = 400, description = "`validation_error`: the note is longer than 2000 characters"),
+        (status = 200, description = "Account unlocked on the chosen address, report resolved, reset mail enqueued to that address", body = UnlockResponse),
+        (status = 400, description = "`validation_error`: `outcome` is missing or not `restore_previous`/`reject_report`, or the note is longer than 2000 characters"),
         (status = 403, description = "Missing `users:review_lock_reports`, a token minted for an OAuth2 client, or the report is about the caller's own account"),
-        (status = 404, description = "No such report in the tenant"),
-        (status = 409, description = "The report is already resolved"),
+        (status = 404, description = "No such report in the tenant, or its account no longer exists"),
+        (status = 409, description = "`conflict`: the report is already resolved, or the address `outcome` chose belongs to another account of the tenant (use the other outcome or resolve the conflict first); the report stays open"),
     ),
     security(("bearer" = []))
 )]
@@ -512,16 +696,21 @@ pub async fn unlock<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
-    body: Option<web::Json<UnlockRequest>>,
+    body: Option<web::Json<serde_json::Value>>,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new(REVIEW_PERMISSION, Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
         .await?;
     user.require_console_sign_in()?;
     let report_id = path.into_inner();
-    let note = body
+    let body: UnlockRequest = body
         .map(|b| b.into_inner())
-        .unwrap_or_default()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .ok_or_else(|| AxiamError::Validation {
+            message: "outcome is required: restore_previous or reject_report".into(),
+        })?;
+    let outcome = body.outcome;
+    let note = body
         .resolution_note
         .map(|n| n.trim().to_owned())
         .filter(|n| !n.is_empty());
@@ -546,39 +735,52 @@ pub async fn unlock<C: Connection + Clone>(
         }
         .into());
     }
-    let Some(report) = repo
-        .resolve_report(tenant_id, report_id, user.user_id, note)
-        .await?
-    else {
-        return Err(AxiamError::Conflict {
-            reason: "the report is already resolved".into(),
-        }
-        .into());
-    };
-    let ip = client_ip(&http_req);
-    append_audit(
-        &state,
-        tenant_id,
-        user.user_id,
-        ActorType::User,
-        AUDIT_REPORT_RESOLVED,
-        report.user_id,
-        ip.clone(),
-        serde_json::json!({ "user_id": report.user_id, "report_id": report.id }),
-    )
-    .await;
+    if report.status != AccountLockReportStatus::Open {
+        return Err(already_resolved().into());
+    }
 
     let account = state.user_repo.get_by_id(tenant_id, report.user_id).await?;
-    let pepper = state.auth_config.pepper.as_ref().map(|p| p.expose_secret());
+    // The reset goes to one of the two addresses of the report, never a third.
+    let target = match outcome {
+        UnlockOutcome::RestorePrevious => report.old_email.clone(),
+        UnlockOutcome::RejectReport => report.new_email.clone(),
+    };
+    if account.email != target {
+        match state.user_repo.get_by_email(tenant_id, &target).await {
+            Ok(holder) if holder.id != account.id => {
+                return Err(address_taken(outcome).into());
+            }
+            Ok(_) | Err(AxiamError::NotFound { .. }) => {}
+            Err(other) => return Err(other.into()),
+        }
+    }
 
-    // The password goes first: an account must never be Active with a password
-    // the person who changed its address may know. A directory account's
-    // password is its directory's, and the repository refuses a local one.
-    let mut update = UpdateUser::default();
+    // Complete the lock's wipe (a no-op after a complete lock): every factor,
+    // every session and refresh token. A failure stops here, report open.
+    let failed = wipe_credentials(&state, &authz, tenant_id, report.user_id, false).await;
+    if !failed.is_empty() {
+        return Err(AxiamError::Internal(format!(
+            "the unlock could not complete the lock ({}); the report stays open, retry",
+            failed.join(", ")
+        ))
+        .into());
+    }
+
+    let pepper = state.auth_config.pepper.as_ref().map(|p| p.expose_secret());
+    // The password goes in the same write: an account must never be Active
+    // with a password the person who changed its address may know. A
+    // directory account's password is its directory's, and the repository
+    // refuses a local one (a documented residual).
+    let mut update = UpdateUser {
+        email: (account.email != target).then(|| target.clone()),
+        // Verified explicitly: the reviewer confirmed the person out of band,
+        // and the address was the account's own before the dispute.
+        email_verified_at: Some(Some(Utc::now())),
+        ..Default::default()
+    };
     if !account.is_directory_account() {
-        let unusable = generate_token();
         update.password_hash = Some(
-            axiam_auth::password::hash_password(&unusable, pepper)
+            axiam_auth::password::hash_password(&generate_token(), pepper)
                 .map_err(|e| AxiamError::Crypto(e.to_string()))?,
         );
     }
@@ -588,10 +790,18 @@ pub async fn unlock<C: Connection + Clone>(
         update.locked_until = Some(None);
         update.last_failed_login_at = Some(None);
     }
-    let unlocked = state
+    let unlocked = match state
         .user_repo
         .update(tenant_id, report.user_id, update)
-        .await?;
+        .await
+    {
+        Ok(user) => user,
+        // The address was taken between the check and the write.
+        Err(AxiamError::AlreadyExists { .. }) | Err(AxiamError::Conflict { .. }) => {
+            return Err(address_taken(outcome).into());
+        }
+        Err(other) => return Err(other.into()),
+    };
     state
         .auth_service
         .revoke_all_sessions(tenant_id, report.user_id)
@@ -600,6 +810,36 @@ pub async fn unlock<C: Connection + Clone>(
         .get_ref()
         .invalidate_subject(tenant_id, report.user_id)
         .await?;
+
+    // LAST (L3): the account change above is complete; a failure before this
+    // point left the report open for a retry.
+    let Some(report) = repo
+        .resolve_report(tenant_id, report_id, user.user_id, note, outcome)
+        .await?
+    else {
+        return Err(already_resolved().into());
+    };
+    if report.lock_incomplete
+        && let Err(error) = repo.set_lock_incomplete(tenant_id, report.id, false).await
+    {
+        tracing::warn!(%error, report_id = %report.id, "O-7b: lock_incomplete not cleared");
+    }
+    let ip = client_ip(&http_req);
+    append_audit(
+        &state,
+        tenant_id,
+        user.user_id,
+        ActorType::User,
+        AUDIT_REPORT_RESOLVED,
+        report.user_id,
+        ip.clone(),
+        serde_json::json!({
+            "user_id": report.user_id,
+            "report_id": report.id,
+            "outcome": outcome.as_str(),
+        }),
+    )
+    .await;
     if account.status == UserStatus::Locked && unlocked.status == UserStatus::Active {
         state
             .ssf
@@ -609,30 +849,26 @@ pub async fn unlock<C: Connection + Clone>(
     }
 
     // The reset mail: the same token and mail a "forgot password" request
-    // produces, to the account's (restored, verified) address.
+    // produces, to the chosen address — and only if that address is still the
+    // account's (the lookup is by address, and must land on this account).
     let password_reset_sent = match state
         .mail
         .password_reset_service
         .initiate_reset(
             tenant_id,
-            &unlocked.email,
+            &target,
             state.auth_config.password_reset_token_expiry_hours,
             pepper,
         )
         .await
     {
-        Ok(Some((raw_token, user_id, expires_at))) => {
+        Ok(Some((raw_token, user_id, expires_at))) if user_id == report.user_id => {
             crate::handlers::password_reset::send_reset_mail(
-                &state,
-                tenant_id,
-                user_id,
-                &unlocked.email,
-                &raw_token,
-                expires_at,
+                &state, tenant_id, user_id, &target, &raw_token, expires_at,
             )
             .await
         }
-        Ok(None) | Err(AxiamError::RateLimited) => false,
+        Ok(_) | Err(AxiamError::RateLimited) => false,
         Err(other) => return Err(other.into()),
     };
 
@@ -647,17 +883,38 @@ pub async fn unlock<C: Connection + Clone>(
         serde_json::json!({
             "user_id": report.user_id,
             "report_id": report.id,
+            "outcome": outcome.as_str(),
             "status": format!("{:?}", unlocked.status),
             "password_reset_sent": password_reset_sent,
         }),
     )
     .await;
 
+    let report = repo
+        .get_report(tenant_id, report.id)
+        .await
+        .unwrap_or(report);
     Ok(HttpResponse::Ok().json(UnlockResponse {
         report,
         account_status: unlocked.status,
         password_reset_sent,
     }))
+}
+
+fn already_resolved() -> AxiamError {
+    AxiamError::Conflict {
+        reason: "the report is already resolved".into(),
+    }
+}
+
+fn address_taken(outcome: UnlockOutcome) -> AxiamError {
+    AxiamError::Conflict {
+        reason: format!(
+            "{}: the address it would put the account on belongs to another account of \
+             the tenant; choose the other outcome or resolve that conflict first",
+            outcome.as_str()
+        ),
+    }
 }
 
 // ---------------------------------------------------------------------------

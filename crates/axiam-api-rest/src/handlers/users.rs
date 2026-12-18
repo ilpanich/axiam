@@ -380,11 +380,12 @@ pub async fn get<C: Connection + Clone>(
     params(("user_id" = Uuid, Path, description = "User ID")),
     request_body = UpdateUserRequest,
     responses(
-        (status = 200, description = "User updated. A caller who changed their own email is sent the verification mail at the new address, which stays unverified (and receives no password reset) until its link is followed", body = UserResponse),
+        (status = 200, description = "User updated. When the email changes (by the user or by an administrator) the new address is sent the verification mail and stays unverified (and receives no password reset) until its link is followed; the previous, verified address is sent an email-change notice", body = UserResponse),
         (status = 400, description = "`validation_error`, including a self-service email change without `current_password`"),
         (status = 401, description = "A self-service email change with a wrong `current_password`"),
         (status = 403, description = "Missing `users:update` on another user, or `authorization_denied`: a console sign-in is required and the caller is updating their own account with a token minted for an OAuth2 client"),
         (status = 404, description = "User not found"),
+        (status = 409, description = "`conflict`: `status: Active` was sent for an account with an open account-lock report; resolve the report instead"),
     ),
     security(("bearer" = []))
 )]
@@ -483,6 +484,28 @@ pub async fn update<C: Connection + Clone>(
     } else {
         None
     };
+
+    // O-7b (D-a): while an account-lock report is open, only the report's own
+    // unlock reactivates the account (it completes the credential wipe and the
+    // reviewer chooses where the reset goes).
+    if input.status == Some(UserStatus::Active) {
+        crate::handlers::account_lock_reports::refuse_if_open_report(&state, scope, target_id)
+            .await?;
+    }
+
+    // O-7b (D-c): ANY write that changes the address clears its verification,
+    // an administrator's as well as the user's own (SEC-050 above). An
+    // administrator's word is not proof that the new mailbox is the person's:
+    // the new address is sent the first-verification mail below, as on a self
+    // change. A writer that sets the verification itself keeps its value.
+    let email_changed = match (&input.email, &before) {
+        (Some(new_email), Some(before)) => new_email != &before.email,
+        (Some(_), None) => true,
+        _ => false,
+    };
+    if email_changed && input.email_verified_at.is_none() {
+        input.email_verified_at = Some(None);
+    }
     let status_before = match input.status {
         Some(_) => before.as_ref().map(|u| u.status.clone()),
         None => None,
@@ -548,7 +571,7 @@ pub async fn update<C: Connection + Clone>(
     // (above) and no password reset is mailed to it. Best-effort, as at user
     // creation: the update is committed, and `resend-verification` mints a
     // fresh link if this one is lost.
-    if email_changed_for_self && updated.email_verified_at.is_none() {
+    if (email_changed_for_self || email_changed) && updated.email_verified_at.is_none() {
         crate::handlers::email_verification::enqueue_verification_email(
             &state,
             updated.tenant_id,
@@ -967,6 +990,9 @@ pub async fn delete<C: Connection + Clone>(
 ///
 /// Resets a locked user account: clears `locked_until`, resets
 /// `failed_login_attempts` to 0, and sets status back to `Active`.
+///
+/// Refused (`409`) while the account has an open account-lock report (O-7b,
+/// D-a): that lock is lifted only by the report's own unlock.
 #[utoipa::path(
     post,
     path = "/api/v1/users/{user_id}/unlock",
@@ -975,6 +1001,7 @@ pub async fn delete<C: Connection + Clone>(
     responses(
         (status = 200, description = "User unlocked", body = UserResponse),
         (status = 404, description = "User not found"),
+        (status = 409, description = "`conflict`: the account has an open account-lock report; resolve it with `POST /api/v1/account-lock-reports/{id}/unlock`"),
     ),
     security(("bearer" = []))
 )]
@@ -989,6 +1016,8 @@ pub async fn unlock<C: Connection + Clone>(
         .await?;
     let user_id = path.into_inner();
     let tenant_id = auth_user.tenant_id;
+    crate::handlers::account_lock_reports::refuse_if_open_report(&state, tenant_id, user_id)
+        .await?;
 
     let update = UpdateUser {
         failed_login_attempts: Some(0),

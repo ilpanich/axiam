@@ -19,8 +19,8 @@ use crate::messages::{MailType, OutboundMailMessage};
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::email_template::TemplateKind;
 use axiam_core::repository::{
-    AuditLogRepository, EmailConfigRepository, EmailTemplateRepository, OrganizationRepository,
-    TenantRepository, UserRepository,
+    AccountLockReportRepository, AuditLogRepository, EmailConfigRepository,
+    EmailTemplateRepository, OrganizationRepository, TenantRepository, UserRepository,
 };
 use axiam_email::EmailEgress;
 use axiam_email::service::EmailService;
@@ -218,7 +218,7 @@ where
 /// that user cannot be read the call returns [`SendError`] and nothing is sent
 /// (SA-14).
 #[allow(clippy::too_many_arguments)]
-pub async fn send_with_retry_and_audit<E, A, U, T, N, O>(
+pub async fn send_with_retry_and_audit<E, A, U, T, N, O, L>(
     msg: &OutboundMailMessage,
     egress: &EmailEgress,
     email_config_repo: &E,
@@ -227,6 +227,7 @@ pub async fn send_with_retry_and_audit<E, A, U, T, N, O>(
     template_repo: &T,
     tenant_repo: &N,
     org_repo: &O,
+    notice_repo: &L,
 ) -> Result<SendOutcome, SendError>
 where
     E: EmailConfigRepository,
@@ -235,6 +236,7 @@ where
     T: EmailTemplateRepository,
     N: TenantRepository,
     O: OrganizationRepository,
+    L: AccountLockReportRepository,
 {
     // 1. Resolve effective email config (tenant → org cascade).
     let email_config = email_config_repo
@@ -335,7 +337,7 @@ where
     //    of recipient straight back to the message and defeated SEC-055. Every
     //    production publisher of those types names a real user, so a lookup
     //    that fails is refused as a send error: nothing is sent.
-    let resolved_address = recipient_for(msg, user_repo).await?;
+    let resolved_address = recipient_for(msg, user_repo, notice_repo).await?;
 
     // 6. Render HTML-safe email (D-18).
     let email_message = render_email(&template, &resolved_address, &ctx);
@@ -417,17 +419,20 @@ where
 ///   changed the address. The publisher (`axiam-api-rest`'s
 ///   `account_lock_reports` module, the type's only producer) writes the
 ///   previous address that it read from the user row and recorded in the
-///   change's `email_change_notice` row. Two guards stay: the user must still
-///   resolve in the message's tenant (SA-14's fail-closed rule, so a message
-///   naming no account sends nothing), and the message must carry the
-///   `change_id` it was published for. What protects the address itself is
-///   the internal queue's server-only signature (SA-14), as for
-///   `Notification`.
+///   change's `email_change_notice` row. The user must still resolve in the
+///   message's tenant (SA-14's fail-closed rule, so a message naming no
+///   account sends nothing), and the exception is bound to the notice record
+///   (O-7b, L4): the message's `change_id` must name a notice of the
+///   message's tenant, for the same account, still unused, whose `old_email`
+///   is exactly `to_address`. Anything else is dropped and logged: a message
+///   cannot pick its own recipient, even one that passed the internal
+///   queue's signature (SA-14).
 /// * Every other type: the user record's current address, whatever
 ///   `to_address` says. A failed lookup is a send error and nothing is sent.
-pub async fn recipient_for<U: UserRepository>(
+pub async fn recipient_for<U: UserRepository, L: AccountLockReportRepository>(
     msg: &OutboundMailMessage,
     user_repo: &U,
+    notice_repo: &L,
 ) -> Result<String, SendError> {
     if msg.mail_type == MailType::Notification {
         return Ok(msg.to_address.clone());
@@ -450,12 +455,12 @@ pub async fn recipient_for<U: UserRepository>(
     if msg.mail_type != MailType::EmailChangeNotice {
         return Ok(user.email);
     }
-    let names_its_change = msg
+    let change_id = msg
         .template_context
         .get("change_id")
         .and_then(serde_json::Value::as_str)
-        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok());
-    if !names_its_change || msg.to_address.trim().is_empty() {
+        .and_then(|id| uuid::Uuid::parse_str(id).ok());
+    let Some(change_id) = change_id.filter(|_| !msg.to_address.trim().is_empty()) else {
         warn!(
             user_id = %msg.user_id,
             tenant_id = %msg.tenant_id,
@@ -464,6 +469,46 @@ pub async fn recipient_for<U: UserRepository>(
         return Err(SendError(
             "O-7: an email-change notice must name its change and the previous address".into(),
         ));
+    };
+    // O-7b (L4): the exception holds only for the notice record it was
+    // published for. Read at send time, so a notice spent (or voided by a
+    // redemption) before its mail went out is not sent.
+    let notice = match notice_repo.get_notice(msg.tenant_id, change_id).await {
+        Ok(notice) => notice,
+        Err(e) => {
+            warn!(
+                user_id = %msg.user_id,
+                tenant_id = %msg.tenant_id,
+                %change_id,
+                error = %e,
+                "O-7b: the email-change notice record could not be read — not sending"
+            );
+            return Err(SendError(
+                "O-7b: the email-change notice record could not be read".into(),
+            ));
+        }
+    };
+    let bound = notice.as_ref().is_some_and(|n| {
+        n.user_id == user.id && n.old_email == msg.to_address && n.used_at.is_none()
+    });
+    if !bound {
+        // The reason is logged without any address (D-16).
+        let reason = match &notice {
+            None => "no such notice in the tenant",
+            Some(n) if n.user_id != user.id => "the notice is another account's",
+            Some(n) if n.used_at.is_some() => "the notice is already used",
+            Some(_) => "the address is not the notice's previous address",
+        };
+        warn!(
+            user_id = %msg.user_id,
+            tenant_id = %msg.tenant_id,
+            %change_id,
+            reason,
+            "O-7b: an email-change notice message that its notice record does not vouch for — dropped"
+        );
+        return Err(SendError(format!(
+            "O-7b: the email-change notice was dropped: {reason}"
+        )));
     }
     Ok(msg.to_address.clone())
 }
@@ -575,7 +620,7 @@ where
 /// SA-14 (N3): every delivery passes [`open_mail_delivery`] first (`gate`),
 /// and a retry copy is re-sealed with `signer` — fresh nonce and `issued_at`.
 #[allow(clippy::too_many_arguments)]
-pub async fn start_mail_consumer<E, A, U, T, N, O>(
+pub async fn start_mail_consumer<E, A, U, T, N, O, L>(
     channel: Channel,
     gate: InternalQueueGate,
     signer: InternalSigner,
@@ -586,6 +631,7 @@ pub async fn start_mail_consumer<E, A, U, T, N, O>(
     template_repo: T,
     tenant_repo: N,
     org_repo: O,
+    notice_repo: L,
 ) where
     E: EmailConfigRepository + 'static,
     A: AuditLogRepository + 'static,
@@ -593,6 +639,7 @@ pub async fn start_mail_consumer<E, A, U, T, N, O>(
     T: EmailTemplateRepository + 'static,
     N: TenantRepository + 'static,
     O: OrganizationRepository + 'static,
+    L: AccountLockReportRepository + 'static,
 {
     info!("Starting mail AMQP consumer");
 
@@ -657,6 +704,7 @@ pub async fn start_mail_consumer<E, A, U, T, N, O>(
             &template_repo,
             &tenant_repo,
             &org_repo,
+            &notice_repo,
         )
         .await;
 

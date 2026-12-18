@@ -6312,10 +6312,20 @@ pub trait AccountLockReportRepository: Send + Sync {
         Output = AxiamResult<Option<crate::models::account_lock_report::EmailChangeNotice>>,
     > + Send;
 
-    /// Spend the notice `change_id` of `tenant_id` and file its report, in one
-    /// transaction. Only a notice that is unused, unexpired at the datastore's
-    /// clock, and whose stored hash is `token_hash` is spent; anything else is
-    /// `NotRedeemed` and writes nothing.
+    /// Spend the notice `change_id` of `tenant_id`, lock its account and file
+    /// its report, in one transaction (O-7b, L2). Only a notice that is
+    /// unused, unexpired at the datastore's clock, whose stored hash is
+    /// `token_hash`, and whose account has no open report is spent; anything
+    /// else is `NotRedeemed` and writes nothing.
+    ///
+    /// In the same transaction: every other unused notice of the account is
+    /// voided (H2a); the account becomes `Locked`; its previous address is put
+    /// back, verified, unless another account of the tenant holds it, in which
+    /// case the current address is marked unverified instead (H2b); every
+    /// unconsumed reset and verification token of the account is deleted; a
+    /// pending erasure request records `Locked` as its prior status; and the
+    /// report is filed with `lock_incomplete` set. The credential wipe and
+    /// the session revocation are the caller's, after this returns.
     fn redeem_notice(
         &self,
         tenant_id: Uuid,
@@ -6342,18 +6352,43 @@ pub trait AccountLockReportRepository: Send + Sync {
         report_id: Uuid,
     ) -> impl Future<Output = AxiamResult<crate::models::account_lock_report::AccountLockReport>> + Send;
 
-    /// Resolve an OPEN report: `Some(report)` when this call moved it to
-    /// `resolved`, `None` when it was already resolved. `NotFound` when the
-    /// tenant has no such report.
+    /// Resolve an OPEN report with the reviewer's `outcome`: `Some(report)`
+    /// when this call moved it to `resolved`, `None` when it was already
+    /// resolved. `NotFound` when the tenant has no such report.
     fn resolve_report(
         &self,
         tenant_id: Uuid,
         report_id: Uuid,
         resolved_by: Uuid,
         resolution_note: Option<String>,
+        outcome: crate::models::account_lock_report::UnlockOutcome,
     ) -> impl Future<
         Output = AxiamResult<Option<crate::models::account_lock_report::AccountLockReport>>,
     > + Send;
+
+    /// Whether `user_id` of `tenant_id` has an OPEN report (O-7b, D-a): while
+    /// it does, only the report's own unlock reactivates the account.
+    fn has_open_report(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+    ) -> impl Future<Output = AxiamResult<bool>> + Send;
+
+    /// Set or clear the report's `lock_incomplete` flag (O-7b, L2).
+    fn set_lock_incomplete(
+        &self,
+        tenant_id: Uuid,
+        report_id: Uuid,
+        incomplete: bool,
+    ) -> impl Future<Output = AxiamResult<()>> + Send;
+
+    /// Delete, across every tenant, the notices that were used before
+    /// `dead_before` or expired before it (O-7b, L5): notices dead for longer
+    /// than the retention. Returns how many went.
+    fn sweep_notices(
+        &self,
+        dead_before: DateTime<Utc>,
+    ) -> impl Future<Output = AxiamResult<u64>> + Send;
 }
 
 // ---------------------------------------------------------------------------

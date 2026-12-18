@@ -6,7 +6,7 @@ use axiam_core::error::AxiamResult;
 use axiam_core::id::new_id;
 use axiam_core::models::account_lock_report::{
     AccountLockReport, AccountLockReportStatus, CreateEmailChangeNotice, EmailChangeNotice,
-    NoticeRedemption,
+    NoticeRedemption, UnlockOutcome,
 };
 use axiam_core::repository::{AccountLockReportRepository, PaginatedResult, Pagination};
 use chrono::{DateTime, Utc};
@@ -17,6 +17,7 @@ use uuid::Uuid;
 use crate::error::DbError;
 use crate::handle::DbHandle;
 use crate::helpers::{CountRow, classify_write_error, parse_uuid, retry_on_write_conflict};
+use crate::record_cache::RecordCaches;
 
 #[derive(SurrealValue)]
 struct NoticeRow {
@@ -75,6 +76,10 @@ struct ReportRow {
     resolved_at: Option<DateTime<Utc>>,
     resolved_by: Option<String>,
     resolution_note: Option<String>,
+    previous_address_restored: Option<bool>,
+    current_email: Option<String>,
+    lock_incomplete: Option<bool>,
+    outcome: Option<String>,
 }
 
 impl std::fmt::Debug for ReportRow {
@@ -110,6 +115,19 @@ impl ReportRow {
                 .map(|id| parse_uuid(id, "resolved_by"))
                 .transpose()?,
             resolution_note: self.resolution_note,
+            // Rows filed before schema v125 carry none of the O-7b fields.
+            // Read conservatively: such a lock never wiped the credentials, so
+            // it is incomplete, and whether it restored the previous address
+            // is not known, so it is not claimed.
+            previous_address_restored: self.previous_address_restored.unwrap_or(false),
+            current_email: self.current_email,
+            lock_incomplete: self.lock_incomplete.unwrap_or(true),
+            outcome: self
+                .outcome
+                .as_deref()
+                .map(str::parse::<UnlockOutcome>)
+                .transpose()
+                .map_err(DbError::Serialization)?,
         })
     }
 }
@@ -117,23 +135,28 @@ impl ReportRow {
 #[derive(Debug, SurrealValue)]
 struct RedeemRow {
     found: bool,
+    user_id: Option<String>,
 }
 
 const NOTICE_COLUMNS: &str = "meta::id(id) AS record_id, tenant_id, user_id, old_email, \
      new_email, token_hash, created_at, expires_at, used_at";
 const REPORT_COLUMNS: &str = "meta::id(id) AS record_id, tenant_id, user_id, change_id, \
      old_email, new_email, changed_at, reported_at, status, resolved_at, resolved_by, \
-     resolution_note";
+     resolution_note, previous_address_restored, current_email, lock_incomplete, outcome";
 
 /// SurrealDB-backed [`AccountLockReportRepository`].
 pub struct SurrealAccountLockReportRepository<C: Connection> {
     db: DbHandle<C>,
+    /// The process's record caches, when enabled: the redemption writes the
+    /// user row directly, so it forgets the cached copy itself (O-7b, L2).
+    record_caches: Option<std::sync::Arc<RecordCaches>>,
 }
 
 impl<C: Connection> Clone for SurrealAccountLockReportRepository<C> {
     fn clone(&self) -> Self {
         Self {
             db: self.db.clone(),
+            record_caches: self.record_caches.clone(),
         }
     }
 }
@@ -141,7 +164,19 @@ impl<C: Connection> Clone for SurrealAccountLockReportRepository<C> {
 impl<C: Connection> SurrealAccountLockReportRepository<C> {
     /// A repository over `db`.
     pub fn new(db: impl Into<DbHandle<C>>) -> Self {
-        Self { db: db.into() }
+        Self {
+            db: db.into(),
+            record_caches: None,
+        }
+    }
+
+    /// Forget the locked account's cached record after a redemption, as every
+    /// writer of the user row does. Give it the caches the user repository
+    /// holds.
+    #[must_use]
+    pub fn with_record_caches(mut self, caches: std::sync::Arc<RecordCaches>) -> Self {
+        self.record_caches = Some(caches);
+        self
     }
 
     async fn report_by_change(
@@ -239,32 +274,91 @@ impl<C: Connection> AccountLockReportRepository for SurrealAccountLockReportRepo
         change_id: Uuid,
         token_hash: &str,
     ) -> AxiamResult<NoticeRedemption> {
-        // One transaction: the link is spent and its report filed together, so
-        // a link can never be spent without a report a reviewer will see, nor
-        // file two (`change_id` is UNIQUE on the report as well). Every
-        // condition is checked inside the write, at the datastore's clock.
+        // One transaction (O-7b, L2): the link is spent, the account locked and
+        // the report filed together, so a link can never be spent without a
+        // locked account and a report a reviewer will see, nor file two
+        // (`change_id` is UNIQUE on the report as well). Every condition is
+        // checked inside the write, at the datastore's clock.
+        //
+        // * No redemption while the account has an OPEN report (H2a): a link
+        //   of an earlier or later change must not move the account again
+        //   while a reviewer has it.
+        // * Every other unused notice of the account is voided (H2a): a chain
+        //   A -> B -> C reported from A leaves B no link to take it back.
+        // * The previous address is restored only when no OTHER account of the
+        //   tenant holds it (the unique index would refuse it). Otherwise the
+        //   account keeps its address, which is no longer trusted: its
+        //   verification is cleared (H2b).
+        // * Either way every unconsumed reset and verification token of the
+        //   account is deleted: they were mailed to an address of the dispute,
+        //   and the unlock mails a fresh reset to the address the reviewer
+        //   chooses.
+        // * A pending erasure request records `Locked` as its prior status, as
+        //   every status write does (SR3-1), so cancelling it cannot reopen
+        //   the account.
+        // * The report is filed with `lock_incomplete = true`: the credential
+        //   wipe and the session revocation run after this transaction, and the
+        //   caller clears the flag only when they all succeeded (fail closed).
         const REDEEM: &str = "BEGIN TRANSACTION; \
-             LET $spent = (UPDATE type::record('email_change_notice', $change_id) \
-                 SET used_at = time::now() \
-                 WHERE tenant_id = $tenant_id AND token_hash = $token_hash \
-                   AND used_at IS NONE AND expires_at > time::now() \
-                 RETURN BEFORE); \
+             LET $candidate = (SELECT user_id FROM type::record('email_change_notice', $change_id) \
+                 WHERE tenant_id = $tenant_id)[0]; \
+             LET $open = IF $candidate == NONE { [] } ELSE { \
+                 (SELECT VALUE id FROM account_lock_report WHERE tenant_id = $tenant_id \
+                     AND user_id = $candidate.user_id AND status = 'open') }; \
+             LET $spent = IF array::len($open) > 0 { [] } ELSE { \
+                 (UPDATE type::record('email_change_notice', $change_id) \
+                     SET used_at = time::now() \
+                     WHERE tenant_id = $tenant_id AND token_hash = $token_hash \
+                       AND used_at IS NONE AND expires_at > time::now() \
+                     RETURN BEFORE) }; \
              LET $notice = $spent[0]; \
              IF $notice != NONE { \
+                 LET $uid = $notice.user_id; \
+                 LET $account = (SELECT email, status FROM type::record('user', $uid) \
+                     WHERE tenant_id = $tenant_id)[0]; \
+                 LET $lockable = $account != NONE \
+                     AND $account.status NOT IN ['Deleted', 'Anonymized']; \
+                 LET $holders = (SELECT VALUE id FROM user WHERE tenant_id = $tenant_id \
+                     AND email = $notice.old_email AND id != type::record('user', $uid)); \
+                 LET $restore = $lockable AND array::len($holders) == 0; \
+                 UPDATE email_change_notice SET used_at = time::now() \
+                     WHERE tenant_id = $tenant_id AND user_id = $uid AND used_at IS NONE; \
+                 IF $restore { \
+                     UPDATE type::record('user', $uid) SET status = 'Locked', \
+                         email = $notice.old_email, email_verified_at = time::now(), \
+                         updated_at = time::now() \
+                     WHERE tenant_id = $tenant_id; \
+                 } ELSE IF $lockable { \
+                     UPDATE type::record('user', $uid) SET status = 'Locked', \
+                         email_verified_at = NONE, updated_at = time::now() \
+                     WHERE tenant_id = $tenant_id; \
+                 }; \
+                 IF $lockable { \
+                     DELETE email_verification_token WHERE tenant_id = $tenant_id \
+                         AND user_id = $uid AND consumed_at IS NONE; \
+                     DELETE password_reset_token WHERE tenant_id = $tenant_id \
+                         AND user_id = $uid AND consumed_at IS NONE; \
+                     UPDATE account_deletion SET prior_status = 'Locked' \
+                         WHERE tenant_id = $tenant_id AND user_id = $uid AND status = 'pending'; \
+                 }; \
+                 LET $current = (SELECT VALUE email FROM type::record('user', $uid) \
+                     WHERE tenant_id = $tenant_id)[0]; \
                  CREATE type::record('account_lock_report', $report_id) SET \
-                     tenant_id = $tenant_id, user_id = $notice.user_id, \
+                     tenant_id = $tenant_id, user_id = $uid, \
                      change_id = $change_id, old_email = $notice.old_email, \
                      new_email = $notice.new_email, changed_at = $notice.created_at, \
                      reported_at = time::now(), status = 'open', resolved_at = NONE, \
-                     resolved_by = NONE, resolution_note = NONE \
+                     resolved_by = NONE, resolution_note = NONE, \
+                     previous_address_restored = $restore, current_email = $current, \
+                     lock_incomplete = true, outcome = NONE; \
              }; \
-             RETURN { found: $notice != NONE }; \
+             RETURN { found: $notice != NONE, user_id: $notice.user_id }; \
              COMMIT TRANSACTION";
-        // Result slots: BEGIN (0), the two LETs (1-2), the IF (3), the RETURN (4).
-        const OUTCOME_SLOT: usize = 4;
+        // Result slots: BEGIN (0), the four LETs (1-4), the IF (5), the RETURN (6).
+        const OUTCOME_SLOT: usize = 6;
 
         let report_id = new_id();
-        let found = retry_on_write_conflict(|| async {
+        let redeemed = retry_on_write_conflict(|| async {
             let mut result = self
                 .db
                 .current()
@@ -281,11 +375,20 @@ impl<C: Connection> AccountLockReportRepository for SurrealAccountLockReportRepo
                 return Err(classify_write_error(text.join("; "), "account_lock_report"));
             }
             let row: Option<RedeemRow> = result.take(OUTCOME_SLOT).map_err(DbError::from)?;
-            Ok::<_, DbError>(row.is_some_and(|r| r.found))
+            Ok::<_, DbError>(row.filter(|r| r.found))
         })
         .await?;
-        if !found {
+        let Some(redeemed) = redeemed else {
             return Ok(NoticeRedemption::NotRedeemed);
+        };
+        if let (Some(caches), Some(user_id)) = (
+            self.record_caches.as_deref(),
+            redeemed
+                .user_id
+                .as_deref()
+                .and_then(|id| Uuid::parse_str(id).ok()),
+        ) {
+            caches.forget_user(tenant_id, user_id);
         }
 
         let notice = self
@@ -380,6 +483,7 @@ impl<C: Connection> AccountLockReportRepository for SurrealAccountLockReportRepo
         report_id: Uuid,
         resolved_by: Uuid,
         resolution_note: Option<String>,
+        outcome: UnlockOutcome,
     ) -> AxiamResult<Option<AccountLockReport>> {
         // Exists in the tenant at all? `NotFound` otherwise, so another tenant's
         // report id answers exactly as an unknown one.
@@ -390,7 +494,8 @@ impl<C: Connection> AccountLockReportRepository for SurrealAccountLockReportRepo
             .query(
                 "UPDATE type::record('account_lock_report', $id) SET \
                      status = 'resolved', resolved_at = time::now(), \
-                     resolved_by = $resolved_by, resolution_note = $note \
+                     resolved_by = $resolved_by, resolution_note = $note, \
+                     outcome = $outcome \
                  WHERE tenant_id = $tenant_id AND status = 'open' \
                  RETURN VALUE status;",
             )
@@ -398,6 +503,7 @@ impl<C: Connection> AccountLockReportRepository for SurrealAccountLockReportRepo
             .bind(("tenant_id", tenant_id.to_string()))
             .bind(("resolved_by", resolved_by.to_string()))
             .bind(("note", resolution_note))
+            .bind(("outcome", outcome.as_str().to_owned()))
             .await
             .map_err(DbError::from)?
             .check()
@@ -407,5 +513,78 @@ impl<C: Connection> AccountLockReportRepository for SurrealAccountLockReportRepo
             return Ok(None);
         }
         Ok(Some(self.get_report(tenant_id, report_id).await?))
+    }
+
+    async fn has_open_report(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<bool> {
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "SELECT VALUE meta::id(id) FROM account_lock_report \
+                 WHERE tenant_id = $tenant_id AND user_id = $user_id AND status = 'open' \
+                 LIMIT 1",
+            )
+            .bind(("tenant_id", tenant_id.to_string()))
+            .bind(("user_id", user_id.to_string()))
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(|e| DbError::Migration(e.to_string()))?;
+        let ids: Vec<String> = result.take(0).map_err(DbError::from)?;
+        Ok(!ids.is_empty())
+    }
+
+    async fn set_lock_incomplete(
+        &self,
+        tenant_id: Uuid,
+        report_id: Uuid,
+        incomplete: bool,
+    ) -> AxiamResult<()> {
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "UPDATE type::record('account_lock_report', $id) \
+                 SET lock_incomplete = $incomplete WHERE tenant_id = $tenant_id \
+                 RETURN VALUE meta::id(id);",
+            )
+            .bind(("id", report_id.to_string()))
+            .bind(("tenant_id", tenant_id.to_string()))
+            .bind(("incomplete", incomplete))
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(|e| classify_write_error(e, "account_lock_report"))?;
+        let ids: Vec<String> = result.take(0).map_err(DbError::from)?;
+        if ids.is_empty() {
+            return Err(DbError::NotFound {
+                entity: "account_lock_report".into(),
+                id: report_id.to_string(),
+            }
+            .into());
+        }
+        Ok(())
+    }
+
+    async fn sweep_notices(&self, dead_before: DateTime<Utc>) -> AxiamResult<u64> {
+        // Notices no redemption will ever accept (used, or past their expiry)
+        // and dead for longer than the retention. A live notice is never
+        // touched, whatever its age.
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "LET $removed = (DELETE email_change_notice \
+                     WHERE (used_at != NONE AND used_at < $cutoff) OR expires_at < $cutoff \
+                     RETURN BEFORE); \
+                 SELECT VALUE meta::id(id) FROM $removed",
+            )
+            .bind(("cutoff", dead_before))
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(|e| classify_write_error(e, "email_change_notice"))?;
+        let removed: Vec<String> = result.take(1).map_err(DbError::from)?;
+        Ok(removed.len() as u64)
     }
 }

@@ -392,6 +392,7 @@ async fn no_email_config_returns_send_error() {
         &MockTemplateRepo { fail_fetch: false },
         &MissingTenantRepo,
         &MissingOrgRepo,
+        &no_notices(),
     )
     .await
     .unwrap_err();
@@ -415,6 +416,7 @@ async fn disabled_email_config_returns_send_error() {
         &MockTemplateRepo { fail_fetch: false },
         &MissingTenantRepo,
         &MissingOrgRepo,
+        &no_notices(),
     )
     .await
     .unwrap_err();
@@ -437,6 +439,7 @@ async fn transient_failure_with_retries_remaining_signals_retry() {
         &MockTemplateRepo { fail_fetch: false },
         &MissingTenantRepo,
         &MissingOrgRepo,
+        &no_notices(),
     )
     .await
     .unwrap();
@@ -466,6 +469,7 @@ async fn exhausted_retries_writes_pii_minimal_audit() {
         &MockTemplateRepo { fail_fetch: false },
         &MissingTenantRepo,
         &MissingOrgRepo,
+        &no_notices(),
     )
     .await
     .unwrap();
@@ -499,6 +503,7 @@ async fn template_fetch_failure_falls_back_and_still_processes() {
         &MockTemplateRepo { fail_fetch: true },
         &MissingTenantRepo,
         &MissingOrgRepo,
+        &no_notices(),
     )
     .await
     .unwrap();
@@ -524,7 +529,14 @@ async fn user_lookup_failure_sends_nothing() {
         &MockTemplateRepo { fail_fetch: false },
         &MissingTenantRepo,
         &MissingOrgRepo,
+        &no_notices(),
     )
     .await;
     assert!(outcome.is_err(), "{outcome:?}");
+}
+
+/// Mail that is not an `EmailChangeNotice` never reads the notice store, so an
+/// unconnected handle is enough here.
+fn no_notices() -> axiam_db::SurrealAccountLockReportRepository<surrealdb::engine::local::Db> {
+    axiam_db::SurrealAccountLockReportRepository::new(surrealdb::Surreal::init())
 }

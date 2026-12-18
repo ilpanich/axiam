@@ -6,9 +6,9 @@ import api from "@/lib/api";
  * When an account's email address changes, the previous address is sent a
  * notice with a "this wasn't me" link. Following it locks the account, puts the
  * previous address back and files a report here. A reviewer holding
- * `users:review_lock_reports` decides whether the request is genuine and, if
- * so, unlocks the account: the stored password is replaced and a reset mail
- * goes to the restored address.
+ * `users:review_lock_reports` checks the person out of band and unlocks the
+ * account, choosing where the password-reset mail goes: the previous address
+ * (`restore_previous`) or the reported new one (`reject_report`).
  *
  * Source of truth: `crates/axiam-api-rest/src/handlers/account_lock_reports.rs`
  * and `sdks/openapi.json`.
@@ -21,6 +21,18 @@ export const REVIEW_LOCK_REPORTS_PERMISSION = "users:review_lock_reports";
 export const ACCOUNT_LOCK_REPORTS_PATH = "/api/v1/account-lock-reports";
 
 export type AccountLockReportStatus = "open" | "resolved";
+
+/**
+ * Where the unlock's password-reset mail goes (O-7b). The reviewer chooses,
+ * having confirmed the person out of band, never through either mailbox.
+ *
+ * - `restore_previous`: the account goes (or stays) on `old_email`, the
+ *   address that reported the change. Refused (409) while that address
+ *   belongs to another account.
+ * - `reject_report`: the change was genuine; the account goes back on
+ *   `new_email`, marked verified.
+ */
+export type UnlockOutcome = "restore_previous" | "reject_report";
 
 export interface AccountLockReport {
   id: string;
@@ -35,6 +47,17 @@ export interface AccountLockReport {
   resolved_at: string | null;
   resolved_by: string | null;
   resolution_note: string | null;
+  /** Whether the lock put the account back on `old_email`. `false` when that
+   * address already belonged to another account: the account then stayed on
+   * `current_email`, which the lock marked unverified. */
+  previous_address_restored: boolean;
+  /** The account's address once the lock was done. */
+  current_email: string | null;
+  /** The lock could not finish its credential wipe or session revocation; the
+   * unlock completes it before anything else. */
+  lock_incomplete: boolean;
+  /** The reviewer's choice, once resolved. */
+  outcome: UnlockOutcome | null;
 }
 
 export interface UnlockResponse {
@@ -52,9 +75,14 @@ export const accountLockReportService = {
       .get<AccountLockReport>(`${ACCOUNT_LOCK_REPORTS_PATH}/${id}`)
       .then((r) => r.data),
 
-  unlock: (id: string, resolutionNote: string): Promise<UnlockResponse> =>
+  unlock: (
+    id: string,
+    outcome: UnlockOutcome,
+    resolutionNote: string,
+  ): Promise<UnlockResponse> =>
     api
       .post<UnlockResponse>(`${ACCOUNT_LOCK_REPORTS_PATH}/${id}/unlock`, {
+        outcome,
         resolution_note: resolutionNote,
       })
       .then((r) => r.data),

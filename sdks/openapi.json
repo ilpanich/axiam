@@ -10,7 +10,7 @@
       "name": "Apache-2.0"
     },
     "version": "1.6.0",
-    "x-axiam-spec-digest": "sha256:a0622c485e534485cd145c40188a5c3f710973d7364d7dbbf69a067502372f1e"
+    "x-axiam-spec-digest": "sha256:ca7e1a04075c787b64799fb5ef82d054b01dc710d97788a11b5779f8a6887b9d"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -345,7 +345,9 @@
                           "new_email",
                           "changed_at",
                           "reported_at",
-                          "status"
+                          "status",
+                          "previous_address_restored",
+                          "lock_incomplete"
                         ],
                         "properties": {
                           "change_id": {
@@ -358,10 +360,21 @@
                             "format": "date-time",
                             "description": "When the email change was made."
                           },
+                          "current_email": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "The account's address once the lock was done: `old_email` when it was\nrestored, the address the account had otherwise."
+                          },
                           "id": {
                             "type": "string",
                             "format": "uuid",
                             "description": "The report id."
+                          },
+                          "lock_incomplete": {
+                            "type": "boolean",
+                            "description": "`true` until every step of the lock finished: the password scramble,\nthe removal of every TOTP secret and WebAuthn credential, and the\nrevocation of every session and refresh token (O-7b, L2). The\nredemption files the report with it set; the handler clears it only\nonce all of those succeeded, so a crash or a failure part-way leaves it\nset, and the unlock completes the wipe before anything else."
                           },
                           "new_email": {
                             "type": "string",
@@ -370,6 +383,21 @@
                           "old_email": {
                             "type": "string",
                             "description": "The address before the change; the account was put back on it."
+                          },
+                          "outcome": {
+                            "oneOf": [
+                              {
+                                "$ref": "#/components/schemas/UnlockOutcome",
+                                "description": "The reviewer's choice of where the reset mail went, once resolved."
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "previous_address_restored": {
+                            "type": "boolean",
+                            "description": "Whether the lock put the account back on `old_email` (O-7b, H2b).\n`false` when that address belonged to another account of the tenant:\nthe account then kept `current_email`, which the lock marked unverified."
                           },
                           "reported_at": {
                             "type": "string",
@@ -497,7 +525,7 @@
           "users"
         ],
         "summary": "`POST /api/v1/account-lock-reports/{report_id}/unlock`",
-        "description": "Resolves an open report and unlocks its account by resetting the password:\nthe stored password is replaced by an unusable one (whoever changed the\naddress may know the old one), every session and refresh token is revoked,\na `Locked` account becomes `Active`, and a password-reset mail goes to the\naccount's address — the previous address the report restored.",
+        "description": "Unlocks the account of an open report, sending the password reset to the\naddress the reviewer chose (`outcome`, O-7b D-b): the report's `old_email`\n(`restore_previous`) or its `new_email` (`reject_report`), and no other.\nIn order: the lock's credential wipe is completed (every TOTP secret and\nWebAuthn credential, every session and refresh token); the account is put\non the chosen address, marked verified, its password replaced by an\nunusable one, and a `Locked` account made `Active`; the report is resolved\nLAST (L3), so an unlock that fails part-way leaves it open and can simply\nbe retried; then the reset mail is sent.",
         "operationId": "unlock",
         "parameters": [
           {
@@ -523,7 +551,7 @@
         },
         "responses": {
           "200": {
-            "description": "Report resolved, account unlocked, reset mail enqueued",
+            "description": "Account unlocked on the chosen address, report resolved, reset mail enqueued to that address",
             "content": {
               "application/json": {
                 "schema": {
@@ -533,16 +561,16 @@
             }
           },
           "400": {
-            "description": "`validation_error`: the note is longer than 2000 characters"
+            "description": "`validation_error`: `outcome` is missing or not `restore_previous`/`reject_report`, or the note is longer than 2000 characters"
           },
           "403": {
             "description": "Missing `users:review_lock_reports`, a token minted for an OAuth2 client, or the report is about the caller's own account"
           },
           "404": {
-            "description": "No such report in the tenant"
+            "description": "No such report in the tenant, or its account no longer exists"
           },
           "409": {
-            "description": "The report is already resolved"
+            "description": "`conflict`: the report is already resolved, or the address `outcome` chose belongs to another account of the tenant (use the other outcome or resolve the conflict first); the report stays open"
           }
         },
         "security": [
@@ -14347,7 +14375,7 @@
         },
         "responses": {
           "200": {
-            "description": "User updated. A caller who changed their own email is sent the verification mail at the new address, which stays unverified (and receives no password reset) until its link is followed",
+            "description": "User updated. When the email changes (by the user or by an administrator) the new address is sent the verification mail and stays unverified (and receives no password reset) until its link is followed; the previous, verified address is sent an email-change notice",
             "content": {
               "application/json": {
                 "schema": {
@@ -14367,6 +14395,9 @@
           },
           "404": {
             "description": "User not found"
+          },
+          "409": {
+            "description": "`conflict`: `status: Active` was sent for an account with an open account-lock report; resolve the report instead"
           }
         },
         "security": [
@@ -14699,7 +14730,7 @@
           "users"
         ],
         "summary": "`POST /api/v1/users/{user_id}/unlock`",
-        "description": "Resets a locked user account: clears `locked_until`, resets\n`failed_login_attempts` to 0, and sets status back to `Active`.",
+        "description": "Resets a locked user account: clears `locked_until`, resets\n`failed_login_attempts` to 0, and sets status back to `Active`.\n\nRefused (`409`) while the account has an open account-lock report (O-7b,\nD-a): that lock is lifted only by the report's own unlock.",
         "operationId": "unlock",
         "parameters": [
           {
@@ -14726,6 +14757,9 @@
           },
           "404": {
             "description": "User not found"
+          },
+          "409": {
+            "description": "`conflict`: the account has an open account-lock report; resolve it with `POST /api/v1/account-lock-reports/{id}/unlock`"
           }
         },
         "security": [
@@ -17201,7 +17235,9 @@
           "new_email",
           "changed_at",
           "reported_at",
-          "status"
+          "status",
+          "previous_address_restored",
+          "lock_incomplete"
         ],
         "properties": {
           "change_id": {
@@ -17214,10 +17250,21 @@
             "format": "date-time",
             "description": "When the email change was made."
           },
+          "current_email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The account's address once the lock was done: `old_email` when it was\nrestored, the address the account had otherwise."
+          },
           "id": {
             "type": "string",
             "format": "uuid",
             "description": "The report id."
+          },
+          "lock_incomplete": {
+            "type": "boolean",
+            "description": "`true` until every step of the lock finished: the password scramble,\nthe removal of every TOTP secret and WebAuthn credential, and the\nrevocation of every session and refresh token (O-7b, L2). The\nredemption files the report with it set; the handler clears it only\nonce all of those succeeded, so a crash or a failure part-way leaves it\nset, and the unlock completes the wipe before anything else."
           },
           "new_email": {
             "type": "string",
@@ -17226,6 +17273,21 @@
           "old_email": {
             "type": "string",
             "description": "The address before the change; the account was put back on it."
+          },
+          "outcome": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UnlockOutcome",
+                "description": "The reviewer's choice of where the reset mail went, once resolved."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "previous_address_restored": {
+            "type": "boolean",
+            "description": "Whether the lock put the account back on `old_email` (O-7b, H2b).\n`false` when that address belonged to another account of the tenant:\nthe account then kept `current_email`, which the lock marked unverified."
           },
           "reported_at": {
             "type": "string",
@@ -29406,10 +29468,25 @@
           "deny"
         ]
       },
+      "UnlockOutcome": {
+        "type": "string",
+        "description": "Where the unlock's password-reset mail goes: the reviewer's decision\n(O-7b, maintainer decision D-b), recorded on the report.",
+        "enum": [
+          "restore_previous",
+          "reject_report"
+        ]
+      },
       "UnlockRequest": {
         "type": "object",
         "description": "Body of `POST /api/v1/account-lock-reports/{report_id}/unlock`.",
+        "required": [
+          "outcome"
+        ],
         "properties": {
+          "outcome": {
+            "$ref": "#/components/schemas/UnlockOutcome",
+            "description": "Where the password-reset mail goes, and so which address the account\nis put on, verified: `restore_previous` (the report's `old_email`; the\nreport is genuine) or `reject_report` (the report's `new_email`; the\nchange was genuine). Required. Verify the person out of band, never\nthrough either mailbox."
+          },
           "resolution_note": {
             "type": [
               "string",
@@ -29434,7 +29511,7 @@
           },
           "password_reset_sent": {
             "type": "boolean",
-            "description": "Whether a password-reset mail was enqueued to the account's address.\n`false` for an account whose password is not AXIAM's (directory or\nfederated) and when the daily reset limit refused it."
+            "description": "Whether a password-reset mail was enqueued to the address `outcome`\nchose. `false` for an account whose password is not AXIAM's (directory\nor federated) and when the daily reset limit refused it."
           },
           "report": {
             "$ref": "#/components/schemas/AccountLockReport",

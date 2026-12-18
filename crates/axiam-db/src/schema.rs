@@ -653,6 +653,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "email_change_notice_and_account_lock_report",
         sql: SCHEMA_V124,
     },
+    Migration {
+        version: 125,
+        name: "account_lock_report_lock_state_and_outcome",
+        sql: SCHEMA_V125,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -6116,9 +6121,61 @@ DEFINE INDEX IF NOT EXISTS idx_account_lock_report_tenant_status ON TABLE accoun
     COLUMNS tenant_id, status;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v125 — O-7b (review of O-7): what the lock did, and what the
+// reviewer chose
+// -----------------------------------------------------------------------
+//
+// Four new optional fields on `account_lock_report`, additive DDL only
+// (`DEFINE FIELD … IF NOT EXISTS`), nothing backfilled, no existing
+// definition restated:
+//
+// * `previous_address_restored` — whether the lock put the account back on
+//   `old_email` (false when another account of the tenant held it);
+// * `current_email` — the account's address once the lock was done;
+// * `lock_incomplete` — set by the redemption, cleared once the credential
+//   wipe and session revocation succeeded (fail closed);
+// * `outcome` — the reviewer's choice at the unlock: `restore_previous` or
+//   `reject_report`.
+//
+// All four are `option<…>`: a row filed before v125 has none of them, and the
+// repository reads such a row conservatively (`lock_incomplete` true,
+// `previous_address_restored` false).
+const SCHEMA_V125: &str = "\
+DEFINE FIELD IF NOT EXISTS previous_address_restored ON TABLE account_lock_report
+    TYPE option<bool>;
+DEFINE FIELD IF NOT EXISTS current_email ON TABLE account_lock_report TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS lock_incomplete ON TABLE account_lock_report TYPE option<bool>;
+DEFINE FIELD IF NOT EXISTS outcome ON TABLE account_lock_report TYPE option<string>
+    ASSERT $value = NONE OR $value IN ['restore_previous', 'reject_report'];
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// O-7b — v125 only adds optional fields to `account_lock_report`,
+    /// `IF NOT EXISTS`, and restates or rewrites nothing.
+    #[test]
+    fn v125_is_additive_and_only_adds_report_fields() {
+        for statement in SCHEMA_V125
+            .split(';')
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+        {
+            assert!(
+                statement.starts_with("DEFINE FIELD IF NOT EXISTS"),
+                "not additive: {statement}"
+            );
+            assert!(
+                statement.contains("ON TABLE account_lock_report"),
+                "touches another table: {statement}"
+            );
+        }
+        for forbidden in ["UPDATE", "REMOVE", "DELETE", "OVERWRITE", "DEFINE TABLE"] {
+            assert!(!SCHEMA_V125.contains(forbidden), "{forbidden} in v125");
+        }
+    }
 
     /// O-7 — v124 only defines its two new tables, `IF NOT EXISTS`, and
     /// restates or rewrites nothing.
@@ -8485,8 +8542,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&124),
-            "v124 is the newest migration (O-7: the `email_change_notice` and \
+            Some(&125),
+            "v125 is the newest migration (O-7b: four optional fields on \
+             `account_lock_report`, additive, no backfill); v124 was (O-7: the \
+             `email_change_notice` and \
              `account_lock_report` tables, additive, no backfill); v123 was \
              (`oauth2_client.registered_with_initial_access_token`, \
              `bool DEFAULT false`, the provenance of a dynamic registration, additive, no \

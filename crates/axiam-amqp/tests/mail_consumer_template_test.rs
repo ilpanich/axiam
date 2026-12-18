@@ -275,6 +275,7 @@ async fn custom_tenant_template_is_used_when_present() {
         &template_repo,
         &tenant_repo,
         &org_repo,
+        &no_notices(),
     )
     .await
     .expect("delivery attempt must still proceed (built-in-vs-custom is orthogonal to transport)");
@@ -337,6 +338,7 @@ async fn template_fetch_error_falls_back_to_builtin_and_still_attempts_delivery(
         &template_repo,
         &tenant_repo,
         &org_repo,
+        &no_notices(),
     )
     .await;
 
@@ -379,4 +381,10 @@ async fn template_fetch_error_falls_back_to_builtin_and_still_attempts_delivery(
         "expected the built-in PasswordReset subject in the debug log after \
          fallback; log output: {log_output}"
     );
+}
+
+/// Mail that is not an `EmailChangeNotice` never reads the notice store, so an
+/// unconnected handle is enough here.
+fn no_notices() -> axiam_db::SurrealAccountLockReportRepository<surrealdb::engine::local::Db> {
+    axiam_db::SurrealAccountLockReportRepository::new(surrealdb::Surreal::init())
 }

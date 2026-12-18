@@ -9807,18 +9807,32 @@ twelve operations (the row above, rendered from the registry), which brings the 
 `users`: `list_lock_reports` (`GET /api/v1/account-lock-reports`, optional `status` of `open` or
 `resolved`, `offset`, `limit` at most 100), `get_lock_report`
 (`GET /api/v1/account-lock-reports/{report_id}`) and `resolve_lock_report`
-(`POST /api/v1/account-lock-reports/{report_id}/unlock`, body `{ "resolution_note"?: string }`
-of at most 2000 characters, answer `UnlockResponse`). All three take the permission
+(`POST /api/v1/account-lock-reports/{report_id}/unlock`, body
+`{ "outcome": "restore_previous" | "reject_report", "resolution_note"?: string }`, the note of at
+most 2000 characters, answer `UnlockResponse`). All three take the permission
 `users:review_lock_reports`, act on the caller's own tenant only (another tenant's report is
 `404`), and `resolve_lock_report` takes a console sign-in, as `mfa_enroll` does: a token minted
 for an OAuth2 client is refused `403`. A report is filed when the owner of an account's
 previous email address follows the "this wasn't me" link of the change notice that every
 address change now sends there (new mail type and template kind `email_change_notice`); the
-account is then `Locked`, signed out everywhere and back on that address. `resolve_lock_report`
-answers `409` on a report already resolved and `403` on a report about the caller's own
-account. It replaces the stored password with an unusable one, sets the account `Active`, ends
-its sessions and mails a password reset to the restored address
-(`UnlockResponse.password_reset_sent` says whether the mail was queued). The link's own
+account is then `Locked`, its password replaced, every TOTP secret and WebAuthn credential
+removed, signed out everywhere and back on that address unless another account of the tenant
+holds it. `AccountLockReport` carries, besides the addresses, timestamps and resolver,
+`previous_address_restored` (bool), `current_email` (the account's address after the lock),
+`lock_incomplete` (bool: a step of the lock failed and the unlock completes it) and `outcome`
+(`restore_previous`, `reject_report` or `null` until resolved); an SDK model treats all four as
+present on every report. `resolve_lock_report` requires `outcome` (`400` without it): the
+reviewer, having checked the person out of band, chooses whether the account goes back on the
+report's `old_email` (`restore_previous`) or its `new_email` (`reject_report`), marked verified,
+and the password reset is mailed there and nowhere else. It answers `409` on a report already
+resolved, and `409` when the chosen address belongs to another account of the tenant (the
+report stays open); `403` on a report about the caller's own account. It completes the lock's
+credential wipe, replaces the stored password with an unusable one, sets the account `Active`,
+ends its sessions, resolves the report last (a failed unlock can be retried) and mails the
+reset (`UnlockResponse.password_reset_sent` says whether the mail was queued). While a report is
+open, `users.unlock` and a `users.update` that sets `status: Active` answer `409 conflict`. An
+administrator's `users.update` of `email` now clears the address's verification and mails the
+new address a verification link, as a self change does. The link's own
 endpoint, `POST /api/v1/auth/email-change/report`, is unauthenticated, tagged `auth` and so
 outside §27 (§27.0); it answers a constant `200 {"received": true}` whatever the link was
 worth, and an SDK has no reason to call it: the link is opened in a browser.

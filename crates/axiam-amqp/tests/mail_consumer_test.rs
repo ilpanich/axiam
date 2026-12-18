@@ -139,6 +139,7 @@ async fn delivery_failure_first_attempt_returns_retry_needed() {
         &template_repo,
         &tenant_repo,
         &org_repo,
+        &no_notices(),
     )
     .await
     .unwrap();
@@ -182,6 +183,7 @@ async fn exhausted_retries_writes_delivery_failed_audit_without_recipient() {
         &template_repo,
         &tenant_repo,
         &org_repo,
+        &no_notices(),
     )
     .await
     .unwrap();
@@ -262,6 +264,7 @@ async fn missing_email_config_returns_send_error() {
         &template_repo,
         &tenant_repo,
         &org_repo,
+        &no_notices(),
     )
     .await;
 
@@ -323,6 +326,7 @@ async fn export_ready_resolves_real_org_id() {
         &template_repo,
         &tenant_repo,
         &org_repo,
+        &no_notices(),
     )
     .await
     .expect("a real org_id must resolve an email config and reach the render/send attempt");
@@ -346,6 +350,7 @@ async fn export_ready_resolves_real_org_id() {
         &template_repo,
         &tenant_repo,
         &org_repo,
+        &no_notices(),
     )
     .await;
 
@@ -965,6 +970,9 @@ async fn every_mail_type_renders_with_no_placeholder_left_standing() {
 // ---------------------------------------------------------------------------
 
 use axiam_amqp::mail_consumer::recipient_for;
+use axiam_core::models::account_lock_report::CreateEmailChangeNotice;
+use axiam_core::repository::AccountLockReportRepository;
+use axiam_db::SurrealAccountLockReportRepository;
 
 fn notice_msg(
     tenant_id: Uuid,
@@ -990,15 +998,25 @@ async fn o7_the_email_change_notice_goes_to_the_previous_address() {
     let tenant_id = Uuid::new_v4();
     let user_id = seed_user(&db, tenant_id).await; // record: alice@example.com
     let users = SurrealUserRepository::new(db.clone());
+    let notices = SurrealAccountLockReportRepository::new(db.clone());
 
-    let to = recipient_for(
-        &notice_msg(
+    // L4: the exception holds only for a recorded, unused notice whose
+    // previous address is the one the message carries.
+    let notice = notices
+        .create_notice(CreateEmailChangeNotice {
             tenant_id,
             user_id,
-            "previous@example.com",
-            Some(Uuid::new_v4()),
-        ),
+            old_email: "previous@example.com".into(),
+            new_email: "alice@example.com".into(),
+            token_hash: "d".repeat(64),
+            expires_at: chrono::Utc::now() + chrono::Duration::days(7),
+        })
+        .await
+        .unwrap();
+    let to = recipient_for(
+        &notice_msg(tenant_id, user_id, "previous@example.com", Some(notice.id)),
         &users,
+        &notices,
     )
     .await
     .expect("a well-formed notice is sent");
@@ -1013,6 +1031,7 @@ async fn o7_sec055_still_holds_for_every_other_mail_type() {
     let tenant_id = Uuid::new_v4();
     let user_id = seed_user(&db, tenant_id).await;
     let users = SurrealUserRepository::new(db.clone());
+    let notices = SurrealAccountLockReportRepository::new(db.clone());
 
     for mail_type in MailType::ALL {
         if matches!(
@@ -1026,7 +1045,9 @@ async fn o7_sec055_still_holds_for_every_other_mail_type() {
         msg.to_address = "attacker@example.net".into();
         // Even a message that dresses up as a notice is resolved from the record.
         msg.template_context = serde_json::json!({ "change_id": Uuid::new_v4().to_string() });
-        let to = recipient_for(&msg, &users).await.expect("resolvable user");
+        let to = recipient_for(&msg, &users, &notices)
+            .await
+            .expect("resolvable user");
         assert_eq!(
             to, "alice@example.com",
             "{mail_type:?} must go to the user record's address, not the message's"
@@ -1041,11 +1062,13 @@ async fn o7_a_notice_without_its_change_or_account_is_not_sent() {
     let tenant_id = Uuid::new_v4();
     let user_id = seed_user(&db, tenant_id).await;
     let users = SurrealUserRepository::new(db.clone());
+    let notices = SurrealAccountLockReportRepository::new(db.clone());
 
     assert!(
         recipient_for(
             &notice_msg(tenant_id, user_id, "previous@example.com", None),
-            &users
+            &users,
+            &notices
         )
         .await
         .is_err(),
@@ -1059,7 +1082,8 @@ async fn o7_a_notice_without_its_change_or_account_is_not_sent() {
                 "previous@example.com",
                 Some(Uuid::new_v4())
             ),
-            &users
+            &users,
+            &notices
         )
         .await
         .is_err(),
@@ -1073,10 +1097,94 @@ async fn o7_a_notice_without_its_change_or_account_is_not_sent() {
                 "previous@example.com",
                 Some(Uuid::new_v4())
             ),
-            &users
+            &users,
+            &notices
         )
         .await
         .is_err(),
         "a notice naming another tenant is refused"
     );
+}
+
+// ---------------------------------------------------------------------------
+// O-7b L4: the notice's exception is bound to its notice record
+// ---------------------------------------------------------------------------
+
+/// The exception sends to the message's address only when that address is the
+/// `old_email` of a recorded, unused notice of the same account. A message
+/// naming a change that was never recorded, another account's change, a spent
+/// notice, or an address other than the notice's previous address is dropped.
+#[tokio::test]
+async fn l4_the_notice_exception_is_bound_to_its_notice_record() {
+    let db = setup_db().await;
+    let tenant_id = Uuid::new_v4();
+    let user_id = seed_user(&db, tenant_id).await;
+    let other_user = Uuid::new_v4();
+    let users = SurrealUserRepository::new(db.clone());
+    let notices = SurrealAccountLockReportRepository::new(db.clone());
+    let record = |user_id: Uuid, hash: char| CreateEmailChangeNotice {
+        tenant_id,
+        user_id,
+        old_email: "previous@example.com".into(),
+        new_email: "alice@example.com".into(),
+        token_hash: hash.to_string().repeat(64),
+        expires_at: chrono::Utc::now() + chrono::Duration::days(7),
+    };
+    let live = notices.create_notice(record(user_id, 'a')).await.unwrap();
+    let others = notices
+        .create_notice(record(other_user, 'b'))
+        .await
+        .unwrap();
+    let spent = notices.create_notice(record(user_id, 'c')).await.unwrap();
+    db.query("UPDATE type::record('email_change_notice', $id) SET used_at = time::now()")
+        .bind(("id", spent.id.to_string()))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+
+    let to = recipient_for(
+        &notice_msg(tenant_id, user_id, "previous@example.com", Some(live.id)),
+        &users,
+        &notices,
+    )
+    .await
+    .expect("the recorded notice is sent");
+    assert_eq!(to, "previous@example.com");
+
+    for (to, change, why) in [
+        (
+            "attacker@example.net",
+            live.id,
+            "an address that is not the notice's",
+        ),
+        (
+            "previous@example.com",
+            Uuid::new_v4(),
+            "a change that was never recorded",
+        ),
+        (
+            "previous@example.com",
+            others.id,
+            "another account's notice",
+        ),
+        ("previous@example.com", spent.id, "a notice already used"),
+    ] {
+        assert!(
+            recipient_for(
+                &notice_msg(tenant_id, user_id, to, Some(change)),
+                &users,
+                &notices
+            )
+            .await
+            .is_err(),
+            "dropped: {why}"
+        );
+    }
+}
+
+/// Mail that is not an `EmailChangeNotice` never reads the notice store, so an
+/// unconnected handle is enough here.
+fn no_notices() -> axiam_db::SurrealAccountLockReportRepository<surrealdb::engine::local::Db> {
+    axiam_db::SurrealAccountLockReportRepository::new(surrealdb::Surreal::init())
 }

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link, useSearchParams } from "react-router";
+import { Link, useLocation, useSearchParams } from "react-router";
 import { ShieldAlert, CheckCircle2, MailOpen } from "lucide-react";
 import { PublicLayout } from "@/components/layout/PublicLayout";
 import { Button } from "@/components/ui/button";
@@ -17,9 +17,15 @@ type PageState = "confirm" | "sending" | "done";
  */
 export function EmailChangeReportPage() {
   const [searchParams] = useSearchParams();
+  const { hash } = useLocation();
   const tenantId = searchParams.get("tenant_id");
   const changeId = searchParams.get("change_id");
-  const token = searchParams.get("token");
+  // O-7b: the secret travels in the fragment (`#token=`), which the browser
+  // never sends to a server, so no access log or proxy sees it. Links mailed
+  // before that change carried it in the query; they are still honoured.
+  const token =
+    new URLSearchParams(hash.startsWith("#") ? hash.slice(1) : hash).get("token") ??
+    searchParams.get("token");
   const complete = Boolean(tenantId && changeId && token);
   const [state, setState] = useState<PageState>("confirm");
 
@@ -64,8 +70,10 @@ export function EmailChangeReportPage() {
             </h2>
             <p className="text-sm text-muted-foreground mt-2">
               If you did not ask for this change, report it. The account will be
-              locked, signed out everywhere and moved back to this address. An
-              administrator will then check the report and help you back in.
+              locked, signed out everywhere, its password and sign-in factors
+              (authenticator apps, passkeys) removed, and moved back to this
+              address where possible. An administrator will then review the
+              report and help you back in.
             </p>
           </div>
           <Button className="w-full" onClick={report} disabled={state === "sending"}>
@@ -87,7 +95,10 @@ export function EmailChangeReportPage() {
           <h2 className="text-lg font-semibold text-foreground">Thank you</h2>
           <p className="text-sm text-muted-foreground">
             Your report has been received. If the link was valid, the account is
-            now locked and an administrator will contact you at this address.
+            now locked. An administrator of your organization will review the
+            report and confirm who you are through a channel they already know,
+            such as your manager or a phone number on record, before helping
+            you back in. Nobody will ask you for a password.
           </p>
           <Button asChild variant="outline" className="w-full">
             <Link to="/login">Back to Login</Link>

@@ -57,6 +57,8 @@ pub const SWEEP_JOBS: &[&str] = &[
     // #638: the shared rate-limit table's stale buckets (the hint cap's, the
     // limiters' counters).
     "rate_limit_bucket",
+    // O-7b (L5): email-change notices used or expired more than thirty days ago.
+    "email_change_notice",
     "amqp_nonce_replay",
     // G-A (#816, D-N10): the native sign-in replay store.
     "federation_id_token_replay",
@@ -266,6 +268,8 @@ mod tests {
             "oauth2_refresh_token",
             // #638: the shared rate-limit table's sweep.
             "rate_limit_bucket",
+            // O-7b (L5): the email-change notices' sweep.
+            "email_change_notice",
             // #523 (D-4): the deleted tenants' purge.
             "tenant_purge",
             // R101W1-05 (#618): the certificate rows no list names any more.

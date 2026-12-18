@@ -21,6 +21,10 @@ const openReport = {
   resolved_at: null,
   resolved_by: null,
   resolution_note: null,
+  previous_address_restored: true,
+  current_email: "owner@example.test",
+  lock_incomplete: false,
+  outcome: null,
 };
 
 const resolvedReport = {
@@ -31,6 +35,7 @@ const resolvedReport = {
   resolved_at: "2026-12-02T09:00:00Z",
   resolved_by: "a1",
   resolution_note: "called the owner",
+  outcome: "restore_previous",
 };
 
 const page = (items: unknown[]) =>
@@ -63,7 +68,7 @@ describe("AccountLockReportsPage", () => {
     });
   });
 
-  it("unlocks an open report with a resolution note", async () => {
+  it("unlocks an open report with a chosen outcome and a resolution note", async () => {
     apiMock.get.mockResolvedValue(page([openReport]));
     apiMock.post.mockResolvedValue(
       res({
@@ -79,7 +84,13 @@ describe("AccountLockReportsPage", () => {
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByText("thief@example.test")).toBeInTheDocument();
 
-    // A note is required: the decision must be on the record.
+    // The reviewer must choose where the reset goes (O-7b) ...
+    await userEvent.click(within(dialog).getByRole("button", { name: "Unlock and reset password" }));
+    expect(await within(dialog).findByText(/Choose where/)).toBeInTheDocument();
+    expect(apiMock.post).not.toHaveBeenCalled();
+
+    // ... and a note is required: the decision must be on the record.
+    await userEvent.click(within(dialog).getByLabelText(/The previous address/));
     await userEvent.click(within(dialog).getByRole("button", { name: "Unlock and reset password" }));
     expect(await within(dialog).findByText(/Record why/)).toBeInTheDocument();
     expect(apiMock.post).not.toHaveBeenCalled();
@@ -88,9 +99,57 @@ describe("AccountLockReportsPage", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Unlock and reset password" }));
     await waitFor(() =>
       expect(apiMock.post).toHaveBeenCalledWith("/api/v1/account-lock-reports/r1/unlock", {
+        outcome: "restore_previous",
         resolution_note: "verified by phone",
       }),
     );
+  });
+
+  it("can reject the report and send the reset to the reported address", async () => {
+    apiMock.get.mockResolvedValue(page([openReport]));
+    apiMock.post.mockResolvedValue(
+      res({
+        report: { ...openReport, status: "resolved", outcome: "reject_report" },
+        account_status: "Active",
+        password_reset_sent: true,
+      }),
+    );
+    renderWithProviders(<AccountLockReportsPage />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: /Review the report for owner@example.test/ }),
+    );
+    const dialog = screen.getByRole("dialog");
+    await userEvent.click(within(dialog).getByLabelText(/The reported address/));
+    await userEvent.type(within(dialog).getByLabelText("Resolution note *"), "owner moved");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Unlock and reset password" }));
+    await waitFor(() =>
+      expect(apiMock.post).toHaveBeenCalledWith("/api/v1/account-lock-reports/r1/unlock", {
+        outcome: "reject_report",
+        resolution_note: "owner moved",
+      }),
+    );
+  });
+
+  it("shows when the previous address was not restored and the lock is incomplete", async () => {
+    apiMock.get.mockResolvedValue(
+      page([
+        {
+          ...openReport,
+          previous_address_restored: false,
+          current_email: "thief@example.test",
+          lock_incomplete: true,
+        },
+      ]),
+    );
+    renderWithProviders(<AccountLockReportsPage />);
+    expect(await screen.findByText("(not restored)")).toBeInTheDocument();
+    await userEvent.click(
+      await screen.findByRole("button", { name: /Review the report for owner@example.test/ }),
+    );
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText(/No: it belongs to another account/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/No: the unlock finishes/)).toBeInTheDocument();
+    expect(within(dialog).getAllByText("thief@example.test").length).toBeGreaterThan(0);
   });
 
   it("shows a resolved report without an unlock action", async () => {

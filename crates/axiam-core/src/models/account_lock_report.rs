@@ -92,6 +92,56 @@ impl std::str::FromStr for AccountLockReportStatus {
     }
 }
 
+/// How long a spent or expired notice is kept before the cleanup task deletes
+/// it (O-7b, L5).
+///
+/// A notice is useless once used or expired: redemption refuses both inside its
+/// own write. It is kept a while for the reviewer and the mail consumer: the
+/// consumer drops a notice message whose record is gone (L4), and a mail held
+/// in a retry backoff or a dead-letter replay can be days late; 30 days also
+/// covers a month of incident review, when a reviewer may want to see which
+/// links of an account were still outstanding. The report itself, not the
+/// notice, is the lasting record, and it leaves only with the account or the
+/// tenant.
+pub const EMAIL_CHANGE_NOTICE_RETENTION_DAYS: i64 = 30;
+
+/// Where the unlock's password-reset mail goes: the reviewer's decision
+/// (O-7b, maintainer decision D-b), recorded on the report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UnlockOutcome {
+    /// The report is genuine: the account goes (or stays) on the report's
+    /// `old_email`, marked verified, and the reset mail goes there. Refused
+    /// while that address belongs to another account of the tenant.
+    RestorePrevious,
+    /// The change was genuine: the account goes back on the report's
+    /// `new_email`, marked verified (it was the account's address before the
+    /// lock), and the reset mail goes there.
+    RejectReport,
+}
+
+impl UnlockOutcome {
+    /// The stored spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::RestorePrevious => "restore_previous",
+            Self::RejectReport => "reject_report",
+        }
+    }
+}
+
+impl std::str::FromStr for UnlockOutcome {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "restore_previous" => Ok(Self::RestorePrevious),
+            "reject_report" => Ok(Self::RejectReport),
+            other => Err(format!("invalid unlock outcome: {other}")),
+        }
+    }
+}
+
 /// A report filed by the owner of an old address through an email-change
 /// notice: "this change was not me, lock the account".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -120,20 +170,40 @@ pub struct AccountLockReport {
     pub resolved_by: Option<Uuid>,
     /// The reviewer's note.
     pub resolution_note: Option<String>,
+    /// Whether the lock put the account back on `old_email` (O-7b, H2b).
+    /// `false` when that address belonged to another account of the tenant:
+    /// the account then kept `current_email`, which the lock marked unverified.
+    pub previous_address_restored: bool,
+    /// The account's address once the lock was done: `old_email` when it was
+    /// restored, the address the account had otherwise.
+    pub current_email: Option<String>,
+    /// `true` until every step of the lock finished: the password scramble,
+    /// the removal of every TOTP secret and WebAuthn credential, and the
+    /// revocation of every session and refresh token (O-7b, L2). The
+    /// redemption files the report with it set; the handler clears it only
+    /// once all of those succeeded, so a crash or a failure part-way leaves it
+    /// set, and the unlock completes the wipe before anything else.
+    pub lock_incomplete: bool,
+    /// The reviewer's choice of where the reset mail went, once resolved.
+    pub outcome: Option<UnlockOutcome>,
 }
 
 /// What redeeming a link did.
 #[derive(Debug, Clone)]
 pub enum NoticeRedemption {
-    /// The link was live and is now spent; the report was filed in the same
-    /// transaction.
+    /// The link was live and is now spent; in the same transaction every
+    /// other unused notice of the account was voided, the account was locked
+    /// (its previous address restored when no other account holds it, its
+    /// pending reset and verification links deleted) and the report filed,
+    /// with `lock_incomplete` set.
     Filed {
         /// The notice, as it was before redemption.
         notice: Box<EmailChangeNotice>,
         /// The report filed for it.
         report: Box<AccountLockReport>,
     },
-    /// No live link matched: unknown, expired, already used, or another
-    /// tenant's. The caller answers this exactly as it answers `Filed`.
+    /// No live link matched: unknown, expired, already used, another
+    /// tenant's, or the account already has an open report. Nothing was
+    /// written. The caller answers this exactly as it answers `Filed`.
     NotRedeemed,
 }

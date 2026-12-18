@@ -196,6 +196,11 @@ pub struct CleanupTask<C: Connection> {
     /// #638: the shared rate-limit table, whose stale buckets the
     /// `rate_limit_bucket` sweep removes. `None` runs no sweep.
     rate_limit_bucket_repo: Option<Arc<axiam_db::SurrealRateLimitBucketRepository<C>>>,
+    /// O-7b (L5): the email-change notices, whose used or expired rows the
+    /// `email_change_notice` sweep removes once they have been dead for
+    /// [`axiam_core::models::account_lock_report::EMAIL_CHANGE_NOTICE_RETENTION_DAYS`].
+    /// `None` runs no sweep.
+    email_change_notice_repo: Option<Arc<axiam_db::SurrealAccountLockReportRepository<C>>>,
     /// T-470: forwards to Vault the revocations of `vault_pki` leaves it does
     /// not have yet, as the `vault_revocation` job. `None` runs no sweep.
     vault_revocations: Option<Arc<VaultRevocationForwarder<C>>>,
@@ -3308,6 +3313,7 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             scim_reconciliation: None,
             ciba_request_repo: None,
             rate_limit_bucket_repo: None,
+            email_change_notice_repo: None,
             vault_revocations: None,
             last_orphan_scan: None,
             step_for_tests: None,
@@ -3336,6 +3342,19 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
         repo: Arc<axiam_db::SurrealRateLimitBucketRepository<C>>,
     ) -> Self {
         self.rate_limit_bucket_repo = Some(repo);
+        self
+    }
+
+    /// Sweep the email-change notices (O-7b, L5), as the `email_change_notice`
+    /// job: see [`Self::sweep_email_change_notices`].
+    ///
+    /// A builder step for the reason [`Self::with_ssf`] is one.
+    #[must_use]
+    pub fn with_email_change_notices(
+        mut self,
+        repo: Arc<axiam_db::SurrealAccountLockReportRepository<C>>,
+    ) -> Self {
+        self.email_change_notice_repo = Some(repo);
         self
     }
 
@@ -3683,6 +3702,18 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
         if self.stop_requested() {
             return;
         }
+        // O-7b (L5): email-change notices used or expired more than thirty
+        // days ago. DEBUG: such a notice is one no redemption accepts.
+        Self::record(
+            &self.job_health,
+            "email_change_notice",
+            self.sweep_email_change_notices().await,
+            tracing::Level::DEBUG,
+        );
+
+        if self.stop_requested() {
+            return;
+        }
         // T-470: a `vault_pki` leaf revoked in AXIAM whose
         // revocation Vault does not have yet — a revoke request
         // could not reach it, or the revocation came from a bulk
@@ -3990,6 +4021,25 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             chrono::Duration::seconds(axiam_oauth2::ciba::EXPIRED_RETENTION_SECS),
         )
         .await
+    }
+
+    /// Delete the email-change notices used or expired more than
+    /// [`axiam_core::models::account_lock_report::EMAIL_CHANGE_NOTICE_RETENTION_DAYS`]
+    /// ago (O-7b, L5).
+    ///
+    /// A size and data-minimisation bound, not a correctness one: redemption
+    /// refuses a used or expired notice inside its own write, and the mail
+    /// consumer drops a notice message whose record is used or gone. The
+    /// reports the notices filed are kept. `Ok(0)` without the repository.
+    async fn sweep_email_change_notices(&self) -> Result<u64, AxiamError> {
+        use axiam_core::repository::AccountLockReportRepository as _;
+        let Some(repo) = &self.email_change_notice_repo else {
+            return Ok(0);
+        };
+        let retention = chrono::Duration::days(
+            axiam_core::models::account_lock_report::EMAIL_CHANGE_NOTICE_RETENTION_DAYS,
+        );
+        repo.sweep_notices(Utc::now() - retention).await
     }
 
     /// Remove the shared rate-limit table's stale buckets (#638), as the

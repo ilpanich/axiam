@@ -491,6 +491,7 @@ use crate::handlers;
         handlers::account_lock_reports::UnlockResponse,
         axiam_core::models::account_lock_report::AccountLockReport,
         axiam_core::models::account_lock_report::AccountLockReportStatus,
+        axiam_core::models::account_lock_report::UnlockOutcome,
         // Groups
         axiam_core::models::group::Group,
         axiam_core::models::group::CreateGroup,

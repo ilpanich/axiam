@@ -7,6 +7,7 @@ import {
   accountLockReportService,
   type AccountLockReport,
   type AccountLockReportStatus,
+  type UnlockOutcome,
 } from "@/services/accountLockReports";
 import { PageHeader } from "@/components/PageHeader";
 import { DataTable, type Column } from "@/components/DataTable";
@@ -46,15 +47,20 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
+const OUTCOME_LABEL: Record<UnlockOutcome, string> = {
+  restore_previous: "Previous address restored",
+  reject_report: "Report rejected, new address kept",
+};
+
 /**
  * The account-lock reports of the caller's tenant (O-7).
  *
  * A report is filed when the owner of an account's previous email address
  * follows the "this wasn't me" link in the change notice: the account is then
  * locked and back on that address. Whether the request is genuine is the
- * reviewer's call; this page shows what AXIAM recorded and carries the one
- * action, unlock, which replaces the password and sends a reset mail to the
- * restored address.
+ * reviewer's call, made out of band; this page shows what AXIAM recorded and
+ * carries the one action, unlock, for which the reviewer chooses where the
+ * password-reset mail goes (O-7b): the previous address or the reported one.
  */
 export function AccountLockReportsPage() {
   const queryClient = useQueryClient();
@@ -70,17 +76,25 @@ export function AccountLockReportsPage() {
 
   const [selected, setSelected] = useState<AccountLockReport | null>(null);
   const [note, setNote] = useState("");
+  const [outcome, setOutcome] = useState<UnlockOutcome | null>(null);
   const [error, setError] = useState("");
 
   const unlockMutation = useMutation({
-    mutationFn: ({ id, resolutionNote }: { id: string; resolutionNote: string }) =>
-      accountLockReportService.unlock(id, resolutionNote),
+    mutationFn: ({
+      id,
+      chosen,
+      resolutionNote,
+    }: {
+      id: string;
+      chosen: UnlockOutcome;
+      resolutionNote: string;
+    }) => accountLockReportService.unlock(id, chosen, resolutionNote),
     onSuccess: (result) => {
       invalidateEntity(queryClient, "account-lock-reports");
       setSelected(null);
       toast({
         description: result.password_reset_sent
-          ? "Account unlocked. A password-reset mail was sent to the restored address."
+          ? "Account unlocked. A password-reset mail was sent to the address you chose."
           : "Account unlocked. No reset mail could be sent; the user must use the forgotten-password page.",
       });
     },
@@ -94,12 +108,17 @@ export function AccountLockReportsPage() {
   function openReport(report: AccountLockReport) {
     setSelected(report);
     setNote("");
+    setOutcome(null);
     setError("");
   }
 
   function handleUnlock(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!selected) return;
+    if (!outcome) {
+      setError("Choose where the password-reset mail goes.");
+      return;
+    }
     const trimmed = note.trim();
     if (!trimmed) {
       setError("Record why you judged the request genuine.");
@@ -109,14 +128,21 @@ export function AccountLockReportsPage() {
       setError(`The note is limited to ${RESOLUTION_NOTE_MAX} characters.`);
       return;
     }
-    unlockMutation.mutate({ id: selected.id, resolutionNote: trimmed });
+    unlockMutation.mutate({ id: selected.id, chosen: outcome, resolutionNote: trimmed });
   }
 
   const columns: Column<AccountLockReport>[] = [
     {
       key: "old_email",
-      header: "Restored address",
-      render: (row) => <span className="text-sm">{row.old_email}</span>,
+      header: "Previous address",
+      render: (row) => (
+        <span className="text-sm">
+          {row.old_email}
+          {!row.previous_address_restored && (
+            <span className="ml-2 text-xs text-amber-400">(not restored)</span>
+          )}
+        </span>
+      ),
     },
     {
       key: "new_email",
@@ -214,8 +240,24 @@ export function AccountLockReportsPage() {
                 <ReportStatus status={selected.status} />
               </Field>
               <Field label="User ID">{selected.user_id}</Field>
-              <Field label="Restored address">{selected.old_email}</Field>
+              <Field label="Previous address">{selected.old_email}</Field>
               <Field label="Reported address">{selected.new_email}</Field>
+              <Field label="Previous address restored">
+                {selected.previous_address_restored
+                  ? "Yes"
+                  : "No: it belongs to another account"}
+              </Field>
+              <Field label="Account address after the lock">
+                {selected.current_email ?? "Unknown"}
+              </Field>
+              <Field label="Lock completed">
+                {selected.lock_incomplete
+                  ? "No: the unlock finishes removing credentials and sessions"
+                  : "Yes"}
+              </Field>
+              {selected.outcome && (
+                <Field label="Outcome">{OUTCOME_LABEL[selected.outcome]}</Field>
+              )}
               <Field label="Address changed">{formatDateTime(selected.changed_at)}</Field>
               <Field label="Reported">{formatDateTime(selected.reported_at)}</Field>
               {selected.resolved_at && (
@@ -231,10 +273,47 @@ export function AccountLockReportsPage() {
             {isOpen && (
               <>
                 <p className="text-xs text-muted-foreground">
-                  Unlocking replaces the account&apos;s password, ends its sessions
-                  and sends a password-reset mail to the restored address. Check
-                  that the request is genuine before you unlock.
+                  Confirm who the person is through a channel you already trust
+                  (their manager, a phone number on record, in person), never by
+                  replying to either address. Unlocking replaces the account&apos;s
+                  password, ends its sessions and sends a password-reset mail to
+                  the address you choose.
                 </p>
+                <fieldset className="space-y-2">
+                  <legend className="text-sm font-medium">Send the reset mail to *</legend>
+                  <label className="flex items-start gap-2 text-sm">
+                    <input
+                      type="radio"
+                      name="lock-report-outcome"
+                      value="restore_previous"
+                      checked={outcome === "restore_previous"}
+                      onChange={() => setOutcome("restore_previous")}
+                    />
+                    <span>
+                      The previous address, {selected.old_email} (the report is
+                      genuine)
+                      {!selected.previous_address_restored && (
+                        <span className="block text-xs text-amber-400">
+                          It belonged to another account at the lock; the unlock
+                          is refused while it still does.
+                        </span>
+                      )}
+                    </span>
+                  </label>
+                  <label className="flex items-start gap-2 text-sm">
+                    <input
+                      type="radio"
+                      name="lock-report-outcome"
+                      value="reject_report"
+                      checked={outcome === "reject_report"}
+                      onChange={() => setOutcome("reject_report")}
+                    />
+                    <span>
+                      The reported address, {selected.new_email} (the change was
+                      genuine; reject the report)
+                    </span>
+                  </label>
+                </fieldset>
                 <div className="space-y-2">
                   <Label htmlFor="lock-report-note">Resolution note *</Label>
                   <Textarea

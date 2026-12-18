@@ -33,6 +33,13 @@
 //! exactly the kind of regression that "we added a security feature" is
 //! supposed to preclude.
 //!
+//! An account serving a lockout is answered the same way, with a fake record
+//! (N5, SB-10): a real `KE2` lets the client test a password with no further
+//! help from the server, so serving one during a lockout would make the lock
+//! no brake at all. For the same reason every `login/start` against a real
+//! record is charged as a failed attempt and refunded by a valid `KE3`; see
+//! `charge_login_start`.
+//!
 //! The one case that is *not* disguised is `opaque_mode = disabled`, which
 //! returns `404`: that is a property of the tenant, not of any user, so
 //! revealing it leaks nothing about who exists.
@@ -181,14 +188,31 @@ pub async fn opaque_login_start<C: Connection + Clone>(
             .get_by_user(tenant_id, user.id)
             .await
             .ok()
-            .map(|cred| (cred, user.credential_version)),
+            .map(|cred| (cred, user)),
         _ => None,
     };
 
     let mut started = match credential {
-        Some((cred, credential_version)) => opaque
-            .login_start(&setup, &cred, org_id, &b.ke1, credential_version)
-            .map_err(AxiamError::from)?,
+        // N5 (SB-10): this is where a guess is decided — the client opens its
+        // envelope from KE2 alone and never needs `login/finish` — so this is
+        // where lockout meters. See `charge_login_start`.
+        Some((cred, user)) => {
+            match charge_login_start(&state, tenant_id, &user, &settings.lockout).await {
+                Some(charged) => opaque
+                    .login_start(
+                        &setup,
+                        &cred,
+                        org_id,
+                        &b.ke1,
+                        user.credential_version,
+                        Some(charged),
+                    )
+                    .map_err(AxiamError::from)?,
+                None => opaque
+                    .login_start_withheld(&setup, &cred, org_id, &b.ke1)
+                    .map_err(AxiamError::from)?,
+            }
+        }
         None => opaque
             .login_start_decoy(
                 &setup,
@@ -250,9 +274,14 @@ pub async fn opaque_login_finish<C: Connection + Clone>(
             // counter exactly as a failed Argon2id verify on `/auth/login`
             // does. Without this, enabling OPAQUE would quietly remove
             // brute-force protection from the accounts that adopted it.
+            //
+            // N5 (SB-10): an exchange `login/start` already charged is not
+            // charged again — one exchange is one guess. Only an exchange
+            // sealed before metering at the start existed is counted here.
             if let axiam_auth::OpaqueRejection::BadCredentials {
                 tenant_id,
                 user_id: Some(user_id),
+                charged_at_start: false,
             } = rejection
             {
                 // Meter against the tenant's own threshold, the same one
@@ -299,7 +328,7 @@ pub async fn opaque_login_finish<C: Connection + Clone>(
         }
     };
 
-    let user = state
+    let mut user = state
         .user_repo
         .get_by_id(verified.tenant_id, verified.user_id)
         .await
@@ -332,10 +361,43 @@ pub async fn opaque_login_finish<C: Connection + Clone>(
         }));
     }
 
-    // Lockout is checked here rather than at login/start on purpose: the start
-    // response must stay indistinguishable for every identity, and refusing it
-    // for a locked account would announce that the account exists and is under
-    // attack.
+    // N5 (SB-10): `login/start` charged this exchange as a failed attempt
+    // before anyone knew how it would end. The KE3 is valid, so it was no wrong
+    // guess: take the charge back, so that a right password costs nothing, as
+    // on `/auth/login`. Without this the exchange that reaches the threshold
+    // would lock the account against its own right password, and every
+    // sign-in after a lockout expired would re-lock it the same way.
+    //
+    // The refund applies only while the counter still reads what this
+    // exchange's charge left (see `UserRepository::refund_failed_login`):
+    // a failure recorded since is somebody else's guess, and its lock stands.
+    // The account's MFA (SA-43) is untouched: the counter returns to what it
+    // was before the exchange, it is not cleared.
+    if let Some(charged) = verified.charged_failures {
+        match state
+            .user_repo
+            .refund_failed_login(verified.tenant_id, user.id, charged)
+            .await
+        {
+            Ok(true) => {
+                user.failed_login_attempts = charged - 1;
+                user.locked_until = None;
+            }
+            Ok(false) => {}
+            Err(e) => tracing::warn!(
+                target: "axiam::auth",
+                tenant_id = %verified.tenant_id,
+                user_id = %user.id,
+                error = %e,
+                "failed to refund an OPAQUE login/start charge"
+            ),
+        }
+    }
+
+    // A lock in force is still honoured here. `login/start` withholds the real
+    // record from an account that is locked when it asks, so reaching here
+    // locked means a lock that landed while this exchange was in flight —
+    // somebody else's failures, which the refund above did not take back.
     if axiam_auth::lockout::is_locked_out(&user) {
         return Err(AxiamApiError(AxiamError::AuthenticationFailed {
             reason: "invalid credentials".into(),
@@ -575,4 +637,102 @@ async fn lookup_user<C: Connection + Clone>(
         .get_by_email(tenant_id, username_or_email)
         .await
         .ok()
+}
+
+/// Charge one OPAQUE `login/start` against a real record as a failed login
+/// attempt, and decide whether the real record may be served (N5, SB-10).
+///
+/// Returns the account's failed-attempt count after the charge — sealed into
+/// the exchange so `login/finish` can refund it — or `None` when the record
+/// must be withheld and a fake one served instead
+/// ([`axiam_auth::OpaqueServer::login_start_withheld`]).
+///
+/// # Why the start, and not the finish, is metered
+///
+/// In OPAQUE the client decides a guess from `KE2` alone: its envelope opens
+/// only under the right password. A guesser never sends `KE3`, so accounting
+/// that lives on the `KE3` path meters nothing it does. Each real `KE2` is
+/// therefore charged *before* its outcome is known; a valid `KE3` takes the
+/// charge back (`UserRepository::refund_failed_login`), and a bad one is not
+/// charged a second time. Net effect: a wrong or abandoned exchange costs one
+/// attempt, a right one costs nothing — the arithmetic of `/auth/login`.
+///
+/// # Why this hands attackers no lockout lever they did not already have
+///
+/// It reuses the account's own counter and the tenant's own lockout policy,
+/// so an attacker needs exactly as many requests to lock an account here as
+/// on `/auth/login`, and with no metering at the start, one `login/start`
+/// followed by junk `KE3`s already locked it as fast. What changes is only
+/// that guesses which never reach `login/finish` now count too. The cost is
+/// one documented trade-off: under `opaque_mode = optional` a client that
+/// falls back to `/auth/login` after a failed exchange (the browser does,
+/// because it cannot tell a decoy from a wrong password) is charged once for
+/// the exchange and once for the password attempt, so a typo costs that user
+/// two attempts. Any cheaper accounting would let one charge cover two
+/// independent guesses.
+///
+/// # The decision
+///
+/// - **Locked before the charge** → withheld, and not charged: nobody can
+///   evaluate a guess against a fake record, and counting it would let anyone
+///   extend a lock indefinitely by asking.
+/// - **Not locked** → charged through the same helper and policy as
+///   `/auth/login`. If the charge reached the threshold, the lock it set is
+///   this exchange's own and the record is still served — the attempt that
+///   trips a lockout is evaluated, as on `/auth/login` — unless another
+///   failure landed between the read and the charge (a burst sent in
+///   parallel), in which case the lock is somebody else's and the record is
+///   withheld. That keeps a burst from collecting real `KE2`s past the
+///   threshold.
+/// - **The charge or the re-read fails** → withheld. Failing closed this way
+///   looks, from outside, exactly like every other answer: a `500` only for
+///   accounts with a record would be an enumeration oracle.
+///
+/// Locked, unknown and real accounts all get a `200` of the same shape; the
+/// withheld record keeps the account's own credential identifier and KSF
+/// parameters so that nothing visible without the password changes at the
+/// moment of locking. What remains is the timing of one write and one read on
+/// the real-record path, the same residual `/auth/login` carries for its
+/// failed-attempt write.
+async fn charge_login_start<C: Connection + Clone>(
+    state: &AppState<C>,
+    tenant_id: Uuid,
+    user: &axiam_core::models::user::User,
+    policy: &axiam_core::models::settings::LockoutPolicy,
+) -> Option<u32> {
+    if axiam_auth::lockout::is_locked_out(user) {
+        return None;
+    }
+    if let Err(e) =
+        axiam_auth::lockout::record_failed_login(&state.user_repo, policy, tenant_id, user).await
+    {
+        tracing::warn!(
+            target: "axiam::auth",
+            tenant_id = %tenant_id,
+            user_id = %user.id,
+            error = %e,
+            "failed to charge an OPAQUE login/start; withholding the record"
+        );
+        return None;
+    }
+    let after = match state.user_repo.get_by_id(tenant_id, user.id).await {
+        Ok(after) => after,
+        Err(e) => {
+            tracing::warn!(
+                target: "axiam::auth",
+                tenant_id = %tenant_id,
+                user_id = %user.id,
+                error = %e,
+                "failed to re-read an account after charging an OPAQUE \
+                 login/start; withholding the record"
+            );
+            return None;
+        }
+    };
+    let only_this_charge =
+        after.failed_login_attempts == user.failed_login_attempts.saturating_add(1);
+    if axiam_auth::lockout::is_locked_out(&after) && !only_this_charge {
+        return None;
+    }
+    Some(after.failed_login_attempts)
 }

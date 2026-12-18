@@ -174,6 +174,87 @@ async fn increment_failed_logins_locks_after_threshold() {
 }
 
 // ---------------------------------------------------------------------------
+// refund_failed_login (N5, SB-10)
+// ---------------------------------------------------------------------------
+
+/// The refund of an OPAQUE `login/start` charge applies only while the
+/// counter still reads what that charge left, lifts the lock that charge set,
+/// and cannot be taken twice.
+#[tokio::test]
+async fn refund_failed_login_takes_back_only_its_own_charge() {
+    let (db, tenant_id) = setup().await;
+    let repo = SurrealUserRepository::new(db);
+
+    let user = repo
+        .create(CreateUser {
+            tenant_id,
+            username: "refund-user".into(),
+            email: "refund-user@example.com".into(),
+            password: test_password(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+
+    let threshold = 3u32;
+    for _ in 0..3 {
+        repo.increment_failed_logins(tenant_id, user.id, threshold, 30, 2.0, 3600)
+            .await
+            .unwrap();
+    }
+    let locked = repo.get_by_id(tenant_id, user.id).await.unwrap();
+    assert_eq!(locked.failed_login_attempts, 3);
+    assert!(locked.locked_until.is_some());
+
+    // A refund for a count the account no longer reads (a failure landed
+    // after that charge) changes nothing.
+    assert!(
+        !repo
+            .refund_failed_login(tenant_id, user.id, 2)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !repo
+            .refund_failed_login(tenant_id, user.id, 0)
+            .await
+            .unwrap()
+    );
+    let unchanged = repo.get_by_id(tenant_id, user.id).await.unwrap();
+    assert_eq!(unchanged.failed_login_attempts, 3);
+    assert!(
+        unchanged.locked_until.is_some(),
+        "somebody else's lock stands"
+    );
+
+    // The refund for the charge that set the lock takes back one attempt and
+    // the lock with it.
+    assert!(
+        repo.refund_failed_login(tenant_id, user.id, 3)
+            .await
+            .unwrap()
+    );
+    let refunded = repo.get_by_id(tenant_id, user.id).await.unwrap();
+    assert_eq!(refunded.failed_login_attempts, 2);
+    assert!(refunded.locked_until.is_none());
+
+    // ...once.
+    assert!(
+        !repo
+            .refund_failed_login(tenant_id, user.id, 3)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        repo.get_by_id(tenant_id, user.id)
+            .await
+            .unwrap()
+            .failed_login_attempts,
+        2
+    );
+}
+
+// ---------------------------------------------------------------------------
 // clear_deletion_pending
 // ---------------------------------------------------------------------------
 

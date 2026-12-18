@@ -1491,3 +1491,345 @@ async fn an_opaque_sign_in_to_a_suspended_tenant_is_refused() {
         opaque_login(&app, org_id, tenant_id, USERNAME, new_password()).await;
     assert_eq!(status, 200, "un-suspending restores OPAQUE sign-in");
 }
+
+// -----------------------------------------------------------------------
+// N5 (SB-10): `login/start` is the guess, so it is what lockout meters
+// -----------------------------------------------------------------------
+//
+// In OPAQUE the client learns whether a password is right from `KE2` alone:
+// the envelope opens only under the right one. A guesser therefore never needs
+// `login/finish`, and accounting that lives only on the `KE3` path meters
+// nothing it does. These tests play that guesser: `login/start`, open (or fail
+// to open) the envelope client-side, never send `KE3`. Each request comes from
+// a different address, as a guesser spreading over addresses would, so the
+// per-IP limiter is not what is being observed.
+
+/// Lower the organization's lockout threshold to `threshold`, keeping OPAQUE
+/// `optional` and the cheap KSF of [`set_opaque_mode`].
+async fn set_lockout_threshold(db: &Surreal<TestDb>, org_id: Uuid, threshold: u32) {
+    let mut defaults = system_defaults();
+    defaults.opaque_mode = OpaqueMode::Optional;
+    defaults.opaque_suite = OpaqueSuite::Ristretto255Sha512;
+    defaults.opaque_ksf = OpaqueKsf::Argon2id;
+    defaults.max_failed_login_attempts = threshold;
+    SurrealSettingsRepository::new(db.clone())
+        .set_org_settings(org_id, defaults)
+        .await
+        .unwrap();
+}
+
+/// A distinct client address per call, so no per-IP budget is shared.
+fn peer(n: u32) -> SocketAddr {
+    SocketAddr::from(([10, 77, (n >> 8) as u8, n as u8], 40_000))
+}
+
+/// `login/start` for `identity` with `password`, then the client's own check
+/// of `KE2`. Never sends `KE3`. Returns the start body and whether the
+/// envelope opened — that is, whether the guess was confirmed.
+async fn guess_at_start(
+    app: &impl actix_web::dev::Service<
+        actix_http::Request,
+        Response = actix_web::dev::ServiceResponse,
+        Error = actix_web::Error,
+    >,
+    org_id: Uuid,
+    tenant_id: Uuid,
+    identity: &str,
+    password: &str,
+    from: SocketAddr,
+) -> (serde_json::Value, bool) {
+    let (state, ke1) = ClientLoginState::start(password).unwrap();
+    let req = test::TestRequest::post()
+        .peer_addr(from)
+        .uri("/api/v1/auth/opaque/login/start")
+        .set_json(serde_json::json!({
+            "org_id": org_id,
+            "tenant_id": tenant_id,
+            "username_or_email": identity,
+            "ke1": ke1,
+        }))
+        .to_request();
+    let resp = test::call_service(app, req).await;
+    assert_eq!(
+        resp.status().as_u16(),
+        200,
+        "login/start answers every name"
+    );
+    let started: serde_json::Value = test::read_body_json(resp).await;
+    let ksf = ksf_from_response(&started);
+    let opened = state
+        .finish(password, started["ke2"].as_str().unwrap(), &ksf)
+        .is_ok();
+    (started, opened)
+}
+
+async fn load_user(
+    db: &Surreal<TestDb>,
+    tenant_id: Uuid,
+    user_id: Uuid,
+) -> axiam_core::models::user::User {
+    SurrealUserRepository::new(db.clone())
+        .get_by_id(tenant_id, user_id)
+        .await
+        .unwrap()
+}
+
+/// The report's local validation: a loop of abandoned `login/start` guesses
+/// must accrue toward lockout and lock the account at the threshold.
+#[actix_web::test]
+async fn n5_abandoned_login_starts_accrue_toward_lockout() {
+    let (db, org_id, tenant_id, user_id, app) = enrolled_app!("n5-loop");
+    set_lockout_threshold(&db, org_id, 3).await;
+
+    for n in 0..10 {
+        let (_, opened) =
+            guess_at_start(&app, org_id, tenant_id, USERNAME, wrong_password(), peer(n)).await;
+        assert!(!opened, "a wrong password never opens the envelope");
+    }
+
+    let user = load_user(&db, tenant_id, user_id).await;
+    assert!(
+        user.failed_login_attempts >= 3,
+        "every login/start against a real record is a password guess the \
+         client decides from KE2 alone; ten of them must count, got \
+         failed_login_attempts = {}",
+        user.failed_login_attempts
+    );
+    assert!(
+        axiam_auth::lockout::is_locked_out(&user),
+        "the account must be locked after the threshold of guesses; \
+         locked_until = {:?}",
+        user.locked_until
+    );
+}
+
+/// The report's second half: a locked account must not be served the record
+/// that lets the right password be recognised, and what it is served must look
+/// like what an unknown name is served (RFC 9807 §10.9).
+#[actix_web::test]
+async fn n5_a_locked_account_is_served_an_indistinguishable_fake_record() {
+    let (db, org_id, tenant_id, user_id, app) = enrolled_app!("n5-locked");
+    set_lockout_threshold(&db, org_id, 3).await;
+
+    // Lock the account the way the code before N5 already metered: three full
+    // exchanges with a wrong password and a junk KE3.
+    for _ in 0..3 {
+        let (_, _, status, _, _) =
+            opaque_login(&app, org_id, tenant_id, USERNAME, wrong_password()).await;
+        assert_eq!(status, 401);
+    }
+    assert!(
+        axiam_auth::lockout::is_locked_out(&load_user(&db, tenant_id, user_id).await),
+        "precondition: three failures at threshold three lock the account"
+    );
+    let attempts_when_locked = load_user(&db, tenant_id, user_id)
+        .await
+        .failed_login_attempts;
+
+    // The right password, against the locked account.
+    let (locked, opened) =
+        guess_at_start(&app, org_id, tenant_id, USERNAME, new_password(), peer(500)).await;
+    assert!(
+        !opened,
+        "a locked account must not be served its real record: the right \
+         password opened KE2, so lockout is no brake on guessing"
+    );
+
+    // Same shape as the decoy an unknown name gets.
+    let (unknown, _) = guess_at_start(
+        &app,
+        org_id,
+        tenant_id,
+        "nobody-at-all",
+        new_password(),
+        peer(501),
+    )
+    .await;
+    assert_eq!(
+        locked.as_object().unwrap().keys().collect::<Vec<_>>(),
+        unknown.as_object().unwrap().keys().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        locked["ke2"].as_str().unwrap().len(),
+        unknown["ke2"].as_str().unwrap().len()
+    );
+    for field in [
+        "suite",
+        "ksf",
+        "memory_kib",
+        "iterations",
+        "parallelism",
+        "mode",
+    ] {
+        assert_eq!(locked[field], unknown[field], "{field}");
+    }
+
+    // A start against a locked account is answered, not counted: it is not a
+    // guess anybody can evaluate, and counting it would let anyone extend a
+    // lock forever by asking.
+    assert_eq!(
+        load_user(&db, tenant_id, user_id)
+            .await
+            .failed_login_attempts,
+        attempts_when_locked,
+        "a start served the fake record must not move the counter"
+    );
+}
+
+/// One exchange is one guess: charged at the start, not charged again by the
+/// junk `KE3` that follows it.
+#[actix_web::test]
+async fn n5_one_failed_exchange_is_one_attempt() {
+    let (db, org_id, tenant_id, user_id, app) = enrolled_app!("n5-once");
+
+    let (_, _, status, _, _) =
+        opaque_login(&app, org_id, tenant_id, USERNAME, wrong_password()).await;
+    assert_eq!(status, 401);
+    assert_eq!(
+        load_user(&db, tenant_id, user_id)
+            .await
+            .failed_login_attempts,
+        1,
+        "a wrong-password exchange costs exactly one attempt"
+    );
+}
+
+/// The right password costs nothing — including on the attempt that reaches
+/// the threshold, which `/auth/login` also lets through.
+#[actix_web::test]
+async fn n5_a_right_password_at_the_threshold_still_signs_in() {
+    let (db, org_id, tenant_id, user_id, app) = enrolled_app!("n5-threshold");
+    set_lockout_threshold(&db, org_id, 3).await;
+
+    for n in 0..2 {
+        let (_, opened) =
+            guess_at_start(&app, org_id, tenant_id, USERNAME, wrong_password(), peer(n)).await;
+        assert!(!opened);
+    }
+    assert_eq!(
+        load_user(&db, tenant_id, user_id)
+            .await
+            .failed_login_attempts,
+        2
+    );
+
+    let (_, _, status, body, _) =
+        opaque_login(&app, org_id, tenant_id, USERNAME, new_password()).await;
+    assert_eq!(
+        status, 200,
+        "the third attempt is the right password: {body}"
+    );
+    let user = load_user(&db, tenant_id, user_id).await;
+    assert_eq!(
+        user.failed_login_attempts, 0,
+        "a sign-in clears the counter"
+    );
+    assert!(!axiam_auth::lockout::is_locked_out(&user));
+}
+
+/// A lock that has run out does not turn into a permanent one: the next
+/// exchange is charged (re-locking, with backoff, as `/auth/login` does), and
+/// the right password still signs in.
+#[actix_web::test]
+async fn n5_after_a_lock_expires_the_right_password_signs_in() {
+    let (db, org_id, tenant_id, user_id, app) = enrolled_app!("n5-expired");
+    set_lockout_threshold(&db, org_id, 3).await;
+
+    for n in 0..3 {
+        guess_at_start(&app, org_id, tenant_id, USERNAME, wrong_password(), peer(n)).await;
+    }
+    assert!(axiam_auth::lockout::is_locked_out(
+        &load_user(&db, tenant_id, user_id).await
+    ));
+
+    // Let the lock run out.
+    SurrealUserRepository::new(db.clone())
+        .update(
+            tenant_id,
+            user_id,
+            UpdateUser {
+                locked_until: Some(Some(chrono::Utc::now() - chrono::Duration::seconds(1))),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let (_, _, status, body, _) =
+        opaque_login(&app, org_id, tenant_id, USERNAME, new_password()).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        load_user(&db, tenant_id, user_id)
+            .await
+            .failed_login_attempts,
+        0
+    );
+}
+
+/// SA-43: for an account with MFA on, the password does not clear the counter
+/// — the second factor does. The refund must restore the counter to what it
+/// was before the exchange, neither leaving this exchange's charge on it nor
+/// zeroing earlier failures.
+#[actix_web::test]
+async fn n5_a_right_password_with_mfa_on_leaves_the_counter_as_it_was() {
+    let (db, org_id, tenant_id, user_id, app) = enrolled_app!("n5-mfa");
+    set_lockout_threshold(&db, org_id, 5).await;
+    SurrealUserRepository::new(db.clone())
+        .update(
+            tenant_id,
+            user_id,
+            UpdateUser {
+                mfa_enabled: Some(true),
+                failed_login_attempts: Some(2),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let (_, _, status, body, _) =
+        opaque_login(&app, org_id, tenant_id, USERNAME, new_password()).await;
+    assert_eq!(status, 202, "an MFA challenge: {body}");
+    assert_eq!(
+        load_user(&db, tenant_id, user_id)
+            .await
+            .failed_login_attempts,
+        2,
+        "the exchange's own charge is refunded; earlier failures stand"
+    );
+}
+
+/// Guesses sent together at threshold − 1 collect at most one real record:
+/// the start whose charge trips the lock is evaluated, every other one sees
+/// somebody else's lock and is served the fake.
+#[actix_web::test]
+async fn n5_a_burst_at_the_threshold_gets_at_most_one_real_record() {
+    let (db, org_id, tenant_id, user_id, app) = enrolled_app!("n5-burst");
+    set_lockout_threshold(&db, org_id, 3).await;
+    for n in 0..2 {
+        guess_at_start(&app, org_id, tenant_id, USERNAME, wrong_password(), peer(n)).await;
+    }
+
+    let burst = (0..6).map(|n| {
+        guess_at_start(
+            &app,
+            org_id,
+            tenant_id,
+            USERNAME,
+            new_password(),
+            peer(100 + n),
+        )
+    });
+    let opened = futures::future::join_all(burst)
+        .await
+        .into_iter()
+        .filter(|(_, opened)| *opened)
+        .count();
+    assert!(
+        opened <= 1,
+        "{opened} real records served past the threshold in one burst"
+    );
+    assert!(axiam_auth::lockout::is_locked_out(
+        &load_user(&db, tenant_id, user_id).await
+    ));
+}

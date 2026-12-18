@@ -469,6 +469,56 @@ pub trait UserRepository: Send + Sync {
         }
     }
 
+    /// Take back the one failed attempt an OPAQUE `login/start` charged,
+    /// because the exchange it started has just proved the password (N5,
+    /// SB-10).
+    ///
+    /// `login/start` is where an OPAQUE guess is decided — the client learns
+    /// from `KE2` alone whether its password is right — so it charges every
+    /// exchange against a real record as one failed attempt *before* the
+    /// outcome is known, and seals the resulting count (`charged`) into the
+    /// exchange. A valid `KE3` shows the exchange was not a wrong guess; this
+    /// call cancels its charge, so a right password costs nothing, exactly as
+    /// on `/auth/login`.
+    ///
+    /// The refund applies only while the counter still reads `charged` — no
+    /// failure, reset or other refund has landed since — and then sets it to
+    /// `charged − 1` and lifts the lock. Under that condition a lock in force
+    /// can only be the one this exchange's own charge set: `login/start`
+    /// serves a real record only to an account that was not locked before it
+    /// charged. Returns whether the refund applied.
+    ///
+    /// The default implementation reads and then writes — not atomic, which is
+    /// acceptable only for test doubles; the SurrealDB repository overrides it
+    /// with one conditional statement.
+    fn refund_failed_login(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        charged: u32,
+    ) -> impl Future<Output = AxiamResult<bool>> + Send {
+        async move {
+            if charged == 0 {
+                return Ok(false);
+            }
+            let user = self.get_by_id(tenant_id, user_id).await?;
+            if user.failed_login_attempts != charged {
+                return Ok(false);
+            }
+            self.update(
+                tenant_id,
+                user_id,
+                UpdateUser {
+                    failed_login_attempts: Some(charged - 1),
+                    locked_until: Some(None),
+                    ..Default::default()
+                },
+            )
+            .await?;
+            Ok(true)
+        }
+    }
+
     /// Stage `encrypted_secret` as the user's **pending** TOTP secret
     /// (SA-43, h08-authn-recovery): the secret a TOTP enrolment has issued and
     /// the user has not yet confirmed with a code.

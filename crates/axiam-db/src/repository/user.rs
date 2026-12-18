@@ -1743,6 +1743,53 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
         Ok(!rows.is_empty())
     }
 
+    async fn refund_failed_login(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        charged: u32,
+    ) -> AxiamResult<bool> {
+        if charged == 0 {
+            return Ok(false);
+        }
+        let _forget = RecordCaches::user_write(self.record_caches.as_deref(), tenant_id, user_id);
+        // N5 (SB-10): the counter is compared inside the write. It must still
+        // read the value this exchange's own `login/start` charge produced:
+        // any failure, reset or refund since then moved it, and the refund is
+        // then not this exchange's to take. The UPDATE writes the user row,
+        // the row `increment_failed_logins` writes, so a failure landing
+        // concurrently conflicts with it and the loser is retried on a fresh
+        // snapshot (`retry_on_write_conflict`), where the count no longer
+        // matches.
+        const REFUND: &str = "SELECT meta::id(id) AS record_id FROM \
+             (UPDATE type::record('user', $id) SET \
+                 failed_login_attempts = $restored, \
+                 locked_until = NONE, \
+                 updated_at = time::now() \
+              WHERE tenant_id = $tenant_id \
+                AND failed_login_attempts = $charged)";
+        let (id, tenant) = (user_id.to_string(), tenant_id.to_string());
+        let rows = crate::helpers::retry_on_write_conflict(|| async {
+            let result = self
+                .db
+                .current()
+                .query(REFUND)
+                .bind(("id", id.clone()))
+                .bind(("tenant_id", tenant.clone()))
+                .bind(("charged", charged))
+                .bind(("restored", charged - 1))
+                .await
+                .map_err(DbError::from)?;
+            let mut result = result
+                .check()
+                .map_err(|e| classify_write_error(e.to_string(), "user"))?;
+            let rows: Vec<TotpStepCasRow> = result.take(0).map_err(DbError::from)?;
+            Ok::<_, DbError>(rows)
+        })
+        .await?;
+        Ok(!rows.is_empty())
+    }
+
     async fn redeem_email_verification(
         &self,
         tenant_id: Uuid,

@@ -193,6 +193,7 @@ async fn updating_a_user_invalidates_that_subject() {
             // must stop being able to act on them.
             status: Some(axiam_core::models::user::UserStatus::Inactive),
             metadata: None,
+            current_password: None,
         }),
     )
     .await

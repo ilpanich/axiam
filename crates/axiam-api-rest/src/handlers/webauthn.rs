@@ -33,12 +33,32 @@ pub struct StartRegistrationResponse {
     pub state_token: String,
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct FinishRegistrationRequest {
     pub state_token: String,
     pub credential_name: String,
     #[schema(value_type = Object)]
     pub response: RegisterPublicKeyCredential,
+    /// The caller's current password. Required once the account already
+    /// holds a confirmed factor (a TOTP authenticator or a passkey), so a
+    /// signed-in session alone cannot add one beside it (SB-08); not needed
+    /// to register the first factor.
+    #[serde(default)]
+    pub current_password: Option<String>,
+}
+
+impl std::fmt::Debug for FinishRegistrationRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FinishRegistrationRequest")
+            .field("state_token", &self.state_token)
+            .field("credential_name", &self.credential_name)
+            .field("response", &self.response)
+            .field(
+                "current_password",
+                &self.current_password.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 /// Body of `POST /api/v1/auth/webauthn/setup/register/start`.
@@ -415,7 +435,8 @@ async fn enforce_mds_freshness<C: Connection + Clone>(
     responses(
         (status = 201, description = "Credential registered",
          body = CredentialResponse),
-        (status = 401, description = "Unauthorized"),
+        (status = 400, description = "`validation_error`: the account already holds a confirmed factor and `current_password` is missing"),
+        (status = 401, description = "Unauthorized, or a wrong `current_password`"),
         (status = 403, description = "Denied by the tenant's attestation policy \
             (this security key model is not permitted by your organization), or \
             `authorization_denied`: a console sign-in is required and this token was \
@@ -431,6 +452,19 @@ pub async fn finish_registration<C: Connection + Clone>(
     let b = body.into_inner();
     // The caller's own account — same rule as `start_registration` above.
     let scope = user.principal_tenant_id;
+    // SB-08 (audit lead N1): a passkey added beside a confirmed factor is a
+    // second way into the account, so it needs the current password, as a
+    // password change does. Checked before the ceremony, so a refused request
+    // writes nothing.
+    if crate::handlers::auth::has_confirmed_mfa_method(&state, scope, user.user_id).await? {
+        crate::handlers::auth::require_step_up(
+            &state,
+            &user,
+            b.current_password.as_deref(),
+            "add a passkey to an account that already has a second factor",
+        )
+        .await?;
+    }
     let policy = state
         .webauthn
         .webauthn_attestation_policy_repo

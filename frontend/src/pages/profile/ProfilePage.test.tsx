@@ -238,6 +238,41 @@ describe("ProfilePage", () => {
     );
   });
 
+  // SB-08: the email is the password-recovery address, so changing it needs
+  // the current password, and the new address must be verified before use.
+  it("asks for the current password when the email changes and sends it", async () => {
+    mockGetByUrl({
+      "/api/v1/users/u1": profile,
+      "/api/v1/users/u1/mfa-methods": [],
+    });
+    apiMock.put.mockResolvedValue(res({ ...profile, email: "new@x.io", email_verified: false }));
+    renderWithProviders(<ProfilePage />);
+
+    await userEvent.click(await screen.findByRole("button", { name: /Edit Profile/ }));
+    expect(screen.queryByLabelText("Current password")).not.toBeInTheDocument();
+    const emailInput = screen.getByLabelText("Email");
+    await userEvent.clear(emailInput);
+    await userEvent.type(emailInput, "new@x.io");
+
+    // Not sent without it.
+    await userEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    expect(
+      await screen.findByText("Enter your current password to change your email address.")
+    ).toBeInTheDocument();
+    expect(apiMock.put).not.toHaveBeenCalled();
+
+    await userEvent.type(screen.getByLabelText("Current password"), "pw-123");
+    await userEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() =>
+      expect(apiMock.put).toHaveBeenCalledWith("/api/v1/users/u1", {
+        email: "new@x.io",
+        metadata: { display_name: "Admin User" },
+        current_password: "pw-123",
+      })
+    );
+    expect(await screen.findByText(/We sent a verification link to new@x.io/)).toBeInTheDocument();
+  });
+
   it("shows an error banner in edit mode when the update fails", async () => {
     mockGetByUrl({
       "/api/v1/users/u1": profile,

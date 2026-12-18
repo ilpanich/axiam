@@ -207,16 +207,74 @@ describe("MfaManagementPage", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it("deletes an MFA method after confirmation", async () => {
+  // SB-08: removing a factor from one's own account carries the step-up.
+  it("deletes an MFA method after confirmation, with the current password", async () => {
     apiMock.get.mockResolvedValue(res(methods));
     apiMock.delete.mockResolvedValue(res(undefined));
     renderWithProviders(<MfaManagementPage />);
+    await userEvent.type(await screen.findByLabelText("Current password"), "pw-123");
     await userEvent.click(await screen.findByRole("button", { name: "Remove Phone authenticator" }));
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByText(/Remove "Phone authenticator"/)).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
     await waitFor(() =>
-      expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/users/u1/mfa-methods/m1")
+      expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/users/u1/mfa-methods/m1", {
+        data: { current_password: "pw-123" },
+      })
+    );
+  });
+
+  it("does not send a delete without the current password (SB-08)", async () => {
+    apiMock.get.mockResolvedValue(res(methods));
+    renderWithProviders(<MfaManagementPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Remove Phone authenticator" }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+    expect(
+      await within(dialog).findByText(/Enter your current password/)
+    ).toBeInTheDocument();
+    expect(apiMock.delete).not.toHaveBeenCalled();
+  });
+
+  it("asks for no password while the account has no factor", async () => {
+    apiMock.get.mockResolvedValue(res([]));
+    renderWithProviders(<MfaManagementPage />);
+    await screen.findByRole("button", { name: "Set up TOTP Authenticator" });
+    expect(screen.queryByLabelText("Current password")).not.toBeInTheDocument();
+  });
+
+  it("replaces the authenticator only with the current password (SB-08)", async () => {
+    apiMock.get.mockResolvedValue(res(methods));
+    apiMock.post.mockImplementation((url: string) => {
+      if (url === "/api/v1/auth/mfa/enroll") {
+        return Promise.resolve(
+          res({ secret_base32: "ABC123SECRET", totp_uri: "otpauth://totp/test" })
+        );
+      }
+      if (url === "/api/v1/auth/mfa/confirm") {
+        return Promise.resolve(res(undefined));
+      }
+      return Promise.reject(new Error("unexpected " + url));
+    });
+    renderWithProviders(<MfaManagementPage />);
+
+    // Without the password the enrolment does not even start.
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Set up TOTP Authenticator" })
+    );
+    expect(await screen.findByText(/Enter your current password/)).toBeInTheDocument();
+    expect(apiMock.post).not.toHaveBeenCalled();
+
+    await userEvent.type(screen.getByLabelText("Current password"), "pw-123");
+    await userEvent.click(screen.getByRole("button", { name: "Set up TOTP Authenticator" }));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Verification Code"), "123456");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Confirm" }));
+    await waitFor(() =>
+      expect(apiMock.post).toHaveBeenCalledWith("/api/v1/auth/mfa/confirm", {
+        totp_code: "123456",
+        current_password: "pw-123",
+      })
     );
   });
 
@@ -310,6 +368,8 @@ describe("MfaManagementPage — passkeys (C1)", () => {
     registerMock.mockResolvedValue(undefined);
     renderWithProviders(<MfaManagementPage />);
 
+    // SB-08: the account already holds factors, so the step-up goes with it.
+    await userEvent.type(await screen.findByLabelText("Current password"), "pw-123");
     await userEvent.click(
       await screen.findByRole("button", { name: /add a passkey/i }),
     );
@@ -317,7 +377,7 @@ describe("MfaManagementPage — passkeys (C1)", () => {
     // One existing WebAuthn credential (the TOTP row does not count), so the
     // next one is #2 — "Passkey" twice in the list would be useless.
     await waitFor(() =>
-      expect(registerMock).toHaveBeenCalledWith("Passkey 2", "platform"),
+      expect(registerMock).toHaveBeenCalledWith("Passkey 2", "platform", "pw-123"),
     );
   });
 
@@ -361,10 +421,13 @@ describe("MfaManagementPage — passkeys (C1)", () => {
     );
     apiMock.delete.mockResolvedValue(res(undefined));
     renderWithProviders(<MfaManagementPage />);
+    await userEvent.type(await screen.findByLabelText("Current password"), "pw-123");
     await userEvent.click(await screen.findByRole("button", { name: "Remove MacBook" }));
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove" }));
     await waitFor(() =>
-      expect(apiMock.delete).toHaveBeenCalledWith(`/api/v1/users/u1/mfa-methods/${credentialId}`)
+      expect(apiMock.delete).toHaveBeenCalledWith(`/api/v1/users/u1/mfa-methods/${credentialId}`, {
+        data: { current_password: "pw-123" },
+      })
     );
   });
 

@@ -102,11 +102,16 @@ pub async fn list_mfa_methods<C: Connection + Clone>(
         ("method_id" = String, Path,
          description = "Method ID (\"totp\" or credential UUID)"),
     ),
+    request_body(
+        content = Option<crate::handlers::auth::StepUpRequest>,
+        description = "On the caller's OWN account: the current password (SB-08). \
+                       An administrator removing another user's method sends no body."
+    ),
     responses(
         (status = 204, description = "Method removed"),
-        (status = 401, description = "Unauthorized"),
+        (status = 401, description = "Unauthorized, or a wrong `current_password` on the caller's own account"),
         (status = 404, description = "Method not found"),
-        (status = 400, description = "Cannot remove last MFA method"),
+        (status = 400, description = "Cannot remove last MFA method, or `validation_error`: the caller is removing a method from their own account and `current_password` is missing"),
         (status = 403, description = "Cannot delete another user's MFA methods, or `authorization_denied`: a console sign-in is required and the caller is acting on their own account with a token minted for an OAuth2 client"),
     ),
     security(("bearer" = []))
@@ -116,11 +121,23 @@ pub async fn delete_mfa_method<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<(Uuid, String)>,
+    body: Option<web::Json<crate::handlers::auth::StepUpRequest>>,
 ) -> Result<HttpResponse, AxiamApiError> {
     let (user_id, method_id) = path.into_inner();
 
     if is_own_resource(&caller, user_id) {
         caller.require_console_sign_in()?;
+        // SB-08 (audit lead N1): removing a factor from one's own account is a
+        // change to how it is signed into, so it needs the current password,
+        // as a password change does. An administrator (the `else` arm) is the
+        // way out for a user who has lost a factor, and needs none.
+        crate::handlers::auth::require_step_up(
+            &state,
+            &caller,
+            body.as_ref().map(|b| b.current_password.as_str()),
+            "remove an MFA method from your own account",
+        )
+        .await?;
     } else {
         RequirePermission::new("users:admin", Uuid::nil())
             .check(&caller, authz.get_ref().as_ref())

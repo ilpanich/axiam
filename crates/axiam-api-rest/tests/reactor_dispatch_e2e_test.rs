@@ -821,7 +821,11 @@ async fn user_pre_update_is_consulted_and_can_veto_over_http() {
     let resp = test::call_service(
         &app,
         authed!(put, &uri, token)
-            .set_json(json!({ "email": "alice+new@example.com" }))
+            // A self email change carries the step-up (SB-08).
+            .set_json(json!({
+                "email": "alice+new@example.com",
+                "current_password": TEST_PASSWORD,
+            }))
             .to_request(),
     )
     .await;
@@ -837,7 +841,10 @@ async fn user_pre_update_is_consulted_and_can_veto_over_http() {
     let resp = test::call_service(
         &app,
         authed!(put, &uri, token)
-            .set_json(json!({ "email": "alice+blocked@example.com" }))
+            .set_json(json!({
+                "email": "alice+blocked@example.com",
+                "current_password": TEST_PASSWORD,
+            }))
             .to_request(),
     )
     .await;

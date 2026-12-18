@@ -191,7 +191,15 @@ export const webauthnService = {
    * challenge, `residentKey`, `userVerification`, `excludeCredentials` — comes
    * from the server untouched.
    */
-  async register(name: string, kind: AuthenticatorKind): Promise<void> {
+  async register(
+    name: string,
+    kind: AuthenticatorKind,
+    /**
+     * Step-up (SB-08): required by the server when the account already holds
+     * a confirmed factor, so a session alone cannot add a passkey beside it.
+     */
+    currentPassword?: string,
+  ): Promise<void> {
     const { data } = await api.post<StartRegistrationDto>(
       "/api/v1/auth/webauthn/register/start",
     );
@@ -212,6 +220,7 @@ export const webauthnService = {
       state_token: data.state_token,
       credential_name: name,
       response,
+      ...(currentPassword ? { current_password: currentPassword } : {}),
     });
   },
 

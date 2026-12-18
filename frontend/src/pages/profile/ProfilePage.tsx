@@ -59,6 +59,12 @@ export function ProfilePage() {
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState(false);
   const [verificationMessage, setVerificationMessage] = useState<string | null>(null);
+  // SB-08 (audit lead N1): the email is the address a password reset is mailed
+  // to, so changing it needs the current password (as changing the password
+  // does), and the new address stays unverified until its link is followed.
+  // Controlled, so a refused save (React resets an uncontrolled form after its
+  // action) does not silently put the old address back under the new field.
+  const [emailDraft, setEmailDraft] = useState("");
 
   const userId = useAuthStore((s) => s.user?.id);
   // `currentUser` used to be read here for the resend call's `tenant_id` and
@@ -112,6 +118,14 @@ export function ProfilePage() {
     async (_prev, formData) => {
       const display_name = (formData.get("display_name") as string).trim();
       const email = (formData.get("email") as string).trim();
+      const changingEmail = email !== "" && email !== profile?.email;
+      const current_password = (formData.get("current_password") as string | null) ?? "";
+      if (changingEmail && current_password === "") {
+        return {
+          error: "Enter your current password to change your email address.",
+          success: false,
+        };
+      }
       try {
         // display_name has no backend column — userService.update routes it
         // into `metadata.display_name` on the wire (same convention as
@@ -120,9 +134,15 @@ export function ProfilePage() {
         await userService.update(userId!, {
           email: email || undefined,
           display_name: display_name || undefined,
+          ...(changingEmail ? { current_password } : {}),
         });
         await queryClient.invalidateQueries({ queryKey: ["currentUser"] });
         setEditing(false);
+        if (changingEmail) {
+          setVerificationMessage(
+            `We sent a verification link to ${email}. Password recovery is not sent to this address until you follow it.`,
+          );
+        }
         return { error: null, success: true };
       } catch (err) {
         const msg = getApiErrorMessage(err, "Failed to update profile.");
@@ -228,6 +248,7 @@ export function ProfilePage() {
               size="sm"
               onClick={() => {
                 setEditing(true);
+                setEmailDraft(profile.email);
                 setVerificationMessage(null);
               }}
               className="mt-1"
@@ -275,11 +296,27 @@ export function ProfilePage() {
                   id="email"
                   name="email"
                   type="email"
-                  defaultValue={profile.email}
+                  value={emailDraft}
                   placeholder="you@example.com"
                   required
+                  onChange={(e) => setEmailDraft(e.target.value)}
                 />
               </div>
+              {emailDraft.trim() !== "" && emailDraft.trim() !== profile.email && (
+                <div className="space-y-2">
+                  <Label htmlFor="current_password">Current password</Label>
+                  <Input
+                    id="current_password"
+                    name="current_password"
+                    type="password"
+                    autoComplete="current-password"
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Required to change your email. The new address must be verified
+                    before password recovery is sent to it.
+                  </p>
+                </div>
+              )}
             </div>
 
             <div className="flex gap-3 mt-5">

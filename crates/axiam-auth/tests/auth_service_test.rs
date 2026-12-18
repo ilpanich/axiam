@@ -4374,12 +4374,7 @@ async fn sr11_1_a_sign_in_landing_during_a_reset_leaves_no_session() {
         5,
     );
 
-    let email = users
-        .get_by_id(tenant_id, user_id)
-        .await
-        .unwrap()
-        .email
-        .clone();
+    let email = verified_email(&users, tenant_id, user_id).await;
     let (raw_token, _, _) = svc
         .initiate_reset(tenant_id, &email, 1, None)
         .await
@@ -4976,12 +4971,7 @@ async fn sr16_1_a_reset_between_the_rotations_consume_and_create_leaves_no_sessi
         Arc::new(tokio::sync::Semaphore::new(4)),
         5,
     );
-    let email = w
-        .users
-        .get_by_id(w.tenant_id, w.user_id)
-        .await
-        .unwrap()
-        .email;
+    let email = verified_email(&w.users, w.tenant_id, w.user_id).await;
     let (raw_reset, _, _) = reset
         .initiate_reset(w.tenant_id, &email, 1, None)
         .await
@@ -5049,12 +5039,7 @@ async fn qr17_1_a_rotation_committed_after_a_reset_and_its_revocations_does_not_
         Arc::new(tokio::sync::Semaphore::new(4)),
         5,
     );
-    let email = w
-        .users
-        .get_by_id(w.tenant_id, w.user_id)
-        .await
-        .unwrap()
-        .email;
+    let email = verified_email(&w.users, w.tenant_id, w.user_id).await;
     let (raw_reset, _, _) = reset
         .initiate_reset(w.tenant_id, &email, 1, None)
         .await
@@ -6034,4 +6019,25 @@ async fn qr17_a_failed_pending_clear_leaves_no_session_live() {
         refreshed.is_err(),
         "no session survives the reset, whichever write failed"
     );
+}
+
+/// Mark the account's address verified and return it: a password reset is
+/// mailed only to a verified address (SB-08).
+async fn verified_email<U: axiam_core::repository::UserRepository>(
+    users: &U,
+    tenant_id: Uuid,
+    user_id: Uuid,
+) -> String {
+    users
+        .update(
+            tenant_id,
+            user_id,
+            axiam_core::models::user::UpdateUser {
+                email_verified_at: Some(Some(chrono::Utc::now())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .email
 }

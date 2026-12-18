@@ -154,8 +154,9 @@ where
     /// Initiate a password reset for the given email.
     ///
     /// Returns `Ok(Some((raw_token, user_id, expires_at)))` on success,
-    /// `Ok(None)` if the email doesn't exist or user is federated
-    /// (to prevent user enumeration).
+    /// `Ok(None)` if the email doesn't exist, the user is federated or a
+    /// directory account, or the address is not verified (SB-08) — all
+    /// answered alike to prevent user enumeration.
     ///
     /// Returns `Err(RateLimited)` if the daily limit is exceeded.
     ///
@@ -200,6 +201,22 @@ where
         // dummy verify included, so the request reveals no more about a
         // directory account than about whether an address exists.
         if user.is_directory_account() {
+            self.dummy_hash_wait(pepper).await;
+            return Ok(None);
+        }
+
+        // SB-08 (audit lead N1; maintainer decision D-1): a reset link is
+        // mailed only to an address the account has verified. A self-service
+        // email change clears `email_verified_at` (SEC-050) and sends the new
+        // address the first-verification mail; until that link is followed the
+        // address is not the account's recovery address, so a session that
+        // pointed the account at a mailbox it controls cannot turn that into a
+        // new password. An account that never verified its address (created
+        // `Active` by an administrator, say) verifies it first —
+        // `POST /auth/resend-verification` mails the link to the same address —
+        // or is reset by an administrator. Answered exactly as an unknown
+        // address is, dummy verify included.
+        if user.email_verified_at.is_none() {
             self.dummy_hash_wait(pepper).await;
             return Ok(None);
         }
@@ -516,11 +533,13 @@ mod tests {
         }
     }
 
+    /// A user whose address is verified: a reset is mailed only to a
+    /// verified address (SB-08).
     async fn create_test_user(
         user_repo: &SurrealUserRepository<Db>,
         tenant_id: Uuid,
     ) -> axiam_core::models::user::User {
-        user_repo
+        let user = user_repo
             .create(CreateUser {
                 tenant_id,
                 username: "testuser".into(),
@@ -528,6 +547,25 @@ mod tests {
                 password: "OldPassw0rd!Strong".into(),
                 metadata: None,
             })
+            .await
+            .unwrap();
+        mark_email_verified(user_repo, tenant_id, user.id).await
+    }
+
+    async fn mark_email_verified(
+        user_repo: &SurrealUserRepository<Db>,
+        tenant_id: Uuid,
+        user_id: Uuid,
+    ) -> axiam_core::models::user::User {
+        user_repo
+            .update(
+                tenant_id,
+                user_id,
+                UpdateUser {
+                    email_verified_at: Some(Some(Utc::now())),
+                    ..Default::default()
+                },
+            )
             .await
             .unwrap()
     }
@@ -665,6 +703,52 @@ mod tests {
             .unwrap();
 
         assert!(result.is_none());
+    }
+
+    /// SB-08 (audit lead N1): no reset link for an address the account has
+    /// not verified — a self-service email change leaves the new address
+    /// unverified until its verification link is followed.
+    #[tokio::test]
+    async fn initiate_reset_returns_none_for_unverified_address() {
+        let (
+            user_repo,
+            token_repo,
+            fed_repo,
+            hist_repo,
+            session_repo,
+            refresh_token_repo,
+            tid,
+            user,
+        ) = full_setup().await;
+        user_repo
+            .update(
+                tid,
+                user.id,
+                UpdateUser {
+                    email_verified_at: Some(None),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let svc = PasswordResetService::new(
+            user_repo,
+            token_repo.clone(),
+            fed_repo,
+            hist_repo,
+            session_repo,
+            refresh_token_repo,
+            Arc::new(Semaphore::new(4)),
+            5,
+        );
+
+        let result = svc.initiate_reset(tid, &user.email, 1, None).await.unwrap();
+        assert!(result.is_none(), "no token for an unverified address");
+        assert_eq!(
+            token_repo.count_today(tid, user.id).await.unwrap(),
+            0,
+            "nothing was minted"
+        );
     }
 
     #[tokio::test]
@@ -1517,6 +1601,7 @@ mod tests {
                 })
                 .await
                 .unwrap();
+            let user = mark_email_verified(&user_repo, tid, user.id).await;
             let start = Instant::now();
             let result = svc.initiate_reset(tid, &user.email, 1, None).await.unwrap();
             valid_samples.push(start.elapsed());

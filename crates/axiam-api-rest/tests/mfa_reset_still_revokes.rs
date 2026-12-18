@@ -225,6 +225,8 @@ async fn mfa_reset_invalidates_sessions() {
             format!("axiam_access={access}; axiam_csrf={csrf}"),
         ))
         .insert_header(("X-CSRF-Token", csrf.clone()))
+        // SB-08: a self-service reset carries the step-up.
+        .set_json(serde_json::json!({ "current_password": INITIAL_PASSWORD }))
         .to_request();
     let resp = test::call_service(&app, req).await;
     assert_eq!(

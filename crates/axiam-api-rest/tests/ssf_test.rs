@@ -3611,7 +3611,9 @@ async fn deleting_a_passkey_reports_a_fido2_credential_change_with_its_aaguid() 
                 Method::DELETE,
                 &format!("/api/v1/users/{user}/mfa-methods/{id}"),
                 Some(&token),
-            ),
+            )
+            // A self-service delete carries the step-up (SB-08).
+            .set_json(json!({ "current_password": test_password() })),
         )
         .await;
         assert_eq!(status, 204);
@@ -3631,7 +3633,8 @@ async fn deleting_a_passkey_reports_a_fido2_credential_change_with_its_aaguid() 
             Method::DELETE,
             &format!("/api/v1/users/{user}/mfa-methods/{}", Uuid::new_v4()),
             Some(&token),
-        ),
+        )
+        .set_json(json!({ "current_password": test_password() })),
     )
     .await;
     assert_eq!(status, 404);

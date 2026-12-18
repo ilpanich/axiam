@@ -2814,12 +2814,13 @@ async fn sr5_1_a_client_minted_token_cannot_update_its_own_account() {
     assert_eq!(after.email, "alice@example.com", "nothing was written");
     assert_eq!(after.username, "alice", "nothing was written");
 
-    // Control 1: the first-party sign-in still updates itself.
+    // Control 1: the first-party sign-in still updates itself (an email change
+    // carries the step-up, SB-08).
     let (status, _) = put_user(
         &app,
         &jwt,
         user_id,
-        serde_json::json!({"email": "alice2@example.com"}),
+        serde_json::json!({"email": "alice2@example.com", "current_password": PASSWORD}),
     )
     .await;
     assert_eq!(status, 200, "first-party self-update");

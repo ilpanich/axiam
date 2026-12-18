@@ -792,6 +792,22 @@ Three rules:
    administrative form, under `users:admin` on another user, keeps accepting such a token
    ([§34.11](#§3411-contract-167--security-audit-2026-11-14-wave-1-status-changes-one-additive-response-member) (a)).
 
+   **On the caller's own account, changes to how the account is recovered or signed into
+   re-verify the current password** (security audit 2026-12-16, SB-08), as
+   `POST /auth/password/change` always has: a session alone must not become a durable
+   takeover. The request carries an additive `current_password` member:
+   `PUT /users/{own id}` when `email` changes (`UpdateUserRequest`); `POST /auth/mfa/confirm`
+   (`MfaConfirmRequest`) and `POST /auth/webauthn/register/finish`
+   (`FinishRegistrationRequest`) once the account already holds a confirmed factor; and
+   `DELETE /users/{own id}/mfa-methods/{id}` and `POST /users/{own id}/reset-mfa`, which
+   take an optional `StepUpRequest` body for it. Missing: `400 validation_error`. Wrong:
+   `401`, counted as a failed sign-in under the tenant's lockout policy. Enrolling the
+   first factor needs none, and the administrative forms on another user are unchanged.
+   A changed address is sent the first-verification mail and stays unverified until its
+   link is followed; a password reset is never mailed to an unverified address
+   (`POST /auth/reset` still answers its uniform `200`). An SDK passes `current_password`
+   through and MUST NOT cache or replay it.
+
 `permissions` on `/auth/me` is the caller's effective actions **in the scope it is acting
 on**: across a tenant boundary it carries only the caller's global grants, mirroring the
 authorization engine. It is advisory — the server enforces every action independently —

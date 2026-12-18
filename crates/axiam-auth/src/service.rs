@@ -2239,6 +2239,79 @@ impl<
         Ok(revocation)
     }
 
+    /// Re-verify the signed-in account's current password before a
+    /// self-service change to how the account is recovered or signed into
+    /// (SB-08, audit lead N1; maintainer decision D-1).
+    ///
+    /// The check [`Self::change_password_reporting_revocation`] makes before it
+    /// writes a new password (T-04-21: a hijacked session must not become a
+    /// durable credential), applied to the paths beside it: changing the
+    /// account's email (the address a password reset is mailed to), enrolling
+    /// a second factor, and deleting or resetting a factor. The same Argon2id
+    /// verify, under the same bounded hash permit; a directory account is
+    /// refused exactly as a password change refuses it, because its password
+    /// belongs to its directory.
+    ///
+    /// Two differences from the password change, both because these endpoints
+    /// do not sit behind its per-route rate limit:
+    ///
+    /// * a wrong password counts as a failed sign-in attempt under the
+    ///   tenant's lockout policy (`lockout_policy`; the deployment default when
+    ///   `None`), so a stolen session cannot guess the password without bound;
+    /// * while the account is temporarily locked the password is not checked
+    ///   at all, and the answer is the same refusal (after the same equalising
+    ///   verify), as a sign-in during the lockout is answered.
+    ///
+    /// `Err(InvalidCredentials)` means "not re-verified": nothing may be
+    /// changed.
+    pub async fn verify_current_password(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        current_password: &str,
+        lockout_policy: Option<&LockoutPolicy>,
+    ) -> AxiamResult<()> {
+        let user = self.user_repo.get_by_id(tenant_id, user_id).await?;
+
+        if user.is_directory_account() {
+            return Err(AuthError::DirectoryAccountPassword.into());
+        }
+
+        if let Some(locked_until) = user.locked_until
+            && locked_until > Utc::now()
+        {
+            self.equalising_dummy_verify().await?;
+            return Err(AuthError::InvalidCredentials.into());
+        }
+
+        let permit = acquire_hash_permit(
+            &self.crypto_semaphore,
+            std::time::Duration::from_secs(self.config.hash_acquire_timeout_secs),
+        )
+        .await?;
+        let pw_owned = current_password.to_string();
+        let hash_owned = user.password_hash.clone();
+        let pepper_owned = self.config.pepper.clone();
+        let valid = tokio::task::spawn_blocking(move || {
+            password::verify_password(
+                &pw_owned,
+                &hash_owned,
+                pepper_owned.as_ref().map(|p| p.expose_secret()),
+            )
+        })
+        .await
+        .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))?
+        .map_err(|e| AxiamError::Crypto(e.to_string()))?;
+        drop(permit);
+
+        if !valid {
+            self.record_failed_login(tenant_id, &user, lockout_policy)
+                .await?;
+            return Err(AuthError::InvalidCredentials.into());
+        }
+        Ok(())
+    }
+
     /// Start MFA enrollment using an MFA setup token (enforcement flow).
     ///
     /// This is the same as `enroll_mfa` but authenticates via the

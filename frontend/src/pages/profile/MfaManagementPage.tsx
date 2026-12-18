@@ -20,6 +20,8 @@ import { authService } from "@/services/auth";
 import { useAuthStore } from "@/stores/auth";
 import { PageHeader } from "@/components/PageHeader";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { DataTable } from "@/components/DataTable";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { TotpSetupPanel } from "@/components/auth/TotpSetupPanel";
@@ -32,7 +34,7 @@ import type { Column } from "@/components/DataTable";
 // CQ-F17/QUAL-06: use canonical MfaMethod type + userService methods from
 // services/users.ts instead of inline api.get/api.delete (D-16).
 import { userService, type MfaMethod } from "@/services/users";
-import { getApiErrorMessage } from "@/lib/apiError";
+import { getApiErrorMessage, getApiErrorStatus } from "@/lib/apiError";
 export type { MfaMethod };
 
 interface TotpSetupResponse {
@@ -182,6 +184,12 @@ export function MfaManagementPage() {
   const [webauthnError, setWebauthnError] = useState<string | null>(null);
   const [pendingKind, setPendingKind] = useState<AuthenticatorKind | null>(null);
   const webauthnSupported = isWebauthnSupported();
+  // SB-08 (audit lead N1): once the account holds a confirmed factor, adding,
+  // replacing or removing one needs the current password, as changing the
+  // password does — a signed-in session alone must not be able to swap the
+  // factor for one it controls. The first factor needs none.
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [stepUpError, setStepUpError] = useState<string | null>(null);
 
   const { data: methods = [], isLoading } = useQuery({
     queryKey: ["mfaMethods", userId],
@@ -189,11 +197,30 @@ export function MfaManagementPage() {
     enabled: !!userId,
   });
 
+  const stepUpNeeded = methods.length > 0;
+
+  /**
+   * The step-up to send: the typed password when one is needed, `undefined`
+   * when none is, and `null` (with the reason shown) when one is needed and
+   * the field is empty — the request is then not sent at all.
+   */
+  const stepUp = (): string | undefined | null => {
+    if (!stepUpNeeded) return undefined;
+    if (currentPassword === "") {
+      setStepUpError("Enter your current password to change your MFA methods.");
+      return null;
+    }
+    setStepUpError(null);
+    return currentPassword;
+  };
+
   const deleteMutation = useMutation({
-    mutationFn: (id: string) => userService.deleteMfaMethod(userId!, id),
+    mutationFn: ({ id, password }: { id: string; password?: string }) =>
+      userService.deleteMfaMethod(userId!, id, password),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["mfaMethods"] });
       setDeleteTarget(null);
+      setCurrentPassword("");
     },
   });
 
@@ -207,11 +234,13 @@ export function MfaManagementPage() {
   });
 
   const confirmMutation = useMutation({
-    mutationFn: authService.confirmMfa,
+    mutationFn: ({ code, password }: { code: string; password?: string }) =>
+      authService.confirmMfa(code, password),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["mfaMethods"] });
       setTotpDialogOpen(false);
       setTotpSetupData(null);
+      setCurrentPassword("");
     },
     onError: (err) => {
       setTotpConfirmError(
@@ -221,14 +250,32 @@ export function MfaManagementPage() {
   });
 
   const enrolMutation = useMutation({
-    mutationFn: ({ name, kind }: { name: string; kind: AuthenticatorKind }) =>
-      webauthnService.register(name, kind),
+    mutationFn: ({
+      name,
+      kind,
+      password,
+    }: {
+      name: string;
+      kind: AuthenticatorKind;
+      password?: string;
+    }) =>
+      password === undefined
+        ? webauthnService.register(name, kind)
+        : webauthnService.register(name, kind, password),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["mfaMethods"] });
       setWebauthnError(null);
       setPendingKind(null);
+      setCurrentPassword("");
     },
     onError: (err) => {
+      // A refusal from the server (a missing or wrong current password) is an
+      // HTTP error with a body, not a ceremony failure: show what it says.
+      if (getApiErrorStatus(err) !== undefined) {
+        setWebauthnError(getApiErrorMessage(err));
+        setPendingKind(null);
+        return;
+      }
       // Every ceremony failure arrives as a DOMException whose `name` is the
       // only machine-readable part; the service classifies it so this page
       // does not have to know that "NotAllowedError" means "cancelled or
@@ -240,6 +287,8 @@ export function MfaManagementPage() {
 
   const startEnrolment = (kind: AuthenticatorKind) => {
     setWebauthnError(null);
+    const password = stepUp();
+    if (password === null) return;
     setPendingKind(kind);
     // A default name the user can recognise later. Both kinds land in the same
     // credential list, so the name is what tells "my laptop" from "my YubiKey".
@@ -250,12 +299,18 @@ export function MfaManagementPage() {
     enrolMutation.mutate({
       name: existing > 0 ? `${label} ${existing + 1}` : label,
       kind,
+      ...(password !== undefined ? { password } : {}),
     });
   };
 
   const handleConfirmTotp = async (code: string) => {
     setTotpConfirmError(null);
-    confirmMutation.mutate(code);
+    const password = stepUp();
+    if (password === null) {
+      setTotpConfirmError("Enter your current password on the page to replace your authenticator.");
+      return;
+    }
+    confirmMutation.mutate({ code, ...(password !== undefined ? { password } : {}) });
   };
 
   const columns: Column<MfaMethod>[] = [
@@ -325,6 +380,37 @@ export function MfaManagementPage() {
       </section>
 
       {/* ------------------------------------------------------------------ */}
+      {/* Step-up (SB-08)                                                     */}
+      {/* ------------------------------------------------------------------ */}
+      {stepUpNeeded && (
+        <section className="glass-card p-5" aria-label="Confirm it's you">
+          <div className="space-y-2">
+            <Label htmlFor="mfa-current-password">Current password</Label>
+            <p className="text-sm text-muted-foreground">
+              Adding, replacing or removing a method needs your current password, so
+              that a signed-in session alone cannot change how this account is
+              protected.
+            </p>
+            <Input
+              id="mfa-current-password"
+              type="password"
+              autoComplete="current-password"
+              value={currentPassword}
+              onChange={(e) => {
+                setCurrentPassword(e.target.value);
+                setStepUpError(null);
+              }}
+            />
+            {stepUpError && (
+              <p role="alert" className="text-sm text-destructive">
+                {stepUpError}
+              </p>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* ------------------------------------------------------------------ */}
       {/* Add TOTP                                                            */}
       {/* ------------------------------------------------------------------ */}
       <section className="glass-card p-5" aria-label="Add TOTP authenticator">
@@ -346,7 +432,11 @@ export function MfaManagementPage() {
           </div>
         )}
         <Button
-          onClick={() => setupMutation.mutate()}
+          onClick={() => {
+            // Ask for the step-up before the dialog opens over the field.
+            if (stepUp() === null) return;
+            setupMutation.mutate();
+          }}
           disabled={setupMutation.isPending}
           size="sm"
         >
@@ -449,14 +539,28 @@ export function MfaManagementPage() {
       {/* Confirm delete dialog */}
       <ConfirmDialog
         open={deleteTarget !== null}
-        onClose={() => setDeleteTarget(null)}
+        onClose={() => {
+          setDeleteTarget(null);
+          setStepUpError(null);
+          deleteMutation.reset();
+        }}
         onConfirm={() => {
-          if (deleteTarget) deleteMutation.mutate(deleteTarget.method_id);
+          if (!deleteTarget) return;
+          const password = stepUp();
+          if (password === null) return;
+          deleteMutation.mutate({
+            id: deleteTarget.method_id,
+            ...(password !== undefined ? { password } : {}),
+          });
         }}
         title="Remove MFA Method"
         description={`Remove "${deleteTarget?.name ?? "this method"}"? You can re-add it later.`}
         isLoading={deleteMutation.isPending}
         confirmLabel="Remove"
+        error={
+          stepUpError ??
+          (deleteMutation.isError ? getApiErrorMessage(deleteMutation.error) : null)
+        }
       />
 
       {/* TOTP Setup Dialog */}

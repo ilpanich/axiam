@@ -10,7 +10,7 @@
       "name": "Apache-2.0"
     },
     "version": "1.6.0",
-    "x-axiam-spec-digest": "sha256:c3af9d0e651d5c3297e9329f5c6ccacebc849c79321a455e0558e30a69e4a419"
+    "x-axiam-spec-digest": "sha256:50f309f521843721928773ef3e11cb1ac26ee02fa46fe804c5b831961620d146"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -1461,8 +1461,11 @@
               }
             }
           },
+          "400": {
+            "description": "`validation_error`: the account already holds a confirmed factor and `current_password` is missing"
+          },
           "401": {
-            "description": "Unauthorized"
+            "description": "Unauthorized, a wrong TOTP code, or a wrong `current_password`"
           },
           "403": {
             "description": "`authorization_denied`: a console sign-in is required; this token was minted for an OAuth2 client"
@@ -2154,8 +2157,11 @@
               }
             }
           },
+          "400": {
+            "description": "`validation_error`: the account already holds a confirmed factor and `current_password` is missing"
+          },
           "401": {
-            "description": "Unauthorized"
+            "description": "Unauthorized, or a wrong `current_password`"
           },
           "403": {
             "description": "Denied by the tenant's attestation policy (this security key model is not permitted by your organization), or `authorization_denied`: a console sign-in is required and this token was minted for an OAuth2 client"
@@ -14017,7 +14023,7 @@
         },
         "responses": {
           "200": {
-            "description": "User updated",
+            "description": "User updated. A caller who changed their own email is sent the verification mail at the new address, which stays unverified (and receives no password reset) until its link is followed",
             "content": {
               "application/json": {
                 "schema": {
@@ -14025,6 +14031,12 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "`validation_error`, including a self-service email change without `current_password`"
+          },
+          "401": {
+            "description": "A self-service email change with a wrong `current_password`"
           },
           "403": {
             "description": "Missing `users:update` on another user, or `authorization_denied`: a console sign-in is required and the caller is updating their own account with a token minted for an OAuth2 client"
@@ -14156,15 +14168,32 @@
             }
           }
         ],
+        "requestBody": {
+          "description": "On the caller's OWN account: the current password (SB-08). An administrator removing another user's method sends no body.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/StepUpRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
         "responses": {
           "204": {
             "description": "Method removed"
           },
           "400": {
-            "description": "Cannot remove last MFA method"
+            "description": "Cannot remove last MFA method, or `validation_error`: the caller is removing a method from their own account and `current_password` is missing"
           },
           "401": {
-            "description": "Unauthorized"
+            "description": "Unauthorized, or a wrong `current_password` on the caller's own account"
           },
           "403": {
             "description": "Cannot delete another user's MFA methods, or `authorization_denied`: a console sign-in is required and the caller is acting on their own account with a token minted for an OAuth2 client"
@@ -14200,12 +14229,32 @@
             }
           }
         ],
+        "requestBody": {
+          "description": "On the caller's OWN account: the current password (SB-08). An administrator resetting another user sends no body.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/StepUpRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
         "responses": {
           "204": {
             "description": "MFA reset successful"
           },
+          "400": {
+            "description": "`validation_error`: the caller is resetting their own account and `current_password` is missing"
+          },
           "401": {
-            "description": "Unauthorized"
+            "description": "Unauthorized, or a wrong `current_password` on the caller's own account"
           },
           "403": {
             "description": "Forbidden — cross-tenant access, `mfa_enforced`: the caller is resetting their own account and their tenant enforces MFA, so only an administrator may reset it, or `authorization_denied`: the caller is resetting their own account with a token minted for an OAuth2 client (a console sign-in is required)"
@@ -20443,6 +20492,13 @@
           "credential_name": {
             "type": "string"
           },
+          "current_password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The caller's current password. Required once the account already\nholds a confirmed factor (a TOTP authenticator or a passkey), so a\nsigned-in session alone cannot add one beside it (SB-08); not needed\nto register the first factor."
+          },
           "response": {
             "type": "object"
           },
@@ -21364,6 +21420,13 @@
           "totp_code"
         ],
         "properties": {
+          "current_password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The caller's current password. Required once the account already\nholds a confirmed factor (a TOTP authenticator or a passkey), so a\nsigned-in session alone cannot replace or add one (SB-08); not needed\nto enrol the first factor."
+          },
           "totp_code": {
             "type": "string"
           }
@@ -28013,6 +28076,19 @@
           }
         }
       },
+      "StepUpRequest": {
+        "type": "object",
+        "description": "Body of `DELETE /api/v1/users/{user_id}/mfa-methods/{method_id}` and\n`POST /api/v1/users/{user_id}/reset-mfa` when the caller acts on their OWN\naccount (SB-08): the step-up those two take. An administrator acting on\nanother user sends no body.",
+        "required": [
+          "current_password"
+        ],
+        "properties": {
+          "current_password": {
+            "type": "string",
+            "description": "The caller's current password, re-verified as\n`POST /api/v1/auth/password/change` re-verifies it."
+          }
+        }
+      },
       "SubjectAltName": {
         "oneOf": [
           {
@@ -29889,6 +29965,13 @@
       "UpdateUserRequest": {
         "type": "object",
         "properties": {
+          "current_password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The caller's current password. Required when a user changes their OWN\nemail address — the address a password reset is mailed to — as\n`POST /api/v1/auth/password/change` requires it (SB-08). Ignored on\nevery other update, and on an administrator's update of another user."
+          },
           "email": {
             "type": [
               "string",

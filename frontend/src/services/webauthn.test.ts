@@ -119,6 +119,27 @@ describe("registration", () => {
     );
   });
 
+  it("sends the step-up only when one is given (SB-08)", async () => {
+    apiMock.post.mockImplementation((url: string) => {
+      if (url.endsWith("/register/start")) return Promise.resolve(res(registrationChallenge));
+      return Promise.resolve(res(undefined));
+    });
+    startRegistrationMock.mockResolvedValue({ id: "cred-1" });
+
+    await webauthnService.register("Key", "cross-platform", "pw-123");
+    expect(apiMock.post).toHaveBeenCalledWith(
+      "/api/v1/auth/webauthn/register/finish",
+      expect.objectContaining({ current_password: "pw-123" }),
+    );
+
+    apiMock.post.mockClear();
+    await webauthnService.register("Key", "cross-platform");
+    const finish = apiMock.post.mock.calls.find(([url]) =>
+      String(url).endsWith("/register/finish"),
+    );
+    expect(finish?.[1]).not.toHaveProperty("current_password");
+  });
+
   it("hints platform attachment for a passkey", async () => {
     apiMock.post.mockResolvedValue(res(registrationChallenge));
     startRegistrationMock.mockResolvedValue({ id: "c" });

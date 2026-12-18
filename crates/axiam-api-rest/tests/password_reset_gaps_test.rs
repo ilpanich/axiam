@@ -118,6 +118,8 @@ async fn setup() -> Fixture {
             user.id,
             UpdateUser {
                 status: Some(UserStatus::Active),
+                // A reset is mailed only to a verified address (SB-08).
+                email_verified_at: Some(Some(chrono::Utc::now())),
                 ..Default::default()
             },
         )

@@ -440,6 +440,7 @@ use crate::handlers;
         handlers::auth::MfaRequiredResponse,
         handlers::auth::RefreshRequest,
         handlers::auth::MfaConfirmRequest,
+        handlers::auth::StepUpRequest,
         handlers::auth::MfaVerifyRequest,
         handlers::auth::MfaEnrollResponse,
         handlers::auth::MfaConfirmResponse,

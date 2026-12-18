@@ -78,12 +78,33 @@ pub struct CreateUserRequest {
     pub opaque: Option<axiam_core::models::opaque::OpaqueEnrollment>,
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct UpdateUserRequest {
     pub username: Option<String>,
     pub email: Option<String>,
     pub status: Option<UserStatus>,
     pub metadata: Option<serde_json::Value>,
+    /// The caller's current password. Required when a user changes their OWN
+    /// email address — the address a password reset is mailed to — as
+    /// `POST /api/v1/auth/password/change` requires it (SB-08). Ignored on
+    /// every other update, and on an administrator's update of another user.
+    #[serde(default)]
+    pub current_password: Option<String>,
+}
+
+impl std::fmt::Debug for UpdateUserRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpdateUserRequest")
+            .field("username", &self.username)
+            .field("email", &self.email)
+            .field("status", &self.status)
+            .field("metadata", &self.metadata)
+            .field(
+                "current_password",
+                &self.current_password.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 /// Public-safe user representation (no password_hash, no mfa_secret).
@@ -359,7 +380,9 @@ pub async fn get<C: Connection + Clone>(
     params(("user_id" = Uuid, Path, description = "User ID")),
     request_body = UpdateUserRequest,
     responses(
-        (status = 200, description = "User updated", body = UserResponse),
+        (status = 200, description = "User updated. A caller who changed their own email is sent the verification mail at the new address, which stays unverified (and receives no password reset) until its link is followed", body = UserResponse),
+        (status = 400, description = "`validation_error`, including a self-service email change without `current_password`"),
+        (status = 401, description = "A self-service email change with a wrong `current_password`"),
         (status = 403, description = "Missing `users:update` on another user, or `authorization_denied`: a console sign-in is required and the caller is updating their own account with a token minted for an OAuth2 client"),
         (status = 404, description = "User not found"),
     ),
@@ -409,6 +432,21 @@ pub async fn update<C: Connection + Clone>(
     } else {
         false
     };
+
+    // SB-08 (audit lead N1; maintainer decision D-1): the email is the address
+    // a password reset is mailed to, so changing one's own is a change to how
+    // the account is recovered. It needs the current password, as a password
+    // change does — a session alone must not be able to point recovery at a
+    // mailbox it controls. Checked before anything is written.
+    if email_changed_for_self {
+        crate::handlers::auth::require_step_up(
+            &state,
+            &user,
+            req.current_password.as_deref(),
+            "change the email address of your own account",
+        )
+        .await?;
+    }
 
     let mut input = UpdateUser {
         username: req.username,
@@ -498,6 +536,22 @@ pub async fn update<C: Connection + Clone>(
             serde_json::json!({ "id": updated.id, "username": updated.username }),
         )
         .await;
+
+    // SB-08 (D-1): the new address is verified through the same flow as the
+    // account's first address — a token bound to it, mailed to it, redeemed at
+    // `POST /auth/verify-email`. Until then `email_verified_at` stays unset
+    // (above) and no password reset is mailed to it. Best-effort, as at user
+    // creation: the update is committed, and `resend-verification` mints a
+    // fresh link if this one is lost.
+    if email_changed_for_self && updated.email_verified_at.is_none() {
+        crate::handlers::email_verification::enqueue_verification_email(
+            &state,
+            updated.tenant_id,
+            updated.id,
+            &updated.email,
+        )
+        .await;
+    }
 
     Ok(HttpResponse::Ok().json(UserResponse::from(updated)))
 }

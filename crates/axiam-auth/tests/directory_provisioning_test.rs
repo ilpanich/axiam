@@ -1982,3 +1982,53 @@ async fn qr5_1_a_locked_directory_account_on_a_suspended_tenant_answers_uniforml
         "a lock in force on a suspended tenant must not be answered tenant_suspended"
     );
 }
+
+// -----------------------------------------------------------------------
+// SB-11 (N23): the unknown-name path honours an existing account's lock
+// -----------------------------------------------------------------------
+
+/// **N23 (a)** — a name that differs from a locked account's only in case or
+/// edge whitespace reaches the unknown-name path (the account lookup is exact)
+/// and must not be bound against the directory: T-302 says a locked account
+/// never reaches the directory.
+#[tokio::test]
+async fn n23_a_case_and_edge_space_variants_of_a_locked_account_never_reach_the_directory() {
+    let h = harness().await;
+    let directory = StubDirectory::arc(
+        identity(ENTRY, "bob", "bob@example.com"),
+        &fresh_credential(),
+    );
+    let svc = service(&h, Some(Arc::clone(&directory)));
+    lock_now(&h.users, h.tenant_id, h.local_user).await;
+
+    for spelled in [
+        "BOB",
+        " bob",
+        "bob ",
+        "Bob@Example.com",
+        " BOB@example.com ",
+    ] {
+        let outcome = svc.login(input(&h, spelled, &fresh_credential())).await;
+        assert!(is_invalid_credentials(&outcome), "{spelled:?}");
+    }
+    assert_eq!(
+        directory.provision_calls(),
+        0,
+        "a spelling of a locked account's name must not be bound against the directory"
+    );
+}
+
+/// The pin for the other side: a variant of an account that is NOT locked
+/// keeps today's behaviour (the directory is asked, D-28 refuses the takeover).
+#[tokio::test]
+async fn n23_a_variants_of_an_unlocked_account_are_still_decided_by_the_directory() {
+    let h = harness().await;
+    let directory = StubDirectory::arc(
+        identity(ENTRY, "bob", "bob@example.com"),
+        &fresh_credential(),
+    );
+    let svc = service(&h, Some(Arc::clone(&directory)));
+    let outcome = svc.login(input(&h, "BOB", &fresh_credential())).await;
+    assert!(is_invalid_credentials(&outcome));
+    assert_eq!(directory.provision_calls(), 1);
+}

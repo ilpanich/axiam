@@ -757,6 +757,39 @@ impl<
             self.equalising_dummy_verify().await?;
             return Ok(None);
         }
+        // N23 (a): this path is reached because the exact username/email
+        // lookup found nothing — `ALICE` and ` alice` both land here although
+        // the account `alice` exists and may be locked (T-302: a locked
+        // account is never bound against the directory, and the directory
+        // resolves these spellings to that very entry). Ask, with the
+        // case-folded probe the D-28 collision check uses, whether the typed
+        // name is an existing account's name, and honour that account's lock
+        // before any bind. Only the lockout decision uses the folded match:
+        // how an account is displayed or matched for a successful login is
+        // unchanged. A probe that fails is a database error, propagated as
+        // such rather than read as "no account".
+        if let Some(collision) = self
+            .user_repo
+            .find_identity_collision(
+                input.tenant_id,
+                std::slice::from_ref(&input.username_or_email),
+            )
+            .await?
+        {
+            let holder = self
+                .user_repo
+                .get_by_id(input.tenant_id, collision.user_id)
+                .await?;
+            if crate::lockout::is_locked_out(&holder) {
+                tracing::info!(
+                    target: "axiam::directory",
+                    tenant_id = %input.tenant_id,
+                    "login name spells a locked account: refused without asking the directory"
+                );
+                self.equalising_dummy_verify().await?;
+                return Ok(None);
+            }
+        }
         // The same shape `login_directory_account` uses: a hash permit first,
         // so saturation answers `503` exactly where every other branch does and
         // before the directory is contacted, then the dummy verify and the

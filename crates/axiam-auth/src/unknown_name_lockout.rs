@@ -19,6 +19,14 @@
 //!
 //! # Bounds, and what is not covered
 //!
+//! * **Spellings of a stored account.** A name that folds (trim, lower case) to
+//!   an existing account's username or email is refused when that account is
+//!   locked, before this table is consulted (N23 (a)); the account's own
+//!   counter, not this one, governs it.
+//! * **Ignorable, width and combining variants** (U+00AD, fullwidth, U+200B,
+//!   U+0301) each get their own key here. Whether they bound guesses depends on
+//!   the directory's matching rule for the login attribute, which is outside the
+//!   repository (N23 (b), `blocked: directory matching rule`).
 //! * **Per process.** The state lives in memory. With N replicas a name gets at
 //!   most N times the policy's attempts per lockout window — the same bound the
 //!   in-memory rate-limit governor has, and far below "unbounded". A restart

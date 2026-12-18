@@ -114,7 +114,7 @@ check_runs() {
           bash "$HERE/run-benchmark.sh" --target "$target" --profile p0-plaintext --scenario all 2>/dev/null \
           | grep -E '^[a-z0-9_]+\.js$' | sort | tr '\n' ' ')"
   want="$(printf '%s\n' "$@" | sort | tr '\n' ' ')"
-  if [ "$got" != "$want" ]; then
+  if [[ "$got" != "$want" ]]; then
     echo "[scenario-filter-selftest] target $target would run a different scenario set than expected." >&2
     echo "  want: $want" >&2
     echo "  got:  $got" >&2
@@ -146,11 +146,11 @@ only_out="$FIX/only"; mkdir -p "$only_out"
 got="$(BENCH_SCENARIO_ONLY="jwks_fetch.js userinfo.js" BENCH_LIST_SCENARIOS=1 BENCH_SKIP_SEED_CHECK=1 BENCH_RESULTS_DIR="$only_out" \
         bash "$HERE/run-benchmark.sh" --target keycloak --profile p0-plaintext --scenario all 2>/dev/null \
         | grep -E '^[a-z0-9_]+\.js$' | sort | tr '\n' ' ')"
-[ "$got" = "jwks_fetch.js userinfo.js " ] || { echo "[scenario-filter-selftest] BENCH_SCENARIO_ONLY kept '$got', expected exactly 'jwks_fetch.js userinfo.js'" >&2; fail=1; }
+[[ "$got" = "jwks_fetch.js userinfo.js " ]] || { echo "[scenario-filter-selftest] BENCH_SCENARIO_ONLY kept '$got', expected exactly 'jwks_fetch.js userinfo.js'" >&2; fail=1; }
 if BENCH_SCENARIO_ONLY="jwks_fetch.js userinfo_typo.js" BENCH_LIST_SCENARIOS=1 BENCH_SKIP_SEED_CHECK=1 BENCH_RESULTS_DIR="$only_out" \
      bash "$HERE/run-benchmark.sh" --target keycloak --profile p0-plaintext --scenario all >"$only_out/typo.log" 2>&1; then
   echo "[scenario-filter-selftest] a BENCH_SCENARIO_ONLY name that is not a scenario file did not fail the runner" >&2; fail=1
 fi
 
-[ "$fail" -eq 0 ] || { echo "[scenario-filter-selftest] FAILED" >&2; exit 1; }
+[[ "$fail" -eq 0 ]] || { echo "[scenario-filter-selftest] FAILED" >&2; exit 1; }
 echo "[scenario-filter-selftest] OK — extension-less --scenario names are normalized before filtering."

@@ -26,7 +26,7 @@ TARGET=axiam
 PROFILE=p0-plaintext
 SCENARIO=all
 DRY_RUN=0
-while [ $# -gt 0 ]; do
+while [[ $# -gt 0 ]]; do
   case "$1" in
     --target) TARGET="$2"; shift 2 ;;
     --profile) PROFILE="$2"; shift 2 ;;
@@ -64,7 +64,7 @@ done
 #     5-second cells into the tree `bench-report` aggregates.
 # Every one of these is still overridable, so `BENCH_SETTLE=1 ... --dry-run`
 # remains possible when you want to rehearse the gate itself.
-if [ "$DRY_RUN" = "1" ]; then
+if [[ "$DRY_RUN" = "1" ]]; then
   export BENCH_VUS="${BENCH_DRY_VUS:-2}"
   export BENCH_WARMUP="${BENCH_DRY_WARMUP:-2s}"
   export BENCH_DURATION="${BENCH_DRY_DURATION:-5s}"
@@ -98,10 +98,10 @@ esac
 DRY_TSV="${BENCH_DRY_RUN_TSV:-$RESULTS/dry-run.tsv}"
 DRY_FAILURES=0
 record_dry() {
-  [ "$DRY_RUN" = "1" ] || return 0
+  [[ "$DRY_RUN" = "1" ]] || return 0
   mkdir -p "$(dirname "$DRY_TSV")"
   printf '%s\t%s\t%s\t%s\t%s\n' "$TARGET" "$PROFILE" "$1" "$2" "$3" >> "$DRY_TSV"
-  [ "$2" = "FAIL" ] && DRY_FAILURES=$((DRY_FAILURES + 1))
+  [[ "$2" = "FAIL" ]] && DRY_FAILURES=$((DRY_FAILURES + 1))
   return 0
 }
 
@@ -117,7 +117,7 @@ record_dry() {
 # regardless of their working directory.
 export BENCH_CERTS_DIR="${BENCH_CERTS_DIR:-$BENCH/profiles/certs}"
 PROFILE_ENV="$BENCH/profiles/${PROFILE}.env"
-[ -f "$PROFILE_ENV" ] || { echo "no such profile: $PROFILE_ENV" >&2; exit 1; }
+[[ -f "$PROFILE_ENV" ]] || { echo "no such profile: $PROFILE_ENV" >&2; exit 1; }
 # shellcheck disable=SC1090
 source "$PROFILE_ENV"
 
@@ -127,9 +127,9 @@ source "$PROFILE_ENV"
 # this change still works without a re-seed.
 SEED_ENV="$SEED_DIR/${TARGET}.seed.env"
 LEGACY_SEED_ENV="$RESULTS/${TARGET}.seed.env"
-if [ -f "$SEED_ENV" ]; then
+if [[ -f "$SEED_ENV" ]]; then
   source "$SEED_ENV"
-elif [ -f "$LEGACY_SEED_ENV" ]; then
+elif [[ -f "$LEGACY_SEED_ENV" ]]; then
   echo "[run] WARN: using legacy seed env at $LEGACY_SEED_ENV — re-run 'just target=$TARGET bench-seed' to move it under .seed/"
   source "$LEGACY_SEED_ENV"
 else
@@ -141,7 +141,7 @@ fi
 # so the scale has to travel with the measurement rather than with whoever
 # remembers which command they ran. Absent file = base fixture (scale 1).
 BULK_ENV="$SEED_DIR/${TARGET}.bulk.env"
-if [ -f "$BULK_ENV" ]; then
+if [[ -f "$BULK_ENV" ]]; then
   source "$BULK_ENV"
   echo "[run] fixture scale: ${BENCH_SEED_SCALE}x (${BENCH_SEED_USERS_TOTAL:-?} users, ${BENCH_SEED_RESOURCES_TOTAL:-?} resources, depth ${BENCH_SEED_DEPTH:-?}, deny_ratio ${BENCH_SEED_DENY_RATIO:-0}) — see runner/bulk-seed.sh"
 fi
@@ -159,10 +159,10 @@ SEED_OK_MARKER="$RESULTS/${TARGET}.seed.ok"
 # a target that IS correctly seeded. Fall back to the root marker in dry-run
 # mode only (`bench-dry-run` seeds with BENCH_RESULTS_DIR already pointed at
 # the dry-run tree, so it finds the first path and never needs this).
-if [ "$DRY_RUN" = "1" ] && [ ! -f "$SEED_OK_MARKER" ] && [ -f "$BENCH/results/${TARGET}.seed.ok" ]; then
+if [[ "$DRY_RUN" = "1" ]] && [[ ! -f "$SEED_OK_MARKER" ]] && [[ -f "$BENCH/results/${TARGET}.seed.ok" ]]; then
   SEED_OK_MARKER="$BENCH/results/${TARGET}.seed.ok"
 fi
-if [ "${BENCH_SKIP_SEED_CHECK:-0}" != "1" ] && [ ! -f "$SEED_OK_MARKER" ]; then
+if [[ "${BENCH_SKIP_SEED_CHECK:-0}" != "1" ]] && [[ ! -f "$SEED_OK_MARKER" ]]; then
   echo "[run] REFUSING to start: no seed-ok marker for target '$TARGET' ($SEED_OK_MARKER)." >&2
   echo "      Run 'just target=$TARGET bench-seed' first — it seeds the target AND" >&2
   echo "      smoke-checks every scenario-critical flow before writing this marker." >&2
@@ -197,7 +197,7 @@ BASE="${BENCH_SCHEME:-http}://${BENCH_HOST}:${BENCH_PORT:-8090}"
 # OPT_IN_SCENARIOS below is filtered out of the auto-discovered set and kept in
 # an explicitly-named one. Derived here rather than re-tested later so a future
 # third way of building SCENARIOS has to answer the question deliberately.
-if [ "$SCENARIO" = "all" ]; then
+if [[ "$SCENARIO" = "all" ]]; then
   mapfile -t SCENARIOS < <(cd "$BENCH/scenarios" && ls ./*.js | sed 's#^\./##')
   SCENARIO_SET_IS_ALL=1
 else
@@ -274,8 +274,8 @@ ZITADEL_ONLY_SCENARIOS="zitadel_userinfo_grpc.js"
 # reason jwks_fetch is not: it needs a tenant, never a client.
 OAUTH2_SCENARIOS="oauth2_client_credentials.js oauth2_client_credentials_reactor_hook.js token_introspection.js token_refresh.js userinfo.js oauth2_revoke.js oauth2_authorize.js device_authorization.js device_verify.js device_flow_poll.js token_exchange.js uma2_perm.js uma_ticket_grant.js oauth2_code_pkce.js oauth2_refresh_grant.js"
 skip_oauth2() {
-  [ "${BENCH_SKIP_OAUTH2:-0}" = "1" ] && return 0
-  [ "$TARGET" = "axiam" ] && [ -z "${BENCH_CLIENT_SECRET:-}" ] && return 0
+  [[ "${BENCH_SKIP_OAUTH2:-0}" = "1" ]] && return 0
+  [[ "$TARGET" = "axiam" ]] && [[ -z "${BENCH_CLIENT_SECRET:-}" ]] && return 0
   return 1
 }
 
@@ -352,19 +352,19 @@ OPT_IN_SCENARIOS="authz_nested_rest.js authz_nested_grpc.js"
 filter_scenarios() {
   local out=()
   for s in "${SCENARIOS[@]}"; do
-    if [ "${BENCH_ENABLE_PENDING_SCENARIOS:-0}" != "1" ] && [[ " $PENDING_SCENARIOS " == *" $s "* ]]; then
+    if [[ "${BENCH_ENABLE_PENDING_SCENARIOS:-0}" != "1" ]] && [[ " $PENDING_SCENARIOS " == *" $s "* ]]; then
       echo "[run] skipping $s (pending — see its header comment; set BENCH_ENABLE_PENDING_SCENARIOS=1 to force)"
       record_dry "${s%.js}" "SKIP" "pending — feature not yet landed (BENCH_ENABLE_PENDING_SCENARIOS=1 to force)"; continue
     fi
-    if [ "$SCENARIO_SET_IS_ALL" = "1" ] && [[ " $OPT_IN_SCENARIOS " == *" $s "* ]]; then
+    if [[ "$SCENARIO_SET_IS_ALL" = "1" ]] && [[ " $OPT_IN_SCENARIOS " == *" $s "* ]]; then
       echo "[run] skipping $s (labelled sweep cell — run it by name, e.g. 'just bench-nested')"
       record_dry "${s%.js}" "SKIP" "labelled sweep cell, not a default-matrix scenario (run 'just bench-nested')"; continue
     fi
-    if [ "$TARGET" != "axiam" ] && [[ " $AXIAM_ONLY_SCENARIOS " == *" $s "* ]]; then
+    if [[ "$TARGET" != "axiam" ]] && [[ " $AXIAM_ONLY_SCENARIOS " == *" $s "* ]]; then
       echo "[run] skipping $s (AXIAM-only) for target $TARGET"
       record_dry "${s%.js}" "SKIP" "AXIAM-only scenario, target is $TARGET (expected)"; continue
     fi
-    if [ "$TARGET" != "zitadel" ] && [[ " $ZITADEL_ONLY_SCENARIOS " == *" $s "* ]]; then
+    if [[ "$TARGET" != "zitadel" ]] && [[ " $ZITADEL_ONLY_SCENARIOS " == *" $s "* ]]; then
       echo "[run] skipping $s (Zitadel-only) for target $TARGET"
       record_dry "${s%.js}" "SKIP" "Zitadel-only scenario, target is $TARGET (expected)"; continue
     fi
@@ -381,7 +381,7 @@ filter_scenarios() {
     # `bench-run` pass without also re-running the whole matrix twice.
     # Unset by default (empty), so this is a no-op unless the operator
     # deliberately sets it.
-    if [ -n "${BENCH_SCENARIO_EXCLUDE:-}" ] && [[ " ${BENCH_SCENARIO_EXCLUDE} " == *" $s "* ]]; then
+    if [[ -n "${BENCH_SCENARIO_EXCLUDE:-}" ]] && [[ " ${BENCH_SCENARIO_EXCLUDE} " == *" $s "* ]]; then
       echo "[run] skipping $s (BENCH_SCENARIO_EXCLUDE)"
       record_dry "${s%.js}" "SKIP" "excluded via BENCH_SCENARIO_EXCLUDE (run separately, e.g. a different BENCH_MEM cap)"; continue
     fi
@@ -391,16 +391,16 @@ filter_scenarios() {
     # behind ONE settle gate and ONE seed check, instead of one invocation per cell.
     # Unset (the default) is a no-op. A typo here would silently run nothing, so a
     # name that matches no scenario file is a hard error below.
-    if [ -n "${BENCH_SCENARIO_ONLY:-}" ] && [[ " ${BENCH_SCENARIO_ONLY} " != *" $s "* ]]; then
+    if [[ -n "${BENCH_SCENARIO_ONLY:-}" ]] && [[ " ${BENCH_SCENARIO_ONLY} " != *" $s "* ]]; then
       record_dry "${s%.js}" "SKIP" "not in BENCH_SCENARIO_ONLY"; continue
     fi
     out+=("$s")
   done
   SCENARIOS=("${out[@]}")
 }
-if [ -n "${BENCH_SCENARIO_ONLY:-}" ]; then
+if [[ -n "${BENCH_SCENARIO_ONLY:-}" ]]; then
   for _only in $BENCH_SCENARIO_ONLY; do
-    [ -f "$BENCH/scenarios/$_only" ] || { echo "[run] FATAL: BENCH_SCENARIO_ONLY names '$_only', which is not a file under scenarios/ (names carry the .js suffix)" >&2; exit 1; }
+    [[ -f "$BENCH/scenarios/$_only" ]] || { echo "[run] FATAL: BENCH_SCENARIO_ONLY names '$_only', which is not a file under scenarios/ (names carry the .js suffix)" >&2; exit 1; }
   done
 fi
 filter_scenarios
@@ -422,10 +422,10 @@ filter_scenarios
 BENCH_RUN_INDEX="${BENCH_RUN_INDEX:-1}"
 rotate_scenarios() {
   local n=${#SCENARIOS[@]} idx="$BENCH_RUN_INDEX" shift_by
-  [ "$n" -gt 1 ] || return 0
+  [[ "$n" -gt 1 ]] || return 0
   case "$idx" in ''|*[!0-9]*) idx=1 ;; esac
   shift_by=$(( (idx - 1) % n ))
-  [ "$shift_by" -gt 0 ] || return 0
+  [[ "$shift_by" -gt 0 ]] || return 0
   SCENARIOS=( "${SCENARIOS[@]:$shift_by}" "${SCENARIOS[@]:0:$shift_by}" )
   echo "[run] cell-order rotation: run index $idx -> shifted scenario order by $shift_by (BENCH_RUN_INDEX)"
 }
@@ -437,8 +437,8 @@ rotate_scenarios
 # runner/scenario-filter-selftest.sh pin the exact set a target runs, including
 # the sets a filter list should have excluded (an AXIAM-only cell that reaches a
 # competitor is a red cell that reads as "the product is broken").
-if [ "${BENCH_LIST_SCENARIOS:-0}" = "1" ]; then
-  [ "${#SCENARIOS[@]}" -eq 0 ] || printf '%s\n' "${SCENARIOS[@]}"
+if [[ "${BENCH_LIST_SCENARIOS:-0}" = "1" ]]; then
+  [[ "${#SCENARIOS[@]}" -eq 0 ]] || printf '%s\n' "${SCENARIOS[@]}"
   exit 0
 fi
 
@@ -472,15 +472,15 @@ HOST_MEM_MIB="$(host_fact "$(awk '/MemTotal/ {printf "%d", $2/1024}' /proc/memin
 # competitors have no AXIAM per-IP limiter, so they are "n/a". report.py refuses
 # to compare cells whose postures aren't mutually comparable.
 detect_rl_posture() {
-  [ "$TARGET" = "axiam" ] || { echo "n/a"; return; }
+  [[ "$TARGET" = "axiam" ]] || { echo "n/a"; return; }
   command -v docker >/dev/null 2>&1 || { echo "unknown"; return; }
   local env_dump marker limit
   env_dump="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "bench-${TARGET}-server" 2>/dev/null)" || { echo "unknown"; return; }
   marker="$(printf '%s\n' "$env_dump" | sed -n 's/^AXIAM_BENCH_RL_POSTURE=//p' | head -1)"
-  if [ -n "$marker" ]; then echo "$marker"; return; fi
+  if [[ -n "$marker" ]]; then echo "$marker"; return; fi
   limit="$(printf '%s\n' "$env_dump" | sed -n 's/^AXIAM__RATE_LIMIT__LOGIN_PER_MIN=//p' | head -1)"
-  if [ -n "$limit" ] && [ "$limit" -ge 100000 ] 2>/dev/null; then echo "neutralized"
-  elif [ -n "$limit" ]; then echo "prod"
+  if [[ -n "$limit" ]] && [[ "$limit" -ge 100000 ]] 2>/dev/null; then echo "neutralized"
+  elif [[ -n "$limit" ]]; then echo "prod"
   else echo "unknown"; fi
 }
 RL_POSTURE="$(detect_rl_posture)"
@@ -501,7 +501,7 @@ echo "[run] rate-limit posture: $RL_POSTURE"
 # above reads the container rather than trusting intent. 0 (the neutralized
 # default) means no pacing, so every non-prod cell is untouched.
 detect_login_per_min() {
-  [ "$RL_POSTURE" = "prod" ] || { echo 0; return; }
+  [[ "$RL_POSTURE" = "prod" ]] || { echo 0; return; }
   local limit
   limit="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "bench-${TARGET}-server" 2>/dev/null \
     | sed -n 's/^AXIAM__RATE_LIMIT__LOGIN_PER_MIN=//p' | head -1)"
@@ -534,8 +534,8 @@ BUILD_REF="$(git -C "$BENCH/.." rev-parse HEAD 2>/dev/null || echo unknown)"
 # default, and any such run's output must be labeled non-canonical
 # downstream. Skipped (not run) for target != axiam — build_ref is
 # meaningful only for AXIAM's own working tree, never a competitor's.
-if [ "$TARGET" = "axiam" ] && [ "$BUILD_REF" != "unknown" ] \
-   && [ "${BENCH_ALLOW_UNMERGED_BUILD_REF:-0}" != "1" ]; then
+if [[ "$TARGET" = "axiam" ]] && [[ "$BUILD_REF" != "unknown" ]] \
+   && [[ "${BENCH_ALLOW_UNMERGED_BUILD_REF:-0}" != "1" ]]; then
   if git -C "$BENCH/.." rev-parse --verify -q origin/main >/dev/null 2>&1; then
     if ! git -C "$BENCH/.." merge-base --is-ancestor "$BUILD_REF" origin/main 2>/dev/null; then
       echo "[run] FATAL (A9/I18): build_ref $BUILD_REF is not an ancestor of origin/main — this run's image was built from unmerged work, not what a reader of the report would understand \"main\" to mean." >&2
@@ -562,7 +562,7 @@ BATCH_SIZE="${BENCH_BATCH_SIZE:-5}"
 # k6 iterations and ramp back up mid-measurement, adding run-to-run variance
 # that the A6 host telemetry (mhz_avg / clock_variance) can catch after the
 # fact but can't prevent. See "Running on a laptop" in docs/methodology.md.
-if [ "$CPU_GOVERNOR" != "performance" ] && [ "$CPU_GOVERNOR" != "unknown" ]; then
+if [[ "$CPU_GOVERNOR" != "performance" ]] && [[ "$CPU_GOVERNOR" != "unknown" ]]; then
   echo "[run] WARN: CPU governor is '$CPU_GOVERNOR', not 'performance' — this can add clock-scaling variance to the run. Fix: sudo cpupower frequency-set -g performance (see docs/methodology.md 'Running on a laptop')." >&2
 fi
 
@@ -656,7 +656,7 @@ _CANARY_JAR=""
 # KEY come from the profile env sourced above, already absolutized via
 # BENCH_CERTS_DIR. Empty for p0/p1/p2, where the array expands to nothing.
 _SETTLE_CURL_MTLS=()
-if [ -n "${BENCH_CLIENT_CERT:-}" ] && [ -n "${BENCH_CLIENT_KEY:-}" ]; then
+if [[ -n "${BENCH_CLIENT_CERT:-}" ]] && [[ -n "${BENCH_CLIENT_KEY:-}" ]]; then
   _SETTLE_CURL_MTLS=(--cert "$BENCH_CLIENT_CERT" --key "$BENCH_CLIENT_KEY")
 fi
 
@@ -664,9 +664,9 @@ fi
 # CSRF token for every probe tick thereafter — a fresh login per burst would
 # itself be an expensive, different signal from the endpoint under test.
 _ensure_axiam_session() {
-  [ -s "$_CANARY_JAR" ] && return 0
+  [[ -s "$_CANARY_JAR" ]] && return 0
   _CANARY_JAR="$(mktemp)"
-  if [ -n "${BENCH_USERNAME:-}" ] && [ -n "${BENCH_PASSWORD:-}" ] && [ -n "${BENCH_ORG_SLUG:-}" ]; then
+  if [[ -n "${BENCH_USERNAME:-}" ]] && [[ -n "${BENCH_PASSWORD:-}" ]] && [[ -n "${BENCH_ORG_SLUG:-}" ]]; then
     curl -sSk --max-time 5 "${_SETTLE_CURL_MTLS[@]}" -c "$_CANARY_JAR" -o /dev/null -X POST "$BASE/api/v1/auth/login" \
       -H "Content-Type: application/json" \
       -d "{\"org_slug\":\"${BENCH_ORG_SLUG}\",\"tenant_slug\":\"${BENCH_TENANT_SLUG:-default}\",\"username_or_email\":\"${BENCH_USERNAME}\",\"password\":\"${BENCH_PASSWORD}\"}" \
@@ -683,10 +683,10 @@ _ensure_axiam_session() {
 _burst_worker() {
   local secs="$1" outfile="$2" deadline
   deadline=$(( $(date +%s) + secs ))
-  if [ "$TARGET" = "axiam" ] && [ -s "$_CANARY_JAR" ] && [ -n "${BENCH_RESOURCE_ID:-}" ] \
+  if [[ "$TARGET" = "axiam" ]] && [[ -s "$_CANARY_JAR" ]] && [[ -n "${BENCH_RESOURCE_ID:-}" ]] \
      && awk -F'\t' '$6=="axiam_csrf"{f=1} END{exit !f}' "$_CANARY_JAR" 2>/dev/null; then
     local csrf; csrf="$(awk -F'\t' '$6=="axiam_csrf"{v=$7} END{print v}' "$_CANARY_JAR")"
-    while [ "$(date +%s)" -lt "$deadline" ]; do
+    while [[ "$(date +%s)" -lt "$deadline" ]]; do
       curl -sSk --max-time 5 "${_SETTLE_CURL_MTLS[@]}" -b "$_CANARY_JAR" -o /dev/null -w '%{http_code}\t%{time_total}\n' \
         -X POST "$BASE/api/v1/authz/check" -H "Content-Type: application/json" \
         -H "X-CSRF-Token: $csrf" -d "{\"action\":\"read\",\"resource_id\":\"${BENCH_RESOURCE_ID}\"}" \
@@ -703,7 +703,7 @@ _burst_worker() {
     zitadel)  url="$BASE/oauth/v2/keys" ;;
     authentik) url="$BASE/application/o/${BENCH_AUTHENTIK_APP_SLUG:-bench-app}/jwks/" ;;
   esac
-  while [ "$(date +%s)" -lt "$deadline" ]; do
+  while [[ "$(date +%s)" -lt "$deadline" ]]; do
     curl -sSk --max-time 5 "${_SETTLE_CURL_MTLS[@]}" -o /dev/null -w '%{http_code}\t%{time_total}\n' "$url" 2>/dev/null >> "$outfile"
   done
 }
@@ -713,7 +713,7 @@ _burst_worker() {
 # probe that collects zero samples reports "0 999999 0", which simply fails
 # the caller's threshold check rather than erroring the gate).
 burst_probe() {
-  [ "$TARGET" = "axiam" ] && _ensure_axiam_session
+  [[ "$TARGET" = "axiam" ]] && _ensure_axiam_session
   local tmpdir; tmpdir="$(mktemp -d)"
   local vus="$BENCH_SETTLE_BURST_VUS" secs="$BENCH_SETTLE_BURST_SECS"
   local pids=() i t_start t_end elapsed
@@ -742,7 +742,7 @@ burst_probe() {
 # (then warns and proceeds anyway, setting SETTLE_TIMEOUT_HIT=1). Sets
 # SETTLE_WAIT_SECS to the wall-clock seconds actually waited either way.
 settle_gate() {
-  if [ "$BENCH_SETTLE" = "0" ]; then
+  if [[ "$BENCH_SETTLE" = "0" ]]; then
     echo "[run] BENCH_SETTLE=0 — skipping post-seed settle gate"
     return 0
   fi
@@ -766,9 +766,9 @@ settle_gate() {
     # gate silently burns the whole BENCH_SETTLE_TIMEOUT_SECS on a condition
     # no amount of waiting can fix. Bail out after two consecutive empty
     # probes and print the actual transport error curl reports.
-    if [ "${nok:-0}" -eq 0 ]; then
+    if [[ "${nok:-0}" -eq 0 ]]; then
       zero_streak=$((zero_streak + 1))
-      if [ "$zero_streak" -ge 2 ]; then
+      if [[ "$zero_streak" -ge 2 ]]; then
         SETTLE_TIMEOUT_HIT=1
         echo "[run] WARN: settle probe completed ZERO requests twice in a row — the probe cannot reach $BASE at all (this is a connectivity/auth failure, not the post-seed clamp; waiting longer will not help). Diagnostic:" >&2
         curl -sSk --max-time 5 "${_SETTLE_CURL_MTLS[@]}" -o /dev/null -w '      http_code=%{http_code} tls=%{ssl_verify_result}\n' "$BASE/health" 2>&1 | sed 's/^/      /' >&2
@@ -783,7 +783,7 @@ settle_gate() {
       echo "[run] settle gate: PASSED (${ops} ops/s / p50 ${p50}ms) — proceeding after ${SETTLE_WAIT_SECS}s"
       break
     fi
-    if [ "$SETTLE_WAIT_SECS" -ge "$BENCH_SETTLE_TIMEOUT_SECS" ]; then
+    if [[ "$SETTLE_WAIT_SECS" -ge "$BENCH_SETTLE_TIMEOUT_SECS" ]]; then
       SETTLE_TIMEOUT_HIT=1
       echo "[run] WARN: settle gate hit its ${BENCH_SETTLE_TIMEOUT_SECS}s timeout without clearing ${BENCH_SETTLE_PROBE_THR} ops/s (last probe: ${ops} ops/s, p50 ${p50}ms) — proceeding anyway (settle_timeout: true will be recorded in meta.json)" >&2
       break
@@ -791,7 +791,7 @@ settle_gate() {
     echo "[run] settle gate: not yet — retrying in ${BENCH_SETTLE_RETRY_SECS}s"
     sleep "$BENCH_SETTLE_RETRY_SECS"
   done
-  [ -z "$_CANARY_JAR" ] || rm -f "$_CANARY_JAR"
+  [[ -z "$_CANARY_JAR" ]] || rm -f "$_CANARY_JAR"
   # H1 follow-up (found live): a burst_probe() worker that's still mid-request
   # when its BENCH_SETTLE_BURST_SECS window ends gets killed by `wait` above
   # without waiting for its in-flight curl to finish — under the clamp, a
@@ -851,7 +851,7 @@ axiam_env_extra_re() {
   printf '^(%s)=' "$(printf '%s' "$AXIAM_ENV_EXTRA_KEYS" | tr ' ' '|')"
 }
 axiam_env_json() {
-  [ "$TARGET" = "axiam" ] || { echo -n "{}"; return; }
+  [[ "$TARGET" = "axiam" ]] || { echo -n "{}"; return; }
   command -v docker >/dev/null 2>&1 || { echo -n "{}"; return; }
   local env_dump line k v first=1 extra_re
   extra_re="$(axiam_env_extra_re)"
@@ -864,7 +864,7 @@ axiam_env_json() {
     esac
     k="${line%%=*}"
     v="${line#*=}"
-    [ "$first" -eq 1 ] || echo -n ","
+    [[ "$first" -eq 1 ]] || echo -n ","
     first=0
     echo
     if printf '%s' "$k" | grep -qiE "$AXIAM_ENV_REDACT_RE"; then
@@ -873,7 +873,7 @@ axiam_env_json() {
       printf '    "%s": "%s"' "$(json_escape "$k")" "$(json_escape "$(redact_url_userinfo "$v")")"
     fi
   done <<< "$env_dump"
-  [ "$first" -eq 1 ] || echo
+  [[ "$first" -eq 1 ]] || echo
   echo -n "}"
 }
 
@@ -885,7 +885,7 @@ axiam_env_json() {
 # a minimal-profile figure must never be read as the full profile's: its outbound
 # deliveries are lost on restart (T-445) and it has no broker to pay for.
 axiam_deploy_profile() {
-  [ "$TARGET" = "axiam" ] || { echo -n "n/a"; return; }
+  [[ "$TARGET" = "axiam" ]] || { echo -n "n/a"; return; }
   command -v docker >/dev/null 2>&1 || { echo -n "unknown"; return; }
   local v
   v="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "bench-${TARGET}-server" 2>/dev/null \
@@ -902,7 +902,7 @@ axiam_deploy_profile() {
 # the key avoids the word bench-pack's leak scan refuses). null when absent.
 credential_hash_json() {
   local f="$SEED_DIR/${TARGET}.pwhash.json"
-  if [ -s "$f" ] && command -v jq >/dev/null 2>&1 && jq -ce . "$f" >/dev/null 2>&1; then
+  if [[ -s "$f" ]] && command -v jq >/dev/null 2>&1 && jq -ce . "$f" >/dev/null 2>&1; then
     jq -c . "$f"
   else
     echo -n "null"
@@ -927,9 +927,9 @@ cache_profile() {
       ses="$(sed -n 's/^AXIAM__AUTH__SESSION_VALIDATION_CACHE_TTL_SECS=//p' <<<"$env_dump" | head -1)"
       rec="$(sed -n 's/^AXIAM__DB__RECORD_CACHE_TTL_SECS=//p' <<<"$env_dump" | head -1)"
       # Unset means the product default, which is on.
-      if [ "${dec:-true}" != "false" ] && [ "${ses:-5}" != "0" ] && [ "${rec:-5}" != "0" ]; then
+      if [[ "${dec:-true}" != "false" ]] && [[ "${ses:-5}" != "0" ]] && [[ "${rec:-5}" != "0" ]]; then
         echo -n "default"
-      elif [ "${dec:-true}" = "false" ] && [ "${ses:-5}" = "0" ] && [ "${rec:-5}" = "0" ]; then
+      elif [[ "${dec:-true}" = "false" ]] && [[ "${ses:-5}" = "0" ]] && [[ "${rec:-5}" = "0" ]]; then
         echo -n "strict"
       else
         echo -n "mixed"
@@ -967,7 +967,7 @@ AXIAM_ENV_MISSING=""
 env_missing() {
   # Echoes the space-separated subset of $1 that the server container lacks.
   local want="$1" name miss="" env_dump
-  [ -n "$want" ] || { echo -n ""; return; }
+  [[ -n "$want" ]] || { echo -n ""; return; }
   command -v docker >/dev/null 2>&1 || { echo -n "$want"; return; }
   env_dump="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "bench-${TARGET}-server" 2>/dev/null)" || { echo -n "$want"; return; }
   for name in $want; do
@@ -981,7 +981,7 @@ env_missing_json() {
   local n first=1
   echo -n "["
   for n in $AXIAM_ENV_MISSING; do
-    [ "$first" -eq 1 ] || echo -n ", "
+    [[ "$first" -eq 1 ]] || echo -n ", "
     first=0
     printf '"%s"' "$(json_escape "$n")"
   done
@@ -992,18 +992,18 @@ env_missing_json() {
 # BENCH_REQUIRE_ENV_SOFT=1 downgrades to a warning for an exploratory pass.
 require_env_preflight() {
   local want="${BENCH_REQUIRE_ENV:-}"
-  [ -n "$want" ] || return 0
-  if [ "$TARGET" != "axiam" ]; then
+  [[ -n "$want" ]] || return 0
+  if [[ "$TARGET" != "axiam" ]]; then
     echo "[run] WARN (J9/E1): BENCH_REQUIRE_ENV is set but target is '$TARGET' — the check inspects AXIAM's server container only; skipping." >&2
     return 0
   fi
   AXIAM_ENV_MISSING="$(env_missing "$want")"
-  [ -n "$AXIAM_ENV_MISSING" ] || { echo "[run] env preflight OK — bench-${TARGET}-server carries all of: $want"; return 0; }
+  [[ -n "$AXIAM_ENV_MISSING" ]] || { echo "[run] env preflight OK — bench-${TARGET}-server carries all of: $want"; return 0; }
   echo "[run] FATAL (J9/E1): bench-${TARGET}-server is missing required env: $AXIAM_ENV_MISSING" >&2
   echo "[run]   The container's environment is fixed when 'bench-up' creates it — exporting the variable for 'bench-run' is too late." >&2
   echo "[run]   Fix: RUST_LOG='axiam=debug' just target=$TARGET profile=$PROFILE bench-up   (then re-run this cell)" >&2
   echo "[run]   Or set BENCH_REQUIRE_ENV_SOFT=1 to downgrade this to a warning." >&2
-  [ "${BENCH_REQUIRE_ENV_SOFT:-0}" = "1" ] || exit 1
+  [[ "${BENCH_REQUIRE_ENV_SOFT:-0}" = "1" ]] || exit 1
   echo "[run] WARN: BENCH_REQUIRE_ENV_SOFT=1 — proceeding with incomplete env; the cell's metadata records the gap." >&2
 }
 
@@ -1110,7 +1110,7 @@ containers_json() {
   local first=1 line cname role img dig id cap nanocpus mem_bytes mem_mib
   echo -n "["
   while read -r line; do
-    [ -z "$line" ] && continue
+    [[ -z "$line" ]] && continue
     cname="${line%% *}"; role="${line#* }"
     docker inspect "$cname" >/dev/null 2>&1 || continue
     img="$(docker inspect --format '{{.Config.Image}}' "$cname" 2>/dev/null || echo unknown)"
@@ -1121,36 +1121,36 @@ containers_json() {
     # container was created from, by id (T23.10.2(a): run 6 records the pulled
     # digest of every image, and "image_digest" has to be that).
     dig="$(docker image inspect --format '{{index .RepoDigests 0}}' "$(docker inspect --format '{{.Image}}' "$cname" 2>/dev/null)" 2>/dev/null || echo '')"
-    [ -n "$dig" ] || dig="$(docker image inspect --format '{{index .RepoDigests 0}}' "$img" 2>/dev/null || echo '')"
+    [[ -n "$dig" ]] || dig="$(docker image inspect --format '{{index .RepoDigests 0}}' "$img" 2>/dev/null || echo '')"
     dig="${dig#*@}"
     # RepoDigests is empty (or the literal Go zero-value "<no value>" if the
     # index itself is out of range) for locally-built images — fall back to
     # the container's own image ID, then to `docker image inspect` on the
     # image ref, before giving up and recording "unknown".
-    [ "$dig" = "<no value>" ] && dig=""
+    [[ "$dig" = "<no value>" ]] && dig=""
     id="$(docker inspect --format '{{.Image}}' "$cname" 2>/dev/null || echo '')"
-    [ "$id" = "<no value>" ] && id=""
-    if [ -z "$id" ]; then
+    [[ "$id" = "<no value>" ]] && id=""
+    if [[ -z "$id" ]]; then
       id="$(docker image inspect --format '{{.Id}}' "$img" 2>/dev/null || echo '')"
-      [ "$id" = "<no value>" ] && id=""
+      [[ "$id" = "<no value>" ]] && id=""
     fi
-    if [ -z "$dig" ]; then
-      if [ -n "$id" ]; then dig="$id"; else dig="unknown"; fi
+    if [[ -z "$dig" ]]; then
+      if [[ -n "$id" ]]; then dig="$id"; else dig="unknown"; fi
     fi
-    [ -n "$id" ] || id="unknown"
+    [[ -n "$id" ]] || id="unknown"
     nanocpus="$(docker inspect --format '{{.HostConfig.NanoCpus}}' "$cname" 2>/dev/null || echo 0)"
-    if [ -n "$nanocpus" ] && [ "$nanocpus" != "0" ]; then
+    if [[ -n "$nanocpus" ]] && [[ "$nanocpus" != "0" ]]; then
       cap="$(awk -v n="$nanocpus" 'BEGIN{printf "%.3f", n/1000000000}')"
     else
       cap="$(role_default_cpu_cap "$role")"
     fi
     mem_bytes="$(docker inspect --format '{{.HostConfig.Memory}}' "$cname" 2>/dev/null || echo 0)"
-    if [ -n "$mem_bytes" ] && [ "$mem_bytes" != "0" ]; then
+    if [[ -n "$mem_bytes" ]] && [[ "$mem_bytes" != "0" ]]; then
       mem_mib="$(awk -v b="$mem_bytes" 'BEGIN{printf "%.0f", b/1048576}')"
     else
       mem_mib="$(role_default_mem_mib "$role")"
     fi
-    [ "$first" -eq 1 ] || echo -n ","
+    [[ "$first" -eq 1 ]] || echo -n ","
     first=0
     printf '{"name":"%s","role":"%s","image":"%s","image_digest":"%s","image_id":"%s","cpu_cap":%s,"mem_cap_mib":%s}' \
       "$(json_escape "$cname")" "$role" "$(json_escape "$img")" "$(json_escape "$dig")" "$(json_escape "$id")" "$cap" "$mem_mib"
@@ -1347,7 +1347,7 @@ run_one() {
 
   local scenario_sha256
   scenario_sha256="$(sha256sum "$BENCH/scenarios/$scenario" 2>/dev/null | awk '{print $1}')"
-  [ -n "$scenario_sha256" ] || scenario_sha256="unknown"
+  [[ -n "$scenario_sha256" ]] || scenario_sha256="unknown"
 
   # Start the resource + host-telemetry samplers for the measure window (skip
   # the warm-up first) — both write CSVs the report joins against the k6
@@ -1363,7 +1363,7 @@ run_one() {
   # trace instead of asking you to re-run to see it.
   local k6rc dry_log="$outdir/$name.dryrun.log"
   set +e
-  if [ "$DRY_RUN" = "1" ]; then
+  if [[ "$DRY_RUN" = "1" ]]; then
     ( cd "$BENCH/scenarios" && BENCH_PROTO_ROOT="$BENCH/../proto" \
         BENCH_ZITADEL_PROTO_ROOT="$BENCH/scenarios/proto/zitadel" \
         k6 run --quiet --summary-export "$k6sum" "$scenario" ) 2>&1 | tee "$dry_log"
@@ -1382,7 +1382,7 @@ run_one() {
   # run just wrote (methodology §7 / A4). Skip the header line; tolerate a
   # missing/empty file (e.g. host-sampler.sh not executable on this host).
   local k6_cpu_cores_avg="0"
-  if [ -f "$hostcsv" ]; then
+  if [[ -f "$hostcsv" ]]; then
     k6_cpu_cores_avg="$(awk -F, 'NR>1 && $6!="" {s+=$6; n++} END{if(n>0) printf "%.3f", s/n; else print 0}' "$hostcsv")"
   fi
 
@@ -1413,7 +1413,7 @@ run_one() {
   "duration": "${BENCH_DURATION:-120s}",
   "scheme": "${BENCH_SCHEME:-http}",
   "tls_min": "${BENCH_TLS_MIN:-}",
-  "client_auth": "$([ -n "${BENCH_CLIENT_CERT:-}" ] && echo x509 || echo none)",
+  "client_auth": "$([[ -n "${BENCH_CLIENT_CERT:-}" ]] && echo x509 || echo none)",
   "rate_limits": "$RL_POSTURE",
   "caps": { "cpus": "${BENCH_CPUS:-2}", "mem": "${BENCH_MEM:-2048m}" },
   "host": { "cpus": "$HOST_CPUS", "mem_mib": "$HOST_MEM_MIB" },
@@ -1430,15 +1430,15 @@ run_one() {
   "k6_cpu_cores_avg": $k6_cpu_cores_avg,
   "containers": $(containers_json),
   "settle_wait_secs": $SETTLE_WAIT_SECS,
-  "settle_timeout": $([ "$SETTLE_TIMEOUT_HIT" = "1" ] && echo true || echo false),
+  "settle_timeout": $([[ "$SETTLE_TIMEOUT_HIT" = "1" ]] && echo true || echo false),
   "settle_probe_thr": $SETTLE_PROBE_THR_USED,
   "cell_order_index": $cell_order_index,
-  "dry_run": $([ "$DRY_RUN" = "1" ] && echo true || echo false),
+  "dry_run": $([[ "$DRY_RUN" = "1" ]] && echo true || echo false),
   "axiam_env": $(axiam_env_json),
   "axiam_deploy_profile": "$(axiam_deploy_profile)",
   "cache_profile": "$(cache_profile)",
   "credential_hash": $(credential_hash_json),
-  "connection_model": "$([ "${BENCH_NO_CONN_REUSE:-false}" = "true" ] && echo no-reuse || { [ "${BENCH_NO_VU_CONN_REUSE:-false}" = "true" ] && echo per-iteration-vu-pool || echo pooled-per-vu; })",
+  "connection_model": "$([[ "${BENCH_NO_CONN_REUSE:-false}" = "true" ]] && echo no-reuse || { [[ "${BENCH_NO_VU_CONN_REUSE:-false}" = "true" ]] && echo per-iteration-vu-pool || echo pooled-per-vu; })",
   "no_connection_reuse": ${BENCH_NO_CONN_REUSE:-false},
   "no_vu_connection_reuse": ${BENCH_NO_VU_CONN_REUSE:-false},
   "seed_scale": ${BENCH_SEED_SCALE:-1},
@@ -1457,12 +1457,12 @@ run_one() {
   },
   "axiam_env_required": "$(json_escape "${BENCH_REQUIRE_ENV:-}")",
   "axiam_env_missing": $(env_missing_json),
-  "axiam_env_complete": $([ -z "$AXIAM_ENV_MISSING" ] && echo true || echo false)
+  "axiam_env_complete": $([[ -z "$AXIAM_ENV_MISSING" ]] && echo true || echo false)
 }
 EOF
   echo "[run] wrote $k6sum, $rescsv, $hostcsv, $meta"
 
-  if [ "$DRY_RUN" = "1" ]; then
+  if [[ "$DRY_RUN" = "1" ]]; then
     local verdict detail line
     line="$(dry_verdict "$k6sum" "$k6rc" "$rescsv" "$name" "$dry_log")"
     verdict="${line%%$'\t'*}"; detail="${line#*$'\t'}"
@@ -1482,9 +1482,9 @@ SCENARIO_COUNT=${#SCENARIOS[@]}
 # container itself, and a mismatch fails in seconds. AXIAM only; unset asserts nothing.
 expect_deploy_preflight() {
   local want="${BENCH_EXPECT_DEPLOY:-}" got
-  [ -n "$want" ] && [ "$TARGET" = "axiam" ] || return 0
+  [[ -n "$want" ]] && [[ "$TARGET" = "axiam" ]] || return 0
   got="$(axiam_deploy_profile)"
-  if [ "$got" != "$want" ]; then
+  if [[ "$got" != "$want" ]]; then
     echo "[run] FATAL (T23.10.2(a)): this pass expects the AXIAM '$want' profile but bench-axiam-server is '$got' (read off its AXIAM__AMQP__ENABLED)." >&2
     echo "[run]   Fix: just target=axiam deploy=$want profile=$PROFILE bench-down && just target=axiam deploy=$want profile=$PROFILE bench-up   (then re-run this cell)" >&2
     exit 1
@@ -1501,7 +1501,7 @@ expect_deploy_preflight
 # G2 item 1: gate the FIRST cell of this run behind the settle check (once —
 # not per cell; every cell in this run records the same settle_wait_secs /
 # settle_timeout since they all measure the same post-seed settle event).
-if [ "$SCENARIO_COUNT" -gt 0 ]; then
+if [[ "$SCENARIO_COUNT" -gt 0 ]]; then
   settle_gate
 fi
 
@@ -1511,25 +1511,25 @@ for s in "${SCENARIOS[@]}"; do
   run_one "$s" "$scenario_idx"
   # C3: pause between cells (not after the last one) so heat dissipates and
   # allocations/caches from this cell settle before the next measurement.
-  if [ "$scenario_idx" -lt "$SCENARIO_COUNT" ] && [ "$CELL_PAUSE" -gt 0 ] 2>/dev/null; then
+  if [[ "$scenario_idx" -lt "$SCENARIO_COUNT" ]] && [[ "$CELL_PAUSE" -gt 0 ]] 2>/dev/null; then
     echo "[run] pausing ${CELL_PAUSE}s between cells (BENCH_CELL_PAUSE=0 to disable)"
     sleep "$CELL_PAUSE"
   fi
 done
 
-if [ "$DRY_RUN" = "1" ]; then
+if [[ "$DRY_RUN" = "1" ]]; then
   echo
   echo "[dry] === $TARGET / $PROFILE — $SCENARIO_COUNT scenario(s) exercised ==="
   awk -F'\t' -v t="$TARGET" -v p="$PROFILE" \
     '$1==t && $2==p {printf "  %-6s %-28s %s\n", $4, $3, $5}' "$DRY_TSV" 2>/dev/null || true
-  if [ "$SCENARIO_COUNT" -eq 0 ]; then
+  if [[ "$SCENARIO_COUNT" -eq 0 ]]; then
     # Every scenario was filtered out. The real matrix would "succeed" here and
     # silently produce an empty cell set — worth failing a dry run over.
     echo "[dry] NO scenario ran for $TARGET / $PROFILE — every one was filtered out (see the SKIP rows above)."
     record_dry "(no-scenarios)" "FAIL" "every scenario was filtered out for this target/profile"
     exit 1
   fi
-  if [ "$DRY_FAILURES" -gt 0 ]; then
+  if [[ "$DRY_FAILURES" -gt 0 ]]; then
     echo "[dry] $DRY_FAILURES cell(s) FAILED — the real matrix would break here. Logs: $RESULTS/$TARGET/$PROFILE/*.dryrun.log"
     exit 1
   fi

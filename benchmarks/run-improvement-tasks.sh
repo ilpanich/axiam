@@ -76,13 +76,13 @@ TASK_OUT=""
 
 bench_up_seed() { # $1=target [$2=profile] [$3.. extra just args]
   local target=$1 profile=${2:-p0-plaintext}; shift 2 || shift $# || true
-  [ -n "$TASK_OUT" ] || die "internal: TASK_OUT not set before bench_up_seed"
+  [[ -n "$TASK_OUT" ]] || die "internal: TASK_OUT not set before bench_up_seed"
   mkdir -p "$TASK_OUT"
   assert_within_tasks_root "$TASK_OUT"
   log "bringing up $target ($profile) and seeding"
   BENCH_RESULTS_DIR="$TASK_OUT" just target="$target" profile="$profile" "$@" bench-up
   BENCH_RESULTS_DIR="$TASK_OUT" just target="$target" profile="$profile" "$@" bench-seed
-  [ -f "$TASK_OUT/${target}.seed.ok" ] || \
+  [[ -f "$TASK_OUT/${target}.seed.ok" ]] || \
     warn "no seed-ok marker at $TASK_OUT/${target}.seed.ok — cells will refuse to start"
 }
 
@@ -99,7 +99,7 @@ cell() {
   local target=$1 profile=$2 scenario=$3 outdir=$4
   mkdir -p "$outdir"
   assert_within_tasks_root "$outdir"
-  [ -f "$TASK_OUT/${target}.seed.ok" ] && cp "$TASK_OUT/${target}.seed.ok" "$outdir/"
+  [[ -f "$TASK_OUT/${target}.seed.ok" ]] && cp "$TASK_OUT/${target}.seed.ok" "$outdir/"
   BENCH_RESULTS_DIR="$outdir" just target="$target" profile="$profile" \
     scenario="$scenario" bench-run
 }
@@ -217,7 +217,7 @@ dbd_session_start() { # sets DBD_COPROC[0]/[1] (bash coproc fds) + DBD_COPROC_PI
 }
 
 dbd_session_stop() {
-  [ -n "$DBD_COPROC_PID" ] || return 0
+  [[ -n "$DBD_COPROC_PID" ]] || return 0
   exec {DBD_COPROC[1]}>&- 2>/dev/null || true   # close stdin -> surreal sql exits
   wait "$DBD_COPROC_PID" 2>/dev/null || true
   DBD_COPROC_PID=""
@@ -230,7 +230,7 @@ dbd_session_query() { # $1=statement -> result JSON line on stdout
   printf '%s\n' "$1" >&"${DBD_COPROC[1]}" || return 1
   local line
   while IFS= read -r -u "${DBD_COPROC[0]}" line; do
-    [ -n "$line" ] && { printf '%s\n' "$line"; return 0; }
+    [[ -n "$line" ]] && { printf '%s\n' "$line"; return 0; }
   done
   return 1
 }
@@ -292,7 +292,7 @@ sampler_start() { # $1=csv  -> sets SAMPLER_PID
       local depth
       depth=$(docker exec "$C_MQ" rabbitmqctl list_queues messages --no-table-headers 2>/dev/null \
               | awk '{s+=$1} END{print s+0}') || depth=""
-      [ -n "$depth" ] && printf '%s,%s,,,%s\n' "$(date +%s)" "$C_MQ-queues" "$depth" >> "$out"
+      [[ -n "$depth" ]] && printf '%s,%s,,,%s\n' "$(date +%s)" "$C_MQ-queues" "$depth" >> "$out"
       sleep 1
     done
   ) >/dev/null 2>&1 &
@@ -300,7 +300,7 @@ sampler_start() { # $1=csv  -> sets SAMPLER_PID
 }
 
 sampler_stop() { # $1=pid
-  [ -n "${1:-}" ] || return 0
+  [[ -n "${1:-}" ]] || return 0
   kill "$1" 2>/dev/null || true
   # The subshell's in-flight `sleep` / `docker exec` child outlives the kill;
   # take the whole family down so nothing keeps writing telemetry.csv.
@@ -318,8 +318,8 @@ CLEANUP_PROFILE=""
 cleanup() {
   local rc=$?
   trap - EXIT INT TERM
-  if [ -n "${SAMPLER_PID:-}" ]; then sampler_stop "$SAMPLER_PID"; SAMPLER_PID=""; fi
-  if [ -n "$CLEANUP_TARGET" ]; then
+  if [[ -n "${SAMPLER_PID:-}" ]]; then sampler_stop "$SAMPLER_PID"; SAMPLER_PID=""; fi
+  if [[ -n "$CLEANUP_TARGET" ]]; then
     # Only reached when a task did NOT finish normally (the clean paths disarm
     # first), so say so — bench_down itself is silent.
     warn "interrupted — tearing down the $CLEANUP_TARGET stack"
@@ -418,13 +418,13 @@ task_g1_timeline() {
     ce=$(date +%s)
     local f thr p50 dbcpu srvcpu mins
     f=$(k6_file "$d"); thr=NA; p50=NA
-    [ -n "$f" ] && { thr=$(k6_stat "$f" thr); p50=$(k6_stat "$f" p50); }
+    [[ -n "$f" ]] && { thr=$(k6_stat "$f" thr); p50=$(k6_stat "$f" p50); }
     dbcpu=$(cpu_mean "$tel" "$C_DB" "$cs" "$ce")
     srvcpu=$(cpu_mean "$tel" "$C_SERVER" "$cs" "$ce")
     mins=$(awk -v a="$cs" -v b="$t0" 'BEGIN{printf "%.1f", (a-b)/60}')
     sp "| $i | $mins | $thr | $p50 | $dbcpu | $srvcpu |"
     # First cell to clear 2x the clamped rate counts as recovery.
-    if [ -z "$recovered_at" ] && [ "$thr" != NA ] \
+    if [[ -z "$recovered_at" ]] && [[ "$thr" != NA ]] \
        && awk -v t="$thr" 'BEGIN{exit !(t > 200)}'; then
       recovered_at=$mins
     fi
@@ -433,7 +433,7 @@ task_g1_timeline() {
   sampler_stop "$SAMPLER_PID"; SAMPLER_PID=""; disarm_cleanup; bench_down axiam
   s
   s "## Verdict"
-  if [ -n "$recovered_at" ]; then
+  if [[ -n "$recovered_at" ]]; then
     s "- Transient REPRODUCED and ended at **~${recovered_at} min** after seed."
   else
     s "- No recovery within $(awk -v i="$iters" -v d="$dur" 'BEGIN{printf "%.0f", i*(d+35)/60}') min — either the window is longer than this probe, or it did not reproduce. Check the table: a sustained ~45 ops/s with DB ≈1.0 core IS the transient; a healthy stack reads ~740 ops/s with DB ≈2.0."
@@ -470,7 +470,7 @@ task_g1_idle() {
   cell axiam p0-plaintext authz_check_rest.js "$d" >/dev/null 2>&1 || warn "cell failed"
   ce=$(date +%s)
   local f thr p50 dbcpu; f=$(k6_file "$d"); thr=NA; p50=NA
-  [ -n "$f" ] && { thr=$(k6_stat "$f" thr); p50=$(k6_stat "$f" p50); }
+  [[ -n "$f" ]] && { thr=$(k6_stat "$f" thr); p50=$(k6_stat "$f" p50); }
   dbcpu=$(cpu_mean "$tel" "$C_DB" "$cs" "$ce")
 
   # A second cell right after, to show whether traffic itself is what warms it.
@@ -478,7 +478,7 @@ task_g1_idle() {
   cell axiam p0-plaintext authz_check_rest.js "$d2" >/dev/null 2>&1 || true
   ce2=$(date +%s)
   local f2 thr2; f2=$(k6_file "$d2"); thr2=NA
-  [ -n "$f2" ] && thr2=$(k6_stat "$f2" thr)
+  [[ -n "$f2" ]] && thr2=$(k6_stat "$f2" thr)
 
   sampler_stop "$SAMPLER_PID"; SAMPLER_PID=""; disarm_cleanup; bench_down axiam
   sp "- first cell after ${wait_min} min idle: **${thr} ops/s** (p50 ${p50} ms, DB ${dbcpu} cores)"
@@ -504,7 +504,7 @@ task_g1_isolate() {
   probe() { # $1=label -> prints thr
     local d=$out/$1
     cell axiam p0-plaintext authz_check_rest.js "$d" >/dev/null 2>&1 || true
-    local f; f=$(k6_file "$d"); [ -n "$f" ] && k6_stat "$f" thr || echo NA
+    local f; f=$(k6_file "$d"); [[ -n "$f" ]] && k6_stat "$f" thr || echo NA
   }
 
   # H1 item 3: after a DB restart, the server's connection/pool needs to
@@ -521,9 +521,9 @@ task_g1_isolate() {
     start=$(date +%s)
     while :; do
       code="$(curl -sSk --max-time 5 -o /dev/null -w '%{http_code}' "$base/ready" 2>/dev/null || echo 000)"
-      [ "$code" = "200" ] && { log "$base/ready is 200 — pool re-signed in"; return 0; }
+      [[ "$code" = "200" ]] && { log "$base/ready is 200 — pool re-signed in"; return 0; }
       now=$(date +%s)
-      if [ $((now - start)) -ge "$timeout" ]; then
+      if [[ $((now - start)) -ge "$timeout" ]]; then
         warn "timed out after ${timeout}s waiting for $base/ready to return 200 (last code: $code) — proceeding anyway"
         return 1
       fi
@@ -582,22 +582,22 @@ task_g1_dbdirect() {
   # nowhere else, which is what used to make this task bail out on a perfectly
   # healthy stack).
   local user=${AXIAM__DB__USERNAME:-} pass=${AXIAM__DB__PASSWORD:-}
-  if [ -f ../docker/.secrets/env ]; then . ../docker/.secrets/env || true; fi
+  if [[ -f ../docker/.secrets/env ]]; then . ../docker/.secrets/env || true; fi
   user=${user:-${AXIAM__DB__USERNAME:-}}; pass=${pass:-${AXIAM__DB__PASSWORD:-}}
-  [ -n "$user" ] || user=$(container_env "$C_SERVER" AXIAM__DB__USERNAME)
-  [ -n "$pass" ] || pass=$(container_env "$C_SERVER" AXIAM__DB__PASSWORD)
-  [ -n "$user" ] || user=$(container_cmd_flag "$C_DB" --user)
-  [ -n "$pass" ] || pass=$(container_cmd_flag "$C_DB" --pass)
+  [[ -n "$user" ]] || user=$(container_env "$C_SERVER" AXIAM__DB__USERNAME)
+  [[ -n "$pass" ]] || pass=$(container_env "$C_SERVER" AXIAM__DB__PASSWORD)
+  [[ -n "$user" ]] || user=$(container_cmd_flag "$C_DB" --user)
+  [[ -n "$pass" ]] || pass=$(container_cmd_flag "$C_DB" --pass)
   DBD_NET=$net; DBD_IMG=$img; DBD_USER=$user; DBD_PASS=$pass
 
   s "Issues a repeated read straight at SurrealDB (no AXIAM server in the path) during"
   s "the post-seed window. If the DB alone is slow, AXIAM is exonerated entirely."
   s
-  if [ -z "$net" ] || [ -z "$pass" ]; then
+  if [[ -z "$net" ]] || [[ -z "$pass" ]]; then
     # Say WHICH lookup failed — they have different fixes.
     local missing="the DB network"
-    [ -n "$net" ] && missing="the DB credentials"
-    [ -z "$net" ] && [ -z "$pass" ] && missing="the DB network or credentials"
+    [[ -n "$net" ]] && missing="the DB credentials"
+    [[ -z "$net" ]] && [[ -z "$pass" ]] && missing="the DB network or credentials"
     warn "could not resolve $missing from the running stack — is it up?"
     s "- **NOT RUN automatically** (could not resolve $missing). Resolve manually"
     s "  and re-run the loop below:"
@@ -676,7 +676,7 @@ task_g1_dbdirect() {
       ok=1
       line="$(dbd_session_query "$DBD_QUERY")" || ok=0
       et=$(date +%s%3N)
-      [ "$ok" -eq 1 ] && { surreal_result_ok <<<"$line" || ok=0; }
+      [[ "$ok" -eq 1 ]] && { surreal_result_ok <<<"$line" || ok=0; }
       echo "$i,$st,$((et - st)),$ok,window"
       sleep "$dbd_interval"
     done
@@ -690,7 +690,7 @@ task_g1_dbdirect() {
       ok=1
       line="$(dbd_session_query "$DBD_QUERY")" || ok=0
       et=$(date +%s%3N)
-      [ "$ok" -eq 1 ] && { surreal_result_ok <<<"$line" || ok=0; }
+      [[ "$ok" -eq 1 ]] && { surreal_result_ok <<<"$line" || ok=0; }
       echo "$i,$st,$((et - st)),$ok,baseline"
       sleep "$dbd_interval"
     done
@@ -802,7 +802,7 @@ task_g3_batch() {
         local d=$out/$strategy/run-$r/$sc
         cell axiam p0-plaintext "$sc.js" "$d" >/dev/null 2>&1 || warn "$strategy/$sc run $r failed"
         local f; f=$(k6_file "$d")
-        [ -n "$f" ] && s "| $strategy | $sc | $r | $(k6_stat "$f" thr) | $(k6_stat "$f" p50) | $(k6_stat "$f" p95) |"
+        [[ -n "$f" ]] && s "| $strategy | $sc | $r | $(k6_stat "$f" thr) | $(k6_stat "$f" p50) | $(k6_stat "$f" p95) |"
       done
     done
     disarm_cleanup; bench_down axiam
@@ -861,7 +861,7 @@ task_g4_refresh() {
     cell "$target" p0-plaintext token_refresh.js "$out/$target/refresh" >/dev/null 2>&1 || true
     disarm_cleanup; bench_down "$target"
     local fr; fr=$(k6_file "$out/$target/refresh")
-    if [ -z "$fr" ]; then s "| $target | — | — | — | — | ❌ cell did not run |"; continue; fi
+    if [[ -z "$fr" ]]; then s "| $target | — | — | — | — | ❌ cell did not run |"; continue; fi
     local thr p50 fb rpi verdict
     thr=$(k6_stat "$fr" thr); p50=$(k6_stat "$fr" p50); fb=$(k6_stat "$fr" fallback)
     rpi=$(python3 -c "
@@ -870,7 +870,7 @@ m=json.load(open('$fr'))['metrics']
 it=m.get('iterations',{}).get('count',0); hr=m.get('http_reqs',{}).get('count',0)
 print(f'{hr/it:.2f}' if it else 'NA')")
     verdict='❌ still a fallback'
-    [ "$fb" = "0" ] && verdict='✅ real rotation'
+    [[ "$fb" = "0" ]] && verdict='✅ real rotation'
     s "| $target | $thr | $p50 | $fb | $rpi | $verdict |"
   done
 
@@ -939,7 +939,7 @@ for p in glob.glob(os.path.join(sys.argv[1], "**", "*.res.csv"), recursive=True)
 print(f"{sum(vals)/len(vals):.0f}" if vals else "NA")
 PY
 )
-      [ -n "$f" ] && s "| $enabled | $k | $(k6_stat "$f" thr) | $(k6_stat "$f" p50) | $mem |"
+      [[ -n "$f" ]] && s "| $enabled | $k | $(k6_stat "$f" thr) | $(k6_stat "$f" p50) | $mem |"
     done
     disarm_cleanup; bench_down axiam
     unset AXIAM__AUTHZ__DECISION_CACHE_ENABLED
@@ -964,7 +964,7 @@ PY
 # G6 — memory retention (delegates to the dedicated script)
 # ---------------------------------------------------------------------------
 task_g6_memory() {
-  [ -x ./run-memory-experiment.sh ] || die "run-memory-experiment.sh missing or not executable"
+  [[ -x ./run-memory-experiment.sh ]] || die "run-memory-experiment.sh missing or not executable"
   log "delegating to run-memory-experiment.sh (builds two images — allow ~1h)"
   ./run-memory-experiment.sh "${1:-both}"
   echo
@@ -988,7 +988,7 @@ task_g8_tls_h1() {
 
   run_cc_cell() { # $1=label $2=profile [$3=BENCH_NGINX_CONF]
     local label=$1 profile=$2 nginx=${3:-}
-    [ -n "$nginx" ] && export BENCH_NGINX_CONF=$nginx || unset BENCH_NGINX_CONF
+    [[ -n "$nginx" ]] && export BENCH_NGINX_CONF=$nginx || unset BENCH_NGINX_CONF
     arm_cleanup axiam "$profile"
     bench_up_seed axiam "$profile"
     BENCH_WARMUP=5s BENCH_DURATION=20s cell axiam "$profile" authz_check_rest.js \
@@ -1131,7 +1131,7 @@ task_h6_tls_proto() {
 
   h6_stack() { # $1=label $2=profile [$3=BENCH_NGINX_CONF]
     local label=$1 profile=$2 nginx=${3:-}
-    if [ -n "$nginx" ]; then export BENCH_NGINX_CONF=$nginx; else unset BENCH_NGINX_CONF; fi
+    if [[ -n "$nginx" ]]; then export BENCH_NGINX_CONF=$nginx; else unset BENCH_NGINX_CONF; fi
     log "=== stack $label (profile=$profile nginx=${nginx:-none}) ==="
     arm_cleanup axiam "$profile"
     bench_up_seed axiam "$profile"
@@ -1148,7 +1148,7 @@ task_h6_tls_proto() {
       done
     done
     # Cleartext control through the SAME edge, only for the nginx stacks.
-    if [ -n "$nginx" ]; then
+    if [[ -n "$nginx" ]]; then
       for v in $vus_list; do
         log "$label · plain-edge control · ${v} VUs"
         h6_plain_cell "$out/$label/plain-jwks-vu$v" jwks_fetch.js "$v"
@@ -1294,7 +1294,7 @@ task_g9_rlprod() {
   s "|---|---|---|---|---|"
   for sc in oauth2_client_credentials token_introspection authz_check_rest authz_check_grpc; do
     local f; f=$(k6_file "$out/$sc")
-    if [ -z "$f" ]; then s "| $sc | — | — | — | cell missing |"; continue; fi
+    if [[ -z "$f" ]]; then s "| $sc | — | — | — | cell missing |"; continue; fi
     python3 - "$f" "$sc" >> "$SUMMARY" <<'PY'
 import json, sys
 m = json.load(open(sys.argv[1]))["metrics"]

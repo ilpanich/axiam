@@ -79,11 +79,11 @@ emit_template() {
   # Optional 6th argument: the <AudienceRestriction> block. Defaults to the SP
   # entity ID; pass "-" to omit the restriction entirely (SA-11 / N21 vector).
   local aud_block="${6-}"
-  if [ -z "$aud_block" ]; then
+  if [[ -z "$aud_block" ]]; then
     aud_block='<saml:AudienceRestriction>
         <saml:Audience>https://sp.example.com</saml:Audience>
       </saml:AudienceRestriction>'
-  elif [ "$aud_block" = "-" ]; then
+  elif [[ "$aud_block" = "-" ]]; then
     aud_block=''
   fi
   cat > "$out" << ENDXML

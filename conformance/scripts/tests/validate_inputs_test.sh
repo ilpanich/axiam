@@ -68,20 +68,20 @@ for v in "${bad_values[@]}"; do
   rm -f "$CANARY"
   err="$(conf_require_uint TEST_KNOB "$v" 2>&1 >/dev/null)"; rc=$?
   label="helper refuses $(printf '%q' "$v")"
-  [ "$rc" -eq 2 ] && ok || fail "$label: exit status $rc, want 2"
-  [ -e "$CANARY" ] && fail "$label: the payload ran (canary created)" || ok
+  [[ "$rc" -eq 2 ]] && ok || fail "$label: exit status $rc, want 2"
+  [[ -e "$CANARY" ]] && fail "$label: the payload ran (canary created)" || ok
   if printf '%s\n' "$err" | grep -qx 'INJECTED'; then fail "$label: INJECTED printed by the payload"; else ok; fi
-  [ "$(printf '%s\n' "$err" | wc -l)" -eq 1 ] && ok || fail "$label: stderr is not exactly one line: $err"
+  [[ "$(printf '%s\n' "$err" | wc -l)" -eq 1 ]] && ok || fail "$label: stderr is not exactly one line: $err"
 done
 
 # An empty value is refused by the helper (the scripts pass their default for an
 # unset one, so this is the helper's own contract).
 conf_require_uint TEST_KNOB '' 2>/dev/null; rc=$?
-[ "$rc" -eq 2 ] && ok || fail "helper refuses the empty string: exit status $rc"
+[[ "$rc" -eq 2 ]] && ok || fail "helper refuses the empty string: exit status $rc"
 
 for v in 1 5 30 180 300 00180 99999; do
   err="$(conf_require_uint TEST_KNOB "$v" 2>&1)"; rc=$?
-  [ "$rc" -eq 0 ] && [ -z "$err" ] && ok || fail "helper accepts $v: exit $rc, stderr '$err'"
+  [[ "$rc" -eq 0 ]] && [[ -z "$err" ]] && ok || fail "helper accepts $v: exit $rc, stderr '$err'"
 done
 
 # --- the real scripts -------------------------------------------------------
@@ -96,10 +96,10 @@ for v in "${bad_values[@]}"; do
     rm -f "$CANARY"
     err="$(CONFORMANCE_MODULE_TIMEOUT="$v" "$script" 2>&1 >/dev/null)"; rc=$?
     label="$script refuses CONFORMANCE_MODULE_TIMEOUT=$(printf '%q' "$v")"
-    [ "$rc" -eq 2 ] && ok || fail "$label: exit status $rc, want 2"
-    [ -e "$CANARY" ] && fail "$label: the payload ran (canary created)" || ok
+    [[ "$rc" -eq 2 ]] && ok || fail "$label: exit status $rc, want 2"
+    [[ -e "$CANARY" ]] && fail "$label: the payload ran (canary created)" || ok
     if printf '%s\n' "$err" | grep -qx 'INJECTED'; then fail "$label: INJECTED printed by the payload"; else ok; fi
-    [ "$(printf '%s\n' "$err" | wc -l)" -eq 1 ] && ok || fail "$label: stderr is not exactly one line: $err"
+    [[ "$(printf '%s\n' "$err" | wc -l)" -eq 1 ]] && ok || fail "$label: stderr is not exactly one line: $err"
   done
 done
 
@@ -108,10 +108,10 @@ for v in "${bad_values[@]}"; do
   rm -f "$CANARY"
   err="$(CONFORMANCE_SUITE_WAIT="$v" run_plan 2>&1 >/dev/null)"; rc=$?
   label="run_plan refuses CONFORMANCE_SUITE_WAIT=$(printf '%q' "$v")"
-  [ "$rc" -eq 2 ] && ok || fail "$label: exit status $rc, want 2"
-  [ -e "$CANARY" ] && fail "$label: the payload ran (canary created)" || ok
+  [[ "$rc" -eq 2 ]] && ok || fail "$label: exit status $rc, want 2"
+  [[ -e "$CANARY" ]] && fail "$label: the payload ran (canary created)" || ok
   if printf '%s\n' "$err" | grep -qx 'INJECTED'; then fail "$label: INJECTED printed by the payload"; else ok; fi
-  [ "$(printf '%s\n' "$err" | wc -l)" -eq 1 ] && ok || fail "$label: stderr is not exactly one line: $err"
+  [[ "$(printf '%s\n' "$err" | wc -l)" -eq 1 ]] && ok || fail "$label: stderr is not exactly one line: $err"
 done
 
 # Good values get PAST the check. They go on to fail for other reasons (there is
@@ -121,7 +121,7 @@ for v in 1 30 180 00180; do
   err="$(CONFORMANCE_MODULE_TIMEOUT="$v" CONFORMANCE_SUITE_WAIT=0 \
          SUITE_BASE_URL=https://127.0.0.1:1 run_plan 2>&1 >/dev/null)"; rc=$?
   label="run_plan accepts CONFORMANCE_MODULE_TIMEOUT=$v"
-  [ "$rc" -eq 1 ] && ok || fail "$label: exit status $rc, want 1 (suite not answering)"
+  [[ "$rc" -eq 1 ]] && ok || fail "$label: exit status $rc, want 1 (suite not answering)"
   case "$err" in *"must be a whole number"*) fail "$label: refused: $err" ;; *) ok ;; esac
   case "$err" in *"is not answering"*) ok ;; *) fail "$label: did not reach the suite wait: $err" ;; esac
 
@@ -135,7 +135,7 @@ done
 err="$(env -u CONFORMANCE_MODULE_TIMEOUT -u CONFORMANCE_SUITE_WAIT \
        CONFORMANCE_SUITE_WAIT=0 SUITE_BASE_URL=https://127.0.0.1:1 \
        bash "$SCRIPTS/run-plan.sh" "$WORK/plan.json" some-plan-name "$WORK/out" 2>&1 >/dev/null)"; rc=$?
-[ "$rc" -eq 1 ] && ok || fail "run_plan with the knob unset: exit status $rc, want 1"
+[[ "$rc" -eq 1 ]] && ok || fail "run_plan with the knob unset: exit status $rc, want 1"
 
 # --- the workflow's own patterns (R110W4-05) ----------------------------------
 # The dispatch step carries its own copies of the two patterns; grep the YAML so
@@ -143,18 +143,18 @@ err="$(env -u CONFORMANCE_MODULE_TIMEOUT -u CONFORMANCE_SUITE_WAIT \
 # steps that need the workspace (otherwise they run on an empty one and the gate
 # step goes red beside the refusal).
 WF="$(cd "$CONF_DIR/.." && pwd)/.github/workflows/fapi-conformance.yml"
-if [ -f "$WF" ]; then
+if [[ -f "$WF" ]]; then
   grep -qxF "          plan_re='^[a-z0-9-]{1,128}\$'" "$WF" && ok || fail "workflow plan_re is not ^[a-z0-9-]{1,128}\$"
   grep -qxF "          timeout_re='^[0-9]{1,5}\$'" "$WF" && ok || fail "workflow timeout_re is not ^[0-9]{1,5}\$"
   grep -qF "local re='^[0-9]{1,5}\$'" "$SCRIPTS/lib-env.sh" && ok || fail "lib-env.sh no longer uses ^[0-9]{1,5}\$ (workflow copy would drift)"
   grep -qxF "        id: inputs" "$WF" && ok || fail "the validation step has no 'id: inputs'"
   guarded="$(grep -cF "steps.inputs.outcome == 'success'" "$WF")"
-  [ "$guarded" -eq 5 ] && ok || fail "want 5 steps guarded by steps.inputs.outcome == 'success', found $guarded"
+  [[ "$guarded" -eq 5 ]] && ok || fail "want 5 steps guarded by steps.inputs.outcome == 'success', found $guarded"
   bare="$(grep -cx '        if: always()' "$WF")"
-  [ "$bare" -eq 0 ] && ok || fail "$bare step(s) still use a bare 'if: always()'"
+  [[ "$bare" -eq 0 ]] && ok || fail "$bare step(s) still use a bare 'if: always()'"
 else
   fail "workflow file not found: $WF"
 fi
 
 printf '%d checks, %d failed\n' "$((checks + fails))" "$fails"
-[ "$fails" -eq 0 ]
+[[ "$fails" -eq 0 ]]

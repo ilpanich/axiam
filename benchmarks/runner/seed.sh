@@ -50,7 +50,7 @@ BENCH_PASSWORD="${BENCH_PASSWORD:-}"
 # a no-op anywhere else (bench_creds_load masks the stack file's own). Nothing in
 # this script prints a credential either way.
 mask_for_ci() {
-  if [ "${GITHUB_ACTIONS:-}" = "true" ] && [ -n "${1:-}" ]; then
+  if [[ "${GITHUB_ACTIONS:-}" = "true" ]] && [[ -n "${1:-}" ]]; then
     printf '::add-mask::%s\n' "$1"
   fi
   return 0
@@ -69,7 +69,7 @@ BASE="${2:-http://localhost:${BENCH_APP_PORT:-8090}}"
 # listener. Unset otherwise (server-auth profiles) → the wrapper is not defined
 # and curl behaves normally. seed.sh seeds one target per invocation, so this
 # only affects the native mTLS run.
-if [ -n "${BENCH_CLIENT_CERT:-}" ] && [ -n "${BENCH_CLIENT_KEY:-}" ]; then
+if [[ -n "${BENCH_CLIENT_CERT:-}" ]] && [[ -n "${BENCH_CLIENT_KEY:-}" ]]; then
   _CURL_MTLS=(--cert "$BENCH_CLIENT_CERT" --key "$BENCH_CLIENT_KEY")
   echo "[seed] native mTLS: presenting client cert on all requests ($BENCH_CLIENT_CERT)"
   curl() { command curl "${_CURL_MTLS[@]}" "$@"; }
@@ -182,13 +182,13 @@ seed_axiam_mcp_client() {
   db_id=$(create_or_find /api/v1/oauth2-clients \
     "$(jq -c '. + {name:"bench-mcp-client",token_endpoint_auth_method:"none"}' <<<"$spec")" \
     name bench-mcp-client)
-  if [ -z "$db_id" ]; then
+  if [[ -z "$db_id" ]]; then
     echo "[seed/axiam] WARN: could not create/find bench-mcp-client — oauth2_code_pkce.js will fail its setup()" >&2
     return 0
   fi
   resp=$(api_checked PUT "/api/v1/oauth2-clients/$db_id" "$spec" || true)
   method=$(jq -r '.token_endpoint_auth_method // empty' <<<"$resp" 2>/dev/null || true)
-  if [ "$method" != "none" ]; then
+  if [[ "$method" != "none" ]]; then
     echo "[seed/axiam] WARN: bench-mcp-client ($db_id) is not a public client (token_endpoint_auth_method='$method'); delete it and re-seed — oauth2_code_pkce.js will fail its setup(). Response: $resp" >&2
     return 0
   fi
@@ -197,7 +197,7 @@ seed_axiam_mcp_client() {
   # resource and mints exactly that string as `aud`, which the scenario's
   # setup() compares byte for byte.
   MCP_RESOURCE=$(jq -r '.allowed_resources[0] // empty' <<<"$resp")
-  if [ -z "$MCP_CLIENT_ID" ] || [ -z "$MCP_RESOURCE" ]; then
+  if [[ -z "$MCP_CLIENT_ID" ]] || [[ -z "$MCP_RESOURCE" ]]; then
     echo "[seed/axiam] WARN: bench-mcp-client read-back is incomplete — oauth2_code_pkce.js will fail its setup(). Response: $resp" >&2
     MCP_CLIENT_ID=""; MCP_RESOURCE=""
   fi
@@ -219,7 +219,7 @@ jar_cookie() {
 # `base64 -d` both reject as-is — hence the alphabet swap and re-padding.
 jwt_claim() {
   local payload="${1#*.}"; payload="${payload%%.*}"
-  [ -n "$payload" ] || return 0
+  [[ -n "$payload" ]] || return 0
   payload="${payload//-/+}"; payload="${payload//_//}"
   case $(( ${#payload} % 4 )) in
     2) payload="${payload}==" ;;
@@ -262,7 +262,7 @@ seed_axiam() {
   api() {
     local method="$1" path="$2" data="${3:-}" csrf
     csrf="$(awk -F'\t' '$6=="axiam_csrf"{v=$7} END{print v}' "$JAR")"
-    if [ -n "$data" ]; then
+    if [[ -n "$data" ]]; then
       curl -sSk -b "$JAR" -c "$JAR" -X "$method" "$BASE$path" \
         -H "Content-Type: application/json" -H "X-CSRF-Token: $csrf" -d "$data"
     else
@@ -304,12 +304,12 @@ seed_axiam() {
       page=$(api GET "${path}${sep}offset=${off}&limit=200")
       id=$(printf '%s' "$page" | jq -r --arg f "$field" --arg v "$val" \
         '[.. | objects | select(.[$f]==$v) | .id] | first // empty' 2>/dev/null || true)
-      if [ -n "$id" ]; then break; fi
+      if [[ -n "$id" ]]; then break; fi
       # A short (or unrecognised) page is the last one.
       n=$(printf '%s' "$page" \
         | jq -r 'if type=="array" then length elif (.items|type)=="array" then (.items|length) elif (.data|type)=="array" then (.data|length) else 0 end' \
           2>/dev/null || echo 0)
-      [ "${n:-0}" -ge 200 ] || break
+      [[ "${n:-0}" -ge 200 ]] || break
       off=$(( off + 200 ))
     done
     printf '%s' "$id"
@@ -331,10 +331,10 @@ seed_axiam() {
   create_or_find() {  # PATH CREATE_JSON MATCH_FIELD MATCH_VALUE
     local path="$1" cjson="$2" field="$3" val="$4" id
     id=$(find_id "$path" "$field" "$val")
-    if [ -n "$id" ]; then echo "$id"; return 0; fi
+    if [[ -n "$id" ]]; then echo "$id"; return 0; fi
     id=$(api_checked POST "$path" "$cjson" | jq -r '.id // empty' 2>/dev/null || true)
     # A 409 here means someone else won the race — re-read rather than fail.
-    if [ -z "$id" ]; then id=$(find_id "$path" "$field" "$val"); fi
+    if [[ -z "$id" ]]; then id=$(find_id "$path" "$field" "$val"); fi
     echo "$id"
   }
 
@@ -378,10 +378,10 @@ seed_axiam() {
   probe=$(curl -sSk -o /dev/null -w '%{http_code}' -X POST "$BASE/api/v1/auth/login" \
     -H "Content-Type: application/json" \
     -d "{\"org_slug\":\"$ORG_SLUG\",\"username_or_email\":\"admin\",\"password\":\"$ADMIN_PW\"}") || probe="000"
-  if [ "$probe" = "200" ]; then
+  if [[ "$probe" = "200" ]]; then
     code=409; body=""
   else
-    if [ -z "$setup_token" ]; then
+    if [[ -z "$setup_token" ]]; then
       setup_token=$("$(dirname "${BASH_SOURCE[0]}")/../../scripts/first-boot-token.sh" \
         "${BENCH_AXIAM_CONTAINER:-bench-axiam-server}" 2>/dev/null) || setup_token=""
     fi
@@ -443,16 +443,16 @@ seed_axiam() {
   # tenant_id and never from request input, so it is authoritative — and it is
   # what every later login here and every k6 scenario (BENCH_TENANT_SLUG) has
   # to use, including the bench USER login smoke check further down.
-  if [ -z "${TENANT_SLUG:-}" ]; then
+  if [[ -z "${TENANT_SLUG:-}" ]]; then
     TENANT_SLUG=$(echo "$login_body" | jq -r '.user.tenant_slug // empty')
-    [ -n "$TENANT_SLUG" ] || TENANT_SLUG=$(api GET /api/v1/auth/me | jq -r '.tenant_slug // empty')
-    [ -n "$TENANT_SLUG" ] || { echo "[seed/axiam] could not determine tenant_slug after admin login"; exit 1; }
+    [[ -n "$TENANT_SLUG" ]] || TENANT_SLUG=$(api GET /api/v1/auth/me | jq -r '.tenant_slug // empty')
+    [[ -n "$TENANT_SLUG" ]] || { echo "[seed/axiam] could not determine tenant_slug after admin login"; exit 1; }
     echo "[seed/axiam] recovered tenant slug: $TENANT_SLUG"
   fi
   # Recover ids we may not have on a re-seed (bootstrap 409).
-  [ -z "${TENANT_ID:-}" ] && TENANT_ID=$(echo "$login_body" | jq -r '.user.tenant_id // empty')
-  [ -z "${TENANT_ID:-}" ] && TENANT_ID=$(api GET /api/v1/auth/me | jq -r '.tenant_id // empty')
-  [ -z "${TENANT_ID:-}" ] && { echo "[seed/axiam] could not determine tenant_id"; exit 1; }
+  [[ -z "${TENANT_ID:-}" ]] && TENANT_ID=$(echo "$login_body" | jq -r '.user.tenant_id // empty')
+  [[ -z "${TENANT_ID:-}" ]] && TENANT_ID=$(api GET /api/v1/auth/me | jq -r '.tenant_id // empty')
+  [[ -z "${TENANT_ID:-}" ]] && { echo "[seed/axiam] could not determine tenant_id"; exit 1; }
   # N4: recover the org UUID on a re-seed (bootstrap answered 409, so the
   # BootstrapResponse that normally carries `organization_id` never arrived).
   #
@@ -468,10 +468,10 @@ seed_axiam() {
   # token.rs), and we already hold a freshly-minted one in the cookie jar, so
   # read it from there — no extra endpoint, no extra request, and it works
   # identically on the 201 and 409 paths.
-  if [ -z "${ORG_ID:-}" ]; then
+  if [[ -z "${ORG_ID:-}" ]]; then
     ORG_ID=$(jwt_claim "$(jar_cookie "$JAR" axiam_access)" org_id)
   fi
-  [ -z "${ORG_ID:-}" ] && {
+  [[ -z "${ORG_ID:-}" ]] && {
     echo "[seed/axiam] could not determine org_id (no organization_id from bootstrap and no org_id claim in the access token)"; exit 1; }
 
   # --- Account lockout: neutralize the POLICY, not just the deployment default -
@@ -513,18 +513,18 @@ seed_axiam() {
   put_body=$(printf '%s' "$org_settings" | jq -c --argjson n "$max_failed" \
     '([to_entries[] | select(.value | type == "object") | .value] | add)
      | .max_failed_login_attempts = $n' 2>/dev/null || true)
-  [ -n "$put_body" ] && [ "$put_body" != "null" ] || {
+  [[ -n "$put_body" ]] && [[ "$put_body" != "null" ]] || {
     echo "[seed/axiam] could not read org security settings: $org_settings"; exit 1; }
   new_max=$(api_checked PUT "/api/v1/organizations/$ORG_ID/settings" "$put_body" \
     | jq -r '.lockout.max_failed_login_attempts // empty')
-  [ "$new_max" = "$max_failed" ] || {
+  [[ "$new_max" = "$max_failed" ]] || {
     echo "[seed/axiam] org lockout policy is max_failed_login_attempts='$new_max', expected '$max_failed'"; exit 1; }
 
   echo "[seed/axiam] creating benchmark user"
   USER_ID=$(create_or_find /api/v1/users \
     "{\"username\":\"$BENCH_USERNAME\",\"email\":\"bench@bench.dev\",\"password\":\"$BENCH_PASSWORD\"}" \
     username "$BENCH_USERNAME")
-  [ -n "$USER_ID" ] || { echo "[seed/axiam] could not create/find bench user"; exit 1; }
+  [[ -n "$USER_ID" ]] || { echo "[seed/axiam] could not create/find bench user"; exit 1; }
 
   # POST /api/v1/users creates the account as `PendingVerification`, and AXIAM
   # only lets such an account log in during the email-verification grace period
@@ -542,7 +542,7 @@ seed_axiam() {
   local user_status
   user_status=$(api_checked PUT "/api/v1/users/$USER_ID" '{"status":"Active"}' \
     | jq -r '.status // empty')
-  [ "$user_status" = "Active" ] || {
+  [[ "$user_status" = "Active" ]] || {
     echo "[seed/axiam] bench user '$BENCH_USERNAME' is '$user_status', expected 'Active'"; exit 1; }
 
   # Same "make the fixture true, don't assume it" reasoning as the activation
@@ -563,21 +563,21 @@ seed_axiam() {
   echo "[seed/axiam] clearing any inherited lockout on the bench user"
   local locked
   locked=$(api_checked POST "/api/v1/users/$USER_ID/unlock" '{}' | jq -r '.is_locked // empty')
-  [ "$locked" != "true" ] || {
+  [[ "$locked" != "true" ]] || {
     echo "[seed/axiam] bench user '$BENCH_USERNAME' is still locked after unlock"; exit 1; }
 
   echo "[seed/axiam] creating benchmark resource"
   RESOURCE_ID=$(create_or_find /api/v1/resources \
     '{"name":"bench-resource","resource_type":"bench"}' name "bench-resource")
-  [ -n "$RESOURCE_ID" ] || { echo "[seed/axiam] could not create/find bench resource"; exit 1; }
+  [[ -n "$RESOURCE_ID" ]] || { echo "[seed/axiam] could not create/find bench resource"; exit 1; }
 
   echo "[seed/axiam] creating role + read permission"
   ROLE_ID=$(create_or_find /api/v1/roles \
     '{"name":"bench-reader","description":"Bench read role","is_global":false}' name "bench-reader")
-  [ -n "$ROLE_ID" ] || { echo "[seed/axiam] could not create/find bench role"; exit 1; }
+  [[ -n "$ROLE_ID" ]] || { echo "[seed/axiam] could not create/find bench role"; exit 1; }
   PERM_ID=$(create_or_find /api/v1/permissions \
     '{"action":"read","description":"Bench read permission"}' action "read")
-  [ -n "$PERM_ID" ] || { echo "[seed/axiam] could not create/find bench permission"; exit 1; }
+  [[ -n "$PERM_ID" ]] || { echo "[seed/axiam] could not create/find bench permission"; exit 1; }
 
   echo "[seed/axiam] granting read permission to role (idempotent)"
   api_checked POST "/api/v1/roles/$ROLE_ID/permissions" "{\"permission_id\":\"$PERM_ID\"}" >/dev/null
@@ -615,11 +615,11 @@ seed_axiam() {
   SCIM_ROLE_ID=$(create_or_find /api/v1/roles \
     '{"name":"bench-scim","description":"Bench SCIM provisioning role","is_global":true}' \
     name "bench-scim")
-  [ -n "$SCIM_ROLE_ID" ] || { echo "[seed/axiam] could not create/find bench scim role"; exit 1; }
+  [[ -n "$SCIM_ROLE_ID" ]] || { echo "[seed/axiam] could not create/find bench scim role"; exit 1; }
   SCIM_PERM_ID=$(create_or_find /api/v1/permissions \
     '{"action":"scim:provision","description":"SCIM 2.0 provisioning (B4)"}' \
     action "scim:provision")
-  [ -n "$SCIM_PERM_ID" ] || { echo "[seed/axiam] could not create/find scim:provision permission"; exit 1; }
+  [[ -n "$SCIM_PERM_ID" ]] || { echo "[seed/axiam] could not create/find scim:provision permission"; exit 1; }
   api_checked POST "/api/v1/roles/$SCIM_ROLE_ID/permissions" \
     "{\"permission_id\":\"$SCIM_PERM_ID\"}" >/dev/null
   api_checked POST "/api/v1/roles/$SCIM_ROLE_ID/users" \
@@ -660,7 +660,7 @@ seed_axiam() {
     '{"name":"bench-client","redirect_uris":["http://localhost/cb"],"grant_types":["client_credentials","refresh_token","authorization_code","urn:ietf:params:oauth:grant-type:device_code","device_code","urn:ietf:params:oauth:grant-type:token-exchange"],"scopes":["openid","uma_protection"]}')
   CLIENT_ID=$(echo "$CLIENT_RESP" | jq -r '.client_id // empty')
   CLIENT_SECRET=$(echo "$CLIENT_RESP" | jq -r '.client_secret // empty')
-  if [ -z "$CLIENT_ID" ] || [ -z "$CLIENT_SECRET" ]; then
+  if [[ -z "$CLIENT_ID" ]] || [[ -z "$CLIENT_SECRET" ]]; then
     echo "[seed/axiam] client creation failed: $CLIENT_RESP"; exit 1
   fi
 
@@ -682,7 +682,7 @@ seed_keycloak() {
   AT=$(curl -sf -X POST "$BASE/realms/master/protocol/openid-connect/token" \
     -d "grant_type=password&client_id=admin-cli&username=$ADMIN&password=$PW" \
     | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')
-  [ -z "$AT" ] && { echo "[seed/keycloak] admin token failed"; exit 1; }
+  [[ -z "$AT" ]] && { echo "[seed/keycloak] admin token failed"; exit 1; }
   local H="Authorization: Bearer $AT"
 
   # POST helper: check status, treat 409 (already exists) as OK, otherwise
@@ -702,7 +702,7 @@ seed_keycloak() {
     local path="$1" resp code body
     resp=$(curl -sS "$BASE$path" -H "$H" -w $'\n%{http_code}')
     code="${resp##*$'\n'}"; body="${resp%$'\n'*}"
-    if [ "$code" != "200" ]; then
+    if [[ "$code" != "200" ]]; then
       echo "[seed/keycloak] GET $path -> HTTP $code: $body" >&2
       exit 1
     fi
@@ -719,7 +719,7 @@ seed_keycloak() {
 
   local CID
   CID=$(kc_get "/admin/realms/$REALM/clients?clientId=$CLIENT_ID" | jq -r '.[0].id // empty')
-  [ -n "$CID" ] || { echo "[seed/keycloak] could not find created client '$CLIENT_ID'"; exit 1; }
+  [[ -n "$CID" ]] || { echo "[seed/keycloak] could not find created client '$CLIENT_ID'"; exit 1; }
 
   # VERIFY the client actually has the attributes ROPC/service-account benches
   # depend on — an object *existing* (409 on re-seed) is not proof it is
@@ -729,17 +729,17 @@ seed_keycloak() {
   client_json=$(kc_get "/admin/realms/$REALM/clients/$CID")
   direct_grants=$(echo "$client_json" | jq -r '.directAccessGrantsEnabled')
   svc_accounts=$(echo "$client_json" | jq -r '.serviceAccountsEnabled')
-  if [ "$direct_grants" != "true" ]; then
+  if [[ "$direct_grants" != "true" ]]; then
     echo "[seed/keycloak] client '$CLIENT_ID' has directAccessGrantsEnabled=$direct_grants (must be true for ROPC/login) — fix it in the admin console or delete the client and re-seed" >&2
     exit 1
   fi
-  if [ "$svc_accounts" != "true" ]; then
+  if [[ "$svc_accounts" != "true" ]]; then
     echo "[seed/keycloak] client '$CLIENT_ID' has serviceAccountsEnabled=$svc_accounts (must be true for client_credentials) — fix it in the admin console or delete the client and re-seed" >&2
     exit 1
   fi
 
   CLIENT_SECRET=$(kc_get "/admin/realms/$REALM/clients/$CID/client-secret" | jq -r '.value // empty')
-  [ -n "$CLIENT_SECRET" ] || { echo "[seed/keycloak] could not read client secret for '$CLIENT_ID'"; exit 1; }
+  [[ -n "$CLIENT_SECRET" ]] || { echo "[seed/keycloak] could not read client secret for '$CLIENT_ID'"; exit 1; }
 
   echo "[seed/keycloak] creating benchmark user"
   # firstName/lastName + requiredActions:[] are REQUIRED for a loginable account.
@@ -753,7 +753,7 @@ seed_keycloak() {
 
   local KC_USER_ID
   KC_USER_ID=$(kc_get "/admin/realms/$REALM/users?username=$BENCH_USERNAME&exact=true" | jq -r '.[0].id // empty')
-  [ -n "$KC_USER_ID" ] || { echo "[seed/keycloak] could not find created user '$BENCH_USERNAME'"; exit 1; }
+  [[ -n "$KC_USER_ID" ]] || { echo "[seed/keycloak] could not find created user '$BENCH_USERNAME'"; exit 1; }
 
   # Idempotency: kc_post treats 409 (already-exists) as OK and does NOT update, so
   # a user left over from an earlier seed keeps its old, possibly-incomplete state
@@ -776,13 +776,13 @@ seed_keycloak() {
   local user_json enabled has_pw_cred
   user_json=$(kc_get "/admin/realms/$REALM/users/$KC_USER_ID")
   enabled=$(echo "$user_json" | jq -r '.enabled')
-  if [ "$enabled" != "true" ]; then
+  if [[ "$enabled" != "true" ]]; then
     echo "[seed/keycloak] bench user '$BENCH_USERNAME' is disabled (enabled=$enabled) — fix it or delete+re-seed" >&2
     exit 1
   fi
   has_pw_cred=$(kc_get "/admin/realms/$REALM/users/$KC_USER_ID/credentials" \
     | jq -r '[.[] | select(.type=="password")] | length')
-  if [ "${has_pw_cred:-0}" -lt 1 ]; then
+  if [[ "${has_pw_cred:-0}" -lt 1 ]]; then
     echo "[seed/keycloak] bench user '$BENCH_USERNAME' has no password credential set — fix it or delete+re-seed" >&2
     exit 1
   fi
@@ -790,7 +790,7 @@ seed_keycloak() {
   # "Account is not fully set up" — verify none remain after the PUT above.
   local pending_actions
   pending_actions=$(echo "$user_json" | jq -r '(.requiredActions // []) | length')
-  if [ "${pending_actions:-0}" -gt 0 ]; then
+  if [[ "${pending_actions:-0}" -gt 0 ]]; then
     echo "[seed/keycloak] bench user '$BENCH_USERNAME' still has pending requiredActions ($(echo "$user_json" | jq -c '.requiredActions')) — ROPC login will fail 'Account is not fully set up'" >&2
     exit 1
   fi
@@ -812,10 +812,10 @@ seed_keycloak() {
   echo "[seed/keycloak] bench user password hash: $pwhash"
   # BENCH_KC_EXPECT_ARGON2="<memory KiB>/<iterations>/<parallelism>" fails the
   # seed unless the stored hash used exactly those parameters.
-  if [ -n "${BENCH_KC_EXPECT_ARGON2:-}" ]; then
+  if [[ -n "${BENCH_KC_EXPECT_ARGON2:-}" ]]; then
     local got
     got=$(echo "$pwhash" | jq -r '"\(.memory_kib)/\(.iterations)/\(.parallelism)"')
-    if [ "$(echo "$pwhash" | jq -r .algorithm)" != "argon2" ] || [ "$got" != "$BENCH_KC_EXPECT_ARGON2" ]; then
+    if [[ "$(echo "$pwhash" | jq -r .algorithm)" != "argon2" ]] || [[ "$got" != "$BENCH_KC_EXPECT_ARGON2" ]]; then
       echo "[seed/keycloak] password hash is $pwhash, expected argon2 $BENCH_KC_EXPECT_ARGON2 (BENCH_KC_EXPECT_ARGON2) — the Argon2 options did not take effect" >&2
       exit 1
     fi
@@ -841,7 +841,7 @@ seed_zitadel() {
   REALM="zitadel"
   local container="${BENCH_ZITADEL_CONTAINER:-bench-zitadel}"
 
-  if [ -n "${BENCH_CLIENT_ID:-}" ] && [ -n "${BENCH_CLIENT_SECRET:-}" ]; then
+  if [[ -n "${BENCH_CLIENT_ID:-}" ]] && [[ -n "${BENCH_CLIENT_SECRET:-}" ]]; then
     echo "[seed/zitadel] using pre-supplied BENCH_CLIENT_ID/SECRET (manual mode)"
     CLIENT_ID="$BENCH_CLIENT_ID"; CLIENT_SECRET="$BENCH_CLIENT_SECRET"
     PROJECT_ID="${BENCH_PROJECT_ID:-}"
@@ -853,7 +853,7 @@ seed_zitadel() {
   # Read the first-init PAT out of the container (docker cp works on the
   # distroless image, which has no shell for `docker exec cat`).
   local patfile; patfile=$(mktemp)
-  if ! docker cp "${container}:/machinekey/pat.txt" "$patfile" 2>/dev/null || ! [ -s "$patfile" ]; then
+  if ! docker cp "${container}:/machinekey/pat.txt" "$patfile" 2>/dev/null || ! [[ -s "$patfile" ]]; then
     rm -f "$patfile"
     echo "[seed/zitadel] could not read the admin PAT from ${container}:/machinekey/pat.txt." >&2
     echo "               The FIRSTINSTANCE PAT is only minted on a FRESH init, so a DB" >&2
@@ -861,7 +861,7 @@ seed_zitadel() {
     echo "                   just target=zitadel bench-down    # wipes the volume (-v)" >&2
     echo "                   just target=zitadel profile=${BENCH_PROFILE:-p0-plaintext} bench-up" >&2
     echo "                   just target=zitadel bench-seed" >&2
-    if [ "${BENCH_ZITADEL_ALLOW_UNSEEDED:-0}" != "1" ]; then exit 1; fi
+    if [[ "${BENCH_ZITADEL_ALLOW_UNSEEDED:-0}" != "1" ]]; then exit 1; fi
     echo "[seed/zitadel] BENCH_ZITADEL_ALLOW_UNSEEDED=1 — writing jwks-only seed." >&2
     CLIENT_ID=""; CLIENT_SECRET=""; write_seed; return
   fi
@@ -875,8 +875,8 @@ seed_zitadel() {
   echo "[seed/zitadel] waiting for the management API to accept requests"
   local api_deadline=$(( $(date +%s) + 90 ))
   # -k: TLS profiles serve the throwaway private-CA cert (BASE may be https).
-  until [ "$(curl -sk -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $PAT" "$BASE/auth/v1/users/me")" = "200" ]; do
-    if [ "$(date +%s)" -ge "$api_deadline" ]; then
+  until [[ "$(curl -sk -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $PAT" "$BASE/auth/v1/users/me")" = "200" ]]; do
+    if [[ "$(date +%s)" -ge "$api_deadline" ]]; then
       echo "[seed/zitadel] TIMEOUT: management API did not become ready at $BASE" >&2
       exit 1
     fi
@@ -889,7 +889,7 @@ seed_zitadel() {
     resp=$(curl -sSk -H "Authorization: Bearer $PAT" -H "Content-Type: application/json" \
       -X "$method" "$BASE$path" ${body:+--data "$body"} -w $'\n%{http_code}') || return 1
     code="${resp##*$'\n'}"; resp="${resp%$'\n'*}"
-    if [ "$code" -lt 200 ] || [ "$code" -ge 300 ]; then
+    if [[ "$code" -lt 200 ]] || [[ "$code" -ge 300 ]]; then
       echo "[seed/zitadel] $method $path -> HTTP $code: $resp" >&2; return 1
     fi
     printf '%s' "$resp"
@@ -917,8 +917,8 @@ seed_zitadel() {
   INTROSPECT_CLIENT_ID=$(echo "$apiapp" | jq -r '.clientId')
   INTROSPECT_CLIENT_SECRET=$(echo "$apiapp" | jq -r '.clientSecret')
 
-  [ -n "$CLIENT_ID" ] && [ -n "$CLIENT_SECRET" ] && [ -n "$PROJECT_ID" ] \
-    && [ -n "$INTROSPECT_CLIENT_ID" ] && [ -n "$INTROSPECT_CLIENT_SECRET" ] \
+  [[ -n "$CLIENT_ID" ]] && [[ -n "$CLIENT_SECRET" ]] && [[ -n "$PROJECT_ID" ]] \
+    && [[ -n "$INTROSPECT_CLIENT_ID" ]] && [[ -n "$INTROSPECT_CLIENT_SECRET" ]] \
     || { echo "[seed/zitadel] provisioning returned an empty id/secret" >&2; exit 1; }
   echo "[seed/zitadel] provisioned client_id=$CLIENT_ID project=$PROJECT_ID"
 
@@ -955,10 +955,10 @@ seed_zitadel() {
     --data "{\"userName\":\"$BENCH_USERNAME\",\"profile\":{\"firstName\":\"Bench\",\"lastName\":\"User\"},\"email\":{\"email\":\"bench@bench.dev\",\"isEmailVerified\":true},\"initialPassword\":\"$BENCH_PASSWORD\"}" \
     -w $'\n%{http_code}') || hu_resp=$'\n000'
   hu_code="${hu_resp##*$'\n'}"; hu_body="${hu_resp%$'\n'*}"
-  if [ "$hu_code" -ge 200 ] 2>/dev/null && [ "$hu_code" -lt 300 ] 2>/dev/null; then
+  if [[ "$hu_code" -ge 200 ]] 2>/dev/null && [[ "$hu_code" -lt 300 ]] 2>/dev/null; then
     ZITADEL_USER_ID=$(echo "$hu_body" | jq -r '.userId // empty' 2>/dev/null || true)
   fi
-  if [ -n "${ZITADEL_USER_ID:-}" ]; then
+  if [[ -n "${ZITADEL_USER_ID:-}" ]]; then
     # Session-create is an admin/management-style call, so it needs its own
     # bearer credential at k6-request time — reuse the instance PAT read
     # above (already proven against the management API by every zapi() call
@@ -1014,11 +1014,11 @@ seed_authentik() {
   # container) — it is generated per run, so there is nothing else to read it
   # from.
   local AKT="${BENCH_AUTHENTIK_ADMIN_TOKEN:-}"
-  if [ -z "$AKT" ]; then
+  if [[ -z "$AKT" ]]; then
     AKT=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$container" 2>/dev/null \
       | sed -n 's/^AUTHENTIK_BOOTSTRAP_TOKEN=//p' | head -1) || AKT=""
   fi
-  if [ -z "$AKT" ]; then
+  if [[ -z "$AKT" ]]; then
     echo "[seed/authentik] could not read AUTHENTIK_BOOTSTRAP_TOKEN from the ${container} container." >&2
     echo "                 The bootstrap token only exists on a stack brought up by" >&2
     echo "                 'just target=authentik bench-up' (and only takes effect against an" >&2
@@ -1035,7 +1035,7 @@ seed_authentik() {
   # request, so a password or secret in a request cannot reach the log).
   ak_api() {  # METHOD PATH [JSON]
     local method="$1" path="$2" data="${3:-}" resp code body
-    if [ -n "$data" ]; then
+    if [[ -n "$data" ]]; then
       resp=$(curl -sSk -X "$method" "$BASE$path" -H "Authorization: Bearer $AKT" \
         -H 'Content-Type: application/json' --data "$data" -w $'\n%{http_code}') || return 1
     else
@@ -1063,11 +1063,11 @@ seed_authentik() {
        && ak_api GET /api/v3/flows/instances/default-provider-invalidation-flow/ >/dev/null 2>&1 \
        && ak_api GET "/api/v3/flows/instances/${AK_FLOW_SLUG}/" >/dev/null 2>&1; then
       scopes_json=$(ak_api GET '/api/v3/propertymappings/provider/scope/?page_size=100' 2>/dev/null || true)
-      if [ "$(printf '%s' "$scopes_json" | jq -r '[.results[]? | select(.scope_name=="openid" or .scope_name=="profile" or .scope_name=="email")] | length' 2>/dev/null || echo 0)" = "3" ]; then
+      if [[ "$(printf '%s' "$scopes_json" | jq -r '[.results[]? | select(.scope_name=="openid" or .scope_name=="profile" or .scope_name=="email")] | length' 2>/dev/null || echo 0)" = "3" ]]; then
         break
       fi
     fi
-    if [ "$(date +%s)" -ge "$deadline" ]; then
+    if [[ "$(date +%s)" -ge "$deadline" ]]; then
       echo "[seed/authentik] TIMEOUT: the default blueprints were not applied at $BASE (check: just target=authentik bench-logs 200 worker)" >&2
       exit 1
     fi
@@ -1082,7 +1082,7 @@ seed_authentik() {
   # (HS256) and publishes an EMPTY JWKS.
   sign_key=$(ak_api GET '/api/v3/crypto/certificatekeypairs/?has_key=true&page_size=50' | jq -r '[.results[]? | select(.private_key_available==true)][0].pk // empty')
   scope_pks=$(printf '%s' "$scopes_json" | jq -c '[.results[] | select(.scope_name=="openid" or .scope_name=="profile" or .scope_name=="email") | .pk]')
-  { [ -n "$authz_flow" ] && [ -n "$inval_flow" ] && [ -n "$sign_key" ]; } \
+  { [[ -n "$authz_flow" ]] && [[ -n "$inval_flow" ]] && [[ -n "$sign_key" ]]; } \
     || { echo "[seed/authentik] a default flow or the signing key pair is missing (authorization=$authz_flow invalidation=$inval_flow signing_key=$sign_key)" >&2; exit 1; }
 
   echo "[seed/authentik] creating/updating the OAuth2/OpenID provider bench-provider"
@@ -1100,18 +1100,18 @@ seed_authentik() {
     grant_types: ["authorization_code", "refresh_token", "client_credentials", "password"]
   }')
   prov_pk=$(ak_api GET '/api/v3/providers/oauth2/?name=bench-provider' | jq -r '[.results[]? | select(.name=="bench-provider")][0].pk // empty')
-  if [ -z "$prov_pk" ]; then
+  if [[ -z "$prov_pk" ]]; then
     prov_pk=$(ak_api POST /api/v3/providers/oauth2/ "$spec" | jq -r '.pk // empty')
   else
     # Converge a provider left by an earlier seed rather than trusting it.
     ak_api PATCH "/api/v3/providers/oauth2/${prov_pk}/" "$spec" >/dev/null
   fi
-  [ -n "$prov_pk" ] || { echo "[seed/authentik] could not create or find provider bench-provider" >&2; exit 1; }
+  [[ -n "$prov_pk" ]] || { echo "[seed/authentik] could not create or find provider bench-provider" >&2; exit 1; }
   prov_json=$(ak_api GET "/api/v3/providers/oauth2/${prov_pk}/")
   CLIENT_ID=$(printf '%s' "$prov_json" | jq -r '.client_id // empty')
   CLIENT_SECRET=$(printf '%s' "$prov_json" | jq -r '.client_secret // empty')
   mask_for_ci "$CLIENT_SECRET"
-  [ -n "$CLIENT_ID" ] && [ -n "$CLIENT_SECRET" ] \
+  [[ -n "$CLIENT_ID" ]] && [[ -n "$CLIENT_SECRET" ]] \
     || { echo "[seed/authentik] provider ${prov_pk} has no client id/secret in its read-back" >&2; exit 1; }
   # VERIFY the attributes the scenarios depend on — an object that EXISTS is
   # not proof it is CONFIGURED (the Keycloak seed learned this the hard way).
@@ -1123,15 +1123,15 @@ seed_authentik() {
       *) echo "[seed/authentik] provider bench-provider lacks grant type '$g' (has: ${grants:-none}) — authentik refuses every grant a provider does not list" >&2; exit 1 ;;
     esac
   done
-  [ "$(printf '%s' "$prov_json" | jq -r '.client_type')" = "confidential" ] \
+  [[ "$(printf '%s' "$prov_json" | jq -r '.client_type')" = "confidential" ]] \
     || { echo "[seed/authentik] provider bench-provider is not a confidential client" >&2; exit 1; }
-  [ -n "$(printf '%s' "$prov_json" | jq -r '.signing_key // empty')" ] \
+  [[ -n "$(printf '%s' "$prov_json" | jq -r '.signing_key // empty')" ]] \
     || { echo "[seed/authentik] provider bench-provider has no signing key (its JWKS would be empty)" >&2; exit 1; }
 
   echo "[seed/authentik] creating/updating the application bench-app"
   local app_json
   app_json=$(jq -n --argjson p "$prov_pk" '{name: "bench-app", slug: "bench-app", provider: $p}')
-  if [ -n "$(ak_api GET '/api/v3/core/applications/?slug=bench-app' | jq -r '[.results[]? | select(.slug=="bench-app")][0].slug // empty')" ]; then
+  if [[ -n "$(ak_api GET '/api/v3/core/applications/?slug=bench-app' | jq -r '[.results[]? | select(.slug=="bench-app")][0].slug // empty')" ]]; then
     ak_api PATCH /api/v3/core/applications/bench-app/ "$app_json" >/dev/null
   else
     ak_api POST /api/v3/core/applications/ "$app_json" >/dev/null
@@ -1140,14 +1140,14 @@ seed_authentik() {
   echo "[seed/authentik] creating/updating the benchmark user"
   local user_pk
   user_pk=$(ak_api GET "/api/v3/core/users/?username=${BENCH_USERNAME}" | jq -r --arg u "$BENCH_USERNAME" '[.results[]? | select(.username==$u)][0].pk // empty')
-  if [ -z "$user_pk" ]; then
+  if [[ -z "$user_pk" ]]; then
     user_pk=$(ak_api POST /api/v3/core/users/ "$(jq -n --arg u "$BENCH_USERNAME" \
       '{username: $u, name: "Bench User", email: "bench@bench.invalid", is_active: true, path: "users", type: "internal"}')" \
       | jq -r '.pk // empty')
   else
     ak_api PATCH "/api/v3/core/users/${user_pk}/" '{"is_active": true}' >/dev/null
   fi
-  [ -n "$user_pk" ] || { echo "[seed/authentik] could not create or find user '$BENCH_USERNAME'" >&2; exit 1; }
+  [[ -n "$user_pk" ]] || { echo "[seed/authentik] could not create or find user '$BENCH_USERNAME'" >&2; exit 1; }
   # Generated per run (this script's top-of-file default is for the targets
   # whose seeds predate that rule and is deliberately not used here).
   BENCH_PASSWORD="${BENCH_AUTHENTIK_USER_PASSWORD:-Bn-$(openssl rand -hex 16)-Aa1}"
@@ -1162,7 +1162,7 @@ seed_authentik() {
     '{identifier: "bench-user-app-password", intent: "app_password", user: $u, expiring: false}')" >/dev/null
   AK_USER_TOKEN=$(ak_api GET /api/v3/core/tokens/bench-user-app-password/view_key/ | jq -r '.key // empty')
   mask_for_ci "$AK_USER_TOKEN"
-  [ -n "$AK_USER_TOKEN" ] || { echo "[seed/authentik] could not read the app-password token's key" >&2; exit 1; }
+  [[ -n "$AK_USER_TOKEN" ]] || { echo "[seed/authentik] could not read the app-password token's key" >&2; exit 1; }
 
   # authentik introspects with the provider's own client credentials (no
   # separate resource-server client, unlike Zitadel), so INTROSPECT_CLIENT_*
@@ -1195,7 +1195,7 @@ smoke_form() {
   resp=$(curl -sSk -X POST "$url" -H 'Content-Type: application/x-www-form-urlencoded' \
     -d "$data" -w $'\n%{http_code}') || smoke_fail "$label" "curl request failed"
   code="${resp##*$'\n'}"; body="${resp%$'\n'*}"
-  [ "$code" = "$expect" ] || smoke_fail "${label} (HTTP $code, expected $expect)" "$body"
+  [[ "$code" = "$expect" ]] || smoke_fail "${label} (HTTP $code, expected $expect)" "$body"
   printf '%s' "$body"
 }
 
@@ -1205,7 +1205,7 @@ smoke_get() {
   local label="$1" url="$2" auth="$3" expect="${4:-200}" resp code body
   resp=$(curl -sSk -H "$auth" "$url" -w $'\n%{http_code}') || smoke_fail "$label" "curl request failed"
   code="${resp##*$'\n'}"; body="${resp%$'\n'*}"
-  [ "$code" = "$expect" ] || smoke_fail "${label} (HTTP $code, expected $expect)" "$body"
+  [[ "$code" = "$expect" ]] || smoke_fail "${label} (HTTP $code, expected $expect)" "$body"
   printf '%s' "$body"
 }
 
@@ -1216,14 +1216,14 @@ smoke_axiam() {
     "$BASE/oauth2/token?tenant_id=$TENANT_ID" \
     "grant_type=client_credentials&client_id=$CLIENT_ID&client_secret=$CLIENT_SECRET&scope=openid")
   cc_token=$(echo "$cc_body" | jq -r '.access_token // empty')
-  [ -n "$cc_token" ] || smoke_fail axiam-client-credentials-no-token "$cc_body"
+  [[ -n "$cc_token" ]] || smoke_fail axiam-client-credentials-no-token "$cc_body"
 
   echo "[seed/smoke/axiam] introspect (of the just-minted token)"
   smoke_form axiam-introspect "$BASE/oauth2/introspect?tenant_id=$TENANT_ID" \
     "token=$cc_token&client_id=$CLIENT_ID&client_secret=$CLIENT_SECRET" >/dev/null
 
   cc_refresh=$(echo "$cc_body" | jq -r '.refresh_token // empty')
-  if [ -n "$cc_refresh" ]; then
+  if [[ -n "$cc_refresh" ]]; then
     echo "[seed/smoke/axiam] refresh"
     smoke_form axiam-refresh "$BASE/oauth2/token?tenant_id=$TENANT_ID" \
       "grant_type=refresh_token&refresh_token=$cc_refresh&client_id=$CLIENT_ID&client_secret=$CLIENT_SECRET" >/dev/null
@@ -1238,16 +1238,16 @@ smoke_axiam() {
     -d "{\"org_slug\":\"$ORG_SLUG\",\"tenant_slug\":\"$TENANT_SLUG\",\"username_or_email\":\"$BENCH_USERNAME\",\"password\":\"$BENCH_PASSWORD\"}" \
     -w $'\n%{http_code}')
   login_code="${login_resp##*$'\n'}"; login_body="${login_resp%$'\n'*}"
-  if [ "$login_code" != "200" ]; then rm -f "$LJAR"; smoke_fail axiam-user-login "$login_body"; fi
+  if [[ "$login_code" != "200" ]]; then rm -f "$LJAR"; smoke_fail axiam-user-login "$login_body"; fi
   user_access="$(awk -F'\t' '$6=="axiam_access"{v=$7} END{print v}' "$LJAR")"
   user_csrf="$(awk -F'\t' '$6=="axiam_csrf"{v=$7} END{print v}' "$LJAR")"
-  if [ -z "$user_access" ]; then rm -f "$LJAR"; smoke_fail axiam-user-login-no-cookie "$login_body"; fi
+  if [[ -z "$user_access" ]]; then rm -f "$LJAR"; smoke_fail axiam-user-login-no-cookie "$login_body"; fi
 
   echo "[seed/smoke/axiam] userinfo (with the user token)"
   local ui_resp ui_code ui_body
   ui_resp=$(curl -sSk -H "Authorization: Bearer $user_access" "$BASE/oauth2/userinfo" -w $'\n%{http_code}')
   ui_code="${ui_resp##*$'\n'}"; ui_body="${ui_resp%$'\n'*}"
-  if [ "$ui_code" != "200" ]; then rm -f "$LJAR"; smoke_fail axiam-userinfo "$ui_body"; fi
+  if [[ "$ui_code" != "200" ]]; then rm -f "$LJAR"; smoke_fail axiam-userinfo "$ui_body"; fi
 
   echo "[seed/smoke/axiam] REST authz check"
   local az_resp az_code az_body allowed
@@ -1255,9 +1255,9 @@ smoke_axiam() {
     -H "X-CSRF-Token: $user_csrf" -d "{\"action\":\"read\",\"resource_id\":\"$RESOURCE_ID\"}" -w $'\n%{http_code}')
   az_code="${az_resp##*$'\n'}"; az_body="${az_resp%$'\n'*}"
   rm -f "$LJAR"
-  [ "$az_code" = "200" ] || smoke_fail axiam-authz-check "$az_body"
+  [[ "$az_code" = "200" ]] || smoke_fail axiam-authz-check "$az_body"
   allowed=$(echo "$az_body" | jq -r '.allowed // empty')
-  [ "$allowed" = "true" ] || smoke_fail axiam-authz-check-not-allowed "$az_body"
+  [[ "$allowed" = "true" ]] || smoke_fail axiam-authz-check-not-allowed "$az_body"
 
   echo "[seed/smoke/axiam] all smoke checks passed"
 }
@@ -1269,7 +1269,7 @@ smoke_keycloak() {
     "grant_type=password&client_id=$CLIENT_ID&client_secret=$CLIENT_SECRET&username=$BENCH_USERNAME&password=$BENCH_PASSWORD&scope=openid")
   ropc_token=$(echo "$ropc_body" | jq -r '.access_token // empty')
   ropc_refresh=$(echo "$ropc_body" | jq -r '.refresh_token // empty')
-  [ -n "$ropc_token" ] || smoke_fail keycloak-ropc-login-no-token "$ropc_body"
+  [[ -n "$ropc_token" ]] || smoke_fail keycloak-ropc-login-no-token "$ropc_body"
 
   echo "[seed/smoke/keycloak] client_credentials"
   smoke_form keycloak-client-credentials "$BASE/realms/$REALM/protocol/openid-connect/token" \
@@ -1279,7 +1279,7 @@ smoke_keycloak() {
   smoke_form keycloak-introspect "$BASE/realms/$REALM/protocol/openid-connect/token/introspect" \
     "token=$ropc_token&client_id=$CLIENT_ID&client_secret=$CLIENT_SECRET" >/dev/null
 
-  if [ -n "$ropc_refresh" ]; then
+  if [[ -n "$ropc_refresh" ]]; then
     echo "[seed/smoke/keycloak] refresh"
     smoke_form keycloak-refresh "$BASE/realms/$REALM/protocol/openid-connect/token" \
       "grant_type=refresh_token&refresh_token=$ropc_refresh&client_id=$CLIENT_ID&client_secret=$CLIENT_SECRET" >/dev/null
@@ -1295,21 +1295,21 @@ smoke_keycloak() {
 }
 
 smoke_zitadel() {
-  if [ -z "${CLIENT_ID:-}" ] || [ -z "${CLIENT_SECRET:-}" ]; then
+  if [[ -z "${CLIENT_ID:-}" ]] || [[ -z "${CLIENT_SECRET:-}" ]]; then
     echo "[seed/smoke/zitadel] skip: no client provisioned (BENCH_ZITADEL_ALLOW_UNSEEDED jwks-only mode)"
     return
   fi
   local scope="openid"
-  [ -n "${PROJECT_ID:-}" ] && scope="openid urn:zitadel:iam:org:project:id:${PROJECT_ID}:aud"
+  [[ -n "${PROJECT_ID:-}" ]] && scope="openid urn:zitadel:iam:org:project:id:${PROJECT_ID}:aud"
 
   echo "[seed/smoke/zitadel] client_credentials (login is a fallback op for zitadel — see A3)"
   local cc_body cc_token cc_refresh
   cc_body=$(smoke_form zitadel-client-credentials "$BASE/oauth/v2/token" \
     "grant_type=client_credentials&client_id=$CLIENT_ID&client_secret=$CLIENT_SECRET&scope=$scope")
   cc_token=$(echo "$cc_body" | jq -r '.access_token // empty')
-  [ -n "$cc_token" ] || smoke_fail zitadel-client-credentials-no-token "$cc_body"
+  [[ -n "$cc_token" ]] || smoke_fail zitadel-client-credentials-no-token "$cc_body"
 
-  if [ -n "${INTROSPECT_CLIENT_ID:-}" ] && [ -n "${INTROSPECT_CLIENT_SECRET:-}" ]; then
+  if [[ -n "${INTROSPECT_CLIENT_ID:-}" ]] && [[ -n "${INTROSPECT_CLIENT_SECRET:-}" ]]; then
     echo "[seed/smoke/zitadel] introspect (of the just-minted token, via the resource-server app)"
     smoke_form zitadel-introspect "$BASE/oauth/v2/introspect" \
       "token=$cc_token&client_id=$INTROSPECT_CLIENT_ID&client_secret=$INTROSPECT_CLIENT_SECRET" >/dev/null
@@ -1318,7 +1318,7 @@ smoke_zitadel() {
   fi
 
   cc_refresh=$(echo "$cc_body" | jq -r '.refresh_token // empty')
-  if [ -n "$cc_refresh" ]; then
+  if [[ -n "$cc_refresh" ]]; then
     echo "[seed/smoke/zitadel] refresh"
     smoke_form zitadel-refresh "$BASE/oauth/v2/token" \
       "grant_type=refresh_token&refresh_token=$cc_refresh&client_id=$CLIENT_ID&client_secret=$CLIENT_SECRET" >/dev/null
@@ -1337,7 +1337,7 @@ smoke_zitadel() {
   # check above. When a human user WAS reported provisioned, this check is
   # fail-closed (A2): a seed that claims a working session-login fixture but
   # can't actually create a session must not pass silently.
-  if [ -n "${ZITADEL_USER_ID:-}" ] && [ -n "${ZITADEL_SESSION_PAT:-}" ]; then
+  if [[ -n "${ZITADEL_USER_ID:-}" ]] && [[ -n "${ZITADEL_SESSION_PAT:-}" ]]; then
     echo "[seed/smoke/zitadel] session create (password check) — real password verification"
     local sess_resp sess_code sess_body sess_token
     sess_resp=$(curl -sSk -X POST "$BASE/v2/sessions" \
@@ -1357,7 +1357,7 @@ smoke_zitadel() {
       *) smoke_fail "zitadel-session-create (HTTP $sess_code)" "$sess_body" ;;
     esac
     sess_token=$(echo "$sess_body" | jq -r '.sessionToken // empty')
-    [ -n "$sess_token" ] || smoke_fail zitadel-session-create-no-token "$sess_body"
+    [[ -n "$sess_token" ]] || smoke_fail zitadel-session-create-no-token "$sess_body"
   else
     echo "[seed/smoke/zitadel] no human user/session-PAT provisioned — password-login scenario will use the A3 client_credentials fallback (see D5 guard in targets.js)"
   fi
@@ -1380,7 +1380,7 @@ smoke_authentik() {
     for kv in "$@"; do args+=(--data-urlencode "$kv"); done
     resp=$(curl -sSk -X POST "$url" "${args[@]}" -w $'\n%{http_code}') || smoke_fail "$label" "curl request failed"
     code="${resp##*$'\n'}"; body="${resp%$'\n'*}"
-    [ "$code" = "200" ] || smoke_fail "${label} (HTTP $code, expected 200)" "$(printf '%s' "$body" | cut -c1-300)"
+    [[ "$code" = "200" ]] || smoke_fail "${label} (HTTP $code, expected 200)" "$(printf '%s' "$body" | cut -c1-300)"
     printf '%s' "$body"
   }
   local tok="$BASE/application/o/token/"
@@ -1391,20 +1391,20 @@ smoke_authentik() {
   cc_body=$(ak_form authentik-client-credentials "$tok" grant_type=client_credentials \
     "client_id=$CLIENT_ID" "client_secret=$CLIENT_SECRET" "scope=$scope")
   cc_token=$(printf '%s' "$cc_body" | jq -r '.access_token // empty')
-  [ -n "$cc_token" ] || smoke_fail authentik-client-credentials-no-token "the response carried no access_token"
+  [[ -n "$cc_token" ]] || smoke_fail authentik-client-credentials-no-token "the response carried no access_token"
 
   echo "[seed/smoke/authentik] introspect (of the just-minted token; must be active, not merely HTTP 200)"
   local in_body
   in_body=$(ak_form authentik-introspect "$BASE/application/o/introspect/" "token=$cc_token" \
     "client_id=$CLIENT_ID" "client_secret=$CLIENT_SECRET")
-  [ "$(printf '%s' "$in_body" | jq -r '.active')" = "true" ] \
+  [[ "$(printf '%s' "$in_body" | jq -r '.active')" = "true" ]] \
     || smoke_fail authentik-introspect-not-active "introspection answered 200 with active=$(printf '%s' "$in_body" | jq -r '.active') — the client credentials were not accepted"
 
   echo "[seed/smoke/authentik] JWKS (must publish at least one key)"
   local jw
   jw=$(curl -sSk -w $'\n%{http_code}' "$BASE/application/o/${AK_APP_SLUG}/jwks/") || smoke_fail authentik-jwks "curl request failed"
-  [ "${jw##*$'\n'}" = "200" ] || smoke_fail "authentik-jwks (HTTP ${jw##*$'\n'})" "$(printf '%s' "${jw%$'\n'*}" | cut -c1-300)"
-  [ "$(printf '%s' "${jw%$'\n'*}" | jq -r '(.keys // []) | length')" -ge 1 ] \
+  [[ "${jw##*$'\n'}" = "200" ]] || smoke_fail "authentik-jwks (HTTP ${jw##*$'\n'})" "$(printf '%s' "${jw%$'\n'*}" | cut -c1-300)"
+  [[ "$(printf '%s' "${jw%$'\n'*}" | jq -r '(.keys // []) | length')" -ge 1 ]] \
     || smoke_fail authentik-jwks-empty "the JWKS carries no keys (the provider has no signing key?)"
 
   echo "[seed/smoke/authentik] ROPC grant with the app-password token (setup path: a real user-subject token)"
@@ -1414,7 +1414,7 @@ smoke_authentik() {
     "password=$AK_USER_TOKEN" "scope=$scope")
   ropc_token=$(printf '%s' "$ropc_body" | jq -r '.access_token // empty')
   ropc_refresh=$(printf '%s' "$ropc_body" | jq -r '.refresh_token // empty')
-  [ -n "$ropc_token" ] || smoke_fail authentik-ropc-no-token "the response carried no access_token"
+  [[ -n "$ropc_token" ]] || smoke_fail authentik-ropc-no-token "the response carried no access_token"
 
   echo "[seed/smoke/authentik] the ROPC grant must NOT accept the user's real password (it is not a password login)"
   local neg_code
@@ -1422,7 +1422,7 @@ smoke_authentik() {
     --data-urlencode "client_id=$CLIENT_ID" --data-urlencode "client_secret=$CLIENT_SECRET" \
     --data-urlencode "username=$BENCH_USERNAME" --data-urlencode "password=$BENCH_PASSWORD" \
     --data-urlencode "scope=$scope") || neg_code=000
-  if [ "$neg_code" = "200" ]; then
+  if [[ "$neg_code" = "200" ]]; then
     echo "[seed/smoke/authentik] NOTE: the ROPC grant ACCEPTED the real password (HTTP 200). On 2026.8.3 it does not; the targets.js comment and README claim that it does not, and may now be stale." >&2
   fi
 
@@ -1430,24 +1430,24 @@ smoke_authentik() {
   local ui_resp ui_code ui_body
   ui_resp=$(curl -sSk -H "Authorization: Bearer $ropc_token" -w $'\n%{http_code}' "$BASE/application/o/userinfo/") || smoke_fail authentik-userinfo "curl request failed"
   ui_code="${ui_resp##*$'\n'}"; ui_body="${ui_resp%$'\n'*}"
-  [ "$ui_code" = "200" ] || smoke_fail "authentik-userinfo (HTTP $ui_code)" "$(printf '%s' "$ui_body" | cut -c1-300)"
-  [ "$(printf '%s' "$ui_body" | jq -r '.preferred_username // empty')" = "$BENCH_USERNAME" ] \
+  [[ "$ui_code" = "200" ]] || smoke_fail "authentik-userinfo (HTTP $ui_code)" "$(printf '%s' "$ui_body" | cut -c1-300)"
+  [[ "$(printf '%s' "$ui_body" | jq -r '.preferred_username // empty')" = "$BENCH_USERNAME" ]] \
     || smoke_fail authentik-userinfo-claims "userinfo did not return preferred_username=$BENCH_USERNAME (got: $(printf '%s' "$ui_body" | jq -c 'keys'))"
 
   echo "[seed/smoke/authentik] introspect (of the user token)"
   in_body=$(ak_form authentik-introspect-user "$BASE/application/o/introspect/" "token=$ropc_token" \
     "client_id=$CLIENT_ID" "client_secret=$CLIENT_SECRET")
-  [ "$(printf '%s' "$in_body" | jq -r '.active')" = "true" ] \
+  [[ "$(printf '%s' "$in_body" | jq -r '.active')" = "true" ]] \
     || smoke_fail authentik-introspect-user-not-active "introspection of the user token answered active=$(printf '%s' "$in_body" | jq -r '.active')"
 
-  if [ -n "$ropc_refresh" ]; then
+  if [[ -n "$ropc_refresh" ]]; then
     echo "[seed/smoke/authentik] refresh"
     local rf_body
     rf_body=$(ak_form authentik-refresh "$tok" grant_type=refresh_token "refresh_token=$ropc_refresh" \
       "client_id=$CLIENT_ID" "client_secret=$CLIENT_SECRET")
-    [ -n "$(printf '%s' "$rf_body" | jq -r '.access_token // empty')" ] \
+    [[ -n "$(printf '%s' "$rf_body" | jq -r '.access_token // empty')" ]] \
       || smoke_fail authentik-refresh-no-token "the refresh response carried no access_token"
-    if [ -n "$(printf '%s' "$rf_body" | jq -r '.refresh_token // empty')" ]; then
+    if [[ -n "$(printf '%s' "$rf_body" | jq -r '.refresh_token // empty')" ]]; then
       echo "[seed/smoke/authentik] refresh rotates the refresh token (a new one was issued)"
     else
       echo "[seed/smoke/authentik] refresh does not rotate (no new refresh token issued) — token_refresh.js reuses the same one"
@@ -1461,7 +1461,7 @@ smoke_authentik() {
   fjar=$(mktemp); fout=$(mktemp)
   # `-d` (not `-X POST`) so curl turns the executor's 302 into a GET, as k6 does.
   fl() {  # [JSON body] -> final component; the body lands in $fout
-    if [ -n "${1:-}" ]; then
+    if [[ -n "${1:-}" ]]; then
       curl -sSkL -c "$fjar" -b "$fjar" -o "$fout" -H 'Content-Type: application/json' -H 'Accept: application/json' -d "$1" "$flow"
     else
       curl -sSkL -c "$fjar" -b "$fjar" -o "$fout" -H 'Accept: application/json' "$flow"
@@ -1469,25 +1469,25 @@ smoke_authentik() {
     jq -r '.component // empty' "$fout" 2>/dev/null
   }
   comp=$(fl) || comp=""
-  [ "$comp" = "ak-stage-identification" ] || { rm -f "$fjar" "$fout"; smoke_fail authentik-flow-identification "the flow did not open on the identification stage (component=$comp)"; }
+  [[ "$comp" = "ak-stage-identification" ]] || { rm -f "$fjar" "$fout"; smoke_fail authentik-flow-identification "the flow did not open on the identification stage (component=$comp)"; }
   comp=$(fl "$(jq -n --arg u "$BENCH_USERNAME" '{component:"ak-stage-identification",uid_field:$u}')") || comp=""
-  [ "$comp" = "ak-stage-password" ] || { rm -f "$fjar" "$fout"; smoke_fail authentik-flow-password-stage "identification did not lead to the password stage (component=$comp)"; }
+  [[ "$comp" = "ak-stage-password" ]] || { rm -f "$fjar" "$fout"; smoke_fail authentik-flow-password-stage "identification did not lead to the password stage (component=$comp)"; }
   # Negative control: a wrong password is HTTP 200 too — it must come back as a
   # challenge with `response_errors`, and must NOT advance the flow.
   comp=$(fl "$(jq -n --arg p "$(openssl rand -hex 12)" '{component:"ak-stage-password",password:$p}')") || comp=""
-  if [ "$comp" != "ak-stage-password" ] || [ -z "$(jq -r '.response_errors.password[0].string // empty' "$fout")" ]; then
+  if [[ "$comp" != "ak-stage-password" ]] || [[ -z "$(jq -r '.response_errors.password[0].string // empty' "$fout")" ]]; then
     rm -f "$fjar" "$fout"
     smoke_fail authentik-flow-wrong-password "a WRONG password was not rejected (component=$comp) — the password login would verify nothing"
   fi
   comp=$(fl "$(jq -n --arg p "$BENCH_PASSWORD" '{component:"ak-stage-password",password:$p}')") || comp=""
-  if [ "$comp" != "xak-flow-redirect" ]; then
+  if [[ "$comp" != "xak-flow-redirect" ]]; then
     rm -f "$fjar" "$fout"
     smoke_fail authentik-flow-login "the real password did not complete the flow (component=$comp)"
   fi
   local me
   me=$(curl -sSk -b "$fjar" "$BASE/api/v3/core/users/me/" | jq -r '.user.username // empty' 2>/dev/null) || me=""
   rm -f "$fjar" "$fout"
-  [ "$me" = "$BENCH_USERNAME" ] || smoke_fail authentik-flow-session "the flow completed but the session is not authenticated as $BENCH_USERNAME (got: ${me:-nobody})"
+  [[ "$me" = "$BENCH_USERNAME" ]] || smoke_fail authentik-flow-session "the flow completed but the session is not authenticated as $BENCH_USERNAME (got: ${me:-nobody})"
 
   echo "[seed/smoke/authentik] all smoke checks passed"
 }

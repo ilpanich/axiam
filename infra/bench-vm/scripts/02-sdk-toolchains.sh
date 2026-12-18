@@ -90,7 +90,7 @@ ok "$(rustc --version)"
 if ! node --version 2>/dev/null | grep -q "^v${NODE_MAJOR}\."; then
     say "Installing Node $NODE_MAJOR.x"
     $SUDO install -m 0755 -d /etc/apt/keyrings
-    curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
+    curl -fsSL --proto '=https' --tlsv1.2 https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
         | $SUDO gpg --dearmor --yes -o /etc/apt/keyrings/nodesource.gpg
     echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_${NODE_MAJOR}.x nodistro main" \
         | $SUDO tee /etc/apt/sources.list.d/nodesource.list >/dev/null
@@ -111,7 +111,7 @@ ok "node $(node --version)"
 if ! /usr/local/go/bin/go version 2>/dev/null | grep -q "go${GO_VERSION} "; then
     say "Installing Go $GO_VERSION"
     tmp="$(mktemp -d)"
-    if curl --fail --location --silent --show-error --retry 3 \
+    if curl --fail --location --silent --show-error --retry 3 --proto '=https' --tlsv1.2 \
             -o "$tmp/go.tgz" "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz"; then
         $SUDO rm -rf /usr/local/go
         $SUDO tar -C /usr/local -xzf "$tmp/go.tgz"
@@ -139,7 +139,7 @@ ok "$(/usr/local/go/bin/go version)"
 if ! /opt/dotnet/dotnet --list-sdks 2>/dev/null | grep -q "^${DOTNET_CHANNEL}\."; then
     say "Installing the .NET $DOTNET_CHANNEL SDK into /opt/dotnet"
     tmp="$(mktemp -d)"
-    curl --fail --location --silent --show-error --retry 3 -o "$tmp/dotnet-install.sh" https://dot.net/v1/dotnet-install.sh
+    curl --fail --location --silent --show-error --retry 3 --proto '=https' --tlsv1.2 -o "$tmp/dotnet-install.sh" https://dot.net/v1/dotnet-install.sh
     $SUDO bash "$tmp/dotnet-install.sh" --channel "$DOTNET_CHANNEL" --install-dir /opt/dotnet
     rm -rf "$tmp"
 fi
@@ -153,7 +153,7 @@ ok ".NET SDK $(/opt/dotnet/dotnet --list-sdks | awk '{print $1}' | tail -1)"
 if ! command -v swiftly >/dev/null 2>&1; then
     say "Installing swiftly"
     tmp="$(mktemp -d)"
-    curl --fail --location --silent --show-error --retry 3 \
+    curl --fail --location --silent --show-error --retry 3 --proto '=https' --tlsv1.2 \
         -o "$tmp/swiftly.tgz" "https://download.swift.org/swiftly/linux/swiftly-$(uname -m).tar.gz"
     tar -xzf "$tmp/swiftly.tgz" -C "$tmp"
     "$tmp/swiftly" init --assume-yes --quiet-shell-followup --skip-install

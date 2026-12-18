@@ -36,7 +36,7 @@ say() { echo "[authentik-selftest] $*" >&2; fail=1; }
 bad="$(sed 's/^[[:space:]]*#.*$//' "$COMPOSE" \
         | grep -nE '(PASSWORD|SECRET_KEY|BOOTSTRAP_TOKEN)[A-Z_]*:' \
         | grep -vE '\$\{[A-Z_]+:\?' || true)"
-if [ -n "$bad" ]; then
+if [[ -n "$bad" ]]; then
   say "a credential in $COMPOSE is not a required (\${VAR:?…}) variable:"
   printf '%s\n' "$bad" >&2
 fi
@@ -44,7 +44,7 @@ required="$(grep -cE '\$\{BENCH_AUTHENTIK_(SECRET_KEY|PG_PASSWORD|ADMIN_PASSWORD
 # The shared env anchor carries the secret key and the PG password once each (the
 # server and worker both take it from there); the server adds the admin password and
 # token; the database takes the PG password. Five in all.
-if [ "${required:-0}" -lt 5 ]; then
+if [[ "${required:-0}" -lt 5 ]]; then
   say "expected the four generated credentials to be required variables in at least 5 places (found ${required:-0}) — did one lose its \`:?\`?"
 fi
 
@@ -53,8 +53,8 @@ want="bench-authentik bench-authentik-postgres bench-authentik-worker"
 in_compose="$(sed -n 's/^[[:space:]]*container_name:[[:space:]]*//p' "$COMPOSE" | sort | tr '\n' ' ' | sed 's/ $//')"
 in_runner="$(awk '/^container_specs_for_target\(\)/,/^}/' "$HERE/run-benchmark.sh" \
               | grep -oE 'bench-authentik[a-z-]*' | sort -u | tr '\n' ' ' | sed 's/ $//')"
-[ "$in_compose" = "$want" ] || say "compose container_names are '$in_compose', expected '$want'"
-[ "$in_runner" = "$want" ]  || say "run-benchmark.sh container_specs_for_target lists '$in_runner', expected '$want'"
+[[ "$in_compose" = "$want" ]] || say "compose container_names are '$in_compose', expected '$want'"
+[[ "$in_runner" = "$want" ]]  || say "run-benchmark.sh container_specs_for_target lists '$in_runner', expected '$want'"
 
 # --- 3. the report's authentik arithmetic and label ------------------------
 py_out="$(python3 -I - "$HERE/report.py" <<'PY'
@@ -101,7 +101,7 @@ for p in problems:
     print(p)
 PY
 )" || py_out="could not evaluate report.py: python3 failed"
-if [ -n "$py_out" ]; then
+if [[ -n "$py_out" ]]; then
   while IFS= read -r line; do say "$line"; done <<<"$py_out"
 fi
 
@@ -109,8 +109,8 @@ fi
 grep -q 'authentik cannot run p3-mtls' "$BENCH/justfile" \
   || say "justfile: bench-up no longer refuses authentik x p3-mtls"
 skips="$(grep -cE '"\$t" = "authentik" \] && \[ "\$p" = "p3-mtls"' "$BENCH/justfile" || true)"
-[ "${skips:-0}" -ge 2 ] \
+[[ "${skips:-0}" -ge 2 ]] \
   || say "justfile: bench-matrix and bench-dry-run must both skip authentik x p3-mtls (found ${skips:-0} guard(s))"
 
-[ "$fail" -eq 0 ] || { echo "[authentik-selftest] FAILED" >&2; exit 1; }
+[[ "$fail" -eq 0 ]] || { echo "[authentik-selftest] FAILED" >&2; exit 1; }
 echo "[authentik-selftest] OK — compose credentials are required variables, the three container-name lists agree, the report sums server + worker, and p3-mtls stays refused."

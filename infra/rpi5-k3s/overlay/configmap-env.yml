@@ -41,7 +41,7 @@ data:
   # key, and over an unverified connection anything that can answer on 8200 can
   # take it.
   #
-  # `ca.crt` is projected out of the `vault-tls` Secret by server-vault.yml.
+  # `ca.crt` is projected out of the `vault-tls` Secret by k8s/server/deployment.yml.
   # Only that key: the server verifies Vault, it must never hold Vault's own
   # private key.
   AXIAM__AUTH__VAULT_CA_CERT_PATH: "/etc/axiam/vault-tls/ca.crt"

@@ -34,7 +34,7 @@ DB_CONTAINER="${BENCH_DB_CONTAINER:-bench-axiam-surrealdb}"
 
 VERIFY_ONLY=0
 EXTRA=()
-while [ $# -gt 0 ]; do
+while [[ $# -gt 0 ]]; do
   case "$1" in
     --scale) BENCH_SEED_SCALE="$2"; shift 2 ;;
     --verify-only) VERIFY_ONLY=1; shift ;;
@@ -52,13 +52,13 @@ DEPTH="${BENCH_SEED_DEPTH:-4}"
 DENY_RATIO="${BENCH_SEED_DENY_RATIO:-0.05}"
 BATCH="${BENCH_SEED_BATCH:-1000}"
 
-[ -f "$SEED_ENV" ] || {
+[[ -f "$SEED_ENV" ]] || {
   echo "[bulk-seed] $SEED_ENV not found — run 'just target=axiam bench-seed' first." >&2
   exit 1
 }
 # shellcheck disable=SC1090
 source "$SEED_ENV"
-[ -n "${BENCH_TENANT_ID:-}" ] || { echo "[bulk-seed] BENCH_TENANT_ID is empty in $SEED_ENV" >&2; exit 1; }
+[[ -n "${BENCH_TENANT_ID:-}" ]] || { echo "[bulk-seed] BENCH_TENANT_ID is empty in $SEED_ENV" >&2; exit 1; }
 
 docker inspect "$DB_CONTAINER" >/dev/null 2>&1 || {
   echo "[bulk-seed] container $DB_CONTAINER is not running — bring the stack up first." >&2
@@ -73,13 +73,13 @@ DB_USER="${AXIAM__DB__USERNAME:-$(db_env SURREAL_USER)}"
 DB_PASS="${AXIAM__DB__PASSWORD:-$(db_env SURREAL_PASS)}"
 DB_NS="${AXIAM__DB__NAMESPACE:-axiam}"
 DB_DB="${AXIAM__DB__DATABASE:-axiam}"
-if [ -z "$DB_USER" ] || [ -z "$DB_PASS" ]; then
+if [[ -z "$DB_USER" ]] || [[ -z "$DB_PASS" ]]; then
   # The bench compose passes them on the command line, not the environment.
   CMDLINE="$(docker inspect -f '{{json .Config.Cmd}}' "$DB_CONTAINER" 2>/dev/null || echo '[]')"
   DB_USER="${DB_USER:-$(printf '%s' "$CMDLINE" | python3 -c 'import json,sys; a=json.load(sys.stdin); print(a[a.index("--user")+1] if "--user" in a else "")')}"
   DB_PASS="${DB_PASS:-$(printf '%s' "$CMDLINE" | python3 -c 'import json,sys; a=json.load(sys.stdin); print(a[a.index("--pass")+1] if "--pass" in a else "")')}"
 fi
-[ -n "$DB_USER" ] && [ -n "$DB_PASS" ] || {
+[[ -n "$DB_USER" ]] && [[ -n "$DB_PASS" ]] || {
   echo "[bulk-seed] could not determine datastore credentials — export AXIAM__DB__USERNAME/PASSWORD." >&2
   exit 1
 }
@@ -110,7 +110,7 @@ SELECT count() FROM tenant GROUP ALL;
 echo "[bulk-seed] target tenant $BENCH_TENANT_ID in $DB_CONTAINER ($DB_NS/$DB_DB)"
 echo "[bulk-seed] BEFORE: $(counts)"
 
-if [ "$VERIFY_ONLY" = "1" ]; then
+if [[ "$VERIFY_ONLY" = "1" ]]; then
   exit 0
 fi
 

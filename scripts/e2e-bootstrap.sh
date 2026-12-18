@@ -87,7 +87,7 @@ echo "[e2e-bootstrap] org=${ORG_SLUG} tenant=${TENANT_SLUG} email=${ADMIN_EMAIL}
 echo "[e2e-bootstrap] Waiting for AXIAM server at ${AXIAM_URL}/health ..."
 for i in $(seq 1 30); do
   STATUS=$(curl -s -o /dev/null -w "%{http_code}" "${AXIAM_URL}/health" 2>/dev/null || true)
-  if [ "${STATUS}" = "200" ]; then
+  if [[ "${STATUS}" = "200" ]]; then
     echo "[e2e-bootstrap] AXIAM server is ready."
     break
   fi
@@ -97,7 +97,7 @@ done
 
 # Final check — fail loudly if still not up
 STATUS=$(curl -s -o /dev/null -w "%{http_code}" "${AXIAM_URL}/health" 2>/dev/null || true)
-if [ "${STATUS}" != "200" ]; then
+if [[ "${STATUS}" != "200" ]]; then
   echo "[e2e-bootstrap] ERROR: AXIAM server did not become ready in time (last status: ${STATUS})"
   exit 1
 fi
@@ -129,14 +129,14 @@ PROBE=$(curl -sS -o /dev/null -w '%{http_code}' \
   -H "Content-Type: application/json" \
   -d "{\"org_slug\":\"${ORG_SLUG}\",\"username_or_email\":\"${ADMIN_EMAIL}\",\"password\":\"${ADMIN_PASSWORD}\"}" \
   "${AXIAM_URL}/api/v1/auth/login" || echo "000")
-if [ "${PROBE}" = "200" ]; then
+if [[ "${PROBE}" = "200" ]]; then
   echo "[e2e-bootstrap] Already bootstrapped (${ADMIN_EMAIL} signs in) — skipping bootstrap."
   HTTP_STATUS=409
 fi
 
 # Resolve the setup token only when a bootstrap is actually needed: an
 # already-bootstrapped stack has consumed it and logs it no more.
-if [ "${HTTP_STATUS:-}" != "409" ] && [ -z "${SETUP_TOKEN}" ]; then
+if [[ "${HTTP_STATUS:-}" != "409" ]] && [[ -z "${SETUP_TOKEN}" ]]; then
   SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   SETUP_TOKEN="$("${SCRIPT_DIR}/first-boot-token.sh" "${E2E_SERVER_CONTAINER:-axiam-e2e-server}")" || {
     echo "[e2e-bootstrap] ERROR: no setup token. Set E2E_SETUP_TOKEN, or run against a stack whose first-boot log still holds it."
@@ -167,16 +167,16 @@ BOOTSTRAP_BODY=$(jq -nc \
 
 # Retry bootstrap up to 5 times in case the server is still initializing
 for i in $(seq 1 5); do
-  [ "${HTTP_STATUS:-}" = "409" ] && break
+  [[ "${HTTP_STATUS:-}" = "409" ]] && break
   HTTP_STATUS=$(curl -s -o /tmp/bootstrap_resp.json -w "%{http_code}" \
     -X POST "${AXIAM_URL}/api/v1/admin/bootstrap" \
     -H "Content-Type: application/json" \
     -d "${BOOTSTRAP_BODY}" 2>/dev/null || echo "000")
 
-  if [ "${HTTP_STATUS}" = "201" ]; then
+  if [[ "${HTTP_STATUS}" = "201" ]]; then
     echo "[e2e-bootstrap] Bootstrap complete (201). Org, organization scope and super-admin created."
     break
-  elif [ "${HTTP_STATUS}" = "409" ]; then
+  elif [[ "${HTTP_STATUS}" = "409" ]]; then
     echo "[e2e-bootstrap] Bootstrap already completed (409) — skipping."
     break
   else
@@ -187,7 +187,7 @@ for i in $(seq 1 5); do
 done
 
 # Final check
-if [ "${HTTP_STATUS}" != "201" ] && [ "${HTTP_STATUS}" != "409" ]; then
+if [[ "${HTTP_STATUS}" != "201" ]] && [[ "${HTTP_STATUS}" != "409" ]]; then
   echo "[e2e-bootstrap] ERROR: bootstrap endpoint returned unexpected status ${HTTP_STATUS}"
   cat /tmp/bootstrap_resp.json 2>/dev/null || true
   exit 1
@@ -214,14 +214,14 @@ LOGIN_STATUS=$(curl -sS -o /tmp/e2e_login_resp.json -w '%{http_code}' \
   -d "{\"org_slug\":\"${ORG_SLUG}\",\"username_or_email\":\"${ADMIN_EMAIL}\",\"password\":\"${ADMIN_PASSWORD}\"}" \
   "${AXIAM_URL}/api/v1/auth/login")
 
-if [ "${LOGIN_STATUS}" != "200" ]; then
+if [[ "${LOGIN_STATUS}" != "200" ]]; then
   echo "[e2e-bootstrap] ERROR: organization-level login returned ${LOGIN_STATUS}"
   cat /tmp/e2e_login_resp.json 2>/dev/null || true
   exit 1
 fi
 
 CSRF=$(grep -i '^x-csrf-token:' "${LOGIN_HEADERS}" | tail -1 | tr -d '\r' | cut -d' ' -f2-)
-if [ -z "${CSRF}" ]; then
+if [[ -z "${CSRF}" ]]; then
   echo "[e2e-bootstrap] ERROR: no X-CSRF-Token on the login response"
   exit 1
 fi
@@ -230,7 +230,7 @@ fi
 # UUID from its slug. The login response carries `org_slug`, not the id.
 ORG_ID=$(curl -sS -b "${JAR}" -c "${JAR}" "${AXIAM_URL}/api/v1/organizations" \
   | jq -r --arg slug "${ORG_SLUG}" '(.items // .) | map(select(.slug == $slug)) | .[0].id // empty')
-if [ -z "${ORG_ID}" ]; then
+if [[ -z "${ORG_ID}" ]]; then
   echo "[e2e-bootstrap] ERROR: could not resolve organization ${ORG_SLUG}"
   exit 1
 fi
@@ -257,7 +257,7 @@ TENANT_ID=$(curl -sS -b "${JAR}" -c "${JAR}" \
   "${AXIAM_URL}/api/v1/organizations/${ORG_ID}/tenants" \
   | jq -r --arg slug "${TENANT_SLUG}" \
       '(.items // .) | map(select(.slug == $slug)) | .[0].id // empty')
-if [ -z "${TENANT_ID}" ]; then
+if [[ -z "${TENANT_ID}" ]]; then
   echo "[e2e-bootstrap] ERROR: could not resolve tenant ${TENANT_SLUG}"
   exit 1
 fi
@@ -303,7 +303,7 @@ case "${USER_STATUS}" in
     ;;
 esac
 
-if [ -z "${TENANT_ADMIN_ID}" ] || [ "${TENANT_ADMIN_ID}" = "null" ]; then
+if [[ -z "${TENANT_ADMIN_ID}" ]] || [[ "${TENANT_ADMIN_ID}" = "null" ]]; then
   echo "[e2e-bootstrap] ERROR: could not resolve the tenant admin's id"
   exit 1
 fi
@@ -319,7 +319,7 @@ ACTIVATE_STATUS=$(curl -sS -o /tmp/e2e_activate_resp.json -w '%{http_code}' \
   -H "X-Axiam-Tenant: ${TENANT_ID}" \
   -d '{"status":"Active"}' \
   "${AXIAM_URL}/api/v1/users/${TENANT_ADMIN_ID}")
-if [ "${ACTIVATE_STATUS}" != "200" ]; then
+if [[ "${ACTIVATE_STATUS}" != "200" ]]; then
   echo "[e2e-bootstrap] ERROR: activating the tenant admin returned ${ACTIVATE_STATUS}"
   cat /tmp/e2e_activate_resp.json 2>/dev/null || true
   exit 1
@@ -332,7 +332,7 @@ SUPER_ADMIN_ROLE_ID=$(curl -sS -b "${JAR}" -c "${JAR}" \
   -H "X-Axiam-Tenant: ${TENANT_ID}" \
   "${AXIAM_URL}/api/v1/roles" \
   | jq -r '(.items // .) | map(select(.name == "super-admin")) | .[0].id // empty')
-if [ -z "${SUPER_ADMIN_ROLE_ID}" ]; then
+if [[ -z "${SUPER_ADMIN_ROLE_ID}" ]]; then
   echo "[e2e-bootstrap] ERROR: tenant ${TENANT_SLUG} has no super-admin role"
   exit 1
 fi

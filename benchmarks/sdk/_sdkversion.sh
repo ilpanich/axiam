@@ -52,7 +52,7 @@ _sdk_repo_dir() {
 # First capture group of the first line matching a sed expression, or nothing.
 _sdk_first_match() {
   local file="$1" expr="$2"
-  [ -f "$file" ] || return 0
+  [[ -f "$file" ]] || return 0
   sed -n "$expr" "$file" 2>/dev/null | head -1
 }
 
@@ -68,14 +68,14 @@ _sdk_changelog_version() {
 # an unresolvable version is a fallback, not an error.
 resolve_sdk_version() {
   local lang="${1:?lang}" dir="${2:-}"
-  if [ -z "$dir" ]; then
+  if [[ -z "$dir" ]]; then
     # Relative to THIS file, so it resolves the same whether a run.sh sources
     # it before or after its own `cd` (benchmarks/sdk -> repo root's parent).
     local here
     here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     dir="$here/../../../$(_sdk_repo_dir "$lang")"
   fi
-  [ -d "$dir" ] || return 0
+  [[ -d "$dir" ]] || return 0
 
   local v=""
   case "$lang" in
@@ -104,10 +104,10 @@ resolve_sdk_version() {
     *) : ;;
   esac
 
-  [ -n "$v" ] || v="$(_sdk_changelog_version "$dir")"
+  [[ -n "$v" ]] || v="$(_sdk_changelog_version "$dir")"
   # Trim whitespace a manifest may have carried along.
   v="$(printf '%s' "$v" | tr -d '[:space:]')"
-  [ -n "$v" ] && printf '%s\n' "$v"
+  [[ -n "$v" ]] && printf '%s\n' "$v"
   return 0
 }
 
@@ -115,16 +115,16 @@ resolve_sdk_version() {
 # one (an operator benching a published package can pin the label by hand).
 export_sdk_version() {
   local lang="${1:?lang}" v
-  if [ -n "${AXIAM_SDK_VERSION:-}" ]; then
+  if [[ -n "${AXIAM_SDK_VERSION:-}" ]]; then
     return 0
   fi
   v="$(resolve_sdk_version "$lang" "${2:-}")"
-  [ -n "$v" ] && export AXIAM_SDK_VERSION="$v"
+  [[ -n "$v" ]] && export AXIAM_SDK_VERSION="$v"
   return 0
 }
 
 # Allow direct invocation for the self-test and for debugging:
 #   sdk/_sdkversion.sh rust  ->  1.0.0-beta12
-if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
+if [[ "${BASH_SOURCE[0]}" = "${0}" ]]; then
   resolve_sdk_version "${1:?usage: _sdkversion.sh <lang> [sdk-checkout-dir]}" "${2:-}"
 fi

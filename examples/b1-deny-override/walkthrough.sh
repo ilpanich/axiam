@@ -76,12 +76,12 @@ api_expect() {
   tmp="$(mktemp)"
   local args=(-sS -o "${tmp}" -w '%{http_code}' -X "${method}" -c "${jar}" -b "${jar}"
     -H "Content-Type: application/json")
-  [ -n "${csrf}" ] && args+=(-H "X-CSRF-Token: ${csrf}")
-  [ -n "${body}" ] && args+=(-d "${body}")
+  [[ -n "${csrf}" ]] && args+=(-H "X-CSRF-Token: ${csrf}")
+  [[ -n "${body}" ]] && args+=(-d "${body}")
   status=$(curl "${args[@]}" "${AXIAM_URL}${path}")
   resp="$(cat "${tmp}")"
   rm -f "${tmp}"
-  if [ "${status}" != "${want_status}" ]; then
+  if [[ "${status}" != "${want_status}" ]]; then
     fail "${method} ${path} -> ${status} (wanted ${want_status}): ${resp}"
   fi
   printf '%s' "${resp}"
@@ -93,9 +93,9 @@ api_expect() {
 log "waiting for ${AXIAM_URL}/health ..."
 for i in $(seq 1 30); do
   status=$(curl -s -o /dev/null -w '%{http_code}' "${AXIAM_URL}/health" 2>/dev/null || true)
-  [ "${status}" = "200" ] && break
+  [[ "${status}" = "200" ]] && break
   sleep 2
-  [ "${i}" = "30" ] && fail "server never became healthy"
+  [[ "${i}" = "30" ]] && fail "server never became healthy"
 done
 
 # ---------------------------------------------------------------------------
@@ -109,9 +109,9 @@ ADMIN_LOGIN_BODY=$(curl -sS -D "${ADMIN_LOGIN_HEADERS}" -c "${ADMIN_JAR}" \
   "${AXIAM_URL}/api/v1/auth/login")
 ADMIN_CSRF=$(grep -i '^x-csrf-token:' "${ADMIN_LOGIN_HEADERS}" | tail -1 | tr -d '\r' | cut -d' ' -f2-)
 rm -f "${ADMIN_LOGIN_HEADERS}"
-[ -n "${ADMIN_CSRF}" ] || fail "no X-CSRF-Token on the admin login response"
+[[ -n "${ADMIN_CSRF}" ]] || fail "no X-CSRF-Token on the admin login response"
 TENANT_ID=$(printf '%s' "${ADMIN_LOGIN_BODY}" | jq -r '.user.tenant_id')
-[ "${TENANT_ID}" != "null" ] || fail "login did not return a tenant_id: ${ADMIN_LOGIN_BODY}"
+[[ "${TENANT_ID}" != "null" ]] || fail "login did not return a tenant_id: ${ADMIN_LOGIN_BODY}"
 log "authenticated (tenant_id=${TENANT_ID})"
 
 # ---------------------------------------------------------------------------
@@ -182,7 +182,7 @@ curl -sS -D "${TECH_LOGIN_HEADERS}" -c "${TECH_JAR}" \
   "${AXIAM_URL}/api/v1/auth/login" >/dev/null
 TECH_CSRF=$(grep -i '^x-csrf-token:' "${TECH_LOGIN_HEADERS}" | tail -1 | tr -d '\r' | cut -d' ' -f2-)
 rm -f "${TECH_LOGIN_HEADERS}"
-[ -n "${TECH_CSRF}" ] || fail "no X-CSRF-Token on the fleet-tech login response"
+[[ -n "${TECH_CSRF}" ]] || fail "no X-CSRF-Token on the fleet-tech login response"
 
 check() {
   local resource_id="$1"
@@ -196,7 +196,7 @@ assert_check() {
   local allowed reason
   allowed="$(printf '%s' "${result}" | jq -r '.allowed')"
   reason="$(printf '%s' "${result}" | jq -r '.reason_code')"
-  if [ "${allowed}" = "${want_allowed}" ] && [ "${reason}" = "${want_reason}" ]; then
+  if [[ "${allowed}" = "${want_allowed}" ]] && [[ "${reason}" = "${want_reason}" ]]; then
     ok "${label} -> allowed=${allowed} reason_code=${reason}"
   else
     fail "${label}: expected allowed=${want_allowed} reason_code=${want_reason}, got: ${result}"

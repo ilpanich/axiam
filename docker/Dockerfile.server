@@ -94,9 +94,9 @@ RUN for dir in crates/*/; do \
 # build` re-downloads/re-links jemalloc-sys from scratch instead of reusing it.
 RUN set -eux; \
     if [ -n "${CARGO_FEATURES}" ]; then \
-        cargo build --release -p axiam-server --features "${CARGO_FEATURES}" || true; \
+        cargo build --locked --release -p axiam-server --features "${CARGO_FEATURES}" || true; \
     else \
-        cargo build --release -p axiam-server || true; \
+        cargo build --locked --release -p axiam-server || true; \
     fi
 
 # Now copy the real source code and proto definitions
@@ -109,9 +109,9 @@ RUN find crates/ -name "*.rs" -exec touch {} +
 # Build the actual server binary and strip debug symbols
 RUN set -eux; \
     if [ -n "${CARGO_FEATURES}" ]; then \
-        cargo build --release -p axiam-server --features "${CARGO_FEATURES}"; \
+        cargo build --locked --release -p axiam-server --features "${CARGO_FEATURES}"; \
     else \
-        cargo build --release -p axiam-server; \
+        cargo build --locked --release -p axiam-server; \
     fi \
     && strip target/release/axiam-server
 
@@ -247,16 +247,17 @@ LABEL org.opencontainers.image.title="axiam-server" \
 # ---------------------------------------------------------------------------
 COPY --from=builder /rootfs/ /
 
-# Copy the release binary from the builder stage (nonroot UID 65532)
-COPY --from=builder --chown=65532:65532 \
+# Copy the release binary from the builder stage. Root-owned and not writable by
+# the runtime user (mode 0755: the nonroot user only needs to execute it).
+COPY --from=builder --chmod=0755 \
     /build/target/release/axiam-server /usr/local/bin/axiam-server
 
 # Switch to non-root user (distroless nonroot = UID 65532).
 # Numeric, not the `nonroot` alias (hadolint DL3066): a username has to be
 # resolved against the image's /etc/passwd, which Kubernetes cannot do when it
 # enforces `runAsNonRoot` — it fails the pod closed rather than guess. The
-# numeric form is also what the COPY --chown above already uses, so the binary's
-# owner and the running user are stated the same way in both places.
+# numeric form is also what the pod spec's runAsUser uses, so the running user
+# is stated the same way in both places.
 USER 65532:65532
 
 # Default environment

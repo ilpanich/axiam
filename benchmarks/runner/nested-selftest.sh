@@ -139,11 +139,11 @@ mk_cell zitadel 8 authz_nested_rest 8.1 1098.0 0.0 0
 rc=0
 python3 "$HERE/nested_report.py" --results "$SWEEP" >"$FIX/report.log" 2>&1 || rc=$?
 SUMMARY="$SWEEP/SUMMARY.md"
-if [ "$rc" -ne 0 ]; then
+if [[ "$rc" -ne 0 ]]; then
   note "nested_report.py exited $rc on an all-valid fixture: $(cat "$FIX/report.log")"
   fail=1
 fi
-if [ ! -s "$SUMMARY" ]; then
+if [[ ! -s "$SUMMARY" ]]; then
   note "nested_report.py wrote no SUMMARY.md"
   fail=1
 else
@@ -155,7 +155,7 @@ else
   # Exactly the three non-invariant series get a sensitivity line
   # (axiam REST, axiam gRPC, keycloak REST) — never four.
   n_slopes="$(grep -c 'Depth sensitivity,' "$SUMMARY" || true)"
-  if [ "$n_slopes" != "3" ]; then
+  if [[ "$n_slopes" != "3" ]]; then
     note "expected 3 depth-sensitivity statements (axiam REST/gRPC, keycloak REST), found $n_slopes"
     fail=1
   fi
@@ -177,7 +177,7 @@ fi
 mk_cell axiam 16 authz_nested_rest 999.0 3.0 0.42 1
 rc=0
 python3 "$HERE/nested_report.py" --results "$SWEEP" >"$FIX/report2.log" 2>&1 || rc=$?
-if [ "$rc" -eq 0 ]; then
+if [[ "$rc" -eq 0 ]]; then
   note "nested_report.py exited 0 with an invalid rung present — a broken ladder would look publishable."
   fail=1
 fi
@@ -217,5 +217,5 @@ else
   echo "[nested-selftest] note: 'just' not installed — skipping the ladder-validator assertions."
 fi
 
-[ "$fail" -eq 0 ] || { note "FAILED"; exit 1; }
+[[ "$fail" -eq 0 ]] || { note "FAILED"; exit 1; }
 echo "[nested-selftest] OK — sweep cells stay out of the default matrix, the gRPC arm stays AXIAM-only, and the capability-gap arm is refused a depth slope."

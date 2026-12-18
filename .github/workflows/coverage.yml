@@ -3,6 +3,10 @@ name: Coverage
 # Line coverage for the server workspace and the frontend unit suite,
 # reported to Coveralls as a single parallel build.
 #
+# The lcov reports are also handed to SonarQube Cloud (artifacts
+# sonar-coverage-rust / sonar-coverage-frontend, consumed by the `sonarqube`
+# job at the bottom, which calls .github/workflows/sonarqube.yml).
+#
 # Runs on every PR and on every push to main. The main-branch runs are what
 # establish the baseline Coveralls diffs a PR against, so both triggers are
 # required — a PR-only workflow would have nothing to compare to.
@@ -10,6 +14,8 @@ name: Coverage
 on:
   push:
     branches: [main]
+    # Release tags: the SonarQube analysis (sonarqube job below) also runs on them.
+    tags: ['v*']
   pull_request:
     branches: [main]
 
@@ -175,6 +181,15 @@ jobs:
       - name: Generate lcov report
         run: cargo llvm-cov report --lcov --output-path lcov.info --ignore-filename-regex 'crates/axiam-server/src/main\.rs'
 
+      # Hand the report to the SonarQube analysis before `rm -f lcov.info` below.
+      - name: Upload lcov for SonarQube
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: sonar-coverage-rust
+          path: lcov.info
+          retention-days: 1
+          if-no-files-found: error
+
       # Regression gate: fail the build if workspace line coverage drops below
       # the floor. The round-2 coverage pass added ~210 tests across api-rest,
       # db, federation, amqp, auth, pki and server, and excluded the untestable
@@ -265,7 +280,7 @@ jobs:
 
       - name: Install frontend dependencies
         working-directory: frontend
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Collect coverage
         working-directory: frontend
@@ -289,6 +304,14 @@ jobs:
             --coverage.reporter=lcov \
             --coverage.reporter=text-summary \
             | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload lcov for SonarQube
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: sonar-coverage-frontend
+          path: frontend/coverage/lcov.info
+          retention-days: 1
+          if-no-files-found: error
 
       - name: Upload to Coveralls
         uses: coverallsapp/github-action@8d6379e14d29928660c4ba802d8e85393440b329  # v2.3.8
@@ -315,3 +338,19 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           parallel-finished: true
+
+  # Secretless SonarQube Cloud analysis, fed with the two lcov reports above.
+  # The job-level permissions are what grant the reusable workflow its OIDC
+  # token; a called workflow cannot exceed what its caller job allows. Skipped
+  # for fork PRs (no OIDC token). Runs only when both coverage jobs passed:
+  # the coverage floors are gates, and analysing without a report would fail
+  # the Quality Gate with a misleading 0%.
+  sonarqube:
+    name: SonarQube
+    needs: [rust-coverage, frontend-coverage]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: read
+    uses: ./.github/workflows/sonarqube.yml

@@ -11,6 +11,12 @@ repositories {
     mavenCentral()
 }
 
+// Pin every resolved dependency in gradle.lockfile (regenerate with
+// `./gradlew dependencies --write-locks` after changing a version above).
+dependencyLocking {
+    lockAllConfigurations()
+}
+
 dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
     // The AXIAM Kotlin SDK. Resolved from the sibling axiam-kotlin-sdk checkout via the

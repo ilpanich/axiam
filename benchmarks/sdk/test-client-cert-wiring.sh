@@ -51,7 +51,7 @@ CERTS="${BENCH_CERTS_DIR:-$BENCH/profiles/certs}"
 # normal setup, and a language whose toolchain is missing reports SKIP rather
 # than FAIL, so listing one is safe either way.
 ALL_SDKS=(c cpp csharp go java kotlin php python rust swift typescript)
-if [ "$#" -gt 0 ]; then SDKS=("$@"); else SDKS=("${ALL_SDKS[@]}"); fi
+if [[ "$#" -gt 0 ]]; then SDKS=("$@"); else SDKS=("${ALL_SDKS[@]}"); fi
 
 # Languages blocked by a defect OUTSIDE this harness. Their phase-B failure is
 # reported in full but does not fail the run, so this test stays usable as a
@@ -67,8 +67,8 @@ STRICT="${STRICT:-0}"
 
 is_known_blocked() {
   local s
-  [ "$STRICT" = "1" ] && return 1
-  for s in "${KNOWN_BLOCKED[@]}"; do [ "$s" = "$1" ] && return 0; done
+  [[ "$STRICT" = "1" ]] && return 1
+  for s in "${KNOWN_BLOCKED[@]}"; do [[ "$s" = "$1" ]] && return 0; done
   return 1
 }
 
@@ -81,7 +81,7 @@ skip() { echo "  – $* (toolchain absent)"; SKIP=$((SKIP + 1)); }
 blocked() { echo "  ! $* [known upstream blocker — not counted as a failure; STRICT=1 to enforce]" >&2; BLOCKED=$((BLOCKED + 1)); }
 
 for f in ca.crt server.crt server.key client.crt client.key; do
-  [ -f "$CERTS/$f" ] || { echo "FATAL: $CERTS/$f missing — run 'just bench-certs' first" >&2; exit 1; }
+  [[ -f "$CERTS/$f" ]] || { echo "FATAL: $CERTS/$f missing — run 'just bench-certs' first" >&2; exit 1; }
 done
 
 TMP="$(mktemp -d)"
@@ -186,7 +186,7 @@ echo
 echo "[test] phase B control: a client with NO certificate must be refused"
 : > "$PEERS"
 out="$(run_bench python BENCH_CLIENT_CERT= BENCH_CLIENT_KEY=)"
-if [ -s "$PEERS" ]; then
+if [[ -s "$PEERS" ]]; then
   fail "control: stub server served a request from a client presenting no certificate — the server is not enforcing mTLS, so phase B would prove nothing"
 else
   pass "control: anonymous client refused at the handshake (server observed no peer)"
@@ -199,8 +199,8 @@ for sdk in "${SDKS[@]}"; do
   out="$(run_bench "$sdk" "BENCH_CLIENT_CERT=$CERTS/client.crt" "BENCH_CLIENT_KEY=")"
   status="$(printf '%s' "$out" | json_field status)"
   notes="$(printf '%s' "$out" | json_field notes)"
-  if [ "$status" = "pending" ]; then skip "$sdk"; continue; fi
-  if [ "$status" != "error" ]; then
+  if [[ "$status" = "pending" ]]; then skip "$sdk"; continue; fi
+  if [[ "$status" != "error" ]]; then
     fail "$sdk phase A: expected status=error, got status=${status:-<no record>}"
   elif [[ "$notes" != *BENCH_CLIENT_CERT* || "$notes" != *BENCH_CLIENT_KEY* ]]; then
     fail "$sdk phase A: error record does not name both env vars: $notes"
@@ -216,10 +216,10 @@ for sdk in "${SDKS[@]}"; do
   : > "$PEERS"
   out="$(run_bench "$sdk" "BENCH_CLIENT_CERT=$CERTS/client.crt" "BENCH_CLIENT_KEY=$CERTS/client.key")"
   status="$(printf '%s' "$out" | json_field status)"
-  if [ "$status" = "pending" ]; then skip "$sdk"; continue; fi
+  if [[ "$status" = "pending" ]]; then skip "$sdk"; continue; fi
   if grep -qx "bench-client" "$PEERS"; then
     pass "$sdk phase B: server observed peer CN=bench-client"
-  elif [ -s "$PEERS" ]; then
+  elif [[ -s "$PEERS" ]]; then
     fail "$sdk phase B: server saw a peer, but not CN=bench-client: $(sort -u "$PEERS" | tr '\n' ' ')"
   elif is_known_blocked "$sdk"; then
     blocked "$sdk phase B: server observed no peer (notes: $(printf '%s' "$out" | json_field notes))"
@@ -230,7 +230,7 @@ done
 
 echo
 echo "[test] $PASS passed, $FAIL failed, $SKIP skipped, $BLOCKED known-blocked"
-if [ "$FAIL" -gt 0 ]; then
+if [[ "$FAIL" -gt 0 ]]; then
   printf '[test] FAILED: %s\n' "${FAILED_NAMES[@]}" >&2
   exit 1
 fi

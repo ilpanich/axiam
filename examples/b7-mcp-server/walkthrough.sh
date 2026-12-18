@@ -74,8 +74,8 @@ ok()   { printf '\033[32m[b7-mcp-server] PASS:\033[0m %s\n' "$*"; }
 fail() { printf '\033[31m[b7-mcp-server] FAIL:\033[0m %s\n' "$*" >&2; exit 1; }
 
 cleanup() {
-  if [ -n "${MCP_SERVER_PID}" ]; then kill "${MCP_SERVER_PID}" 2>/dev/null || true; fi
-  if [ -n "${PUBLISHER_PID}" ]; then kill "${PUBLISHER_PID}" 2>/dev/null || true; fi
+  if [[ -n "${MCP_SERVER_PID}" ]]; then kill "${MCP_SERVER_PID}" 2>/dev/null || true; fi
+  if [[ -n "${PUBLISHER_PID}" ]]; then kill "${PUBLISHER_PID}" 2>/dev/null || true; fi
   rm -f "${ADMIN_JAR}" "${ORG_JAR}" "${USER_JAR}" "${MCP_SERVER_LOG}"
   rm -rf "${PUBLISHER_DIR}"
 }
@@ -99,12 +99,12 @@ api_expect() {
   tmp="$(mktemp)"
   local args=(-sS -o "${tmp}" -w '%{http_code}' -X "${method}" -c "${jar}" -b "${jar}"
     -H "Content-Type: application/json")
-  [ -n "${csrf}" ] && args+=(-H "X-CSRF-Token: ${csrf}")
-  [ -n "${body}" ] && args+=(-d "${body}")
+  [[ -n "${csrf}" ]] && args+=(-H "X-CSRF-Token: ${csrf}")
+  [[ -n "${body}" ]] && args+=(-d "${body}")
   status=$(curl "${args[@]}" "${AXIAM_URL}${path}")
   resp="$(cat "${tmp}")"
   rm -f "${tmp}"
-  if [ "${status}" != "${want_status}" ]; then
+  if [[ "${status}" != "${want_status}" ]]; then
     fail "${method} ${path} -> ${status} (wanted ${want_status}): ${resp}"
   fi
   printf '%s' "${resp}"
@@ -147,9 +147,9 @@ jwt_claim() {
 log "waiting for ${AXIAM_URL}/health ..."
 for i in $(seq 1 30); do
   status=$(curl -s -o /dev/null -w '%{http_code}' "${AXIAM_URL}/health" 2>/dev/null || true)
-  [ "${status}" = "200" ] && break
+  [[ "${status}" = "200" ]] && break
   sleep 2
-  [ "${i}" = "30" ] && fail "AXIAM never became healthy"
+  [[ "${i}" = "30" ]] && fail "AXIAM never became healthy"
 done
 
 log "logging in as ${ADMIN_EMAIL} (tenant admin)"
@@ -160,9 +160,9 @@ ADMIN_LOGIN_BODY=$(curl -sS -D "${ADMIN_LOGIN_HEADERS}" -c "${ADMIN_JAR}" \
   "${AXIAM_URL}/api/v1/auth/login")
 ADMIN_CSRF=$(grep -i '^x-csrf-token:' "${ADMIN_LOGIN_HEADERS}" | tail -1 | tr -d '\r' | cut -d' ' -f2- || true)
 rm -f "${ADMIN_LOGIN_HEADERS}"
-[ -n "${ADMIN_CSRF}" ] || fail "no X-CSRF-Token on the admin login response: ${ADMIN_LOGIN_BODY}"
+[[ -n "${ADMIN_CSRF}" ]] || fail "no X-CSRF-Token on the admin login response: ${ADMIN_LOGIN_BODY}"
 TENANT_ID=$(printf '%s' "${ADMIN_LOGIN_BODY}" | jq -r '.user.tenant_id')
-[ "${TENANT_ID}" != "null" ] || fail "login did not return a tenant_id"
+[[ "${TENANT_ID}" != "null" ]] || fail "login did not return a tenant_id"
 
 # ---------------------------------------------------------------------------
 # The organization baseline, raised once for both self-registration modes.
@@ -196,14 +196,14 @@ ORG_LOGIN_BODY=$(curl -sS -D "${ORG_LOGIN_HEADERS}" -c "${ORG_JAR}" \
   "${AXIAM_URL}/api/v1/auth/login")
 ORG_CSRF=$(grep -i '^x-csrf-token:' "${ORG_LOGIN_HEADERS}" | tail -1 | tr -d '\r' | cut -d' ' -f2- || true)
 rm -f "${ORG_LOGIN_HEADERS}"
-[ -n "${ORG_CSRF}" ] || fail "no X-CSRF-Token on the organization admin's login response: ${ORG_LOGIN_BODY}"
+[[ -n "${ORG_CSRF}" ]] || fail "no X-CSRF-Token on the organization admin's login response: ${ORG_LOGIN_BODY}"
 ORG_LEVEL=$(printf '%s' "${ORG_LOGIN_BODY}" | jq -r '.user.organization_level')
-[ "${ORG_LEVEL}" = "true" ] \
+[[ "${ORG_LEVEL}" = "true" ]] \
   || fail "${ORG_ADMIN_EMAIL} is not an organization principal (organization_level=${ORG_LEVEL}); the org baseline needs one"
 
 ORG_ID=$(api_expect GET "${ORG_JAR}" "" /api/v1/organizations "" 200 \
   | jq -r --arg slug "${ORG_SLUG}" '(if type == "array" then .[] else .items[] end) | select(.slug == $slug) | .id' | head -1)
-if [ -z "${ORG_ID}" ] || [ "${ORG_ID}" = "null" ]; then
+if [[ -z "${ORG_ID}" ]] || [[ "${ORG_ID}" = "null" ]]; then
   fail "could not resolve the organization id for slug ${ORG_SLUG}"
 fi
 
@@ -235,10 +235,10 @@ curl -sS -D "${USER_LOGIN_HEADERS}" -c "${USER_JAR}" -b "${USER_JAR}" \
   "${AXIAM_URL}/api/v1/auth/login" >/dev/null
 USER_CSRF=$(grep -i '^x-csrf-token:' "${USER_LOGIN_HEADERS}" | tail -1 | tr -d '\r' | cut -d' ' -f2- || true)
 rm -f "${USER_LOGIN_HEADERS}"
-[ -n "${USER_CSRF}" ] || fail "no X-CSRF-Token on the end user's login response"
+[[ -n "${USER_CSRF}" ]] || fail "no X-CSRF-Token on the end user's login response"
 
 log "building the MCP server (npm ci && npm run build)"
-(cd "${SCRIPT_DIR}" && npm ci --silent && npm run build --silent) >/dev/null
+(cd "${SCRIPT_DIR}" && npm ci --ignore-scripts --silent && npm run build --silent) >/dev/null
 
 log "starting the MCP server on ${MCP_RESOURCE}"
 AXIAM_URL="${AXIAM_URL}" AXIAM_TENANT_ID="${TENANT_ID}" MCP_HOST="${MCP_HOST}" MCP_PORT="${MCP_PORT}" \
@@ -246,9 +246,9 @@ AXIAM_URL="${AXIAM_URL}" AXIAM_TENANT_ID="${TENANT_ID}" MCP_HOST="${MCP_HOST}" M
 MCP_SERVER_PID=$!
 for i in $(seq 1 20); do
   status=$(curl -s -o /dev/null -w '%{http_code}' "http://${MCP_HOST}:${MCP_PORT}/health" 2>/dev/null || true)
-  [ "${status}" = "200" ] && break
+  [[ "${status}" = "200" ]] && break
   sleep 1
-  if [ "${i}" = "20" ]; then
+  if [[ "${i}" = "20" ]]; then
     cat "${MCP_SERVER_LOG}" >&2
     fail "the MCP server never became healthy"
   fi
@@ -263,22 +263,22 @@ HEADERS="$(mktemp)"
 STATUS=$(curl -sS -D "${HEADERS}" -o /dev/null -w '%{http_code}' -X POST "${MCP_RESOURCE}" \
   -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}')
-[ "${STATUS}" = "401" ] || fail "expected 401 with no credential, got ${STATUS}"
+[[ "${STATUS}" = "401" ]] || fail "expected 401 with no credential, got ${STATUS}"
 CHALLENGE=$(grep -i '^www-authenticate:' "${HEADERS}" | tail -1 | tr -d '\r' | cut -d' ' -f2-)
 rm -f "${HEADERS}"
-[ -n "${CHALLENGE}" ] || fail "no WWW-Authenticate header on the 401"
+[[ -n "${CHALLENGE}" ]] || fail "no WWW-Authenticate header on the 401"
 printf '%s' "${CHALLENGE}" | grep -q 'error=' && fail "no-credential 401 must carry no error= parameter: ${CHALLENGE}"
 ok "401 carries: ${CHALLENGE}"
 
 METADATA_URL=$(printf '%s' "${CHALLENGE}" | sed -n 's/.*resource_metadata="\([^"]*\)".*/\1/p')
-[ -n "${METADATA_URL}" ] || fail "could not parse resource_metadata from the challenge"
+[[ -n "${METADATA_URL}" ]] || fail "could not parse resource_metadata from the challenge"
 
 log "2. the document the challenge points at -> 200, no credential needed"
 METADATA=$(curl -sS -o /dev/null -w '%{http_code}' "${METADATA_URL}")
-[ "${METADATA}" = "200" ] || fail "GET ${METADATA_URL} -> ${METADATA} (wanted 200, unauthenticated)"
+[[ "${METADATA}" = "200" ]] || fail "GET ${METADATA_URL} -> ${METADATA} (wanted 200, unauthenticated)"
 METADATA_DOC=$(curl -sS "${METADATA_URL}")
 RESOURCE_IN_DOC=$(printf '%s' "${METADATA_DOC}" | jq -r '.resource')
-[ "${RESOURCE_IN_DOC}" = "${MCP_RESOURCE}" ] || fail "document's resource (${RESOURCE_IN_DOC}) != ${MCP_RESOURCE}"
+[[ "${RESOURCE_IN_DOC}" = "${MCP_RESOURCE}" ]] || fail "document's resource (${RESOURCE_IN_DOC}) != ${MCP_RESOURCE}"
 AXIAM_ISSUER=$(printf '%s' "${METADATA_DOC}" | jq -r '.authorization_servers[0]')
 ok "document names authorization_servers[0]=${AXIAM_ISSUER}"
 
@@ -286,7 +286,7 @@ log "3. discovery at the named authorization server"
 DISCOVERY=$(curl -sS "${AXIAM_ISSUER}/.well-known/oauth-authorization-server")
 AUTHZ_ENDPOINT=$(printf '%s' "${DISCOVERY}" | jq -r '.authorization_endpoint')
 TOKEN_ENDPOINT=$(printf '%s' "${DISCOVERY}" | jq -r '.token_endpoint')
-[ "${AUTHZ_ENDPOINT}" != "null" ] || fail "discovery carried no authorization_endpoint"
+[[ "${AUTHZ_ENDPOINT}" != "null" ]] || fail "discovery carried no authorization_endpoint"
 ok "authorization_endpoint=${AUTHZ_ENDPOINT}"
 
 # Calls an MCP tool over one fresh session: initialize, then tools/call. Reads
@@ -301,7 +301,7 @@ call_mcp_tool() {
     -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"walkthrough","version":"0.1.0"}}}'
   session_id=$(grep -i '^mcp-session-id:' "${init_headers}" | tail -1 | tr -d '\r' | cut -d' ' -f2-)
   rm -f "${init_headers}"
-  [ -n "${session_id}" ] || fail "initialize did not return an Mcp-Session-Id"
+  [[ -n "${session_id}" ]] || fail "initialize did not return an Mcp-Session-Id"
   curl -sS -X POST "${MCP_RESOURCE}" \
     -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
     -H "Authorization: Bearer ${token}" -H "Mcp-Session-Id: ${session_id}" \
@@ -323,11 +323,11 @@ redeem_and_prove() {
     --data-urlencode "code_verifier=${verifier}" \
     --data-urlencode "resource=${MCP_RESOURCE}")
   access_token=$(printf '%s' "${tokens}" | jq -r '.access_token')
-  if [ "${access_token}" = "null" ] || [ -z "${access_token}" ]; then
+  if [[ "${access_token}" = "null" ]] || [[ -z "${access_token}" ]]; then
     fail "${label}: token redemption failed: ${tokens}"
   fi
   AUD=$(jwt_claim "${access_token}" aud)
-  [ "${AUD}" = "${MCP_RESOURCE}" ] || fail "${label}: aud=${AUD}, wanted ${MCP_RESOURCE}"
+  [[ "${AUD}" = "${MCP_RESOURCE}" ]] || fail "${label}: aud=${AUD}, wanted ${MCP_RESOURCE}"
   ok "${label}: token minted with aud=${AUD}"
 
   local list_result
@@ -343,7 +343,7 @@ redeem_and_prove() {
   local axiam_status
   axiam_status=$(curl -sS -o /dev/null -w '%{http_code}' "${AXIAM_URL}/api/v1/auth/me" \
     -H "Authorization: Bearer ${access_token}")
-  [ "${axiam_status}" = "401" ] || fail "${label}: AXIAM's own API must refuse an MCP-bound token (I3), got ${axiam_status}"
+  [[ "${axiam_status}" = "401" ]] || fail "${label}: AXIAM's own API must refuse an MCP-bound token (I3), got ${axiam_status}"
   ok "${label}: AXIAM's own API refused the MCP-bound token (I3)"
 }
 
@@ -378,13 +378,13 @@ run_pre_registered() {
     --data-urlencode "resource=${MCP_RESOURCE}")
   status=$(printf '%s' "${result}" | sed -n 1p)
   location=$(printf '%s' "${result}" | sed -n 2p)
-  [ "${status}" = "302" ] || fail "pre-registered authorize -> ${status} (wanted 302, straight to a code — no consent for an admin-created client)"
+  [[ "${status}" = "302" ]] || fail "pre-registered authorize -> ${status} (wanted 302, straight to a code — no consent for an admin-created client)"
   case "${location}" in
     "http://127.0.0.1:${port}/callback"*) ;;
     *) fail "expected the code back on the loopback port actually used: ${location}" ;;
   esac
   local code; code=$(printf '%s' "${location}" | sed -n 's/.*[?&]code=\([^&]*\).*/\1/p')
-  [ -n "${code}" ] || fail "no code in ${location}"
+  [[ -n "${code}" ]] || fail "no code in ${location}"
 
   redeem_and_prove "${client_id}" "${code}" "http://127.0.0.1:${port}/callback" "${verifier}" "pre-registered"
 }
@@ -402,7 +402,7 @@ run_dcr() {
   local discovery reg_endpoint
   discovery=$(curl -sS "${AXIAM_ISSUER}/.well-known/oauth-authorization-server?tenant_id=${TENANT_ID}")
   reg_endpoint=$(printf '%s' "${discovery}" | jq -r '.registration_endpoint')
-  [ "${reg_endpoint}" != "null" ] || fail "registration_endpoint absent after enabling dynamic_registration"
+  [[ "${reg_endpoint}" != "null" ]] || fail "registration_endpoint absent after enabling dynamic_registration"
   ok "registration_endpoint advertised: ${reg_endpoint}"
 
   local redirect_uri="http://127.0.0.1/callback"
@@ -411,7 +411,7 @@ run_dcr() {
     -H "Content-Type: application/json" \
     -d "{\"client_name\":\"b7-dcr-${RUN_ID}\",\"redirect_uris\":[\"${redirect_uri}\"],\"grant_types\":[\"authorization_code\",\"refresh_token\"],\"response_types\":[\"code\"],\"token_endpoint_auth_method\":\"none\",\"scope\":\"openid profile mcp:tools\"}")
   client_id=$(printf '%s' "${registered}" | jq -r '.client_id')
-  if [ "${client_id}" = "null" ] || [ -z "${client_id}" ]; then
+  if [[ "${client_id}" = "null" ]] || [[ -z "${client_id}" ]]; then
     fail "DCR registration failed: ${registered}"
   fi
   printf '%s' "${registered}" | jq -e 'has("client_secret") | not' >/dev/null \
@@ -434,7 +434,7 @@ run_dcr() {
   result=$(authorize_no_follow "${USER_JAR}" "${authz_args[@]}")
   status=$(printf '%s' "${result}" | sed -n 1p)
   location=$(printf '%s' "${result}" | sed -n 2p)
-  [ "${status}" = "302" ] || fail "DCR authorize -> ${status} (wanted 302)"
+  [[ "${status}" = "302" ]] || fail "DCR authorize -> ${status} (wanted 302)"
   printf '%s' "${location}" | grep -q 'consent' \
     || fail "D4 — a self-registered client's first authorization must go to consent: ${location}"
   ok "D4 honoured: first authorization redirected to consent"
@@ -445,9 +445,9 @@ run_dcr() {
   result=$(authorize_no_follow "${USER_JAR}" "${authz_args[@]}")
   status=$(printf '%s' "${result}" | sed -n 1p)
   location=$(printf '%s' "${result}" | sed -n 2p)
-  [ "${status}" = "302" ] || fail "post-consent DCR authorize -> ${status} (wanted 302 with a code)"
+  [[ "${status}" = "302" ]] || fail "post-consent DCR authorize -> ${status} (wanted 302 with a code)"
   local code; code=$(printf '%s' "${location}" | sed -n 's/.*[?&]code=\([^&]*\).*/\1/p')
-  [ -n "${code}" ] || fail "no code in ${location}"
+  [[ -n "${code}" ]] || fail "no code in ${location}"
 
   redeem_and_prove "${client_id}" "${code}" "http://127.0.0.1:${port}/callback" "${verifier}" "DCR"
 }
@@ -476,15 +476,15 @@ JSON
   # bridge, and a loopback-only listener would refuse it — the same 401 the
   # container's own `127.0.0.1` produces, for a different reason.
   local pub_bind=127.0.0.1
-  [ "${CIMD_PUBLISHER_HOST}" = "127.0.0.1" ] || pub_bind=0.0.0.0
+  [[ "${CIMD_PUBLISHER_HOST}" = "127.0.0.1" ]] || pub_bind=0.0.0.0
   python3 -m http.server "${pub_port}" --bind "${pub_bind}" --directory "${PUBLISHER_DIR}" \
     >/dev/null 2>&1 &
   PUBLISHER_PID=$!
   for i in $(seq 1 10); do
     status=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${pub_port}/client.json" 2>/dev/null || true)
-    [ "${status}" = "200" ] && break
+    [[ "${status}" = "200" ]] && break
     sleep 1
-    [ "${i}" = "10" ] && fail "the throwaway CIMD publisher never came up"
+    [[ "${i}" = "10" ]] && fail "the throwaway CIMD publisher never came up"
   done
 
   local client_id="http://${CIMD_PUBLISHER_HOST}:${pub_port}/client.json"
@@ -501,7 +501,7 @@ JSON
     --data-urlencode "grant_type=authorization_code" --data-urlencode "code=nope" \
     --data-urlencode "redirect_uri=http://127.0.0.1/callback" --data-urlencode "client_id=oa_never_registered" \
     --data-urlencode "code_verifier=x")
-  [ "${url_status}" = "${opaque_status}" ] \
+  [[ "${url_status}" = "${opaque_status}" ]] \
     || fail "I1: a URL client_id (${url_status}) must be refused exactly as an unknown opaque one (${opaque_status})"
   ok "I1 holds: both refused with ${url_status}"
 
@@ -525,7 +525,7 @@ JSON
   result=$(authorize_no_follow "${USER_JAR}" "${authz_args[@]}")
   status=$(printf '%s' "${result}" | sed -n 1p)
   location=$(printf '%s' "${result}" | sed -n 2p)
-  [ "${status}" = "302" ] || fail "CIMD authorize -> ${status} (wanted 302)"
+  [[ "${status}" = "302" ]] || fail "CIMD authorize -> ${status} (wanted 302)"
   printf '%s' "${location}" | grep -q 'consent' \
     || fail "D4 — a CIMD-materialised client's first authorization must go to consent: ${location}"
   ok "the document materialised a client, and D4 forced consent"
@@ -536,9 +536,9 @@ JSON
   result=$(authorize_no_follow "${USER_JAR}" "${authz_args[@]}")
   status=$(printf '%s' "${result}" | sed -n 1p)
   location=$(printf '%s' "${result}" | sed -n 2p)
-  [ "${status}" = "302" ] || fail "post-consent CIMD authorize -> ${status} (wanted 302 with a code)"
+  [[ "${status}" = "302" ]] || fail "post-consent CIMD authorize -> ${status} (wanted 302 with a code)"
   local code; code=$(printf '%s' "${location}" | sed -n 's/.*[?&]code=\([^&]*\).*/\1/p')
-  [ -n "${code}" ] || fail "no code in ${location}"
+  [[ -n "${code}" ]] || fail "no code in ${location}"
 
   redeem_and_prove "${client_id}" "${code}" "http://127.0.0.1:${port}/callback" "${verifier}" "CIMD"
 

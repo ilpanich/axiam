@@ -24,14 +24,14 @@ RTK_DIR="$TOOLS_DIR/rtk"
 RUFLO_DIR="$TOOLS_DIR/ruflo"
 
 # rtk on PATH (only if already built)
-if [ -x "$RTK_DIR/target/release/rtk" ]; then
+if [[ -x "$RTK_DIR/target/release/rtk" ]]; then
   mkdir -p "$BIN_DIR"
   ln -sf "$RTK_DIR/target/release/rtk" "$BIN_DIR/rtk"
 fi
 
 # regenerate local .mcp.json if the MCP servers are present but the config is gone
-if [ -f "$RUFLO_DIR/bin/cli.js" ] || [ -f "$GSD_DIR/bin/gsd-mcp-server.js" ]; then
-  if [ ! -f "$REPO_ROOT/.mcp.json" ]; then
+if [[ -f "$RUFLO_DIR/bin/cli.js" ]] || [[ -f "$GSD_DIR/bin/gsd-mcp-server.js" ]]; then
+  if [[ ! -f "$REPO_ROOT/.mcp.json" ]]; then
     cat > "$REPO_ROOT/.mcp.json" <<JSON
 {
   "mcpServers": {

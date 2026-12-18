@@ -35,7 +35,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 BENCH="$(cd "$HERE/.." && pwd)"
 BASE="${H2_BASE:-http://localhost:${BENCH_APP_PORT:-8090}}"
 SEED_ENV="${BENCH_SEED_DIR:-$BENCH/.seed}/axiam.seed.env"
-[ -f "$SEED_ENV" ] || { echo "[h2-probe] no seed env at $SEED_ENV — run 'just target=axiam bench-seed'" >&2; exit 1; }
+[[ -f "$SEED_ENV" ]] || { echo "[h2-probe] no seed env at $SEED_ENV — run 'just target=axiam bench-seed'" >&2; exit 1; }
 # shellcheck disable=SC1090
 set -a; . "$SEED_ENV"; set +a
 
@@ -51,7 +51,7 @@ R="${H2_REPEAT:-25}"
 # exactly what a clamp probe must never mistake for a server characteristic.
 # Send the org UUID when the seed has one and fall back to the slug (login
 # accepts either; a tenant slug is only unique within an org) when it does not.
-if [ -n "${BENCH_ORG_ID:-}" ]; then
+if [[ -n "${BENCH_ORG_ID:-}" ]]; then
   LOGIN_ORG="\"org_id\":\"$BENCH_ORG_ID\""
 else
   LOGIN_ORG="\"org_slug\":\"${BENCH_ORG_SLUG:-bench-org}\""
@@ -66,19 +66,19 @@ mkdir -p "$STATE"
 find "$STATE" -maxdepth 1 -type f -mmin +5 -delete 2>/dev/null
 
 mint() {
-  if [ ! -s "$STATE/cc.tok" ]; then
+  if [[ ! -s "$STATE/cc.tok" ]]; then
     curl -sSk -X POST "$BASE/oauth2/token?tenant_id=$BENCH_TENANT_ID" \
       -d "grant_type=client_credentials&client_id=$BENCH_CLIENT_ID&client_secret=$BENCH_CLIENT_SECRET&scope=openid" \
       | jq -r '.access_token // empty' > "$STATE/cc.tok"
   fi
-  if [ ! -s "$STATE/user.jar" ]; then
+  if [[ ! -s "$STATE/user.jar" ]]; then
     curl -sSk -c "$STATE/user.jar" -o /dev/null -X POST "$BASE/api/v1/auth/login" \
       -H 'Content-Type: application/json' \
       -d "$LOGIN_BODY"
     awk -F'\t' '$6=="axiam_access"{print $7}' "$STATE/user.jar" > "$STATE/user.tok"
     awk -F'\t' '$6=="axiam_csrf"{print $7}'   "$STATE/user.jar" > "$STATE/user.csrf"
   fi
-  if [ ! -s "$STATE/admin.jar" ]; then
+  if [[ ! -s "$STATE/admin.jar" ]]; then
     curl -sSk -c "$STATE/admin.jar" -o /dev/null -X POST "$BASE/api/v1/auth/login" \
       -H 'Content-Type: application/json' \
       -d "{\"org_slug\":\"${BENCH_ORG_SLUG:-bench-org}\",\"tenant_slug\":\"${BENCH_TENANT_SLUG:-default}\",\"username_or_email\":\"${BENCH_ADMIN_USERNAME:-admin}\",\"password\":\"${BENCH_ADMIN_PASSWORD:?no admin password in the seed env — re-run bench-seed}\"}"
@@ -88,7 +88,7 @@ mint
 CCTOK="$(cat "$STATE/cc.tok" 2>/dev/null)"
 UTOK="$(cat "$STATE/user.tok" 2>/dev/null)"
 CSRF="$(cat "$STATE/user.csrf" 2>/dev/null)"
-[ -n "$UTOK" ] || { echo "[h2-probe] login produced no access cookie (see §8.3 of the note)" >&2; exit 1; }
+[[ -n "$UTOK" ]] || { echo "[h2-probe] login produced no access cookie (see §8.3 of the note)" >&2; exit 1; }
 
 # Emit "-o /dev/null <url>" R times so curl discards every body (a single -o
 # applies to the FIRST url only; the rest would land on stdout and corrupt the
@@ -128,10 +128,10 @@ req() { # R requests on one kept-alive connection; appends "<code> <secs>" lines
 
 tmp="$(mktemp -d)"; T0=$(date +%s); end=$(( T0 + SECS ))
 for i in $(seq 1 "$W"); do
-  ( while [ "$(date +%s)" -lt "$end" ]; do req "$tmp/$i"; done ) &
+  ( while [[ "$(date +%s)" -lt "$end" ]]; do req "$tmp/$i"; done ) &
 done
 wait
-ELAPSED=$(( $(date +%s) - T0 )); [ "$ELAPSED" -lt 1 ] && ELAPSED=1
+ELAPSED=$(( $(date +%s) - T0 )); [[ "$ELAPSED" -lt 1 ]] && ELAPSED=1
 
 cat "$tmp"/* 2>/dev/null | sort -k2,2n | awk -v l="$OP" -v w="$W" -v s="$ELAPSED" '
   { n++; if ($1 ~ /^2/) ok++; t[n] = $2 * 1000 }

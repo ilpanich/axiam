@@ -52,7 +52,7 @@ echo "[run-plan] config: $PLAN_CONFIG"
 # nothing — run 37276852665, all three variants, after a probe that "passed".
 suite_deadline=$(( $(date +%s) + suite_wait ))
 until "${CURL[@]}" -f --max-time 10 "$BASE/api/runner/available" >/dev/null 2>&1; do
-  if [ "$(date +%s)" -ge "$suite_deadline" ]; then
+  if [[ "$(date +%s)" -ge "$suite_deadline" ]]; then
     echo "[run-plan] the suite is not answering at $BASE after ${suite_wait}s" >&2
     if suite_is_local "$BASE"; then
       echo "[run-plan] run 'just conformance-up' first (it takes ~60s to become ready)" >&2
@@ -79,7 +79,7 @@ PLAN_RESP=$("${CURL[@]}" -X POST \
   --data-binary "@$PLAN_CONFIG")
 
 PLAN_ID=$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read()).get("id",""))' <<<"$PLAN_RESP" 2>/dev/null || true)
-if [ -z "$PLAN_ID" ]; then
+if [[ -z "$PLAN_ID" ]]; then
   echo "[run-plan] the suite would not create the plan. Response:" >&2
   echo "$PLAN_RESP" >&2
   exit 1
@@ -105,14 +105,14 @@ RESULTS_JSON="$OUT_DIR/$(basename "$PLAN_CONFIG" .json).results.json"
 
 i=0
 while IFS= read -r module; do
-  [ -n "$module" ] || continue
+  [[ -n "$module" ]] || continue
   i=$((i + 1))
   printf '[run-plan] (%d/%d) %s ... ' "$i" "$MODULE_COUNT" "$module"
 
   TEST_RESP=$("${CURL[@]}" -X POST \
     "$BASE/api/runner?test=$module&plan=$PLAN_ID" -H "Content-Type: application/json")
   TEST_ID=$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read()).get("id",""))' <<<"$TEST_RESP" 2>/dev/null || true)
-  if [ -z "$TEST_ID" ]; then
+  if [[ -z "$TEST_ID" ]]; then
     echo "COULD NOT START"
     printf '{"module":"%s","status":"COULD_NOT_START"}\n' "$module" >> "$RESULTS_JSON.tmp"
     continue
@@ -129,7 +129,7 @@ while IFS= read -r module; do
   # perfectly healthy.
   deadline=$(( $(date +%s) + module_timeout ))
   status=""
-  while [ "$(date +%s)" -lt "$deadline" ]; do
+  while [[ "$(date +%s)" -lt "$deadline" ]]; do
     INFO=$("${CURL[@]}" "$BASE/api/info/$TEST_ID" 2>/dev/null || echo '{}')
     status=$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read() or "{}").get("status",""))' <<<"$INFO" 2>/dev/null || true)
     case "$status" in
@@ -169,7 +169,7 @@ while IFS= read -r module; do
   # very differently, and conflating them is how an interactive module gets
   # written up as a failure.
   DISPLAY="${RESULT:-${status:-TIMEOUT}}"
-  [ -z "$RESULT" ] && [ "$status" = "WAITING" ] && DISPLAY="WAITING (interactive)"
+  [[ -z "$RESULT" ]] && [[ "$status" = "WAITING" ]] && DISPLAY="WAITING (interactive)"
   echo "$DISPLAY"
   python3 - "$module" "$TEST_ID" "${status:-TIMEOUT}" "${RESULT:-}" >> "$RESULTS_JSON.tmp" <<'PY'
 import json, sys
@@ -200,7 +200,7 @@ d = json.load(open(sys.argv[1]))
 bad = [m for m in d["modules"] if m.get("result") not in ("PASSED", "SKIPPED")]
 print(len(bad))
 ' "$RESULTS_JSON")
-if [ "$FAILED" != "0" ]; then
+if [[ "$FAILED" != "0" ]]; then
   echo "[run-plan] $FAILED module(s) did not pass — see 'just conformance-report'" >&2
   exit 2
 fi

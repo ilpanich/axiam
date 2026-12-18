@@ -47,7 +47,7 @@ prev_total=0
 read -r prev_idle prev_total < <(read_proc_stat)
 
 end=$(( $(date +%s) + DURATION ))
-while [ "$(date +%s)" -lt "$end" ]; do
+while [[ "$(date +%s)" -lt "$end" ]]; do
   ts=$(($(date +%s%N)/1000000))
 
   # --- CPU frequency (mean/min), MHz, over all online cores -----------------
@@ -55,11 +55,11 @@ while [ "$(date +%s)" -lt "$end" ]; do
   mhz_min=0
   freqs=()
   for f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_cur_freq; do
-    [ -r "$f" ] || continue
+    [[ -r "$f" ]] || continue
     v="$(cat "$f" 2>/dev/null || echo '')"
-    [ -n "$v" ] && freqs+=("$v")
+    [[ -n "$v" ]] && freqs+=("$v")
   done
-  if [ "${#freqs[@]}" -gt 0 ]; then
+  if [[ "${#freqs[@]}" -gt 0 ]]; then
     mhz_avg="$(printf '%s\n' "${freqs[@]}" | awk '{s+=$1; n++} END{if(n>0) printf "%.1f", s/n/1000; else print 0}')"
     mhz_min="$(printf '%s\n' "${freqs[@]}" | awk 'NR==1{m=$1} {if($1<m) m=$1} END{printf "%.1f", m/1000}')"
   fi
@@ -67,9 +67,9 @@ while [ "$(date +%s)" -lt "$end" ]; do
   # --- Thermal: max zone temperature, C -------------------------------------
   temp_max=0
   for z in /sys/class/thermal/thermal_zone*/temp; do
-    [ -r "$z" ] || continue
+    [[ -r "$z" ]] || continue
     t="$(cat "$z" 2>/dev/null || echo '')"
-    [ -z "$t" ] && continue
+    [[ -z "$t" ]] && continue
     t_c="$(awk -v t="$t" 'BEGIN{printf "%.1f", t/1000}')"
     if awk -v a="$t_c" -v b="$temp_max" 'BEGIN{exit !(a>b)}'; then temp_max="$t_c"; fi
   done
@@ -80,7 +80,7 @@ while [ "$(date +%s)" -lt "$end" ]; do
   read -r idle total < <(read_proc_stat)
   d_idle=$(( idle - prev_idle ))
   d_total=$(( total - prev_total ))
-  if [ "$d_total" -gt 0 ]; then
+  if [[ "$d_total" -gt 0 ]]; then
     host_util="$(awk -v di="$d_idle" -v dt="$d_total" 'BEGIN{printf "%.1f", (1 - di/dt) * 100}')"
   fi
   prev_idle=$idle; prev_total=$total
@@ -88,9 +88,9 @@ while [ "$(date +%s)" -lt "$end" ]; do
   # --- k6 CPU headroom: sum %cpu across k6 processes, as cores --------------
   k6_cores=0
   k6_pids="$(pgrep -x k6 2>/dev/null | paste -sd, - || true)"
-  if [ -n "$k6_pids" ]; then
+  if [[ -n "$k6_pids" ]]; then
     k6_cores="$(ps -o %cpu= -p "$k6_pids" 2>/dev/null | awk '{s+=$1} END{printf "%.2f", s/100}')"
-    [ -n "$k6_cores" ] || k6_cores=0
+    [[ -n "$k6_cores" ]] || k6_cores=0
   fi
 
   echo "${ts},${mhz_avg},${mhz_min},${temp_max},${host_util},${k6_cores}" >> "$OUT"

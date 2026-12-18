@@ -53,27 +53,31 @@ jobs:
             fi
           fi
 
+      # The reports go to runner.temp and are passed as ABSOLUTE paths: the scanner
+      # splits the Cargo workspace into one module per crate and resolves a relative
+      # report path against each module's own directory, where it finds nothing.
+      # Outside the checkout they are also kept out of the indexed sources.
       # Rust lcov SF paths are absolute runner paths (/home/runner/work/<repo>/<repo>/...),
       # which is where this job's checkout lives too (ubuntu-latest, no container).
       - name: Download Rust coverage report
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: sonar-coverage-rust
-          path: coverage/rust
+          path: ${{ runner.temp }}/sonar-coverage/rust
 
       - name: Download frontend coverage report
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: sonar-coverage-frontend
-          path: coverage/frontend
+          path: ${{ runner.temp }}/sonar-coverage/frontend
 
       # vitest writes SF: paths relative to frontend/ (its root); Sonar resolves
       # them against the repository root. Prefix them, leaving absolute paths
       # and already-prefixed ones alone.
       - name: Rebase frontend lcov paths onto the repository root
         run: |
-          sed -i -E '/^SF:(\/|frontend\/)/! s#^SF:#SF:frontend/#' coverage/frontend/lcov.info
-          grep -m3 '^SF:' coverage/frontend/lcov.info
+          sed -i -E '/^SF:(\/|frontend\/)/! s#^SF:#SF:frontend/#' "${{ runner.temp }}/sonar-coverage/frontend/lcov.info"
+          grep -m3 '^SF:' "${{ runner.temp }}/sonar-coverage/frontend/lcov.info"
 
       - name: Authenticate to SonarQube Cloud (OIDC)
         if: steps.target.outputs.skip != 'true'
@@ -91,6 +95,6 @@ jobs:
           args: >
             -Dsonar.organization=${{ steps.auth.outputs.organization }}
             -Dsonar.projectKey=${{ steps.auth.outputs.project-key }}
-            -Dsonar.rust.lcov.reportPaths=coverage/rust/lcov.info
-            -Dsonar.javascript.lcov.reportPaths=coverage/frontend/lcov.info
+            -Dsonar.rust.lcov.reportPaths=${{ runner.temp }}/sonar-coverage/rust/lcov.info
+            -Dsonar.javascript.lcov.reportPaths=${{ runner.temp }}/sonar-coverage/frontend/lcov.info
             ${{ steps.target.outputs.args }}

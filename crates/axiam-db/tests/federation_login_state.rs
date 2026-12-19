@@ -32,6 +32,7 @@ fn fresh_row() -> FederationLoginState {
         idp_redirect_uri: None,
         browser_binding_hash: None,
         reauthenticate_after: None,
+        link_user_id: None,
     }
 }
 

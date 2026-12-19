@@ -404,6 +404,8 @@ pub const TENANT_PURGE_ORDER: &[PurgeStep] = &[
     // purged tenant's early could re-enable a token elsewhere before `exp`.
     // (b) Identity links.
     PurgeStep::by_tenant("federation_link", IdentityLinks),
+    // U-2b (schema v127): administrators' invitations to link a provider.
+    PurgeStep::by_tenant("federation_link_invitation", IdentityLinks),
     // (b2) Stored credential material.
     PurgeStep::by_tenant("webauthn_credential", Credentials),
     PurgeStep::by_tenant("opaque_credential", Credentials),

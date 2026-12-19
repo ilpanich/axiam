@@ -124,6 +124,36 @@ EXCLUDED_OPERATIONS: dict[tuple[str, str], str] = {
         "be refused. The twelve network management operations beside it ARE the "
         "`network` namespace"
     ),
+    ("GET", "/api/v1/users/me/federation-links"): (
+        "U-2b, CONTRACT §38 (pending 1.73) -- self-service on the caller's OWN "
+        "account (link a sign-in provider), not administration of other "
+        "principals; the same class as POST /users/me/resend-verification"
+    ),
+    ("POST", "/api/v1/users/me/federation-links/start"): (
+        "U-2b, CONTRACT §38 (pending 1.73) -- self-service on the caller's OWN "
+        "account (link a sign-in provider), not administration of other "
+        "principals; the same class as POST /users/me/resend-verification"
+    ),
+    ("POST", "/api/v1/users/me/federation-links/complete"): (
+        "U-2b, CONTRACT §38 (pending 1.73) -- self-service on the caller's OWN "
+        "account (link a sign-in provider), not administration of other "
+        "principals; the same class as POST /users/me/resend-verification"
+    ),
+    ("POST", "/api/v1/users/me/federation-links/native"): (
+        "U-2b, CONTRACT §38 (pending 1.73) -- self-service on the caller's OWN "
+        "account (link a sign-in provider), not administration of other "
+        "principals; the same class as POST /users/me/resend-verification"
+    ),
+    ("DELETE", "/api/v1/users/me/federation-links/{link_id}"): (
+        "U-2b, CONTRACT §38 (pending 1.73) -- self-service on the caller's OWN "
+        "account (link a sign-in provider), not administration of other "
+        "principals; the same class as POST /users/me/resend-verification"
+    ),
+    ("POST", "/api/v1/users/{user_id}/federation-link-invitations"): (
+        "U-2b, CONTRACT §38 (pending 1.73) -- management, but not yet binding on "
+        "the SDKs: promoted into the `users` namespace as `invite_provider_link` "
+        "when contract 1.73 is cut, which is additive"
+    ),
     ("POST", "/api/v1/users/me/resend-verification"): (
         "§25 account lifecycle, not §27 management -- this is self-service on "
         "the caller's OWN record, the authenticated sibling of the excluded "

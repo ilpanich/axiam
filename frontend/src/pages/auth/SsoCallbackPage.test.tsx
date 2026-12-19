@@ -19,6 +19,7 @@ vi.mock("@/lib/fetchCurrentUser", () => ({
 import { SsoCallbackPage } from "./SsoCallbackPage";
 import { renderWithProviders } from "@/test/renderWithProviders";
 import { rememberPendingSso } from "@/services/ssoLogin";
+import { rememberPendingLink } from "@/services/federationLinks";
 
 const hydratedUser = {
   id: "u1",
@@ -381,6 +382,79 @@ describe("SsoCallbackPage — the login hop", () => {
     expect(screen.getByRole("link", { name: "Back to sign in" })).toHaveAttribute(
       "href",
       "/login",
+    );
+  });
+
+  /**
+   * U-2b — a link started from Profile returns to this same route. Only the
+   * arrival carrying the state that link stored completes it, at the link
+   * endpoint, and lands back on the profile.
+   */
+  it("completes a profile link at the link endpoint and returns to the profile", async () => {
+    rememberPendingLink({ state: "link-state", providerName: "Okta" });
+    apiMock.post.mockResolvedValue(
+      res({
+        link: {
+          id: "l1",
+          federation_config_id: "c1",
+          provider_name: "Okta",
+          provider_kind: "generic",
+          external_email: null,
+          created_at: "2026-12-19T00:00:00Z",
+        },
+        already_linked: false,
+      }),
+    );
+    renderWithProviders(<SsoCallbackPage />, {
+      route: "/auth/sso/callback?code=c&state=link-state",
+    });
+
+    await vi.waitFor(() =>
+      expect(apiMock.post).toHaveBeenCalledWith(
+        "/api/v1/users/me/federation-links/complete",
+        { state: "link-state", code: "c" },
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(navigate).toHaveBeenCalledWith("/profile", {
+        replace: true,
+        state: { linkedProvider: "Okta", alreadyLinked: false },
+      }),
+    );
+    expect(fetchCurrentUserMock).not.toHaveBeenCalled();
+  });
+
+  it("treats an arrival with another state as a sign-in, not as the stored link", async () => {
+    rememberPendingLink({ state: "link-state", providerName: "Okta" });
+    renderWithProviders(<SsoCallbackPage />, {
+      route: "/auth/sso/callback?code=c&state=other",
+    });
+    await vi.waitFor(() =>
+      expect(apiMock.post).toHaveBeenCalledWith(
+        "/api/v1/auth/federation/oidc/callback",
+        { state: "other", code: "c" },
+      ),
+    );
+    expect(apiMock.post).not.toHaveBeenCalledWith(
+      "/api/v1/users/me/federation-links/complete",
+      expect.anything(),
+    );
+  });
+
+  it("explains an identity already linked to another account", async () => {
+    rememberPendingLink({ state: "link-state", providerName: "Okta" });
+    apiMock.post.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 409, data: { error: "conflict", message: "x" } },
+    });
+    renderWithProviders(<SsoCallbackPage />, {
+      route: "/auth/sso/callback?code=c&state=link-state",
+    });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/already linked to another account/);
+    expect(screen.getByRole("link", { name: /back to your profile/i })).toHaveAttribute(
+      "href",
+      "/profile",
     );
   });
 });

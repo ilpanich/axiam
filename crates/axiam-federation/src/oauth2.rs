@@ -37,7 +37,7 @@
 //! See `claude_dev/federation-sso-login-design.md` §3.
 
 use axiam_core::models::federation::{FederationConfig, FederationProtocol, ProviderKind};
-use axiam_core::models::federation_claims::map_identity;
+use axiam_core::models::federation_claims::{MappedIdentity, map_identity};
 use axiam_core::repository::{
     FederationConfigRepository, FederationLinkRepository, UserRepository,
 };
@@ -226,6 +226,40 @@ where
         redirect_uri: &str,
         code_verifier: &str,
     ) -> Result<FederationCallbackResult, FederationError> {
+        let identity = self
+            .resolve_oauth2_identity(config, code, redirect_uri, code_verifier)
+            .await?;
+
+        info!(
+            tenant_id = %requesting_tenant_id,
+            config_id = %config.id,
+            provider_kind = %config.provider_kind.as_str(),
+            "OAuth2 callback: userinfo resolved an identity"
+        );
+
+        // #877 — the provider's answer has verified; nothing has been written
+        // yet. See `crate::oidc::admit_tenant` for why here and not earlier.
+        self.admit_requesting_tenant(requesting_tenant_id).await?;
+
+        self.provision_or_link_identity(requesting_tenant_id, config.id, &identity)
+            .await
+    }
+
+    /// Redeem a plain-OAuth2 code and resolve the provider's answer to an
+    /// identity, **without** resolving it to an AXIAM user (U-2b).
+    ///
+    /// The first half of [`Self::handle_oauth2_callback`], shared with the
+    /// account-linking completion: PKCE is mandatory, the userinfo answer is
+    /// mapped through the provider's `attribute_map`, and an identity whose
+    /// email the provider has not marked verified is refused, exactly as for
+    /// a sign-in.
+    pub async fn resolve_oauth2_identity(
+        &self,
+        config: &FederationConfig,
+        code: &str,
+        redirect_uri: &str,
+        code_verifier: &str,
+    ) -> Result<MappedIdentity, FederationError> {
         if !config.enabled {
             return Err(FederationError::ConfigDisabled);
         }
@@ -300,7 +334,7 @@ where
         // proved they control that mailbox.
         if !identity.email_verified {
             warn!(
-                tenant_id = %requesting_tenant_id,
+                tenant_id = %config.tenant_id,
                 config_id = %config.id,
                 provider_kind = %config.provider_kind.as_str(),
                 has_email = identity.email.is_some(),
@@ -309,19 +343,7 @@ where
             return Err(FederationError::UnverifiedExternalEmail);
         }
 
-        info!(
-            tenant_id = %requesting_tenant_id,
-            config_id = %config.id,
-            provider_kind = %config.provider_kind.as_str(),
-            "OAuth2 callback: userinfo resolved an identity"
-        );
-
-        // #877 — the provider's answer has verified; nothing has been written
-        // yet. See `crate::oidc::admit_tenant` for why here and not earlier.
-        self.admit_requesting_tenant(requesting_tenant_id).await?;
-
-        self.provision_or_link_identity(requesting_tenant_id, config.id, &identity)
-            .await
+        Ok(identity)
     }
 
     /// Exchange the authorization code for an access token.

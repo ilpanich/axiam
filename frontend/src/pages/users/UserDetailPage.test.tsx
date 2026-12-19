@@ -503,6 +503,68 @@ describe("UserDetailPage", () => {
     ).not.toBeInTheDocument();
   });
 
+  // U-2b: an administrator invites the user to link a provider; the user does
+  // the linking. No subject is ever typed here.
+  describe("invite to link", () => {
+    const configs = [
+      { id: "fc1", provider: "Okta", protocol: "OidcConnect", enabled: true },
+      { id: "fc2", provider: "GitHub", protocol: "OAuth2", enabled: true },
+      { id: "fc3", provider: "Corp SAML", protocol: "Saml", enabled: true },
+    ];
+
+    it("mails an invitation for a browser-linkable provider the user has not linked", async () => {
+      asFederationAdmin(["federation:list", "users:update"]);
+      routeGet(
+        defaults({
+          [URLS.federationLinks]: federationLinks,
+          [URLS.federationConfigs]: configs,
+        })
+      );
+      apiMock.post.mockResolvedValue(
+        res({
+          id: "inv1",
+          user_id: "u1",
+          federation_config_id: "fc2",
+          expires_at: "2026-12-26T00:00:00Z",
+          mail_sent: true,
+        })
+      );
+      renderPage();
+
+      await userEvent.click(await screen.findByRole("button", { name: /Invite to link/ }));
+      const dialog = await screen.findByRole("dialog");
+      const select = within(dialog).getByLabelText("Provider");
+      // Okta is already linked and SAML cannot be linked in the browser.
+      expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual([
+        "GitHub",
+      ]);
+      await userEvent.click(within(dialog).getByRole("button", { name: "Send invitation" }));
+
+      await waitFor(() =>
+        expect(apiMock.post).toHaveBeenCalledWith(
+          "/api/v1/users/u1/federation-link-invitations",
+          { federation_config_id: "fc2" }
+        )
+      );
+      expect(await screen.findByText(/Invitation sent/)).toBeInTheDocument();
+    });
+
+    it("offers no invitation without users:update", async () => {
+      asFederationAdmin(["federation:list"]);
+      routeGet(
+        defaults({
+          [URLS.federationLinks]: [],
+          [URLS.federationConfigs]: configs,
+        })
+      );
+      renderPage();
+      expect(
+        await screen.findByText("No external identity provider is linked to this user.")
+      ).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Invite to link/ })).not.toBeInTheDocument();
+    });
+  });
+
   // U-1: the page never loaded the user's roles, so an assignment succeeded and
   // then showed nowhere on the page that made it.
   describe("role assignments list", () => {

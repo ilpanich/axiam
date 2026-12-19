@@ -3435,6 +3435,9 @@ where
             provider_id_token_replay_repo: axiam_db::SurrealProviderIdTokenReplayRepository::new(
                 db_handle.clone(),
             ),
+            // U-2b — administrators' invitations to link a provider.
+            federation_link_invitation_repo:
+                axiam_db::SurrealFederationLinkInvitationRepository::new(db_handle.clone()),
             oidc_federation_service: oidc_federation_service.clone(),
             #[cfg(feature = "saml")]
             saml_federation_service: saml_federation_service.clone(),

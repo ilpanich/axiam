@@ -1026,6 +1026,8 @@ impl<C: Connection + Clone> AppState<C> {
                 provider_id_token_replay_repo: axiam_db::SurrealProviderIdTokenReplayRepository::new(
                     db.clone(),
                 ),
+                federation_link_invitation_repo:
+                    axiam_db::SurrealFederationLinkInvitationRepository::new(db.clone()),
                 oidc_federation_service: None,
                 #[cfg(feature = "saml")]
                 // R101W2-01: signature verification under the same gate as

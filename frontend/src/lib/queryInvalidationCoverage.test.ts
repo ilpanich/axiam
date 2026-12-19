@@ -72,8 +72,6 @@ const STANDALONE: Record<string, string> = {
     "service-account membership of a group, invalidated by its own page alongside `service-accounts`",
   "role-service-accounts":
     "service-account assignments of a role, invalidated by its own page alongside `service-accounts`",
-  "user-federation-links":
-    "external identity links for one user, invalidated by the page that unlinks them",
 };
 
 /** Roots that are test scaffolding rather than real cached views. */

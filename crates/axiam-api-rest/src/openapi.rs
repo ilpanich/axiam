@@ -388,6 +388,13 @@ use crate::handlers;
         // by `api_doc()` when the `saml` feature is enabled.
         handlers::federation::list_user_links,
         handlers::federation::delete_link,
+        // U-2b — linking a federated identity to an existing account.
+        handlers::federation_account_links::list_my_links,
+        handlers::federation_account_links::start_link,
+        handlers::federation_account_links::complete_link,
+        handlers::federation_account_links::native_link,
+        handlers::federation_account_links::unlink,
+        handlers::federation_account_links::create_invitation,
         // First-time SSO — public OIDC start/callback (FUNC-01 / D-12). The
         // SAML counterparts (saml_login_public, saml_acs_public) are
         // `#[cfg(feature = "saml")]` and documented in `SamlApiDoc` instead.
@@ -625,6 +632,16 @@ use crate::handlers;
         handlers::federation::OidcCallbackResponse,
         // SAML SP schemas live in `SamlApiDoc` (feature-gated).
         handlers::federation::FederationLinkResponse,
+        handlers::federation_account_links::LinkedProviderResponse,
+        handlers::federation_account_links::LinkableProviderResponse,
+        handlers::federation_account_links::MyFederationLinksResponse,
+        handlers::federation_account_links::StartFederationLinkRequest,
+        handlers::federation_account_links::StartFederationLinkResponse,
+        handlers::federation_account_links::CompleteFederationLinkRequest,
+        handlers::federation_account_links::FederationLinkResultResponse,
+        handlers::federation_account_links::NativeFederationLinkRequest,
+        handlers::federation_account_links::CreateFederationLinkInvitationRequest,
+        handlers::federation_account_links::FederationLinkInvitationResponse,
         handlers::federation_login::PublicFederationProvider,
         handlers::federation_login::PublicFederationProvidersResponse,
         handlers::federation_login::FederationCallbackUrlsResponse,

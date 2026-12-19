@@ -1146,6 +1146,43 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
                             .to(handlers::email_verification::resend_own_verification::<C>),
                     ),
             )
+            // U-2b — linking a federated identity to the caller's own account.
+            // Registered before `/users/{user_id}` for the reason the resend
+            // route above gives. The three that reach a provider or verify a
+            // token carry the authenticated federation routes' limiter
+            // (principal-keyed, with the address backstop); the list and the
+            // unlink are ordinary self-service reads and writes.
+            .service(
+                web::resource("/users/me/federation-links")
+                    .route(web::get().to(handlers::federation_account_links::list_my_links::<C>)),
+            )
+            .service(
+                web::resource("/users/me/federation-links/start")
+                    .wrap(build_principal_governor(rate_limit_cfg.end_session_per_min))
+                    .wrap(build_federation_flow_backstop(rate_limit_cfg.end_session_per_min))
+                    .route(web::post().to(handlers::federation_account_links::start_link::<C>)),
+            )
+            .service(
+                web::resource("/users/me/federation-links/complete")
+                    .wrap(build_principal_governor(rate_limit_cfg.end_session_per_min))
+                    .wrap(build_federation_flow_backstop(rate_limit_cfg.end_session_per_min))
+                    .route(web::post().to(handlers::federation_account_links::complete_link::<C>)),
+            )
+            .service(
+                web::resource("/users/me/federation-links/native")
+                    .wrap(build_principal_governor(rate_limit_cfg.end_session_per_min))
+                    .wrap(build_federation_flow_backstop(rate_limit_cfg.end_session_per_min))
+                    .route(web::post().to(handlers::federation_account_links::native_link::<C>)),
+            )
+            .service(
+                web::resource("/users/me/federation-links/{link_id}")
+                    .route(web::delete().to(handlers::federation_account_links::unlink::<C>)),
+            )
+            .service(
+                web::resource("/users/{user_id}/federation-link-invitations").route(
+                    web::post().to(handlers::federation_account_links::create_invitation::<C>),
+                ),
+            )
             .service(
                 web::resource("/users/{user_id}")
                     .route(web::get().to(handlers::users::get::<C>))

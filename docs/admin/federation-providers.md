@@ -31,6 +31,9 @@ ask your administrator." The SPA callback page shows the same sentence naming
 the provider. The message is produced only after the provider has authenticated
 the caller and vouched for the email, and it does not repeat the address.
 
+How the person links it, and how an administrator can invite them to:
+[Linking a sign-in provider to an existing account](federation-account-linking.md).
+
 ## The token-exchange "Refuse" setting
 
 *Unknown subjects: Refuse* in the token-exchange trust applies to **token

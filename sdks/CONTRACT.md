@@ -16891,6 +16891,68 @@ compared.
 
 ---
 
+## §38 Linking a sign-in provider to an existing account (pending 1.73)
+
+**Status: pending 1.73 — not yet binding.** The server ships these operations; the contract version
+is **not** bumped by this section and no SDK is required to implement it until 1.73 is cut. An SDK
+that adds it early follows the rules below so nothing changes when it becomes binding. Operator and
+API detail: `docs/admin/federation-account-linking.md`, `docs/api/federation-account-linking.md`.
+
+Three ways, all bound to an account that **already exists** and whose owner is **signed in**:
+
+| # | Who starts it | Operation | Endpoint |
+|---|---|---|---|
+| 1 | the signed-in person, in a browser | `list_my_provider_links()` | `GET /api/v1/users/me/federation-links` |
+|   |  | `start_provider_link(federation_config_id, redirect_uri, current_password?, invitation_token?)` | `POST /api/v1/users/me/federation-links/start` |
+|   |  | `complete_provider_link(state, code)` | `POST /api/v1/users/me/federation-links/complete` |
+|   |  | `unlink_provider(link_id)` | `DELETE /api/v1/users/me/federation-links/{link_id}` |
+| 2 | an administrator (`users:update`) | `invite_provider_link(user_id, federation_config_id)` | `POST /api/v1/users/{user_id}/federation-link-invitations` |
+| 3 | the signed-in person, in a native app | `link_provider_id_token(provider, id_token, nonce, current_password?)` | `POST /api/v1/users/me/federation-links/native` |
+
+### §38.1 Semantics (normative for the server, informative for SDKs)
+
+1. **Bound to the session that started it.** The start (1) stores a single-use, ten-minute state
+   row carrying the caller's user id, tenant and provider, with PKCE and a server nonce; the
+   completion refuses (`401`) a state started by another account, an already-spent state, an
+   expired one, and a sign-in state. A link state can never complete a sign-in either. The browser
+   leg is additionally bound to the starting browser by the `__Host-axiam_fed_bind` cookie.
+2. **Step-up.** Start (1) and native link (3) require the current password (or the deployment's
+   enrolment step-up, `require_enrolment_step_up`) **before** any provider round-trip.
+3. **One owner per identity.** A `(provider, subject)` linked to another account answers `409`;
+   linked to the caller already, `200` with `already_linked: true` and no change.
+4. **Removing the last way in is refused** (`409`): a link is not removed when the account has no
+   password it chose, no other link, no directory binding and no passkey.
+5. **Invitations** are single-use, expire after **seven days**, are tenant-isolated, never carry a
+   provider subject, and are spent only by the account they were issued to, at start (1).
+6. **Native linking (3)** verifies the ID token exactly as §37 does (audience by `azp` first, the
+   listed client IDs, nonce as SHA-256 hex, replay refusal, expiry), and its refusal is the same
+   single generic `400` description.
+7. Every link, refused link, unlink, invitation and accepted invitation is audited; a successful
+   link and an invitation each send the account holder a mail.
+8. The pre-existing authenticated pair `POST /api/v1/federation/oidc/authorize` +
+   `/callback` now follows rules 1–3 (it links to the **caller**; it no longer provisions or links
+   another account) and accepts an optional `current_password` field. Its paths and response shape
+   are unchanged; `newly_provisioned` is always `false`.
+
+### §38.2 Error mapping
+
+The general table of §3 applies unchanged; the rows below say what each status means here.
+
+| Status | Meaning here | Error type (§3) |
+|---|---|---|
+| `400` | missing current password, invalid redirect URI, provider disabled or not linkable this way, invalid/expired/used invitation, refused native ID token (one generic description) | `NetworkError` |
+| `401` | wrong current password; unknown, spent, foreign or expired state | `AuthError` — a refresh does not cure it; the §9 guard re-sends at most once |
+| `403` | the caller lacks `users:update` (invitation), or the token is not a console sign-in | `AuthzError` |
+| `404` | link not the caller's; user or provider not in the acting tenant (not told apart from "does not exist") | the SDK's §27 not-found error |
+| `409` | identity linked to another account; unlink would remove the last way in; invitee already linked | `AuthzError` |
+
+### §38.3 `Sensitive<T>` applicability
+
+`current_password`, `invitation_token`, `id_token`, `nonce` and `code` are `Sensitive<T>` on the way
+in and never logged; `state` is not secret but is single-use.
+
+---
+
 ### OpenAPI Export Feature Flag
 
 `openapi.json` (kept in this directory, and mirrored into every SDK repo) is generated with `--no-default-features` (SAML endpoints excluded). Both the committed spec and the CI drift gate use identical flags. SDK consumers requiring SAML endpoint documentation should build AXIAM with the `saml` feature enabled and export locally.

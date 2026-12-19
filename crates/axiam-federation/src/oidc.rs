@@ -169,6 +169,21 @@ pub struct FederationCallbackResult {
     pub upstream_auth_time: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+/// A provider identity a callback verified, not yet resolved to an AXIAM user
+/// (U-2b).
+///
+/// What [`OidcFederationService::verify_callback_identity_for`] and the
+/// OAuth2 equivalent return: the mapped external identity — its subject is
+/// the key a federation link is stored under — and the provider's
+/// authentication instant, if it stated one.
+#[derive(Debug, Clone)]
+pub struct VerifiedFederatedIdentity {
+    /// The identity after the provider's `attribute_map`.
+    pub identity: MappedIdentity,
+    /// When the provider says the user authenticated (X7.2), if it said.
+    pub upstream_auth_time: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 /// The clock-skew allowance on the federation path, in seconds (D-05 / REQ-5).
 ///
 /// What an upstream provider's `exp`/`iat` may be off by before its ID token is
@@ -563,6 +578,56 @@ where
         code_verifier: Option<&str>,
         extra_claims: Option<&serde_json::Value>,
     ) -> Result<FederationCallbackResult, FederationError> {
+        let verified = self
+            .verify_callback_identity_for(
+                config,
+                code,
+                redirect_uri,
+                expected_nonce,
+                code_verifier,
+                extra_claims,
+            )
+            .await?;
+
+        info!(
+            tenant_id = %requesting_tenant_id,
+            config_id = %config.id,
+            external_subject = %verified.identity.external_subject,
+            "OIDC callback: token exchange and verification successful"
+        );
+
+        // #877 — the ID token has verified; nothing has been written yet.
+        self.admit_requesting_tenant(requesting_tenant_id).await?;
+
+        // X7.2 — attached here, where the verified ID token is still in hand;
+        // `provision_or_link_identity` links an identity and never sees one.
+        let mut result = self
+            .provision_or_link_identity(requesting_tenant_id, config.id, &verified.identity)
+            .await?;
+        result.upstream_auth_time = verified.upstream_auth_time;
+        Ok(result)
+    }
+
+    /// Redeem an authorization code and verify what it yields, **without**
+    /// resolving it to an AXIAM user (U-2b).
+    ///
+    /// The first half of [`Self::handle_callback_for`]: the code exchange
+    /// (with the PKCE verifier when one was stored), the full ID-token
+    /// verification (signature, `iss`, `aud`, `exp`, the nonce from the
+    /// server-side state row) and the provider's `attribute_map`. The browser
+    /// sign-in continues into provisioning; the account-linking completion
+    /// instead binds the returned identity to the signed-in caller, so that
+    /// path never provisions or signs anyone in.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn verify_callback_identity_for(
+        &self,
+        config: &FederationConfig,
+        code: &str,
+        redirect_uri: &str,
+        expected_nonce: &str,
+        code_verifier: Option<&str>,
+        extra_claims: Option<&serde_json::Value>,
+    ) -> Result<VerifiedFederatedIdentity, FederationError> {
         if !config.enabled {
             return Err(FederationError::ConfigDisabled);
         }
@@ -651,13 +716,6 @@ where
             ));
         }
 
-        info!(
-            tenant_id = %requesting_tenant_id,
-            config_id = %config.id,
-            external_subject = %claims.sub,
-            "OIDC callback: token exchange and verification successful"
-        );
-
         // Apply the configured attribute map to the *verified* claim set. The
         // raw object is used rather than the typed `IdTokenClaims` so an
         // operator can map a claim AXIAM has no field for.
@@ -672,17 +730,10 @@ where
                 )
             })?;
 
-        // #877 — the ID token has verified; nothing has been written yet.
-        self.admit_requesting_tenant(requesting_tenant_id).await?;
-
-        // X7.2 — attached here, where the verified ID token is still in hand;
-        // `provision_or_link_identity` links an identity and never sees one.
-        let upstream_auth_time = upstream_instant(claims.auth_time);
-        let mut result = self
-            .provision_or_link_identity(requesting_tenant_id, config.id, &identity)
-            .await?;
-        result.upstream_auth_time = upstream_auth_time;
-        Ok(result)
+        Ok(VerifiedFederatedIdentity {
+            identity,
+            upstream_auth_time: upstream_instant(claims.auth_time),
+        })
     }
 
     /// Verify an OIDC ID token with full cryptographic validation.

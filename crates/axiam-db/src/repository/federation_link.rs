@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::handle::DbHandle;
-use crate::helpers::{parse_uuid, take_first_or_not_found};
+use crate::helpers::{classify_conflict_write_error, parse_uuid, take_first_or_not_found};
 
 // ---------------------------------------------------------------------------
 // Row structs
@@ -127,9 +127,13 @@ impl<C: Connection> FederationLinkRepository for SurrealFederationLinkRepository
             .await
             .map_err(DbError::from)?;
 
+        // U-2b: a UNIQUE violation on `(tenant, provider, subject)` is "this
+        // provider identity is already linked" — `AlreadyExists`, which the
+        // linking completion answers as a 409, not a server error. Two
+        // concurrent links of one identity meet here.
         let mut result = result
             .check()
-            .map_err(|e| DbError::Migration(e.to_string()))?;
+            .map_err(|e| classify_conflict_write_error(e, "federation_link.external_subject"))?;
         let rows: Vec<FederationLinkRow> = result.take(0).map_err(DbError::from)?;
         let row = take_first_or_not_found(rows, "federation_link", &id.to_string())?;
         row.try_into_entry(id).map_err(Into::into)

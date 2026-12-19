@@ -10,7 +10,7 @@
       "name": "Apache-2.0"
     },
     "version": "1.6.0",
-    "x-axiam-spec-digest": "sha256:f07f7334559baca19e036d5ef474039b2382ca4daceb115e39e43e0771218232"
+    "x-axiam-spec-digest": "sha256:8c38343988bd2908e449d0857d21b324496746f73cd70c377af3aa84ad80da69"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -3868,7 +3868,7 @@
           "federation"
         ],
         "summary": "`POST /api/v1/federation/oidc/authorize`",
-        "description": "Builds the authorization URL for the external OIDC provider. The caller\nis responsible for generating and storing `state` and `nonce` values\nfor CSRF and replay protection.\n\nTODO(T19.9): This endpoint currently requires authentication, making it\nusable only for account-linking (already-authenticated users). Add\nseparate unauthenticated federation login endpoints that complete the\nexternal flow and return access/refresh tokens for first-time login.",
+        "description": "Start linking an OIDC provider to the **caller's own** account (U-2b).\n\nThe older, application-driven half of the browser link flow; the console\nuses `POST /api/v1/users/me/federation-links/start`. Both write the same\nsingle-use link row naming the signed-in caller, and the matching callback\nlinks the provider identity to that caller and nobody else. Requires the\ncaller's `current_password` (step-up), like every change to how an\naccount is signed into.\n\n`state` is the caller's (the application compares it when the provider\nreturns); `nonce` is ignored — a server nonce is generated and kept\nserver-side (SECHRD-07). A PKCE pair is always added.",
         "operationId": "oidc_authorize",
         "requestBody": {
           "content": {
@@ -3890,6 +3890,12 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "Missing step-up or invalid request"
+          },
+          "401": {
+            "description": "Wrong current password, or provider not available"
           }
         },
         "security": [
@@ -3905,7 +3911,7 @@
           "federation"
         ],
         "summary": "`POST /api/v1/federation/oidc/callback`",
-        "description": "Handles the callback from the external OIDC provider after user\nauthentication. Exchanges the authorization code for tokens,\nvalidates the ID token, and provisions or links the local user.",
+        "description": "Finish linking a provider to the **caller's own** account (U-2b).\n\nThe `state` must name a link row started by the signed-in caller through\n`oidc/authorize` (or the console's start), for `config_id`. The identity\nthe provider returns is linked to the caller: `409` if it is linked to\nanother account, success without a write if it is already the caller's.\nNothing is provisioned and no session is issued. `redirect_uri` and\n`nonce` in the body are ignored; the stored values are used.",
         "operationId": "oidc_callback",
         "requestBody": {
           "content": {
@@ -3919,7 +3925,7 @@
         },
         "responses": {
           "200": {
-            "description": "OIDC callback processed",
+            "description": "Identity linked to the caller",
             "content": {
               "application/json": {
                 "schema": {
@@ -3927,6 +3933,12 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Unknown, expired, used, or another account's link attempt"
+          },
+          "409": {
+            "description": "The provider identity is linked to another account"
           }
         },
         "security": [
@@ -14314,6 +14326,206 @@
         ]
       }
     },
+    "/api/v1/users/me/federation-links": {
+      "get": {
+        "tags": [
+          "federation"
+        ],
+        "summary": "`GET /api/v1/users/me/federation-links`",
+        "description": "The caller's own provider links, and the providers their tenant offers.",
+        "operationId": "list_my_links",
+        "responses": {
+          "200": {
+            "description": "The caller's links and the providers they could link",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyFederationLinksResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users/me/federation-links/complete": {
+      "post": {
+        "tags": [
+          "federation"
+        ],
+        "summary": "`POST /api/v1/users/me/federation-links/complete`",
+        "description": "Finish a link the caller started: the `state` must name a link row\nstarted by the signed-in account, in this browser.",
+        "operationId": "complete_link",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompleteFederationLinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Linked (or already linked to the caller)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FederationLinkResultResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unknown, expired, used, or another account's link attempt"
+          },
+          "409": {
+            "description": "The provider identity is linked to another account"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users/me/federation-links/native": {
+      "post": {
+        "tags": [
+          "federation"
+        ],
+        "summary": "`POST /api/v1/users/me/federation-links/native`",
+        "description": "Link the identity behind a provider ID token an app obtained from the\nprovider's mobile SDK. Requires the caller's current password. Verified\nexactly as native sign-in verifies (see `docs/api/native-sign-in.md`); the\ntoken is single-use across both.",
+        "operationId": "native_link",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NativeFederationLinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Linked (or already linked to the caller)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FederationLinkResultResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing step-up, or the ID token is not acceptable"
+          },
+          "401": {
+            "description": "Wrong current password"
+          },
+          "409": {
+            "description": "The provider identity is linked to another account"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users/me/federation-links/start": {
+      "post": {
+        "tags": [
+          "federation"
+        ],
+        "summary": "`POST /api/v1/users/me/federation-links/start`",
+        "description": "Start linking a provider to the caller's own account. Requires the\ncaller's current password. Sets the browser-binding cookie; the provider\nreturns the browser to `redirect_uri` with `code` and `state`, which the\nSPA posts to `/complete`.",
+        "operationId": "start_link",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartFederationLinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Authorization URL built",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartFederationLinkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing step-up, invalid redirect, provider disabled or not linkable in the browser, or invitation not valid"
+          },
+          "401": {
+            "description": "Wrong current password"
+          },
+          "404": {
+            "description": "No such provider for the caller's tenant"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users/me/federation-links/{link_id}": {
+      "delete": {
+        "tags": [
+          "federation"
+        ],
+        "summary": "`DELETE /api/v1/users/me/federation-links/{link_id}`",
+        "description": "Remove one of the caller's own provider links. Refused with `409` when it\nis the account's last way to sign in.",
+        "operationId": "unlink",
+        "parameters": [
+          {
+            "name": "link_id",
+            "in": "path",
+            "description": "Federation link ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Unlinked"
+          },
+          "404": {
+            "description": "No such link on the caller's account"
+          },
+          "409": {
+            "description": "It is the account's last way to sign in"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/users/me/resend-verification": {
       "post": {
         "tags": [
@@ -14469,6 +14681,67 @@
           },
           "404": {
             "description": "User not found"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users/{user_id}/federation-link-invitations": {
+      "post": {
+        "tags": [
+          "users"
+        ],
+        "summary": "`POST /api/v1/users/{user_id}/federation-link-invitations`",
+        "description": "Mail a user a single-use, seven-day invitation to link one provider to\ntheir own account. Permission `users:update`, in the acting tenant. The\ninvitation grants nothing: the user signs in, confirms their password and\ncompletes the provider flow themselves. No subject is ever entered here.",
+        "operationId": "create_invitation",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "description": "User ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateFederationLinkInvitationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Invitation recorded and mailed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FederationLinkInvitationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Provider disabled, or not linkable in the browser"
+          },
+          "403": {
+            "description": "Missing users:update"
+          },
+          "404": {
+            "description": "No such user in the tenant"
+          },
+          "409": {
+            "description": "The user already has a link to this provider"
           }
         },
         "security": [
@@ -18678,6 +18951,24 @@
           }
         }
       },
+      "CompleteFederationLinkRequest": {
+        "type": "object",
+        "description": "`POST /api/v1/users/me/federation-links/complete`.",
+        "required": [
+          "state",
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "The authorization code the provider returned."
+          },
+          "state": {
+            "type": "string",
+            "description": "The `state` the provider returned."
+          }
+        }
+      },
       "ComplianceReportEntry": {
         "type": "object",
         "description": "One credential's compliance outcome (D9).",
@@ -19158,6 +19449,20 @@
               "null"
             ],
             "description": "OAuth2-variant userinfo endpoint. Required for `OAuth2`."
+          }
+        }
+      },
+      "CreateFederationLinkInvitationRequest": {
+        "type": "object",
+        "description": "`POST /api/v1/users/{user_id}/federation-link-invitations`.",
+        "required": [
+          "federation_config_id"
+        ],
+        "properties": {
+          "federation_config_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The provider the user is invited to link."
           }
         }
       },
@@ -20952,6 +21257,43 @@
           }
         }
       },
+      "FederationLinkInvitationResponse": {
+        "type": "object",
+        "description": "An invitation that was mailed. The secret is never returned.",
+        "required": [
+          "id",
+          "user_id",
+          "federation_config_id",
+          "expires_at",
+          "mail_sent"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the mailed link stops working."
+          },
+          "federation_config_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The provider."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Invitation id."
+          },
+          "mail_sent": {
+            "type": "boolean",
+            "description": "Whether the mail was enqueued."
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The invited user."
+          }
+        }
+      },
       "FederationLinkResponse": {
         "type": "object",
         "required": [
@@ -20996,6 +21338,24 @@
           "user_id": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "FederationLinkResultResponse": {
+        "type": "object",
+        "description": "The outcome of a link.",
+        "required": [
+          "link",
+          "already_linked"
+        ],
+        "properties": {
+          "already_linked": {
+            "type": "boolean",
+            "description": "`true` when this identity was already linked to the caller and nothing\nwas written."
+          },
+          "link": {
+            "$ref": "#/components/schemas/LinkedProviderResponse",
+            "description": "The link."
           }
         }
       },
@@ -21601,6 +21961,88 @@
             "type": "string",
             "format": "uuid",
             "description": "The local account to link. The directory entry is found by the\ndirectory, from the account's own username; the caller names no entry."
+          }
+        }
+      },
+      "LinkableProviderResponse": {
+        "type": "object",
+        "description": "A provider the caller could link.",
+        "required": [
+          "id",
+          "provider_name",
+          "provider_kind",
+          "protocol",
+          "linkable_in_browser",
+          "linkable_with_native_token"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Config id, for `start` (or `native`)."
+          },
+          "linkable_in_browser": {
+            "type": "boolean",
+            "description": "Whether the browser link flow supports it. `false` for SAML providers\nand for Sign in with Apple (whose browser return is a cross-site form\npost); Apple is linked from an app with a native ID token."
+          },
+          "linkable_with_native_token": {
+            "type": "boolean",
+            "description": "Whether an app may link it with a native ID token (the provider lists\nits app client IDs)."
+          },
+          "protocol": {
+            "type": "string",
+            "description": "`OidcConnect`, `OAuth2` or `Saml`."
+          },
+          "provider_kind": {
+            "type": "string",
+            "description": "Kind (`google`, `apple`, `github`, `generic_oidc`, …)."
+          },
+          "provider_name": {
+            "type": "string",
+            "description": "Display name."
+          }
+        }
+      },
+      "LinkedProviderResponse": {
+        "type": "object",
+        "description": "One provider identity linked to the caller's account.",
+        "required": [
+          "id",
+          "federation_config_id",
+          "provider_name",
+          "provider_kind",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the link was made."
+          },
+          "external_email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The email the provider reported when the link was made, if any."
+          },
+          "federation_config_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The federation provider."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The link's id; `DELETE /api/v1/users/me/federation-links/{id}` removes it."
+          },
+          "provider_kind": {
+            "type": "string",
+            "description": "The provider's kind (`google`, `apple`, `github`, `generic_oidc`, …)."
+          },
+          "provider_name": {
+            "type": "string",
+            "description": "The provider's display name, as the sign-in page shows it."
           }
         }
       },
@@ -22246,6 +22688,30 @@
           }
         }
       },
+      "MyFederationLinksResponse": {
+        "type": "object",
+        "description": "`GET /api/v1/users/me/federation-links`.",
+        "required": [
+          "links",
+          "providers"
+        ],
+        "properties": {
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LinkedProviderResponse"
+            },
+            "description": "The caller's links."
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LinkableProviderResponse"
+            },
+            "description": "The providers effective for the caller's tenant."
+          }
+        }
+      },
       "NameIdFormat": {
         "type": "string",
         "description": "How the assertion's `NameID` is formed (per service provider).",
@@ -22253,6 +22719,36 @@
           "persistent",
           "email_address"
         ]
+      },
+      "NativeFederationLinkRequest": {
+        "type": "object",
+        "description": "`POST /api/v1/users/me/federation-links/native`.",
+        "required": [
+          "provider",
+          "id_token",
+          "nonce"
+        ],
+        "properties": {
+          "current_password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The caller's current password (step-up). Required."
+          },
+          "id_token": {
+            "type": "string",
+            "description": "The ID token the provider's mobile SDK issued to the app."
+          },
+          "nonce": {
+            "type": "string",
+            "description": "The raw nonce the app generated (the SDK was given its SHA-256 hex)."
+          },
+          "provider": {
+            "type": "string",
+            "description": "The provider: its id or its `provider_slug`."
+          }
+        }
       },
       "NativeLoginTrustRequest": {
         "type": "object",
@@ -23246,9 +23742,16 @@
             "format": "uuid",
             "description": "ID of the federation config to use."
           },
+          "current_password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "U-2b — the caller's current password (step-up). Required: linking a\nprovider adds a way to sign in to the caller's account."
+          },
           "nonce": {
             "type": "string",
-            "description": "Nonce for replay protection (generated by the caller)."
+            "description": "Nonce for replay protection (generated by the caller). Ignored: the\nserver generates and keeps its own."
           },
           "redirect_uri": {
             "type": "string",
@@ -23322,7 +23825,8 @@
           },
           "user_id": {
             "type": "string",
-            "format": "uuid"
+            "format": "uuid",
+            "description": "The caller, to whose account the identity is linked (U-2b)."
           }
         }
       },
@@ -28637,6 +29141,63 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "StartFederationLinkRequest": {
+        "type": "object",
+        "description": "`POST /api/v1/users/me/federation-links/start`.",
+        "required": [
+          "federation_config_id",
+          "redirect_uri"
+        ],
+        "properties": {
+          "current_password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The caller's current password (step-up). Required."
+          },
+          "federation_config_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The provider to link."
+          },
+          "invitation_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The secret of an administrator's invitation for this provider, when\nthe flow was opened from one. Spent by this call."
+          },
+          "redirect_uri": {
+            "type": "string",
+            "description": "The SPA route the provider returns the browser to: the same callback\nroute a federated sign-in uses, on an origin this deployment owns."
+          }
+        }
+      },
+      "StartFederationLinkResponse": {
+        "type": "object",
+        "description": "Answer to `start`.",
+        "required": [
+          "authorize_url",
+          "state",
+          "expires_in_secs"
+        ],
+        "properties": {
+          "authorize_url": {
+            "type": "string",
+            "description": "The provider's authorization URL to send the browser to."
+          },
+          "expires_in_secs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds until the link attempt expires."
+          },
+          "state": {
+            "type": "string",
+            "description": "The `state` the provider will return; the SPA keeps it to recognise\nits own link at the callback."
           }
         }
       },

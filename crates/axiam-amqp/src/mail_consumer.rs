@@ -100,6 +100,8 @@ pub fn template_kind_for(mail_type: &MailType) -> TemplateKind {
         MailType::ExportReady => TemplateKind::ExportReady,
         MailType::CibaApproval => TemplateKind::CibaApproval,
         MailType::EmailChangeNotice => TemplateKind::EmailChangeNotice,
+        MailType::FederationLinked => TemplateKind::FederationLinked,
+        MailType::FederationLinkInvitation => TemplateKind::FederationLinkInvitation,
     }
 }
 
@@ -870,6 +872,14 @@ mod mail_retry_backoff_tests {
         assert_eq!(
             template_kind_for(&MailType::EmailChangeNotice),
             TemplateKind::EmailChangeNotice
+        );
+        assert_eq!(
+            template_kind_for(&MailType::FederationLinked),
+            TemplateKind::FederationLinked
+        );
+        assert_eq!(
+            template_kind_for(&MailType::FederationLinkInvitation),
+            TemplateKind::FederationLinkInvitation
         );
         // And nothing in `MailType::ALL` is left unmapped.
         for mail_type in MailType::ALL {

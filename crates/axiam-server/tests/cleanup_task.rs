@@ -115,6 +115,7 @@ async fn cleanup_sweeps_expired_federation_login_state_rows() {
         idp_redirect_uri: None,
         browser_binding_hash: None,
         reauthenticate_after: None,
+        link_user_id: None,
     };
     let fresh_row = axiam_core::repository::FederationLoginState {
         state: "state-fresh".into(),
@@ -128,6 +129,7 @@ async fn cleanup_sweeps_expired_federation_login_state_rows() {
         idp_redirect_uri: None,
         browser_binding_hash: None,
         reauthenticate_after: None,
+        link_user_id: None,
     };
 
     repo.insert(&expired_row).await.expect("insert expired");

@@ -1035,6 +1035,7 @@ pub async fn oauth2_start_public<C: Connection + Clone>(
             // #838 — recorded for symmetry; a plain-OAuth2 provider asserts no
             // instant, so `check_fresh` has nothing to compare on this path.
             reauthenticate_after: b.reauthenticate.then(chrono::Utc::now),
+            link_user_id: None,
         })
         .await?;
 
@@ -1409,7 +1410,7 @@ pub(crate) async fn consume_login_state<C: Connection + Clone>(
     state: &AppState<C>,
     value: &str,
 ) -> Result<FederationLoginState, AxiamApiError> {
-    state
+    let row = state
         .federation
         .federation_login_state_repo
         .consume_by_state(value)
@@ -1418,7 +1419,18 @@ pub(crate) async fn consume_login_state<C: Connection + Clone>(
             AxiamApiError(AxiamError::AuthenticationFailed {
                 reason: "state not found or expired".into(),
             })
-        })
+        })?;
+    // U-2b — a row an account-linking start wrote is never a sign-in. It is
+    // consumed (burned) and refused, as an unknown state is: whoever holds a
+    // link's `state` and `code` must not be able to sign in with them, nor
+    // spend another account's link here.
+    if row.link_user_id.is_some() {
+        warn!("refused to complete a sign-in with an account-linking state row (U-2b)");
+        return Err(AxiamApiError(AxiamError::AuthenticationFailed {
+            reason: "state not found or expired".into(),
+        }));
+    }
+    Ok(row)
 }
 
 /// Recover the `(organization, tenant)` pair for a stored login state row.

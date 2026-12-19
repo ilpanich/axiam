@@ -576,6 +576,7 @@ async fn an_unbound_login_state_row_is_refused_by_the_public_callback() {
             idp_redirect_uri: None,
             browser_binding_hash: None,
             reauthenticate_after: None,
+            link_user_id: None,
         })
         .await
         .unwrap();

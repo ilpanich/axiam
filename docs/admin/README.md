@@ -19,6 +19,9 @@ self-test, per-provider sender-domain requirements),
 [Federation providers](federation-providers.md) (the redirect / callback URL
 to register at each identity provider, and the answer for an email that
 already belongs to a local account),
+[Linking a sign-in provider](federation-account-linking.md) (a person
+links a provider to their existing account from Profile; an administrator's
+seven-day, single-use invitation; reviewing links in the audit log),
 [The browser login hop](browser-login-hop.md) (`browser_sso`: letting a
 third-party relying party's redirect reach a sign-in page, the
 `SameSite=Lax` OP cookie and what it costs, the 60-second PAR window),

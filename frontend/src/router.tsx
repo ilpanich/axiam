@@ -43,6 +43,7 @@ import { VerifyEmailPage } from "@/pages/auth/VerifyEmailPage";
 import { EmailChangeReportPage } from "@/pages/auth/EmailChangeReportPage";
 import { MfaSetupPage } from "@/pages/auth/MfaSetupPage";
 import { SsoCallbackPage } from "@/pages/auth/SsoCallbackPage";
+import { LinkProviderInvitationPage } from "@/pages/auth/LinkProviderInvitationPage";
 import { DevicePage } from "@/pages/device/DevicePage";
 import { CibaApprovalPage } from "@/pages/ciba/CibaApprovalPage";
 import { ConsentPage } from "@/pages/ConsentPage";
@@ -82,6 +83,13 @@ export const router = createBrowserRouter([
     // the whole point of the route is that the visitor has no session yet.
     path: "/auth/sso/callback",
     element: <SsoCallbackPage />,
+  },
+  {
+    // U-2b: the landing page of an administrator's "link a sign-in provider"
+    // mail. Public, because the person may not be signed in yet; it only keeps
+    // the invitation for this tab and points them at their profile.
+    path: "/link-provider",
+    element: <LinkProviderInvitationPage />,
   },
   {
     path: "/auth/mfa-setup",

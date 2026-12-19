@@ -715,6 +715,14 @@ fn publisher_site(mail_type: &MailType) -> PublisherSite {
                 "expiry_time",
             ],
         },
+        MailType::FederationLinked => PublisherSite {
+            file: "crates/axiam-api-rest/src/handlers/federation_account_links.rs",
+            keys: &["provider_name", "linked_at"],
+        },
+        MailType::FederationLinkInvitation => PublisherSite {
+            file: "crates/axiam-api-rest/src/handlers/federation_account_links.rs",
+            keys: &["provider_name", "action_url", "expiry_time"],
+        },
     }
 }
 

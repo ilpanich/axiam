@@ -14,6 +14,7 @@ import {
   federationLinkService,
   type FederationLink,
 } from "@/services/federation";
+import { federationLinksService } from "@/services/federationLinks";
 import { usePermissions } from "@/hooks/usePermissions";
 import { FormDialog } from "@/components/FormDialog";
 import { AssignRoleDialog } from "@/components/AssignRoleDialog";
@@ -23,9 +24,9 @@ import { StatusBadge } from "@/components/StatusBadge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Loader2, Trash2, ShieldX, Unlink } from "lucide-react";
+import { Loader2, Trash2, ShieldX, Unlink, Mail } from "lucide-react";
 import { cn, formatDate } from "@/lib/utils";
-import { getApiErrorMessage } from "@/lib/apiError";
+import { getApiErrorMessage, getApiErrorStatus } from "@/lib/apiError";
 import { useAuthStore } from "@/stores/auth";
 import { SectionCard, ToggleField } from "@/components/shared";
 import { invalidateEntity } from "@/lib/queryInvalidation";
@@ -178,6 +179,42 @@ export function UserDetailPage() {
         queryKey: ["user-federation-links", userId],
       });
       setUnlinkTarget(null);
+    },
+  });
+
+  // ─── U-2b: invite the user to link a provider ────────────────────────────────
+  // The administrator chooses a provider; the user receives a single-use,
+  // seven-day mail link and links it themselves after signing in. No provider
+  // subject is ever entered here. `users:update`, as the endpoint enforces.
+  const canInviteToLink = can("users:update");
+  const invitableConfigs = federationConfigs.filter(
+    (c) =>
+      c.enabled &&
+      (c.protocol === "OAuth2" ||
+        (c.protocol === "OidcConnect" && c.provider_kind !== "apple")) &&
+      !federationLinks.some((l) => l.federation_config_id === c.id),
+  );
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [inviteConfigId, setInviteConfigId] = useState("");
+  const [inviteError, setInviteError] = useState("");
+  const [inviteNotice, setInviteNotice] = useState<string | null>(null);
+
+  const inviteMutation = useMutation({
+    mutationFn: (configId: string) => federationLinksService.invite(userId!, configId),
+    onSuccess: (invitation) => {
+      setInviteOpen(false);
+      setInviteNotice(
+        invitation.mail_sent
+          ? `Invitation sent. It expires ${formatDate(invitation.expires_at)}.`
+          : "The invitation was created, but no mail could be sent: check the email configuration.",
+      );
+    },
+    onError: (err: unknown) => {
+      setInviteError(
+        getApiErrorStatus(err) === 409
+          ? "This user already has that provider linked."
+          : getApiErrorMessage(err, "Could not send the invitation."),
+      );
     },
   });
 
@@ -541,7 +578,31 @@ export function UserDetailPage() {
           federation:list, the same permission the endpoint enforces, so an
           operator without it sees no perpetually-failing panel. */}
       {canListFederation && (
-        <SectionCard title="Federated Identities">
+        <SectionCard
+          title="Federated Identities"
+          action={
+            canInviteToLink && invitableConfigs.length > 0 ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setInviteConfigId(invitableConfigs[0]?.id ?? "");
+                  setInviteError("");
+                  setInviteNotice(null);
+                  setInviteOpen(true);
+                }}
+              >
+                <Mail size={14} className="mr-1" />
+                Invite to link
+              </Button>
+            ) : undefined
+          }
+        >
+          {inviteNotice && (
+            <p role="status" className="mb-3 text-sm text-muted-foreground">
+              {inviteNotice}
+            </p>
+          )}
           <DataTable
             columns={federationLinkColumns}
             data={federationLinks}
@@ -577,6 +638,42 @@ export function UserDetailPage() {
       </SectionCard>
 
       {/* Edit dialog */}
+      <FormDialog
+        open={inviteOpen}
+        onClose={() => setInviteOpen(false)}
+        title="Invite to link a sign-in provider"
+        onSubmit={(e) => {
+          e.preventDefault();
+          setInviteError("");
+          if (inviteConfigId) inviteMutation.mutate(inviteConfigId);
+        }}
+        isLoading={inviteMutation.isPending}
+        submitLabel="Send invitation"
+        error={inviteError}
+        errorId="user-detail-invite-error"
+      >
+        <p className="text-sm text-muted-foreground">
+          {user.username} receives an email with a single-use link, valid for seven days.
+          After signing in, they confirm with their password and sign in at the provider;
+          the identity is linked to their account only.
+        </p>
+        <div className="space-y-2">
+          <Label htmlFor="invite-provider">Provider</Label>
+          <select
+            id="invite-provider"
+            className="w-full rounded-md border border-white/10 bg-background px-3 py-2 text-sm"
+            value={inviteConfigId}
+            onChange={(e) => setInviteConfigId(e.target.value)}
+          >
+            {invitableConfigs.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.provider}
+              </option>
+            ))}
+          </select>
+        </div>
+      </FormDialog>
+
       <FormDialog
         open={editOpen}
         onClose={() => setEditOpen(false)}

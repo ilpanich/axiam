@@ -350,6 +350,54 @@ administrators are asked to review it.</p>
              and your administrators are asked to review it. The link works once and \
              expires at {{expiry_time}}.",
         ),
+        // U-2b: a provider identity was linked to the account. Sent to the
+        // account's own address after every new link, so that a link its owner
+        // did not make is noticed. No link to follow: the remedy is the
+        // profile page, reached by signing in as usual.
+        TemplateKind::FederationLinked => (
+            "{{provider_name}} was linked to your {{tenant_name}} account",
+            r#"<!DOCTYPE html>
+<html><body>
+<h1>A sign-in provider was linked to your account</h1>
+<p>Hi {{username}},</p>
+<p><strong>{{provider_name}}</strong> was linked to your <strong>{{tenant_name}}</strong>
+account at {{linked_at}}. You can now sign in with it.</p>
+<p>If you made this change, you do not need to do anything.</p>
+<p>If you did <strong>not</strong>, sign in, remove it under <em>Profile &rarr; Linked
+sign-in providers</em>, change your password, and tell your administrator.</p>
+</body></html>"#,
+            "Hi {{username}},\n\n\
+             {{provider_name}} was linked to your {{tenant_name}} account at {{linked_at}}. \
+             You can now sign in with it.\n\n\
+             If you made this change, you do not need to do anything.\n\n\
+             If you did NOT, sign in, remove it under Profile > Linked sign-in providers, \
+             change your password, and tell your administrator.",
+        ),
+        // U-2b: an administrator invited the user to link a provider. The link
+        // opens the profile page, which requires the user's own sign-in and
+        // then their password before the provider flow starts; forwarding this
+        // mail lets nobody else link anything.
+        TemplateKind::FederationLinkInvitation => (
+            "Link {{provider_name}} to your {{tenant_name}} account",
+            r#"<!DOCTYPE html>
+<html><body>
+<h1>Link a sign-in provider</h1>
+<p>Hi {{username}},</p>
+<p>Your administrator invited you to link <strong>{{provider_name}}</strong> to your
+<strong>{{tenant_name}}</strong> account, so you can sign in with it.</p>
+<p><a href="{{action_url}}">Link {{provider_name}}</a>. You will be asked to sign in
+and to confirm your password first.</p>
+<p>The link works once and expires at {{expiry_time}}. If you were not expecting this,
+ignore this email.</p>
+</body></html>"#,
+            "Hi {{username}},\n\n\
+             Your administrator invited you to link {{provider_name}} to your \
+             {{tenant_name}} account, so you can sign in with it.\n\n\
+             Link it here (you will be asked to sign in and confirm your password first):\n\
+             {{action_url}}\n\n\
+             The link works once and expires at {{expiry_time}}. If you were not \
+             expecting this, ignore this email.",
+        ),
     };
 
     EmailTemplate {
@@ -603,6 +651,30 @@ mod tests {
         assert!(html.contains("&lt;new&gt;@example.test"));
         assert!(!html.contains("{{"));
         assert!(!render(&t.subject, &ctx).contains("{{"));
+    }
+
+    #[test]
+    fn builtin_federation_link_mails_render_every_placeholder() {
+        let linked = builtin_template(TemplateKind::FederationLinked);
+        let mut ctx = full_context();
+        ctx.insert("provider_name".into(), "<Okta>".into());
+        ctx.insert("linked_at".into(), "2026-12-19T10:00:00Z".into());
+        let text = render(&linked.text_body, &ctx);
+        assert!(text.contains("<Okta>") && !text.contains("{{"));
+        let html = render_html(&linked.html_body, &ctx);
+        assert!(html.contains("&lt;Okta&gt;") && !html.contains("{{"));
+        assert!(!render(&linked.subject, &ctx).contains("{{"));
+
+        let invite = builtin_template(TemplateKind::FederationLinkInvitation);
+        ctx.insert(
+            PH_ACTION_URL.into(),
+            "https://id.example/profile?link_provider=p#link_invitation=t".into(),
+        );
+        let text = render(&invite.text_body, &ctx);
+        assert!(text.contains("https://id.example/profile?link_provider=p#link_invitation=t"));
+        assert!(!text.contains("{{"));
+        assert!(!render_html(&invite.html_body, &ctx).contains("{{"));
+        assert!(!render(&invite.subject, &ctx).contains("{{"));
     }
 
     // --- render_html / escape_html ---

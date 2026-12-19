@@ -753,6 +753,7 @@ mod saml {
                     BINDING.as_bytes(),
                 ))),
                 reauthenticate_after: None,
+                link_user_id: None,
             })
             .await
             .expect("seed federation_login_state");
@@ -875,6 +876,7 @@ mod saml {
                     BINDING.as_bytes(),
                 ))),
                 reauthenticate_after: None,
+                link_user_id: None,
             })
             .await
             .expect("seed federation_login_state");

@@ -166,6 +166,11 @@ export const INVALIDATION_GRAPH: Record<string, readonly string[]> = {
   "network-segments": ["network-segments", "network-profile"],
   "network-policy": ["network-policy", "network-profile"],
 
+  // U-2b: a person's own linked providers (Profile) and the same rows on their
+  // admin detail page. An administrator viewing their own account holds both.
+  "my-federation-links": ["my-federation-links", "user-federation-links"],
+  "user-federation-links": ["user-federation-links", "my-federation-links"],
+
   // MFA state is shown both on the user's own profile and on their admin page.
   mfaMethods: ["mfaMethods", "user-mfa", "currentUser"],
   "user-mfa": ["user-mfa", "mfaMethods", "user"],

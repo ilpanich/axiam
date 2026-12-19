@@ -663,6 +663,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "organization_deleting_at_and_tenants_created",
         sql: SCHEMA_V126,
     },
+    Migration {
+        version: 127,
+        name: "federation_account_linking",
+        sql: SCHEMA_V127,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -6176,9 +6181,75 @@ DEFINE FIELD IF NOT EXISTS deleting_at ON TABLE organization TYPE option<datetim
 DEFINE FIELD IF NOT EXISTS tenants_created ON TABLE organization TYPE option<int>;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v127 — U-2b: linking a federated identity to an existing account
+// -----------------------------------------------------------------------
+//
+// Additive DDL only (`DEFINE … IF NOT EXISTS`), nothing backfilled, no
+// existing definition restated:
+//
+// * `federation_login_state.link_user_id` (`option<string>`) — set by the
+//   account-linking start to the signed-in user the provider identity is to
+//   be linked to. A row with it set can be consumed only by the linking
+//   completion, for that user; every sign-in completion refuses it. `NONE` on
+//   every sign-in row and on every row written before v127.
+// * `federation_link_invitation` — an administrator's invitation to a user to
+//   link one provider: the user, the provider, the SHA-256 of the mailed
+//   link's secret (never the secret), who sent it, its expiry (seven days)
+//   and `used_at`, set once when the user starts the link flow with it.
+//   Tenant-scoped; it names a person, so it leaves with the account (the two
+//   erasure paths) and with the tenant (`TENANT_PURGE_ORDER`).
+const SCHEMA_V127: &str = "\
+DEFINE FIELD IF NOT EXISTS link_user_id ON TABLE federation_login_state TYPE option<string>;
+DEFINE TABLE IF NOT EXISTS federation_link_invitation SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS tenant_id ON TABLE federation_link_invitation TYPE string;
+DEFINE FIELD IF NOT EXISTS user_id ON TABLE federation_link_invitation TYPE string;
+DEFINE FIELD IF NOT EXISTS federation_config_id ON TABLE federation_link_invitation TYPE string;
+DEFINE FIELD IF NOT EXISTS token_hash ON TABLE federation_link_invitation TYPE string
+    ASSERT string::len($value) = 64;
+DEFINE FIELD IF NOT EXISTS invited_by ON TABLE federation_link_invitation TYPE string;
+DEFINE FIELD IF NOT EXISTS created_at ON TABLE federation_link_invitation TYPE datetime;
+DEFINE FIELD IF NOT EXISTS expires_at ON TABLE federation_link_invitation TYPE datetime;
+DEFINE FIELD IF NOT EXISTS used_at ON TABLE federation_link_invitation TYPE option<datetime>;
+DEFINE INDEX IF NOT EXISTS idx_fed_link_invitation_user ON TABLE federation_link_invitation
+    COLUMNS tenant_id, user_id;
+DEFINE INDEX IF NOT EXISTS idx_fed_link_invitation_hash ON TABLE federation_link_invitation
+    COLUMNS token_hash UNIQUE;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// U-2b — v127 adds one optional field to `federation_login_state` and
+    /// defines the new `federation_link_invitation` table, `IF NOT EXISTS`,
+    /// and restates or rewrites nothing.
+    #[test]
+    fn v127_is_additive() {
+        for statement in SCHEMA_V127
+            .split(';')
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+        {
+            assert!(
+                statement.starts_with("DEFINE FIELD IF NOT EXISTS")
+                    || statement.starts_with("DEFINE TABLE IF NOT EXISTS")
+                    || statement.starts_with("DEFINE INDEX IF NOT EXISTS"),
+                "not additive: {statement}"
+            );
+            assert!(
+                statement.contains("federation_link_invitation")
+                    || statement.contains(
+                        "link_user_id ON TABLE federation_login_state TYPE option<string>"
+                    ),
+                "touches another table or is not optional: {statement}"
+            );
+        }
+        for forbidden in ["UPDATE", "REMOVE", "DELETE", "OVERWRITE", "DEFAULT"] {
+            assert!(!SCHEMA_V127.contains(forbidden), "{forbidden} in v127");
+        }
+        assert!(is_additive(SCHEMA_V127));
+    }
 
     /// Wave-4 review of SB-13 (L1) — v126 only adds two optional fields to
     /// `organization`, `IF NOT EXISTS`, and restates or rewrites nothing.
@@ -8599,8 +8670,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&126),
-            "v126 is the newest migration (wave-4 review of SB-13: \
+            Some(&127),
+            "v127 is the newest migration (U-2b: `federation_login_state.link_user_id`, \
+             optional, and the `federation_link_invitation` table, additive, no backfill); \
+             v126 was (wave-4 review of SB-13: \
              `organization.deleting_at` and `organization.tenants_created`, optional, additive, \
              no backfill); v125 was (O-7b: four optional fields on \
              `account_lock_report`, additive, no backfill); v124 was (O-7: the \

@@ -35,6 +35,14 @@ pub enum MailType {
     /// record's current address: by the time it is delivered the record holds
     /// the NEW address. See the mail consumer's SEC-055 exception.
     EmailChangeNotice,
+    /// A federation provider identity was linked to the account (U-2b). Sent
+    /// to the account's own address after every new link, so a link the owner
+    /// did not make is noticed. Carries the provider's display name only.
+    FederationLinked,
+    /// An administrator invited the user to link a federation provider to
+    /// their account (U-2b). The link leads, after sign-in, into the
+    /// self-service link flow for that provider; it grants nothing by itself.
+    FederationLinkInvitation,
 }
 
 impl MailType {
@@ -53,6 +61,8 @@ impl MailType {
         Self::ExportReady,
         Self::CibaApproval,
         Self::EmailChangeNotice,
+        Self::FederationLinked,
+        Self::FederationLinkInvitation,
     ];
 }
 

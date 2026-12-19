@@ -570,8 +570,9 @@ async fn start_mock_idp() -> (MockServer, TestKeys, &'static str) {
 /// Full happy path through the AUTHENTICATED (account-linking)
 /// `/api/v1/federation/oidc/authorize` + `/api/v1/federation/oidc/callback`
 /// endpoints: builds the authorize URL (persisting server-side state/nonce
-/// via `FederationLoginState`), then the callback consumes that state,
-/// round-trips the mock IdP, and provisions a new user.
+/// via `FederationLoginState`, bound to the caller), then the callback
+/// consumes that state, round-trips the mock IdP, and links the identity to
+/// the caller (U-2b) — it no longer provisions a new user.
 #[actix_rt::test]
 async fn oidc_authorize_and_callback_authenticated_happy_path() {
     let (db, org_id, tenant_id) = setup_db().await;
@@ -615,6 +616,7 @@ async fn oidc_authorize_and_callback_authenticated_happy_path() {
         .set_json(json!({
             "config_id": config_id,
             "redirect_uri": "https://rp.example.com/cb",
+            "current_password": "password12345",
             "state": "client-state-1",
             "nonce": client_supplied_nonce,
         }))
@@ -680,8 +682,16 @@ async fn oidc_authorize_and_callback_authenticated_happy_path() {
         "authenticated oidc/callback must succeed"
     );
     let callback_body: serde_json::Value = test::read_body_json(callback_resp).await;
-    assert_eq!(callback_body["newly_provisioned"].as_bool(), Some(true));
-    assert!(callback_body.get("user_id").is_some());
+    // U-2b: the authenticated pair links the provider identity to the
+    // CALLER. It used to provision a brand-new user for whoever the provider
+    // vouched for and hand back that user's id — an authenticated
+    // account-linking endpoint that linked to somebody else.
+    assert_eq!(callback_body["newly_provisioned"].as_bool(), Some(false));
+    assert_eq!(
+        callback_body["user_id"].as_str(),
+        Some(admin_user_id.to_string().as_str()),
+        "the identity is linked to the caller"
+    );
     assert!(callback_body.get("federation_link_id").is_some());
 }
 
@@ -772,6 +782,7 @@ async fn oidc_callback_authenticated_propagates_idp_token_error() {
         .set_json(json!({
             "config_id": config_id,
             "redirect_uri": "https://rp.example.com/cb",
+            "current_password": "password12345",
             "state": "client-state-err",
             "nonce": Uuid::new_v4().to_string(),
         }))
@@ -858,6 +869,7 @@ async fn oidc_authorize_authenticated_rejects_disabled_config() {
         .set_json(json!({
             "config_id": config_id,
             "redirect_uri": "https://rp.example.com/cb",
+            "current_password": "password12345",
             "state": "some-state",
             "nonce": Uuid::new_v4().to_string(),
         }))
@@ -930,6 +942,7 @@ async fn oidc_authorize_authenticated_rejects_cross_tenant_config() {
         .set_json(json!({
             "config_id": config_id,
             "redirect_uri": "https://rp.example.com/cb",
+            "current_password": "password12345",
             "state": "some-state",
             "nonce": Uuid::new_v4().to_string(),
         }))

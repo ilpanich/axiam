@@ -1744,7 +1744,8 @@ async fn oidc_authorize_fails_when_service_not_configured() {
             "config_id": Uuid::new_v4(),
             "redirect_uri": "https://example.com/cb",
             "state": "some-state",
-            "nonce": "some-nonce"
+            "nonce": "some-nonce",
+            "current_password": "password12345"
         }))
         .to_request();
 
@@ -2370,6 +2371,7 @@ async fn oidc_callback_public_fails_when_service_not_configured_but_state_exists
             idp_redirect_uri: None,
             browser_binding_hash: Some(fixed_binding().1),
             reauthenticate_after: None,
+            link_user_id: None,
         })
         .await
         .unwrap();
@@ -3392,6 +3394,7 @@ async fn r101_02_the_saml_acs_gives_up_on_a_held_crypto_gate_and_reads_like_an_i
                     idp_redirect_uri: None,
                     browser_binding_hash: Some(fixed_binding().1),
                     reauthenticate_after: None,
+                    link_user_id: None,
                 })
                 .await
                 .expect("seed federation_login_state");

@@ -1222,6 +1222,13 @@ pub const ROUTE_PERMISSION_MAP: &[(&str, &str, &str)] = &[
         "/api/v1/federation-configs/{id}",
         "federation:delete",
     ),
+    // U-2b — an administrator's invitation to link a provider, gated like
+    // every other write to a user.
+    (
+        "POST",
+        "/api/v1/users/{user_id}/federation-link-invitations",
+        "users:update",
+    ),
     // Federation Links (user-scoped, admin view)
     (
         "GET",

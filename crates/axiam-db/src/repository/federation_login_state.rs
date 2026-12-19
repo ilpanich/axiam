@@ -46,6 +46,10 @@ struct FederationLoginStateRow {
     /// v114). `None` for an ordinary sign-in.
     #[surreal(default)]
     reauthenticate_after: Option<DateTime<Utc>>,
+    /// U-2b — the user an account-linking row links to (schema v127). `None`
+    /// on every sign-in row and every pre-v127 row.
+    #[surreal(default)]
+    link_user_id: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -84,7 +88,8 @@ impl<C: Connection> FederationLoginStateRepository for SurrealFederationLoginSta
                  code_verifier = $code_verifier, \
                  idp_redirect_uri = $idp_redirect_uri, \
                  browser_binding_hash = $browser_binding_hash, \
-                 reauthenticate_after = $reauthenticate_after",
+                 reauthenticate_after = $reauthenticate_after, \
+                 link_user_id = $link_user_id",
             )
             .bind(("id", row_id))
             .bind(("state", row.state.clone()))
@@ -98,6 +103,7 @@ impl<C: Connection> FederationLoginStateRepository for SurrealFederationLoginSta
             .bind(("idp_redirect_uri", row.idp_redirect_uri.clone()))
             .bind(("browser_binding_hash", row.browser_binding_hash.clone()))
             .bind(("reauthenticate_after", row.reauthenticate_after))
+            .bind(("link_user_id", row.link_user_id.map(|u| u.to_string())))
             .await
             .map_err(DbError::from)?;
 
@@ -123,7 +129,8 @@ impl<C: Connection> FederationLoginStateRepository for SurrealFederationLoginSta
                  LET $row = (SELECT state, nonce, tenant_id, federation_config_id, \
                                redirect_uri, expires_at, request_id, \
                                code_verifier, idp_redirect_uri, \
-                               browser_binding_hash, reauthenticate_after \
+                               browser_binding_hash, reauthenticate_after, \
+                               link_user_id \
                              FROM federation_login_state \
                              WHERE state = $state LIMIT 1); \
                  DELETE federation_login_state WHERE state = $state; \
@@ -147,6 +154,14 @@ impl<C: Connection> FederationLoginStateRepository for SurrealFederationLoginSta
                 let federation_config_id = Uuid::parse_str(&row.federation_config_id)
                     .map_err(|_| AxiamError::Database("invalid config_id in state row".into()))?;
 
+                let link_user_id = row
+                    .link_user_id
+                    .as_deref()
+                    .map(Uuid::parse_str)
+                    .transpose()
+                    .map_err(|_| {
+                        AxiamError::Database("invalid link_user_id in state row".into())
+                    })?;
                 let state_obj = FederationLoginState {
                     state: row.state,
                     nonce: row.nonce,
@@ -159,6 +174,7 @@ impl<C: Connection> FederationLoginStateRepository for SurrealFederationLoginSta
                     idp_redirect_uri: row.idp_redirect_uri,
                     browser_binding_hash: row.browser_binding_hash,
                     reauthenticate_after: row.reauthenticate_after,
+                    link_user_id,
                 };
 
                 // Check expiry in Rust — row was deleted; returning None here

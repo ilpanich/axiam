@@ -20,6 +20,9 @@ describe("router", () => {
     // Where every identity provider returns the browser. It has to be public
     // and top-level: the visitor has no session yet, which is the point.
     expect(topLevelPaths).toContain("/auth/sso/callback");
+    // U-2b: where an administrator's link invitation mail lands; the invitee
+    // may not be signed in yet.
+    expect(topLevelPaths).toContain("/link-provider");
     expect(topLevelPaths).toContain("*");
   });
 

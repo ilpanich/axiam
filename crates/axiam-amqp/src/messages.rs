@@ -491,6 +491,8 @@ mod tests {
             MailType::ExportReady,
             MailType::CibaApproval,
             MailType::EmailChangeNotice,
+            MailType::FederationLinked,
+            MailType::FederationLinkInvitation,
         ];
 
         for variant in variants {

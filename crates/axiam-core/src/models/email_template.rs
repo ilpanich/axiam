@@ -33,6 +33,11 @@ pub enum TemplateKind {
     /// Sent to the PREVIOUS address of an account whose email was changed, with
     /// a link that locks the account if the change was not its owner's (O-7).
     EmailChangeNotice,
+    /// Sent to an account after a federation provider was linked to it (U-2b).
+    FederationLinked,
+    /// Sent when an administrator invites a user to link a federation
+    /// provider to their account (U-2b).
+    FederationLinkInvitation,
 }
 
 impl TemplateKind {
@@ -46,6 +51,8 @@ impl TemplateKind {
         Self::ExportReady,
         Self::CibaApproval,
         Self::EmailChangeNotice,
+        Self::FederationLinked,
+        Self::FederationLinkInvitation,
     ];
 
     /// Return a built-in default template for this kind.
@@ -94,6 +101,8 @@ impl std::fmt::Display for TemplateKind {
             Self::ExportReady => write!(f, "export_ready"),
             Self::CibaApproval => write!(f, "ciba_approval"),
             Self::EmailChangeNotice => write!(f, "email_change_notice"),
+            Self::FederationLinked => write!(f, "federation_linked"),
+            Self::FederationLinkInvitation => write!(f, "federation_link_invitation"),
         }
     }
 }
@@ -111,6 +120,8 @@ impl std::str::FromStr for TemplateKind {
             "export_ready" => Ok(Self::ExportReady),
             "ciba_approval" => Ok(Self::CibaApproval),
             "email_change_notice" => Ok(Self::EmailChangeNotice),
+            "federation_linked" => Ok(Self::FederationLinked),
+            "federation_link_invitation" => Ok(Self::FederationLinkInvitation),
             other => Err(format!("invalid template kind: {other}")),
         }
     }
@@ -261,8 +272,8 @@ mod tests {
     // --- TemplateKind::ALL ---
 
     #[test]
-    fn all_contains_eight_kinds() {
-        assert_eq!(TemplateKind::ALL.len(), 8);
+    fn all_contains_ten_kinds() {
+        assert_eq!(TemplateKind::ALL.len(), 10);
     }
 
     #[test]
@@ -272,6 +283,8 @@ mod tests {
             TemplateKind::ExportReady,
             TemplateKind::CibaApproval,
             TemplateKind::EmailChangeNotice,
+            TemplateKind::FederationLinked,
+            TemplateKind::FederationLinkInvitation,
         ] {
             let s = kind.to_string();
             let parsed: TemplateKind = s.parse().unwrap();

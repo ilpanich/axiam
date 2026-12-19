@@ -21,6 +21,7 @@ import { Label } from "@/components/ui/label";
 // CQ-F17: use canonical User type from services/users.ts
 import { userService, type User as UserProfile } from "@/services/users";
 import { getApiErrorMessage } from "@/lib/apiError";
+import { LinkedProvidersSection } from "./LinkedProvidersSection";
 
 // ---------------------------------------------------------------------------
 // Avatar helper
@@ -387,6 +388,11 @@ export function ProfilePage() {
           </div>
         </div>
       </section>
+
+      {/* ------------------------------------------------------------------ */}
+      {/* Section 3 — Linked sign-in providers (U-2b)                        */}
+      {/* ------------------------------------------------------------------ */}
+      <LinkedProvidersSection />
     </div>
   );
 }

@@ -26,8 +26,8 @@ use crate::models::{
         CreateEmailVerificationToken, EmailVerificationRedemption, EmailVerificationToken,
     },
     federation::{
-        CreateFederationConfig, CreateFederationLink, FederationConfig, FederationLink,
-        UpdateFederationConfig,
+        CreateFederationConfig, CreateFederationLink, CreateFederationLinkInvitation,
+        FederationConfig, FederationLink, FederationLinkInvitation, UpdateFederationConfig,
     },
     gdpr::{
         AccountDeletion, Consent, CreateAccountDeletion, CreateConsent, CreateErasureProof,
@@ -3247,6 +3247,29 @@ pub trait FederationLinkRepository: Send + Sync {
     fn delete(&self, tenant_id: Uuid, id: Uuid) -> impl Future<Output = AxiamResult<()>> + Send;
 }
 
+/// Storage for administrators' invitations to link a provider (U-2b).
+pub trait FederationLinkInvitationRepository: Send + Sync {
+    /// Store a new, unused invitation.
+    fn create(
+        &self,
+        input: CreateFederationLinkInvitation,
+    ) -> impl Future<Output = AxiamResult<FederationLinkInvitation>> + Send;
+
+    /// Spend an invitation: in one statement, mark the unused, unexpired
+    /// invitation of `user_id` in `tenant_id` for `federation_config_id` whose
+    /// hash is `token_hash` as used, at the datastore's clock, and return it.
+    ///
+    /// `NotFound` when no such invitation exists: wrong user, tenant,
+    /// provider or secret, already used, or expired, alike.
+    fn consume(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        federation_config_id: Uuid,
+        token_hash: &str,
+    ) -> impl Future<Output = AxiamResult<FederationLinkInvitation>> + Send;
+}
+
 // ---------------------------------------------------------------------------
 // Federation Login State (D-24) — first-time SSO state + nonce correlation
 // ---------------------------------------------------------------------------
@@ -3320,6 +3343,17 @@ pub struct FederationLoginState {
     /// already held did not re-authenticate anyone. `None` — an ordinary
     /// sign-in, and every row written before v114 — checks nothing.
     pub reauthenticate_after: Option<chrono::DateTime<chrono::Utc>>,
+    /// U-2b — the signed-in account this row links a provider identity to,
+    /// when it was written by an account-linking start rather than a sign-in
+    /// (schema v127).
+    ///
+    /// `Some` marks the row as a **link**: only the linking completion may
+    /// consume it, and only for a caller signed in as this user in
+    /// [`Self::tenant_id`]. Every sign-in completion refuses such a row, so a
+    /// link's `state` can never be spent as a sign-in, and a sign-in's can
+    /// never be spent as a link. `None` — every sign-in, and every row
+    /// written before v127.
+    pub link_user_id: Option<uuid::Uuid>,
 }
 
 impl FederationLoginState {

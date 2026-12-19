@@ -2003,3 +2003,67 @@ async fn n12_an_admin_delete_retires_the_opaque_record_and_the_tombstone_stays_d
     );
     assert!(!signed_in, "no session for a deleted account");
 }
+
+// -----------------------------------------------------------------------
+// U-5: a refused account status answers as a wrong password does
+// -----------------------------------------------------------------------
+
+/// An OPAQUE exchange that completes for an account whose status refuses the
+/// sign-in is answered exactly as a wrong password's finish is: the same status
+/// and body. Anything else is "this password is valid" on the wire.
+#[actix_web::test]
+async fn u5_an_opaque_sign_in_to_a_refused_status_answers_as_a_wrong_password() {
+    // The wrong-password finish: start succeeds, the client cannot open the
+    // envelope, a junk KE3 is sent.
+    let (wrong_status, wrong_body) = {
+        let (_db, org_id, tenant_id, _user_id, app) = enrolled_app!("u5-baseline");
+        let (_, _, status, body, cookies) =
+            opaque_login(&app, org_id, tenant_id, USERNAME, wrong_password()).await;
+        assert_eq!(status, 401, "{body}");
+        assert!(cookies.iter().all(|c| c.name() != "axiam_access"));
+        (status, body)
+    };
+
+    // A fresh account per status: `Deleted` and `Anonymized` cannot be left.
+    for (n, status) in [
+        UserStatus::Locked,
+        UserStatus::Inactive,
+        UserStatus::PendingVerification,
+        UserStatus::Anonymized,
+        UserStatus::Deleted,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let slug = format!("u5-status-{n}");
+        // No grace period, so a pending account is refused at once.
+        let auth = AuthConfig {
+            email_verification_grace_period_hours: 0,
+            ..test_auth_config()
+        };
+        let (db, org_id, tenant_id, user_id, app) = enrolled_app!(slug.as_str(), auth);
+        SurrealUserRepository::new(db.clone())
+            .update(
+                tenant_id,
+                user_id,
+                UpdateUser {
+                    status: Some(status.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let (start_status, started, finish_status, finish_body, cookies) =
+            opaque_login(&app, org_id, tenant_id, USERNAME, new_password()).await;
+        assert!(
+            cookies.iter().all(|c| c.name() != "axiam_access"),
+            "{status:?}: no session"
+        );
+        assert_eq!(
+            (finish_status, &finish_body),
+            (wrong_status, &wrong_body),
+            "{status:?}: the finish of a right password on a refused account must read as a \
+             wrong password's (start {start_status}: {started})"
+        );
+    }
+}

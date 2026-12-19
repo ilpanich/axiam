@@ -2201,10 +2201,14 @@ pub(crate) async fn sso_login_post_auth<C: Connection + Clone>(
     // account holds it for life. The refusal is the sign-in refusal a password
     // login gets, and it is shown only to whoever the identity provider has
     // just authenticated.
+    //
+    // U-5: that refusal is `invalid credentials`, as a wrong password gets, and
+    // the real status goes to the audit trail — never to the caller.
     state
         .auth_service
-        .check_session_holder(user)
-        .map_err(|e| AxiamApiError(e.into()))?;
+        .admit_federated_account(user, "federation", client_ip(http_req).as_deref())
+        .await
+        .map_err(AxiamApiError)?;
     state
         .auth_service
         .intercept_federated_login_post_auth(

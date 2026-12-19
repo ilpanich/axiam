@@ -304,11 +304,23 @@ impl<
         // may since have been deactivated (the sync job) or suspended; such an
         // account is refused here — the same answer `complete_authenticated_login`
         // gives — before the mapping could re-add directory memberships to it.
-        Self::check_user_status(
+        if Self::check_user_status(
             &created.status,
             created.created_at,
             self.config.email_verification_grace_period_hours,
-        )?;
+        )
+        .is_err()
+        {
+            // U-5: the generic answer, with the real status recorded.
+            return Err(self
+                .refuse_account_status(
+                    &created,
+                    "directory",
+                    input.ip_address.as_deref(),
+                    AuthError::InvalidCredentials,
+                )
+                .await);
+        }
 
         // T23.3.4: the new account holds no membership yet, so a lookup that
         // fails here leaves it granting nothing; the sign-in is refused and the
@@ -316,7 +328,8 @@ impl<
         self.apply_directory_group_mapping(input, &created, &identity.dn)
             .await?;
 
-        self.complete_authenticated_login(
+        self.complete_authenticated_login_on(
+            "directory",
             created,
             tenant_id,
             input.org_id,

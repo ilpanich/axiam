@@ -1124,10 +1124,15 @@ pub async fn finish_discoverable_authentication<C: Connection + Clone>(
     // The username-bound ceremony inherits that gate from the password step
     // that minted its challenge token — this one has no such step, so a
     // deactivated, locked or anonymised user would otherwise get a session.
+    //
+    // U-5: a refusal is answered `invalid credentials` and recorded, never
+    // named — a valid passkey must not tell its holder what the account's
+    // status is.
     state
         .auth_service
-        .ensure_can_sign_in(&user)
-        .map_err(|e| AxiamApiError(e.into()))?;
+        .admit_account_to_sign_in(&user, "webauthn_discoverable", client_ip(&req).as_deref())
+        .await
+        .map_err(AxiamApiError)?;
 
     // X1/SEC-095: after the assertion verifies, before any session exists.
     state

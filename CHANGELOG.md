@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **One generic answer for every refused account status at sign-in (U-5).** A correct
+  credential for a locked, inactive, deleted, anonymised or pending-verification account
+  used to be answered `account is locked` / `account is inactive` / `account is pending
+  verification`, text reachable only after the password verified: a credential-stuffing
+  oracle (ASVS 5.0 V6.3.8). Password, OPAQUE, passkey (discoverable and second factor),
+  MFA verify and federated sign-in now answer exactly as a wrong credential does
+  (`401`, `authentication_failed`, `invalid credentials`), and a refresh of a session whose
+  account became unusable answers the same. The real status is recorded in the audit
+  trail as `login.refused_account_status` (`metadata.status`, `metadata.path`; no
+  credential, no address) and in the log. A refused status no longer clears the failed-login
+  counter. A pending account is quietly sent a fresh verification mail to its own address,
+  at most one per 15 minutes per instance and inside the resend endpoint's two a day; the
+  answer is the same whether or not a mail went out. `tenant_suspended` is unchanged (SA-13).
+
 ### Changed
 
 - SDK contract **1.72** (`sdks/CONTRACT.md` §34.16): §12.8 now binds the Go SDK, which

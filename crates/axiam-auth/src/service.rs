@@ -361,6 +361,10 @@ pub struct AuthService<
     /// suspended tenant's sign-in or refresh is refused `tenant_suspended`
     /// with nothing issued. One tenant read per sign-in or refresh, uncached.
     tenant_admission: Option<axiam_core::models::tenant::SharedTenantAdmission>,
+    /// U-5 — where a sign-in refused for the account's *status* is recorded
+    /// (audit row, and a fresh verification mail for a pending account). The
+    /// caller is answered `invalid credentials` whether or not one is attached.
+    sign_in_refusal: Option<axiam_core::models::sign_in_refusal::SharedSignInRefusalSink>,
 }
 
 impl<
@@ -391,6 +395,100 @@ impl<
             directory_group_mapper: None,
             unknown_name_lockout: Arc::default(),
             tenant_admission: None,
+            sign_in_refusal: None,
+        }
+    }
+
+    /// Attach the record of status-refused sign-ins (U-5). Without one the
+    /// refusal is still generic on the wire and still logged; nothing is
+    /// audited and no verification mail is sent.
+    pub fn with_sign_in_refusal_sink(
+        mut self,
+        sink: axiam_core::models::sign_in_refusal::SharedSignInRefusalSink,
+    ) -> Self {
+        self.sign_in_refusal = Some(sink);
+        self
+    }
+
+    /// Answer a sign-in whose credential verified for an account whose status
+    /// refuses it (U-5).
+    ///
+    /// The answer is `generic`, the one a wrong credential gets on this path:
+    /// which status the account is in is a fact about the account that a
+    /// stolen-credential run must not learn (ASVS 5.0 V6.3.8). The real reason
+    /// is recorded here instead — a `tracing` event, and the attached
+    /// [`axiam_core::models::sign_in_refusal::SignInRefusalSink`]'s audit row
+    /// (and, for a pending account, its mail). Nothing about the credential is
+    /// recorded.
+    ///
+    /// Returns the error to send. The caller must not clear the failed-attempt
+    /// counter on this path: a right password on a refused account is not a
+    /// successful sign-in.
+    async fn refuse_account_status(
+        &self,
+        user: &User,
+        path: &'static str,
+        ip_address: Option<&str>,
+        generic: AuthError,
+    ) -> AxiamError {
+        tracing::warn!(
+            target: "axiam::auth",
+            tenant_id = %user.tenant_id,
+            user_id = %user.id,
+            status = ?user.status,
+            path,
+            "sign-in refused: the credential verified but the account's status refuses it              (answered as invalid credentials)"
+        );
+        if let Some(sink) = &self.sign_in_refusal {
+            sink.refused(axiam_core::models::sign_in_refusal::SignInRefusal {
+                tenant_id: user.tenant_id,
+                user_id: user.id,
+                email: user.email.clone(),
+                status: user.status.clone(),
+                path,
+                ip_address: ip_address.map(str::to_owned),
+            })
+            .await;
+        }
+        generic.into()
+    }
+
+    /// [`Self::ensure_can_sign_in`] for a caller that has just verified a
+    /// credential or an assertion (U-5): a refusal is recorded and answered as
+    /// `invalid credentials`, never with the account's status.
+    pub async fn admit_account_to_sign_in(
+        &self,
+        user: &User,
+        path: &'static str,
+        ip_address: Option<&str>,
+    ) -> AxiamResult<()> {
+        match self.ensure_can_sign_in(user) {
+            Ok(()) => Ok(()),
+            Err(
+                AuthError::AccountLocked
+                | AuthError::AccountInactive
+                | AuthError::AccountPendingVerification,
+            ) => Err(self
+                .refuse_account_status(user, path, ip_address, AuthError::InvalidCredentials)
+                .await),
+            Err(other) => Err(other.into()),
+        }
+    }
+
+    /// [`account_may_act`] for a federated sign-in (U-5): the identity provider
+    /// has authenticated the person, and a status that refuses the account is
+    /// answered `invalid credentials` and recorded, never named.
+    pub async fn admit_federated_account(
+        &self,
+        user: &User,
+        path: &'static str,
+        ip_address: Option<&str>,
+    ) -> AxiamResult<()> {
+        match account_may_act(user) {
+            Ok(()) => Ok(()),
+            Err(_) => Err(self
+                .refuse_account_status(user, path, ip_address, AuthError::InvalidCredentials)
+                .await),
         }
     }
 
@@ -758,7 +856,8 @@ impl<
                 // applied is a refused sign-in, never a stale session.
                 self.apply_directory_group_mapping(&input, &user, &identity.dn)
                     .await?;
-                self.complete_authenticated_login(
+                self.complete_authenticated_login_on(
+                    "directory",
                     user,
                     input.tenant_id,
                     input.org_id,
@@ -823,6 +922,26 @@ impl<
         user_agent: Option<String>,
         mfa_policy: Option<MfaPolicy>,
     ) -> AxiamResult<LoginResult> {
+        self.complete_authenticated_login_on(
+            "password", user, tenant_id, org_id, ip_address, user_agent, mfa_policy,
+        )
+        .await
+    }
+
+    /// [`Self::complete_authenticated_login`] for a named sign-in path
+    /// (`opaque`, `directory`, ...), which is what a status refusal's audit row
+    /// records as `metadata.path` (U-5).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn complete_authenticated_login_on(
+        &self,
+        path: &'static str,
+        user: User,
+        tenant_id: Uuid,
+        org_id: Uuid,
+        ip_address: Option<String>,
+        user_agent: Option<String>,
+        mfa_policy: Option<MfaPolicy>,
+    ) -> AxiamResult<LoginResult> {
         // 3b. QR3-1 (SA-13, N16, D-3): a tenant that does not admit its
         //     principals is refused here, once the credential has verified
         //     and before anything below writes or calls out — the lockout
@@ -854,6 +973,33 @@ impl<
         //    password could zero the counter between rounds of TOTP guesses.
         //    The lock check itself is unchanged; accounts without MFA are
         //    reset here exactly as before.
+        //
+        //    U-5: the account's status is judged FIRST, and a refusal neither
+        //    resets the counter nor says why. A right password on a locked,
+        //    inactive, deleted, anonymised or still-pending account is not a
+        //    successful sign-in — clearing its failure counter here let that
+        //    password buy back lockout progress — and the answer is the one a
+        //    wrong password gets, so the refusal is no oracle for "this
+        //    password is valid" (ASVS 5.0 V6.3.8). The real status goes to the
+        //    audit trail and the log, and a pending account is quietly sent a
+        //    fresh verification mail.
+        if Self::check_user_status(
+            &user.status,
+            user.created_at,
+            self.config.email_verification_grace_period_hours,
+        )
+        .is_err()
+        {
+            return Err(self
+                .refuse_account_status(
+                    &user,
+                    path,
+                    ip_address.as_deref(),
+                    // A refused status answers as the wrong credential does.
+                    AuthError::InvalidCredentials,
+                )
+                .await);
+        }
         let clear_failures =
             !user.mfa_enabled && (user.failed_login_attempts > 0 || user.locked_until.is_some());
         if !self
@@ -863,13 +1009,6 @@ impl<
         {
             return Err(AuthError::InvalidCredentials.into());
         }
-
-        // 5. Check account status.
-        Self::check_user_status(
-            &user.status,
-            user.created_at,
-            self.config.email_verification_grace_period_hours,
-        )?;
 
         // 5c. X1 `login.post_auth` — after the credentials verify, before any
         //     session or challenge is issued.
@@ -1153,11 +1292,24 @@ impl<
             );
             return Err(AuthError::TokenInvalid(NOT_AN_MFA_CHALLENGE.into()).into());
         }
-        Self::check_user_status(
+        // U-5: a status that refuses the account is answered as a wrong code
+        // is (the answer the lockout check below gives), and recorded.
+        if Self::check_user_status(
             &user.status,
             user.created_at,
             self.config.email_verification_grace_period_hours,
-        )?;
+        )
+        .is_err()
+        {
+            return Err(self
+                .refuse_account_status(
+                    &user,
+                    "mfa_verify",
+                    input.ip_address.as_deref(),
+                    AuthError::MfaInvalidCode,
+                )
+                .await);
+        }
         // SA-43: an account serving a lockout is refused before the code is
         // looked at — a correct code during the lockout neither succeeds nor
         // shows — with the answer a wrong code gets.
@@ -1384,7 +1536,8 @@ impl<
         // `verify_mfa` ask it. An account deactivated, locked out or
         // anonymised between the password step and the assertion gets no
         // session.
-        self.ensure_can_sign_in(&user)?;
+        self.admit_account_to_sign_in(&user, "webauthn_second_factor", None)
+            .await?;
         // SA-43: the second factor completed the sign-in, so the
         // failed-attempt counter resets here (the password step no longer
         // resets it for an account with MFA on) — unless a lock committed in

@@ -660,7 +660,14 @@ impl<C: Connection + Clone> AppState<C> {
             Arc::clone(&crypto_semaphore),
         )
         // SA-13 (N16): as the composition root attaches it.
-        .with_tenant_admission(Arc::new(tenant_repo.clone()));
+        .with_tenant_admission(Arc::new(tenant_repo.clone()))
+        // U-5: audit rows for status-refused sign-ins, as the composition root
+        // attaches them. No mailer: a test that wants one attaches its own.
+        .with_sign_in_refusal_sink(Arc::new(
+            axiam_auth::sign_in_refusal::RepositorySignInRefusalSink::new(
+                SurrealAuditLogRepository::new(db.clone()),
+            ),
+        ));
         let webauthn_service =
             WebauthnService::new(webauthn_cred_repo.clone(), auth_config.clone())
                 .expect("test WebauthnService construction");

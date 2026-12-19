@@ -17,6 +17,7 @@ pub mod password_reset;
 pub mod policy;
 pub mod secrets;
 pub mod service;
+pub mod sign_in_refusal;
 pub mod token;
 pub mod totp;
 pub mod unknown_name_lockout;

@@ -9,12 +9,16 @@ pub enum AuthError {
     #[error("invalid credentials")]
     InvalidCredentials,
 
+    /// Internal only: never reaches the wire as its own text (U-5) — see the
+    /// `From<AuthError> for AxiamError` impl below.
     #[error("account is locked")]
     AccountLocked,
 
+    /// Internal only, as [`Self::AccountLocked`].
     #[error("account is inactive")]
     AccountInactive,
 
+    /// Internal only, as [`Self::AccountLocked`].
     #[error("account is pending verification")]
     AccountPendingVerification,
 
@@ -153,10 +157,19 @@ pub enum AuthError {
 impl From<AuthError> for AxiamError {
     fn from(err: AuthError) -> Self {
         match err {
-            AuthError::InvalidCredentials
-            | AuthError::AccountLocked
+            // U-5: what the account's *status* is never reaches the wire. These
+            // three are raised only after a credential has been verified (or a
+            // session already exists), so naming the status tells whoever
+            // holds a stolen password that it is the right one — a
+            // credential-stuffing oracle (ASVS 5.0 V6.3.8). They answer as a
+            // wrong password does; the real reason is recorded server-side by
+            // `AuthService::refuse_account_status`.
+            AuthError::AccountLocked
             | AuthError::AccountInactive
-            | AuthError::AccountPendingVerification
+            | AuthError::AccountPendingVerification => AxiamError::AuthenticationFailed {
+                reason: AuthError::InvalidCredentials.to_string(),
+            },
+            AuthError::InvalidCredentials
             | AuthError::MfaRequired
             | AuthError::MfaInvalidCode
             | AuthError::MfaNotEnrolled

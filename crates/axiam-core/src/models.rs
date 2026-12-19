@@ -47,6 +47,7 @@ pub mod server_names;
 pub mod service_account;
 pub mod session;
 pub mod settings;
+pub mod sign_in_refusal;
 pub mod ssf;
 pub mod tenant;
 pub mod uma;

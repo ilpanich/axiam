@@ -423,7 +423,8 @@ pub async fn opaque_login_finish<C: Connection + Clone>(
 
     let result = state
         .auth_service
-        .complete_authenticated_login(
+        .complete_authenticated_login_on(
+            "opaque",
             user,
             verified.tenant_id,
             verified.org_id,

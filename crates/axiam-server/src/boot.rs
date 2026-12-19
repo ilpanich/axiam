@@ -993,6 +993,17 @@ where
     // into the health checker further down.
     let directory_sync_state_repo =
         axiam_db::SurrealDirectorySyncStateRepository::new(pool.handle_for_repo());
+    // U-5: where a sign-in refused for the account's status is recorded — an
+    // audit row on the same append-only repository (and minimisation) as every
+    // other, and, once the mail queue exists below, a quiet fresh verification
+    // mail for an account still pending. The caller is answered `invalid
+    // credentials` either way.
+    let sign_in_refusal_sink = Arc::new(
+        axiam_auth::sign_in_refusal::RepositorySignInRefusalSink::new(
+            SurrealAuditLogRepository::new(pool.handle_for_repo())
+                .with_minimisation(audit_minimisation),
+        ),
+    );
     let auth_service = AuthService::new(
         user_repo.clone(),
         session_repo.clone(),
@@ -1017,6 +1028,9 @@ where
     // the linking of an account, on the same append-only repository (and the
     // same minimisation) as every other audit row.
     .with_directory_audit(Arc::clone(&directory_audit_sink) as _)
+    // U-5: a sign-in refused for the account's status is audited and, for a
+    // pending account, answered with a fresh verification mail.
+    .with_sign_in_refusal_sink(Arc::clone(&sign_in_refusal_sink) as _)
     // SA-13 (N16, D-3): a suspended tenant's sign-in and refresh are refused.
     .with_tenant_admission(Arc::new(tenant_repo.clone()));
     // Password history repository — used by the password-change handler.
@@ -2370,6 +2384,19 @@ where
             None,
         ),
     };
+
+    // U-5: the mail queue exists now, so a sign-in refused because the account
+    // is still pending verification can quietly be sent a fresh activation
+    // link (one per account per cooldown, inside the resend endpoint's daily
+    // cap). The mailer reads nothing back to the caller.
+    sign_in_refusal_sink.attach_mailer(Arc::new(
+        axiam_auth::sign_in_refusal::VerificationMailer::new(
+            email_verification_service.clone(),
+            tenant_repo.clone(),
+            mail_outbound_publisher.clone(),
+            config.auth.clone(),
+        ),
+    ));
 
     // Webhook delivery publisher (CORR-03/D-06/D-07) — used by emit() to
     // enqueue onto the webhook kind (the durable axiam.webhook queue with the

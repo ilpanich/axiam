@@ -390,10 +390,10 @@ async fn login_locked_user() {
 
     match &err {
         AxiamError::AuthenticationFailed { reason } => {
-            assert!(
-                reason.contains("locked"),
-                "expected 'locked' in reason: {reason}"
-            );
+            // U-5: a correct password on a locked account answers as a wrong
+            // one does; the status is audited, never named to the caller.
+            assert_eq!(reason, "invalid credentials");
+            assert!(!reason.contains("locked"), "the status leaked: {reason}");
         }
         _ => panic!("expected AuthenticationFailed, got another variant"),
     }
@@ -441,10 +441,10 @@ async fn login_inactive_user() {
 
     match &err {
         AxiamError::AuthenticationFailed { reason } => {
-            assert!(
-                reason.contains("inactive"),
-                "expected 'inactive' in reason: {reason}"
-            );
+            // U-5: a correct password on a inactive account answers as a wrong
+            // one does; the status is audited, never named to the caller.
+            assert_eq!(reason, "invalid credentials");
+            assert!(!reason.contains("inactive"), "the status leaked: {reason}");
         }
         _ => panic!("expected AuthenticationFailed, got another variant"),
     }
@@ -1216,7 +1216,10 @@ async fn refresh_locked_user_fails() {
 
     match &err {
         AxiamError::AuthenticationFailed { reason } => {
-            assert!(reason.contains("locked"), "expected 'locked': {reason}");
+            // U-5: a refresh of a session whose account was locked answers
+            // generically too (post-session, so not an enumeration surface, but
+            // one answer for every refused status).
+            assert_eq!(reason, "invalid credentials");
         }
         _ => panic!("expected AuthenticationFailed, got another variant"),
     }
@@ -1322,7 +1325,7 @@ async fn refresh_inactive_user_fails() {
         .unwrap_err();
     match &err {
         AxiamError::AuthenticationFailed { reason } => {
-            assert!(reason.contains("inactive"), "expected 'inactive': {reason}");
+            assert_eq!(reason, "invalid credentials");
         }
         _ => panic!("expected AuthenticationFailed, got another variant"),
     }

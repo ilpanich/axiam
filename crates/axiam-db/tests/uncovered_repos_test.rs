@@ -235,6 +235,67 @@ async fn webhook_update_rotates_secret() {
 // FederationConfig
 // ---------------------------------------------------------------------------
 
+/// U-4: an update whose token-exchange block has no `max_lifetime_secs` must
+/// store the absent value (`NONE`), not a bound JSON `null`, which the
+/// `option<int>` column refuses.
+#[tokio::test]
+async fn federation_config_update_with_none_options_succeeds() {
+    use axiam_core::models::federation::TokenExchangeTrust;
+
+    let (db, _org, tenant_id) = setup().await;
+    let repo = SurrealFederationConfigRepository::new(db);
+
+    let cfg = repo
+        .create(CreateFederationConfig {
+            tenant_id,
+            provider: "okta".into(),
+            protocol: FederationProtocol::OidcConnect,
+            metadata_url: Some("https://idp.example.com/.well-known".into()),
+            client_id: "cid".into(),
+            client_secret: "s".into(),
+            attribute_map: None,
+            idp_signing_cert_pem: None,
+            allowed_algorithms: None,
+            native_login: None,
+            token_exchange: None,
+            provider_kind: None,
+            provider_slug: None,
+            allow_tenant_inheritance: None,
+            scopes: None,
+            authorization_endpoint: None,
+            token_endpoint: None,
+            userinfo_endpoint: None,
+            allowed_issuer_tenants: None,
+            apple_team_id: None,
+            apple_key_id: None,
+            require_pkce: None,
+            button_icon: None,
+            allow_sha1_signatures: None,
+            idp_metadata_signing_cert_pem: None,
+        })
+        .await
+        .unwrap();
+
+    // None, then a value, then None again: the clear must work too.
+    for lifetime in [None, Some(900), None] {
+        let updated = repo
+            .update(
+                tenant_id,
+                cfg.id,
+                UpdateFederationConfig {
+                    token_exchange: Some(TokenExchangeTrust {
+                        max_lifetime_secs: lifetime,
+                        ..TokenExchangeTrust::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_or_else(|e| panic!("update with max_lifetime_secs={lifetime:?} failed: {e}"));
+        assert_eq!(updated.token_exchange.max_lifetime_secs, lifetime);
+    }
+}
+
 #[tokio::test]
 async fn federation_config_crud_and_backfill() {
     let (db, _org, tenant_id) = setup().await;

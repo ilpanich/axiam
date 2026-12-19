@@ -854,11 +854,15 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
                 "tx_max_age".into(),
                 serde_json::json!(trust.max_token_age_secs),
             ));
-            set_clauses.push("token_exchange_max_lifetime_secs = $tx_max_lifetime".into());
-            binds.push((
-                "tx_max_lifetime".into(),
-                serde_json::json!(trust.max_lifetime_secs),
-            ));
+            // `option<int>`: an unset lifetime is written as `NONE`, never as a
+            // bound JSON `null`, which the column refuses (U-4).
+            match trust.max_lifetime_secs {
+                Some(secs) => {
+                    set_clauses.push("token_exchange_max_lifetime_secs = $tx_max_lifetime".into());
+                    binds.push(("tx_max_lifetime".into(), serde_json::json!(secs)));
+                }
+                None => set_clauses.push("token_exchange_max_lifetime_secs = NONE".into()),
+            }
         }
 
         // G-A native sign-in block: wholesale too, for the same reason.

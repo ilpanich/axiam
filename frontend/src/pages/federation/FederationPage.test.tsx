@@ -490,6 +490,25 @@ describe("FederationPage", () => {
     );
   });
 
+  it("keeps the PKCE setting across an edit: the response's pkce_required comes back as require_pkce (U-4)", async () => {
+    for (const pkce of [true, false]) {
+      apiMock.get.mockResolvedValue(res([{ ...configs[0], pkce_required: pkce }]));
+      apiMock.put.mockResolvedValue(res({ ...configs[0], pkce_required: pkce }));
+      const { unmount } = renderWithProviders(<FederationPage />);
+      await userEvent.click(await screen.findByRole("button", { name: "Edit Okta" }));
+      const dialog = screen.getByRole("dialog");
+      await userEvent.click(within(dialog).getByRole("button", { name: "Save Changes" }));
+      await waitFor(() =>
+        expect(apiMock.put).toHaveBeenLastCalledWith(
+          "/api/v1/federation-configs/f1",
+          expect.objectContaining({ require_pkce: pkce }),
+        ),
+      );
+      unmount();
+      vi.clearAllMocks();
+    }
+  });
+
   // ─── G-A: native app sign-in trust ─────────────────────────────────────────
 
   it("saves a configured native sign-in block whole, with the token-exchange block", async () => {

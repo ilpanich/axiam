@@ -674,7 +674,10 @@ fn publisher_site(mail_type: &MailType) -> PublisherSite {
             keys: &["token", "action_url", "expiry_time"],
         },
         MailType::EmailVerification => PublisherSite {
-            file: "crates/axiam-api-rest/src/handlers/email_verification.rs",
+            // The builder moved out of the REST handler into the auth service
+            // (`verification_mail`) so the sign-in paths that re-send an
+            // activation mail share one construction (U-5).
+            file: "crates/axiam-auth/src/verification.rs",
             keys: &["token", "action_url", "expiry_time"],
         },
         MailType::Notification => PublisherSite {

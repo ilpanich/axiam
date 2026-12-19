@@ -5,6 +5,7 @@ use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::email_verification::{
     CreateEmailVerificationToken, EmailVerificationRedemption,
 };
+use axiam_core::models::mail::{MailType, OutboundMailMessage};
 use axiam_core::models::user::{User, UserStatus};
 use axiam_core::repository::{
     EmailVerificationTokenRepository, FederationLinkRepository, UserRepository,
@@ -36,12 +37,12 @@ pub fn verification_mail(
     email: &str,
     raw_token: &str,
     expires_at: chrono::DateTime<Utc>,
-) -> axiam_core::models::mail::OutboundMailMessage {
+) -> OutboundMailMessage {
     let verify_url = config.public_link(&format!(
         "/auth/verify-email?token={raw_token}&tenant_id={tenant_id}"
     ));
-    axiam_core::models::mail::OutboundMailMessage {
-        mail_type: axiam_core::models::mail::MailType::EmailVerification,
+    OutboundMailMessage {
+        mail_type: MailType::EmailVerification,
         tenant_id,
         org_id,
         user_id,

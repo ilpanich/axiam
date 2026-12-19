@@ -1125,8 +1125,8 @@ where
             .await
             .map_err(|e| match e {
                 // The mapped username or email is another account's. Its own
-                // variant so native sign-in can answer it as a refusal (F4-W2-10);
-                // the browser callback maps both variants the same.
+                // variant so native sign-in can answer it as a refusal (F4-W2-10)
+                // and the browser callback as a 409 (U-2a).
                 AxiamError::AlreadyExists { .. } => {
                     FederationError::ProvisioningConflict(format!("Failed to create user: {e}"))
                 }

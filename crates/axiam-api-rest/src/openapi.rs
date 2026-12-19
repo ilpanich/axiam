@@ -381,6 +381,7 @@ use crate::handlers;
         handlers::federation::get,
         handlers::federation::update,
         handlers::federation::delete,
+        handlers::federation_login::federation_callback_urls,
         handlers::federation::oidc_authorize,
         handlers::federation::oidc_callback,
         // SAML SP paths live in `SamlApiDoc` (feature-gated) and are merged in
@@ -626,6 +627,7 @@ use crate::handlers;
         handlers::federation::FederationLinkResponse,
         handlers::federation_login::PublicFederationProvider,
         handlers::federation_login::PublicFederationProvidersResponse,
+        handlers::federation_login::FederationCallbackUrlsResponse,
         handlers::federation_login::OAuth2StartRequest,
         handlers::federation_login::OAuth2StartResponse,
         handlers::federation_login::OAuth2CallbackRequest,

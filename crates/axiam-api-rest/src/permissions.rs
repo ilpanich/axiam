@@ -1206,6 +1206,11 @@ pub const ROUTE_PERMISSION_MAP: &[(&str, &str, &str)] = &[
     // Federation
     ("GET", "/api/v1/federation-configs", "federation:list"),
     ("POST", "/api/v1/federation-configs", "federation:create"),
+    (
+        "GET",
+        "/api/v1/federation-configs/callback-urls",
+        "federation:create",
+    ),
     ("GET", "/api/v1/federation-configs/{id}", "federation:get"),
     (
         "PUT",

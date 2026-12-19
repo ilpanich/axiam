@@ -80,6 +80,13 @@ EXCLUDED_TAGS: dict[str, str] = {
 
 # Individual routes excluded from an otherwise-included tag.
 EXCLUDED_OPERATIONS: dict[tuple[str, str], str] = {
+    ("GET", "/api/v1/federation-configs/callback-urls"): (
+        "U-2a -- read-only hint for the admin UI's provider form: the redirect "
+        "URL(s) to register at an identity provider, derived from the "
+        "deployment's issuer and SSO_SPA_ORIGINS. An SDK configuring a provider "
+        "already knows its own deployment's origin; it is deliberately not "
+        "management surface, and promoting it later is additive"
+    ),
     ("POST", "/api/v1/organizations"): (
         "§27.0 boundary -- provisioning an organization is a platform-operator "
         "act performed out of band, never from a tenant-scoped SDK client"

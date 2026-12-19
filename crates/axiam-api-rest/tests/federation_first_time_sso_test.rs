@@ -1082,6 +1082,15 @@ enum IdTokenSigner {
 /// `/oidc/callback` — with the tenant suspended between start and callback
 /// when `suspended`.
 async fn run_oidc_callback(suspended: bool, signer: IdTokenSigner) -> CallbackOutcome {
+    run_oidc_callback_as(suspended, signer, "suspended-sso-user@example.com").await
+}
+
+/// [`run_oidc_callback`] for an IdP that asserts `email` for the subject.
+async fn run_oidc_callback_as(
+    suspended: bool,
+    signer: IdTokenSigner,
+    email: &str,
+) -> CallbackOutcome {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let admin_token = mint_token(
@@ -1180,7 +1189,7 @@ async fn run_oidc_callback(suspended: bool, signer: IdTokenSigner) -> CallbackOu
             "exp": now + 3600,
             "iat": now,
             "nonce": nonce,
-            "email": "suspended-sso-user@example.com",
+            "email": email,
         }),
         &signing_key,
         "mock-idp-kid",
@@ -1471,4 +1480,88 @@ async fn an_unverified_social_callback_answers_alike_for_a_suspended_and_an_acti
             (0, 0, 0)
         );
     }
+}
+
+/// U-2a — a first sign-in through a provider whose verified email already
+/// belongs to a local account is a conflict the person can act on (409 with the
+/// reason), not a server error. It creates no user, no link and no session.
+#[actix_rt::test]
+async fn a_first_federated_sign_in_for_an_existing_local_email_is_a_409_not_a_500() {
+    // `admin@example.com` is the fixture's local administrator.
+    let out = run_oidc_callback_as(false, IdTokenSigner::Idp, "admin@example.com").await;
+
+    assert_eq!(out.status, 409, "body: {}", out.body);
+    assert_eq!(out.body["error"], "conflict");
+    let message = out.body["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("not linked") && message.contains("password"),
+        "the message must say what to do: {message}"
+    );
+    assert!(
+        !message.contains("admin@example.com"),
+        "the message must not echo the account: {message}"
+    );
+    assert!(!out.sets_session);
+    assert_eq!((out.users, out.federation_links), (0, 0));
+}
+
+/// U-2a — the redirect / callback URLs an operator registers at a provider come
+/// from the server, built from the effective issuer and `SSO_SPA_ORIGINS`.
+#[actix_rt::test]
+async fn the_callback_urls_are_built_by_the_server_from_issuer_and_spa_origins() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = AuthConfig {
+        oauth2_issuer_url: "https://iam.example.com".into(),
+        ..test_auth_config()
+    };
+    let admin_token = mint_token(
+        &auth,
+        create_admin_user(&db, tenant_id).await,
+        tenant_id,
+        org_id,
+    );
+    let app = test_app!(db, auth, Arc::new(JwksCache::new_allow_private_networks()));
+
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri("/api/v1/federation-configs/callback-urls")
+            .insert_header(("Authorization", format!("Bearer {admin_token}")))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 200);
+    let body: serde_json::Value = test::read_body_json(resp).await;
+
+    assert_eq!(
+        body["spa_callback_urls"],
+        json!([
+            "https://iam.example.com/auth/sso/callback",
+            "https://spa.example.com/auth/sso/callback"
+        ])
+    );
+    assert_eq!(
+        body["oidc_form_post_url"],
+        "https://iam.example.com/api/v1/auth/federation/oidc/callback/form"
+    );
+    if cfg!(feature = "saml") {
+        assert_eq!(
+            body["saml_acs_url"],
+            "https://iam.example.com/api/v1/auth/federation/saml/acs/form"
+        );
+    } else {
+        assert!(body["saml_acs_url"].is_null());
+    }
+
+    // Not a config id: `/federation-configs/{id}` must not capture the path.
+    let anon = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri("/api/v1/federation-configs/callback-urls")
+            .to_request(),
+    )
+    .await;
+    assert_eq!(anon.status().as_u16(), 401);
 }

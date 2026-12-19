@@ -1519,6 +1519,11 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
                     .route(web::post().to(handlers::federation::create::<C>))
                     .route(web::get().to(handlers::federation::list::<C>)),
             )
+            // Registered before `{id}`, which would capture it.
+            .service(
+                web::resource("/federation-configs/callback-urls")
+                    .route(web::get().to(handlers::federation_login::federation_callback_urls::<C>)),
+            )
             .service(
                 web::resource("/federation-configs/{id}")
                     .route(web::get().to(handlers::federation::get::<C>))

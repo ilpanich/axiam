@@ -505,7 +505,43 @@ export interface FederationLink {
 const BASE = "/api/v1/federation-configs";
 const LINKS_BASE = "/api/v1/federation-links";
 
+/**
+ * The URLs to register at an identity provider, as the server builds them from
+ * the deployment's effective issuer and its configured SPA origins
+ * (`GET /api/v1/federation-configs/callback-urls`). The UI never composes one.
+ */
+export interface FederationCallbackUrls {
+  /** OIDC and OAuth2 providers: the SPA callback route, one per allowed origin. */
+  spa_callback_urls: string[];
+  /** Sign in with Apple (`response_mode=form_post`): the server form callback. */
+  oidc_form_post_url: string | null;
+  /** SAML providers: the assertion consumer service URL. */
+  saml_acs_url: string | null;
+}
+
+/**
+ * Which of the server-built URLs a provider of this kind/protocol registers.
+ * Apple posts to the server, SAML posts to the ACS, everyone else redirects the
+ * browser to the SPA.
+ */
+export function callbackUrlsFor(
+  urls: FederationCallbackUrls,
+  kind: ProviderKind,
+  protocol: FederationProtocol,
+): string[] {
+  if (protocol === "Saml") return urls.saml_acs_url ? [urls.saml_acs_url] : [];
+  if (kind === "apple") {
+    return urls.oidc_form_post_url ? [urls.oidc_form_post_url] : [];
+  }
+  return urls.spa_callback_urls ?? [];
+}
+
 export const federationService = {
+  getCallbackUrls: (): Promise<FederationCallbackUrls> =>
+    api
+      .get<FederationCallbackUrls>(`${BASE}/callback-urls`)
+      .then((r) => r.data),
+
   getAll: (): Promise<FederationConfig[]> =>
     fetchAllPages<FederationConfig>(BASE),
 

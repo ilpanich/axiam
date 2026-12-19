@@ -10,7 +10,7 @@
       "name": "Apache-2.0"
     },
     "version": "1.6.0",
-    "x-axiam-spec-digest": "sha256:0cc264584ea6e63da0553683cce5142bf3fb1c9288676c8f030e08b3226ba99b"
+    "x-axiam-spec-digest": "sha256:f07f7334559baca19e036d5ef474039b2382ca4daceb115e39e43e0771218232"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -3627,6 +3627,32 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/FederationConfigResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/federation-configs/callback-urls": {
+      "get": {
+        "tags": [
+          "federation"
+        ],
+        "summary": "`GET /api/v1/federation-configs/callback-urls`",
+        "operationId": "federation_callback_urls",
+        "responses": {
+          "200": {
+            "description": "The redirect / callback URLs to register at an identity provider, built from this deployment's issuer and SPA origins",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FederationCallbackUrlsResponse"
                 }
               }
             }
@@ -20715,6 +20741,36 @@
           "fail_closed",
           "fail_open"
         ]
+      },
+      "FederationCallbackUrlsResponse": {
+        "type": "object",
+        "description": "The URLs an operator registers at an identity provider (U-2a).\n\n`GET /api/v1/federation-configs/callback-urls`. Built by the server from the\nsame two values that decide where a sign-in may return —\n`AuthConfig::effective_issuer()` and `AXIAM__AUTH__SSO_SPA_ORIGINS` — so what\nthe admin UI shows is by construction what [`require_deployment_spa_origin`]\nwill accept. Contains no secret.",
+        "required": [
+          "spa_callback_urls"
+        ],
+        "properties": {
+          "oidc_form_post_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Sign in with Apple (`response_mode=form_post`): the server endpoint\nApple posts to. `null` when the issuer is not a usable HTTPS origin."
+          },
+          "saml_acs_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SAML providers: the assertion consumer service URL. `null` when the\nissuer is not a usable HTTPS origin, or this build has no SAML."
+          },
+          "spa_callback_urls": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "OIDC and OAuth2 providers (Google, Microsoft, GitHub, Facebook, generic):\nthe SPA callback route on the issuer's origin first, then on each\norigin in `AXIAM__AUTH__SSO_SPA_ORIGINS`. Register the one for the\naddress users sign in from."
+          }
+        }
       },
       "FederationConfigResponse": {
         "type": "object",

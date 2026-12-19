@@ -80,6 +80,66 @@ describe("FederationPage", () => {
 
   // ─── Create: field-level validation ────────────────────────────────────────
 
+  // ─── Create: the callback URL, before anything is saved (U-2a) ──────────────
+
+  const callbackUrls = {
+    spa_callback_urls: [
+      "https://iam.example.com/auth/sso/callback",
+      "https://spa.example.com/auth/sso/callback",
+    ],
+    oidc_form_post_url:
+      "https://iam.example.com/api/v1/auth/federation/oidc/callback/form",
+    saml_acs_url: "https://iam.example.com/api/v1/auth/federation/saml/acs/form",
+  };
+
+  function mockGets() {
+    apiMock.get.mockImplementation((url: string) =>
+      Promise.resolve(
+        url.endsWith("/callback-urls") ? res(callbackUrls) : res(configs),
+      ),
+    );
+  }
+
+  it("shows the server-built redirect URI in the create form, before save, and follows the provider", async () => {
+    mockGets();
+    renderWithProviders(<FederationPage />);
+    await userEvent.click(await screen.findByRole("button", { name: /New Config/ }));
+    const dialog = screen.getByRole("dialog");
+
+    // Default provider is an OIDC one: the SPA callback(s), one per origin.
+    expect(
+      await within(dialog).findByText("https://iam.example.com/auth/sso/callback"),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("https://spa.example.com/auth/sso/callback"),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getAllByRole("button", { name: "Copy redirect URI" }),
+    ).toHaveLength(2);
+    expect(apiMock.get).toHaveBeenCalledWith("/api/v1/federation-configs/callback-urls");
+    expect(apiMock.post).not.toHaveBeenCalled();
+
+    await userEvent.selectOptions(within(dialog).getByLabelText("Provider *"), "apple");
+    expect(
+      await within(dialog).findByText(
+        "https://iam.example.com/api/v1/auth/federation/oidc/callback/form",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).queryByText("https://iam.example.com/auth/sso/callback"),
+    ).not.toBeInTheDocument();
+
+    await userEvent.selectOptions(
+      within(dialog).getByLabelText("Provider *"),
+      "generic_saml",
+    );
+    expect(
+      await within(dialog).findByText(
+        "https://iam.example.com/api/v1/auth/federation/saml/acs/form",
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("requires a provider before creating", async () => {
     apiMock.get.mockResolvedValue(res(configs));
     renderWithProviders(<FederationPage />);

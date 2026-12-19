@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Plus, Pencil, Trash2 } from "lucide-react";
 import {
   federationService,
+  callbackUrlsFor,
   validateTokenExchangeTrust,
   validateNativeLoginTrust,
   DEFAULT_NATIVE_LOGIN_TRUST,
@@ -42,6 +43,7 @@ import { cn, formatDate } from "@/lib/utils";
 import { useToast } from "@/hooks/useToast";
 import { getApiErrorMessage } from "@/lib/apiError";
 import { ToggleField } from "@/components/shared";
+import { CopyValue } from "@/pages/saml/CopyValue";
 
 // ─── Protocol badge ─────────────────────────────────────────────────────────
 
@@ -209,6 +211,67 @@ const SELECT_CLASS = cn(
   "transition-colors duration-200",
 );
 
+/**
+ * The redirect / callback URL to register at the provider.
+ *
+ * Read from the server rather than composed here: it depends on the
+ * deployment's issuer and on `AXIAM__AUTH__SSO_SPA_ORIGINS`, neither of which
+ * the browser can know. It follows the provider kind and protocol live, so it
+ * is on screen before the config is saved — the provider's console is usually
+ * where the operator is *while* filling this form in.
+ */
+function CallbackUrlHint({
+  providerKind,
+  protocol,
+  idPrefix,
+}: {
+  providerKind: ProviderKind;
+  protocol: FederationProtocol;
+  idPrefix: string;
+}) {
+  const { data } = useQuery({
+    queryKey: ["federation-callback-urls"],
+    queryFn: federationService.getCallbackUrls,
+    staleTime: 5 * 60_000,
+  });
+  // Tolerate an answer of the wrong shape: this is a hint, never a reason to
+  // break the form.
+  const urls =
+    data && typeof data === "object" && !Array.isArray(data)
+      ? callbackUrlsFor(data, providerKind, protocol)
+      : [];
+  if (urls.length === 0) return null;
+  const isSaml = protocol === "Saml";
+  return (
+    <div
+      className="space-y-1.5 rounded-md border border-primary/20 bg-white/5 p-3"
+      data-testid={`${idPrefix}-callback-urls`}
+    >
+      <p className="text-sm font-medium">
+        {isSaml
+          ? "Assertion consumer service (ACS) URL"
+          : urls.length > 1
+            ? "Redirect URIs"
+            : "Redirect URI"}
+      </p>
+      <p className="text-xs text-muted-foreground">
+        {isSaml
+          ? "Register this as the ACS URL at the identity provider."
+          : "Register this as an authorized redirect URI at the provider."}
+        {urls.length > 1 &&
+          " Register the one for the address your users sign in from; several are listed because this deployment serves its sign-in page from more than one origin."}
+      </p>
+      <ul className="space-y-1">
+        {urls.map((u) => (
+          <li key={u}>
+            <CopyValue label="redirect URI" value={u} />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function ConfigFields(props: ConfigFieldsProps) {
   const {
     provider,
@@ -313,6 +376,12 @@ function ConfigFields(props: ConfigFieldsProps) {
           </p>
         </div>
       )}
+
+      <CallbackUrlHint
+        providerKind={providerKind}
+        protocol={protocol}
+        idPrefix={idPrefix}
+      />
 
       <div className="space-y-2">
         <Label htmlFor={`${idPrefix}-protocol`}>Protocol *</Label>

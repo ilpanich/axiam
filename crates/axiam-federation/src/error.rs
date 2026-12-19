@@ -39,8 +39,8 @@ pub enum FederationError {
     /// Provisioning a first-time federated user collided with an existing
     /// account's username or email (a UNIQUE violation). Kept apart from
     /// [`Self::ProvisioningFailed`] so native sign-in can refuse it as a token
-    /// problem rather than a server error (F4-W2-10); every other caller maps
-    /// it exactly as before (`Internal`).
+    /// problem rather than a server error (F4-W2-10); the browser callbacks
+    /// map it to a `409` with [`UNLINKED_ACCOUNT_MESSAGE`] (U-2a).
     #[error("User provisioning failed: {0}")]
     ProvisioningConflict(String),
 
@@ -237,7 +237,22 @@ impl From<FederationError> for axiam_core::error::AxiamError {
             FederationError::TenantGone => axiam_core::error::AxiamError::AuthenticationFailed {
                 reason: "invalid federation request".into(),
             },
+            // A first sign-in whose verified email (or mapped username) is
+            // already another account's. The person has a way forward, so this
+            // is a 409 they can act on, not a 500 (U-2a). The text is fixed:
+            // it names neither the address nor the account, and it is only
+            // reachable after the provider authenticated the caller and
+            // vouched for the email, so it tells them nothing about an address
+            // they have not proven control of.
+            FederationError::ProvisioningConflict(_) => axiam_core::error::AxiamError::Conflict {
+                reason: UNLINKED_ACCOUNT_MESSAGE.into(),
+            },
             other => axiam_core::error::AxiamError::Internal(other.to_string()),
         }
     }
 }
+
+/// What a person is told when the provider's verified email already belongs to
+/// a local account that is not linked to that provider.
+pub const UNLINKED_ACCOUNT_MESSAGE: &str = "This account is not linked to this identity provider. \
+     Sign in with your password and link it from your profile, or ask your administrator.";

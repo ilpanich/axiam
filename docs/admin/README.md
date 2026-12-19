@@ -16,6 +16,9 @@ change sends to the previous address, the lock its link applies, and the
 reviewer's unlock under `users:review_lock_reports`),
 [Email delivery](email-delivery.md) (org/tenant inheritance, the delivery
 self-test, per-provider sender-domain requirements),
+[Federation providers](federation-providers.md) (the redirect / callback URL
+to register at each identity provider, and the answer for an email that
+already belongs to a local account),
 [The browser login hop](browser-login-hop.md) (`browser_sso`: letting a
 third-party relying party's redirect reach a sign-in page, the
 `SameSite=Lax` OP cookie and what it costs, the 60-second PAR window),

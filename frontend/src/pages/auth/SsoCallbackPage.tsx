@@ -208,6 +208,12 @@ function errorMessageFor(code: string, providerName: string): string {
 
 /** The message for a failure on AXIAM's own completion call. */
 function completionMessage(err: unknown, providerName: string): string {
+  if (getApiErrorStatus(err) === 409) {
+    // The provider vouched for an email that already belongs to a local
+    // account which is not linked to it. Not a generic failure: the person has
+    // a way forward, and it is not "try again".
+    return `This account is not linked to ${providerName}. Sign in with your password and link it from your profile, or ask your administrator.`;
+  }
   if (getApiErrorStatus(err) === 401) {
     // The single-use state or handoff row was missing or expired — which is
     // one message, because the server deliberately does not distinguish them,

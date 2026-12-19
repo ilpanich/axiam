@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { useState } from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { TokenExchangeTrustEditor } from "./TokenExchangeTrustEditor";
@@ -273,6 +273,22 @@ describe("TokenExchangeTrustEditor", () => {
         },
       }),
     );
+  });
+
+  it("says the Refuse option is about token exchange, not browser sign-in", () => {
+    render(<Harness onTrust={vi.fn()} />);
+
+    const select = screen.getByLabelText("Unknown subjects");
+    expect(
+      within(select).getByRole("option", { name: /token exchange only/i }),
+    ).toBeInTheDocument();
+    // The old label read as a rule for every sign-in.
+    expect(
+      screen.queryByText(/the user must already be linked/i),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/does not affect browser\s+sign-in/i),
+    ).toBeInTheDocument();
   });
 
   it("switches unknown subjects to just-in-time provisioning", async () => {

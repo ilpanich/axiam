@@ -151,6 +151,25 @@ describe("SsoCallbackPage", () => {
   });
 
   /**
+   * U-2a — a provider-verified email that already belongs to an unlinked local
+   * account answers 409. It must not read as a generic failure or an expiry.
+   */
+  it("explains an existing unlinked account instead of a generic error", async () => {
+    rememberPendingSso({ protocol: "OidcConnect", displayName: "Google" });
+    apiMock.post.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 409, data: { error: "conflict", message: "x" } },
+    });
+    renderWithProviders(<SsoCallbackPage />, {
+      route: "/auth/sso/callback?code=c&state=s",
+    });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/not linked to Google/);
+    expect(alert).toHaveTextContent(/Sign in with your password/);
+    expect(alert).toHaveTextContent(/ask your administrator/);
+  });
+
+  /**
    * The server's own reason wins on a 401 where it has one: "verify your email
    * at GitHub" and "start again" are not the same instruction.
    */

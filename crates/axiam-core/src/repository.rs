@@ -2017,6 +2017,10 @@ pub trait AuditLogRepository: Send + Sync {
     /// - known PII metadata keys (`email`, `username`, `name`, etc.) → `[redacted]`
     /// - `resource_id` → nil UUID where it equals `user_id`
     ///
+    /// The scrub covers every tenant of the organization `tenant_id` belongs to
+    /// (an organization principal's rows land in the tenant it acted in), and
+    /// no other organization's. The returned count is the home tenant's.
+    ///
     /// Except the erasure's own record (#784): a `gdpr.user_pseudonymized` row
     /// whose `metadata.pseudonym` is `pseudonym` names the erased account as
     /// its actor on purpose, and carries no PII. A unit stalled past its

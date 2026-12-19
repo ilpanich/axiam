@@ -935,3 +935,69 @@ async fn the_listing_order_is_index_served() {
     assert!(!plan.contains("TableScan"), "{plan}");
     assert!(!plan.contains("Sort"), "no sort over the rows: {plan}");
 }
+
+/// N15 (SB-15): an organization principal acting in a sibling tenant writes
+/// audit rows to THAT tenant with its own user id as actor. The erasure runs
+/// with the principal's home tenant, so the scrub must reach every tenant of
+/// the same organization -- and none of another organization's.
+#[tokio::test]
+async fn pseudonymize_actor_reaches_every_tenant_of_the_organization_only() {
+    let (db, tenant_a) = setup().await;
+    let orgs = SurrealOrganizationRepository::new(db.clone());
+    let tenants = SurrealTenantRepository::new(db.clone());
+    let home = tenants.get_by_id(tenant_a).await.unwrap();
+    let tenant_b = tenants
+        .create(CreateTenant {
+            organization_id: home.organization_id,
+            kind: TenantKind::Standard,
+            name: "Sibling".into(),
+            slug: "sibling".into(),
+            metadata: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let other_org = orgs
+        .create(CreateOrganization {
+            name: "Other".into(),
+            slug: "other".into(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    let tenant_c = tenants
+        .create(CreateTenant {
+            organization_id: other_org.id,
+            kind: TenantKind::Standard,
+            name: "Foreign".into(),
+            slug: "foreign".into(),
+            metadata: None,
+        })
+        .await
+        .unwrap()
+        .id;
+
+    let repo = SurrealAuditLogRepository::new(db);
+    let user_id = Uuid::new_v4();
+    let mut ids = Vec::new();
+    for t in [tenant_a, tenant_b, tenant_c] {
+        let mut e = entry(t, user_id, "users.delete", AuditOutcome::Success, None);
+        e.ip_address = Some("192.0.2.1".into());
+        ids.push((t, repo.append(e).await.unwrap().id));
+    }
+
+    repo.pseudonymize_actor(tenant_a, user_id, "DELETED_USER_deadbeef")
+        .await
+        .unwrap();
+
+    for (t, id) in ids {
+        let row = repo.get_by_ids(t, &[id]).await.unwrap().remove(0);
+        if t == tenant_c {
+            assert_eq!(row.actor_id, user_id, "another organization is untouched");
+            assert!(row.ip_address.is_some());
+        } else {
+            assert_eq!(row.actor_id, Uuid::nil(), "tenant {t} actor scrubbed");
+            assert!(row.ip_address.is_none(), "tenant {t} ip scrubbed");
+        }
+    }
+}

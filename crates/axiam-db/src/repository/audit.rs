@@ -45,7 +45,7 @@ use crate::helpers::{CountRow, paginate, take_first_or_not_found};
 /// action names. The `IF` per field leaves every other field as it was.
 const ERASE_GRANTEE_SQL: &str = "\
     LET $rows = (SELECT VALUE id FROM audit_log \
-        WHERE tenant_id = $tenant_id \
+        WHERE tenant_id IN $tenant_ids \
         AND action IN ['network_role.assigned', 'network_role.unassigned', \
                        'network_role.assign_refused', 'network_role.unassign_refused'] \
         AND ((action IN ['network_role.assigned', 'network_role.unassigned'] \
@@ -371,6 +371,30 @@ impl<C: Connection> SurrealAuditLogRepository<C> {
 }
 
 impl<C: Connection> SurrealAuditLogRepository<C> {
+    /// Ids (as strings) of every tenant of the organization `tenant_id`
+    /// belongs to, itself included. Falls back to `[tenant_id]` when the
+    /// tenant row is gone, so the scrub never narrows below the home tenant.
+    async fn organization_tenant_ids(&self, tenant_id: Uuid) -> AxiamResult<Vec<String>> {
+        let home = tenant_id.to_string();
+        let mut r = self
+            .db
+            .current()
+            .query(
+                "SELECT VALUE meta::id(id) FROM tenant WHERE organization_id = \
+                 (SELECT VALUE organization_id FROM tenant WHERE meta::id(id) = $tenant_id)[0]",
+            )
+            .bind(("tenant_id", home.clone()))
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(|e| DbError::Migration(e.to_string()))?;
+        let mut ids: Vec<String> = r.take(0).map_err(DbError::from)?;
+        if !ids.contains(&home) {
+            ids.push(home);
+        }
+        Ok(ids)
+    }
+
     /// Write one already-minimised entry under `id`.
     async fn create_one(&self, id: Uuid, input: CreateAuditLogEntry) -> AxiamResult<AuditLogEntry> {
         let organization_id_str = system_partition_organization(&input);
@@ -613,6 +637,11 @@ impl<C: Connection> AuditLogRepository for SurrealAuditLogRepository<C> {
         let nil_uuid = Uuid::nil().to_string();
         let user_id_str = user_id.to_string();
         let tenant_id_str = tenant_id.to_string();
+        // N15: an organization principal acting in a sibling tenant writes its
+        // audit rows to THAT tenant with its own id as actor, so the scrub
+        // covers every tenant of the subject's organization (tombstoned ones
+        // included) and never another organization's.
+        let scope_tenant_ids = self.organization_tenant_ids(tenant_id).await?;
         let pii_keys = ["email", "username", "name", "display_name", "phone"];
         let redacted_value = json!("[redacted]");
 
@@ -643,7 +672,7 @@ impl<C: Connection> AuditLogRepository for SurrealAuditLogRepository<C> {
              metadata.actor_pseudonym = $pseudonym, \
              ip_address = NONE, \
              metadata.forwarded_for_claimed = NONE{} \
-             WHERE tenant_id = $tenant_id AND actor_id = $user_id \
+             WHERE tenant_id IN $tenant_ids AND actor_id = $user_id \
              AND NOT (action = 'gdpr.user_pseudonymized' AND metadata.pseudonym = $pseudonym)",
             pii_set
         );
@@ -653,7 +682,7 @@ impl<C: Connection> AuditLogRepository for SurrealAuditLogRepository<C> {
             .query(&q1_sql)
             .bind(("nil_uuid", nil_uuid.clone()))
             .bind(("pseudonym", pseudonym.to_string()))
-            .bind(("tenant_id", tenant_id_str.clone()))
+            .bind(("tenant_ids", scope_tenant_ids.clone()))
             .bind(("user_id", user_id_str.clone()))
             .await
             .map_err(DbError::from)?
@@ -666,10 +695,10 @@ impl<C: Connection> AuditLogRepository for SurrealAuditLogRepository<C> {
             .current()
             .query(
                 "UPDATE audit_log SET resource_id = $nil_uuid \
-                 WHERE tenant_id = $tenant_id AND resource_id = $user_id",
+                 WHERE tenant_id IN $tenant_ids AND resource_id = $user_id",
             )
             .bind(("nil_uuid", nil_uuid.clone()))
-            .bind(("tenant_id", tenant_id_str.clone()))
+            .bind(("tenant_ids", scope_tenant_ids.clone()))
             .bind(("user_id", user_id_str.clone()))
             .await
             .map_err(DbError::from)?
@@ -705,7 +734,7 @@ impl<C: Connection> AuditLogRepository for SurrealAuditLogRepository<C> {
             .current()
             .query(ERASE_GRANTEE_SQL)
             .bind(("nil_uuid", nil_uuid.clone()))
-            .bind(("tenant_id", tenant_id_str.clone()))
+            .bind(("tenant_ids", scope_tenant_ids.clone()))
             .bind(("user_id", user_id_str.clone()))
             .await
             .map_err(DbError::from)?

@@ -174,7 +174,9 @@ invoked as a deliberate additional step rather than an always-on default.
   no longer references the original email, and — since W7 — `phone_number`,
   `phone_number_verified_at` and `address` are cleared).
 - `AuditLogRepository::pseudonymize_actor` rewrites every audit row where the
-  deleted user was the actor: `actor_id` becomes the **nil UUID**, an
+  deleted user was the actor, in **every tenant of the user's organization**
+  (an organization principal acting in a sibling tenant writes its rows there;
+  N15), and in no other organization: `actor_id` becomes the **nil UUID**, an
   `actor_pseudonym` metadata field is set to the pseudonym, the original
   user UUID no longer appears anywhere in the row, and `ip_address` is
   nulled, together with the request row's second client address,

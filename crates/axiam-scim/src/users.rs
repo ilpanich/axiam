@@ -1163,7 +1163,18 @@ pub async fn patch<C: Connection + Clone>(
 }
 
 /// `DELETE /scim/v2/Users/{id}`
+///
+/// The endpoint an identity provider calls when someone leaves. It ends every
+/// credential of the account before the row is tombstoned (SB-14, audit lead
+/// N14), through the routine the administrator's `DELETE /api/v1/users/{id}`
+/// and the Art. 17 purge also run: sessions and refresh tokens, federation
+/// links, passkeys, password history, the OPAQUE record, SCIM provisioning
+/// tokens, group memberships and role assignments, and the account's `User`
+/// certificates, revoked (and so on their issuers' revocation lists) while the
+/// account's names, which certificates issued without a binding are matched
+/// by, are still on the row.
 pub async fn delete<C: Connection + Clone>(
+    http_req: HttpRequest,
     user: ScimPrincipal,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
@@ -1172,43 +1183,64 @@ pub async fn delete<C: Connection + Clone>(
     require_scim_provision(&user, authz.get_ref().as_ref()).await?;
     let id = path.into_inner();
     require_first_party_for_own_record(&user, id)?;
-    // G-5 (D-53 (2)): the subject of an `account-purged` is captured **before**
-    // the write — afterwards the row holds no address. A user that cannot be
-    // read is one the delete below refuses, so nothing is lost by `ok()`.
-    let purged_subject = state
-        .user_repo
-        .get_by_id(user.tenant_id(), id)
-        .await
-        .ok()
-        .map(|u| SsfSubject::from_user(&u));
-    state.user_repo.delete(user.tenant_id(), id).await?;
+    let tenant_id = user.tenant_id();
+    // The account as it is before anything is written: the certificate
+    // revocation matches by its names, and G-5 (D-53 (2)) the subject of an
+    // `account-purged` is captured from it — afterwards the row holds no
+    // address. An account that does not exist ends nothing: the delete below
+    // answers 404.
+    let target = match state.user_repo.get_by_id(tenant_id, id).await {
+        Ok(target) => Some(target),
+        Err(AxiamError::NotFound { .. }) => None,
+        Err(error) => return Err(error.into()),
+    };
+    let purged_subject = target.as_ref().map(SsfSubject::from_user);
+
+    // SEC-098 / SB-14: the revocations, the tombstone and the purge are one
+    // cause — one `txn`, an administrator as the initiating entity. The
+    // credentials end first and fail-closed: an error leaves the account as
+    // it was, for the provider's retry, rather than a tombstone with a live
+    // certificate or passkey.
+    let certificates_revoked = with_cause(Some(InitiatingEntity::Admin), async {
+        let mut certificates_revoked = match target.as_ref() {
+            Some(t) => {
+                axiam_api_rest::subject_credentials::end_account_credentials(&state, t)
+                    .await?
+                    .certificates_revoked
+            }
+            None => 0,
+        };
+        state.user_repo.delete(tenant_id, id).await?;
+        if let Some(t) = target.as_ref() {
+            certificates_revoked +=
+                axiam_api_rest::subject_credentials::revoke_late_certificates(&state, t).await;
+        }
+        if let Some(subject) = purged_subject {
+            state.ssf.emitter.account_purged(tenant_id, subject).await;
+        }
+        Ok::<u64, ScimError>(certificates_revoked)
+    })
+    .await?;
 
     authz
         .get_ref()
         .as_ref()
-        .invalidate_subject(user.tenant_id(), id)
+        .invalidate_subject(tenant_id, id)
         .await?;
 
-    // SEC-098: `DELETE /Users/{id}` is a soft delete to `Inactive`, so without
-    // this the offboarded account keeps a live session and a spendable refresh
-    // token. This is the endpoint an IdP calls when someone leaves.
-    //
-    // The revocations and the purge are one cause: one `txn`, an administrator
-    // as the initiating entity.
-    with_cause(Some(InitiatingEntity::Admin), async {
-        revoke_live_credentials(&state, user.tenant_id(), id, "scim.deleted").await;
-        if let Some(subject) = purged_subject {
-            state
-                .ssf
-                .emitter
-                .account_purged(user.tenant_id(), subject)
-                .await;
-        }
-    })
+    axiam_api_rest::subject_credentials::audit_certificates_revoked(
+        &state,
+        tenant_id,
+        user.user_id(),
+        client_ip(&http_req),
+        id,
+        certificates_revoked,
+        "scim_deleted",
+    )
     .await;
 
     state
-        .emit_webhook(user.tenant_id(), "user.deleted", json!({ "id": id }))
+        .emit_webhook(tenant_id, "user.deleted", json!({ "id": id }))
         .await;
 
     Ok(HttpResponse::NoContent().finish())

@@ -1833,3 +1833,173 @@ async fn n5_a_burst_at_the_threshold_gets_at_most_one_real_record() {
         &load_user(&db, tenant_id, user_id).await
     ));
 }
+
+// -----------------------------------------------------------------------
+// N12 (SB-14): an administrator's delete retires the OPAQUE record, and the
+// tombstone cannot be written back to life
+// -----------------------------------------------------------------------
+
+/// A second, active account in the same tenant, signed in by password:
+/// `(access_cookie, csrf_token)`. `AllowAllAuthzChecker` grants it the
+/// administrative permissions the routes below ask for.
+async fn administrator(
+    app: &impl actix_web::dev::Service<
+        actix_http::Request,
+        Response = actix_web::dev::ServiceResponse,
+        Error = actix_web::Error,
+    >,
+    db: &Surreal<TestDb>,
+    org_id: Uuid,
+    tenant_id: Uuid,
+) -> (String, String) {
+    let users = SurrealUserRepository::new(db.clone());
+    let admin = users
+        .create(CreateUser {
+            tenant_id,
+            username: "n12-admin".into(),
+            email: "n12-admin@example.com".into(),
+            password: password().into(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    users
+        .update(
+            tenant_id,
+            admin.id,
+            UpdateUser {
+                status: Some(UserStatus::Active),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let req = test::TestRequest::post()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri("/api/v1/auth/login")
+        .set_json(serde_json::json!({
+            "org_id": org_id,
+            "tenant_id": tenant_id,
+            "username_or_email": "n12-admin",
+            "password": password(),
+        }))
+        .to_request();
+    let resp = test::call_service(app, req).await;
+    assert!(resp.status().is_success(), "the administrator signs in");
+    let mut access = None;
+    let mut csrf = None;
+    for cookie in resp.response().cookies_0_18() {
+        match cookie.name() {
+            "axiam_access" => access = Some(cookie.value().to_string()),
+            "axiam_csrf" => csrf = Some(cookie.value().to_string()),
+            _ => {}
+        }
+    }
+    (access.unwrap(), csrf.unwrap())
+}
+
+/// An authenticated administrative request with the session's cookies and the
+/// double-submit header; returns the status.
+async fn admin_call(
+    app: &impl actix_web::dev::Service<
+        actix_http::Request,
+        Response = actix_web::dev::ServiceResponse,
+        Error = actix_web::Error,
+    >,
+    request: test::TestRequest,
+    (access, csrf): &(String, String),
+) -> u16 {
+    let req = request
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_access",
+            access.clone(),
+        ))
+        .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+            "axiam_csrf",
+            csrf.clone(),
+        ))
+        .insert_header(("X-CSRF-Token", csrf.clone()))
+        .to_request();
+    test::call_service(app, req).await.status().as_u16()
+}
+
+/// N12 — `DELETE /api/v1/users/{id}` removes the account's OPAQUE record (a
+/// password equivalent), and neither `POST /users/{id}/unlock` nor
+/// `PUT /users/{id}` with `status: Active` turns the tombstone back into an
+/// account that signs in with the deleted person's password.
+///
+/// Every part is observed before anything is asserted, so a run on the
+/// unfixed code reports all of them at once.
+#[actix_web::test]
+async fn n12_an_admin_delete_retires_the_opaque_record_and_the_tombstone_stays_dead() {
+    let (db, org_id, tenant_id, user_id, app) = enrolled_app!("n12-delete");
+    assert!(record_exists(&db, tenant_id, user_id).await, "enrolled");
+    let admin = administrator(&app, &db, org_id, tenant_id).await;
+
+    let deleted = admin_call(
+        &app,
+        test::TestRequest::delete().uri(&format!("/api/v1/users/{user_id}")),
+        &admin,
+    )
+    .await;
+    assert_eq!(deleted, 204, "the administrator deletes the account");
+    let record_after_delete = record_exists(&db, tenant_id, user_id).await;
+
+    let unlock = admin_call(
+        &app,
+        test::TestRequest::post().uri(&format!("/api/v1/users/{user_id}/unlock")),
+        &admin,
+    )
+    .await;
+    let put_active = admin_call(
+        &app,
+        test::TestRequest::put()
+            .uri(&format!("/api/v1/users/{user_id}"))
+            .set_json(serde_json::json!({ "status": "Active" })),
+        &admin,
+    )
+    .await;
+    let status_after = SurrealUserRepository::new(db.clone())
+        .get_by_id(tenant_id, user_id)
+        .await
+        .unwrap()
+        .status;
+
+    let tombstone = format!("deleted-{user_id}");
+    let (_, _, finish, _, cookies) =
+        opaque_login(&app, org_id, tenant_id, &tombstone, new_password()).await;
+    let signed_in = cookies.iter().any(|c| c.name() == "axiam_access");
+
+    let observed = (
+        record_after_delete,
+        unlock,
+        put_active,
+        status_after.clone(),
+        finish,
+        signed_in,
+    );
+    eprintln!("n12 observed (record, unlock, put, status, opaque finish, session): {observed:?}");
+    assert!(
+        !record_after_delete,
+        "the OPAQUE record must go with the account"
+    );
+    assert_eq!(
+        unlock, 409,
+        "an unlock must not reactivate a deleted account"
+    );
+    assert_eq!(
+        put_active, 409,
+        "a status write must not reactivate a deleted account"
+    );
+    assert_eq!(
+        status_after,
+        UserStatus::Deleted,
+        "the tombstone stays deleted"
+    );
+    assert_ne!(
+        finish, 200,
+        "the deleted person's password must not sign in"
+    );
+    assert!(!signed_in, "no session for a deleted account");
+}

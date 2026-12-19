@@ -3102,6 +3102,11 @@ where
         Arc::new(password_history_repo.clone()),
         // #533: an erased account's certificates are revoked by the purge.
         Arc::new(cert_repo.clone()),
+        // SB-14 (N13): and its OPAQUE record and SCIM provisioning tokens.
+        Arc::new(axiam_db::SurrealOpaqueCredentialRepository::new(
+            db_handle.clone(),
+        )),
+        Arc::new(axiam_db::SurrealScimTokenRepository::new(db_handle.clone())),
         Arc::new(export_job_repo.clone()),
         Arc::new(consent_repo.clone()),
         Arc::new(tenant_repo.clone()),

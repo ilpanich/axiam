@@ -180,6 +180,18 @@ to flushing the authorization decision cache. Before this was fixed
 (SEC-098), only the decision cache was flushed, so an account deactivated by
 an IdP's offboarding job kept a spendable refresh token.
 
+`DELETE /scim/v2/Users/{id}` ends **every** credential of the account before
+the row is tombstoned, through the same routine as the administrator's
+`DELETE /api/v1/users/{id}` (SB-14): besides sessions and refresh tokens, its
+federation links, passkeys, password history, OPAQUE record and SCIM
+provisioning tokens are deleted, its group memberships and role assignments
+are removed, and its `User` certificates are revoked and so listed on their
+issuers' revocation lists (one `user.certificates_revoked` audit row with the
+count, cause `scim_deleted`). A failure in any step answers an error and
+leaves the account as it was, for the provider's retry. A deleted account
+cannot be reactivated afterwards: the user repository refuses any status write
+on a `Deleted` or `Anonymized` row.
+
 ### Rate limiting
 
 The whole `/scim/v2` scope sits behind **one** rate-limit bucket,

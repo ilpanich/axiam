@@ -188,6 +188,18 @@ invoked as a deliberate additional step rather than an always-on default.
   anonymized row's id as its actor and only the pseudonym and a certificate
   count in its metadata; the scrub never rewrites it, so a unit that runs late
   cannot strip the record of the account it is about (#784, 1.1.2).
+- Before any of that, every credential of the account ends, through
+  `axiam_core::subject_credentials::end_subject_credentials` — the one routine
+  the administrator's delete and SCIM `DELETE /Users/{id}` also run (SB-14,
+  2026-12-18): sessions and refresh tokens, federation links, passkeys,
+  password history, the **OPAQUE registration record** (a password
+  equivalent) and **SCIM provisioning tokens** (both survived an erasure
+  before SB-14, audit lead N13), group memberships and role assignments, and
+  the account's `User` certificates. Every step is fail-closed: the account
+  stays due and no proof is written while any of them remains. The
+  anonymization's own transaction deletes the OPAQUE record and SCIM tokens
+  again, so one written in between does not outlive it, and no status write
+  moves an `Anonymized` (or `Deleted`) row afterwards (`409`).
 - An `erasure_proof` row (pseudonym, tenant_id, user_id, erased_at) is
   written durably, backed by a **`UNIQUE` index on `erasure_proof.user_id`**
   for idempotent-retry safety (Phase 25).
@@ -338,8 +350,16 @@ as the purge above, #533, and kept revoked on their issuers' lists; one
 `user_test.rs::deleting_a_user_revokes_their_user_certificates_and_no_one_elses`,
 and the name match's bounds by
 `user_test.rs::deleting_an_account_leaves_an_older_namesakes_certificate_alone`),
-then deletes the user's WebAuthn credentials, federation identity links and
-password history, and strips their group memberships and role assignments.
+then deletes the user's WebAuthn credentials, federation identity links,
+password history, OPAQUE registration record and SCIM provisioning tokens, and
+strips their group memberships and role assignments — all through the routine
+the Art. 17 pipeline and SCIM `DELETE /scim/v2/Users/{id}` run, before the row
+is touched, and fail-closed (SB-14, 2026-12-18: the OPAQUE record used to
+survive this path, audit lead N12, and the SCIM delete cleared only sessions,
+N14). The tombstone's transaction deletes the OPAQUE record and SCIM tokens
+again, and no status write — `PUT /users/{id}` with a `status`,
+`POST /users/{id}/unlock`, SCIM, a cancelled erasure request — moves a
+`Deleted` row back to life (`409 conflict`).
 
 The row itself survives, holding its id and nothing identifying. Audit entries
 are append-only and reference their actor by id; dropping the row would leave

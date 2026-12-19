@@ -35,6 +35,15 @@ use crate::record_cache::RecordCaches;
 /// CIBA requests (T23.7.1, schema v80) that name the user, their binding
 /// messages and the approval's evidence, and the email-change notices and
 /// account-lock reports (O-7, schema v124) that name the person's addresses.
+///
+/// SB-14 (audit leads N12, N13): and the two credentials keyed on the user id
+/// that no other statement of either path removed — the OPAQUE registration
+/// record (a password equivalent: a status written back on the row would have
+/// let it authenticate the deleted person's password again) and the SCIM
+/// provisioning tokens that authenticate *as* the account. The callers end
+/// every credential before this transaction
+/// (`axiam_core::subject_credentials`); these two are repeated here so that a
+/// record or token written in between does not outlive the tombstone.
 /// Keyed on `$tenant_id` and `$id`, the user's record id, which every statement
 /// binds.
 const SAML_ERASURE_STATEMENTS: &str = "\
@@ -43,7 +52,9 @@ const SAML_ERASURE_STATEMENTS: &str = "\
     DELETE ssf_step_up WHERE tenant_id = $tenant_id AND user_id = $id; \
     DELETE ciba_request WHERE tenant_id = $tenant_id AND user_id = $id; \
     DELETE email_change_notice WHERE tenant_id = $tenant_id AND user_id = $id; \
-    DELETE account_lock_report WHERE tenant_id = $tenant_id AND user_id = $id; ";
+    DELETE account_lock_report WHERE tenant_id = $tenant_id AND user_id = $id; \
+    DELETE opaque_credential WHERE tenant_id = $tenant_id AND user_id = $id; \
+    DELETE scim_token WHERE tenant_id = $tenant_id AND user_id = $id; ";
 
 /// DB-side row struct for queries where the UUID is already known.
 ///
@@ -226,6 +237,14 @@ const DIRECTORY_ACCOUNT_CREDENTIAL: &str = "axiam:directory_account_credential";
 /// the tenant (QR6-4), so the OPAQUE DELETE/CREATE after it never run. Read
 /// back as `NotFound`, the answer a write to a missing user already gave.
 const CREDENTIAL_TARGET_MISSING: &str = "axiam:credential_target_missing";
+
+/// What `update`'s transaction `THROW`s when a status write would move an
+/// account out of `Deleted` or `Anonymized` (SB-14, audit leads N12, N13). A
+/// tombstone holds no credential and no personal data, and the erasure proof
+/// of an anonymized account certifies it is gone; writing `Active` back would
+/// turn it into an account again, under names nobody chose. Read back as
+/// `409 conflict`.
+const TOMBSTONE_STATUS_WRITE: &str = "axiam:tombstone_status_write";
 
 /// SR3-1 (N11): the statement every writer of a user's `status` runs in the
 /// same transaction as its write. It records the new status (`$status`) as the
@@ -951,6 +970,20 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                     ));
                     slot += 3;
                 }
+                if writes_status {
+                    // SB-14 (N12, N13): a deleted or anonymized account stays
+                    // what it is. Read in the transaction, so a concurrent
+                    // delete conflicts with this write and is retried.
+                    q.push_str(
+                        "LET $standing = (SELECT VALUE status FROM type::record('user', $id) \
+                             WHERE tenant_id = $tenant_id)[0]; ",
+                    );
+                    q.push_str(&format!(
+                        "IF $standing IN ['Deleted', 'Anonymized'] AND $standing != $status \
+                             {{ THROW '{TOMBSTONE_STATUS_WRITE}'; }}; "
+                    ));
+                    slot += 2;
+                }
                 q.push_str(&update);
                 q.push_str("; ");
                 if email_changes {
@@ -1091,6 +1124,13 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                     return Err(TxFail::Refused(
                         axiam_auth::error::AuthError::DirectoryAccountPassword.into(),
                     ));
+                }
+                if thrown(&combined, TOMBSTONE_STATUS_WRITE) {
+                    return Err(TxFail::Refused(AxiamError::Conflict {
+                        reason: "the account was deleted; a deleted account cannot be \
+                                 reactivated"
+                            .into(),
+                    }));
                 }
                 if thrown(&combined, CREDENTIAL_TARGET_MISSING) {
                     return Err(TxFail::Db(DbError::NotFound {
@@ -2343,7 +2383,7 @@ impl<C: Connection> SurrealUserRepository<C> {
                 "UPDATE type::record('user', $id) SET \
                  deletion_pending = false, \
                  scheduled_purge_at = NONE, \
-                 status = 'Active', \
+                 status = IF status IN ['Deleted', 'Anonymized'] THEN status ELSE 'Active' END, \
                  updated_at = time::now() \
                  WHERE tenant_id = $tenant_id",
             )

@@ -10,7 +10,7 @@
       "name": "Apache-2.0"
     },
     "version": "1.6.0",
-    "x-axiam-spec-digest": "sha256:a2d761379a52bee59905f3d928f2ae6a52f1f180d5f54007a9ac98fd6e08d8be"
+    "x-axiam-spec-digest": "sha256:a5c3e86bde1a83722d72f1d9ac3cb3660834def38f99e0d87005f5a9fe90e798"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -14400,7 +14400,7 @@
             "description": "User not found"
           },
           "409": {
-            "description": "`conflict`: `status: Active` was sent for an account with an open account-lock report; resolve the report instead"
+            "description": "`conflict`: `status: Active` was sent for an account with an open account-lock report (resolve the report instead), or a status was sent for a deleted or anonymized account, which cannot be reactivated"
           }
         },
         "security": [
@@ -14414,7 +14414,7 @@
           "users"
         ],
         "summary": "`DELETE /api/v1/users/{user_id}`",
-        "description": "Revokes the account's sessions and its still-active `User` certificates —\nthose issued for it (`user_id`), and, for a certificate issued without that\nbinding, those its `metadata.user_id` or subject common name ties to it —\nbefore the account is tombstoned. A revoked certificate goes on its\nissuer's revocation list, and on Vault's for a `vault_pki` issuer through\nthe cleanup job's sweep (#533).",
+        "description": "Ends every credential of the account before it is tombstoned (SB-14):\nsessions and refresh tokens, federation links, passkeys, password history,\nthe OPAQUE record, SCIM provisioning tokens, group memberships and role\nassignments, and its still-active `User` certificates — those issued for it\n(`user_id`), and, for a certificate issued without that binding, those its\n`metadata.user_id` or subject common name ties to it. A revoked certificate goes on its\nissuer's revocation list, and on Vault's for a `vault_pki` issuer through\nthe cleanup job's sweep (#533).",
         "operationId": "delete",
         "parameters": [
           {
@@ -14733,7 +14733,7 @@
           "users"
         ],
         "summary": "`POST /api/v1/users/{user_id}/unlock`",
-        "description": "Resets a locked user account: clears `locked_until`, resets\n`failed_login_attempts` to 0, and sets status back to `Active`.\n\nRefused (`409`) while the account has an open account-lock report (O-7b,\nD-a): that lock is lifted only by the report's own unlock.",
+        "description": "Resets a locked user account: clears `locked_until`, resets\n`failed_login_attempts` to 0, and sets status back to `Active`.\n\nRefused (`409`) while the account has an open account-lock report (O-7b,\nD-a): that lock is lifted only by the report's own unlock.\n\nRefused (`409`) for a deleted or anonymized account too (SB-14, audit lead\nN12): the repository refuses to write a status over a tombstone.",
         "operationId": "unlock",
         "parameters": [
           {
@@ -14762,7 +14762,7 @@
             "description": "User not found"
           },
           "409": {
-            "description": "`conflict`: the account has an open account-lock report; resolve it with `POST /api/v1/account-lock-reports/{id}/unlock`"
+            "description": "`conflict`: the account has an open account-lock report (resolve it with `POST /api/v1/account-lock-reports/{id}/unlock`), or the account was deleted or anonymized and cannot be reactivated"
           }
         },
         "security": [

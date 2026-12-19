@@ -128,8 +128,11 @@ const EXEMPT: &[(&str, &str, &str)] = &[
          network:join",
     ),
     (
-        "crates/axiam-api-rest/src/handlers/users.rs",
-        "delete",
+        // SB-14: the administrator's and SCIM's user delete remove the account's
+        // role assignments through the shared credential routine (this was
+        // `handlers/users.rs::delete` until then).
+        "crates/axiam-core/src/subject_credentials.rs",
+        "remove_role_assignments",
         "a deleted user's assignments are removed; a user is never a device (certificates \
          bind to service accounts only, design note §2), so this only narrows",
     ),

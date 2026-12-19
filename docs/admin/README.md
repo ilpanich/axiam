@@ -259,6 +259,15 @@ every `tenants.*` and `gdpr.*` action (#637). There is no override parameter and
 configurable: an export taken last quarter is not evidence that anyone thought
 about *this* deletion.
 
+The organization's own scope tenant is not deleted this way: it holds every
+organization principal, so the route answers `409` for it, export or not. It
+ends with the organization, through `DELETE /api/v1/organizations/{org_id}`
+once no other tenant is live; from the moment that delete starts until it
+finishes or fails, no tenant can be created in the organization (`409`), and
+a revoked or deleted mTLS trust anchor (an organization CA or a tenant signing
+CA) leaves the serving replica's listener at once, as revoking any anchor CA
+does.
+
 Two permissions are involved: `tenants:export_audit` for the export and
 `tenants:delete` for the deletion. A role that has the second and not the first
 cannot delete a tenant at all, so grant both together.

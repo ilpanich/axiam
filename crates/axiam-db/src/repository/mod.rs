@@ -140,7 +140,10 @@ pub use ssf_event_buffer::SurrealSsfEventBufferRepository;
 pub use ssf_step_up::SurrealSsfStepUpRepository;
 pub use ssf_stream::SurrealSsfStreamRepository;
 pub use sso_handoff_code::SurrealSsoHandoffCodeRepository;
-pub use tenant::{PendingPurgeRecord, SurrealTenantRepository};
+pub use tenant::{
+    ORGANIZATION_BEING_DELETED, ORGANIZATION_SCOPE_NOT_DELETABLE, PendingPurgeRecord,
+    SurrealTenantRepository,
+};
 pub use user::SurrealUserRepository;
 pub use webauthn_attestation_policy::SurrealWebauthnAttestationPolicyRepository;
 pub use webauthn_credential::SurrealWebauthnCredentialRepository;

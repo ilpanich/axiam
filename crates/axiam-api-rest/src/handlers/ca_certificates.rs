@@ -557,7 +557,11 @@ pub async fn revoke<C: Connection + Clone>(
         ));
     }
 
+    // Wave-4 review of SB-13 (L2): a revoked trust anchor leaves the live
+    // listener at once, as flagging it off does.
+    let anchors_before = organization_anchor_ids(state.get_ref(), org_id).await;
     let custodian = state.pki.ca_service.revoke(org_id, id).await?;
+    reload_anchors_if_changed(state.get_ref(), org_id, anchors_before, "CA revoked").await;
     // The organization's own tenant, where the caller's record lives, rather
     // than the CA's: a tenant signing CA's tenant may be deleted and purged
     // while the forward is still pending.
@@ -589,6 +593,68 @@ pub async fn revoke<C: Connection + Clone>(
         );
     }
     Ok(HttpResponse::Ok().json(serde_json::json!({"status": "revoked"})))
+}
+
+/// The ids of `org_id`'s active mTLS trust anchors, every CA of the
+/// organization included (tenant signing CAs too), in the order the anchor
+/// set is built; `None` when they could not be read (logged).
+///
+/// Taken before a CA revocation, a tenant delete or an organization delete,
+/// and compared afterwards by [`reload_anchors_if_changed`] (wave-4 review of
+/// SB-13, L2).
+pub(crate) async fn organization_anchor_ids<C: Connection + Clone>(
+    state: &AppState<C>,
+    org_id: Uuid,
+) -> Option<Vec<Uuid>> {
+    use axiam_core::repository::CaCertificateRepository as _;
+    state.pki.trust_anchor_reloader.as_ref()?;
+    match state.pki.ca_cert_repo.list_mtls_trust_anchors().await {
+        Ok(anchors) => Some(
+            anchors
+                .into_iter()
+                .filter(|ca| ca.organization_id == org_id)
+                .map(|ca| ca.id)
+                .collect(),
+        ),
+        Err(error) => {
+            tracing::warn!(
+                organization_id = %org_id,
+                %error,
+                "could not read the mTLS trust anchors; the listener is reloaded anyway"
+            );
+            None
+        }
+    }
+}
+
+/// Reload the live listener's trust anchors when `org_id`'s active anchors
+/// are no longer `before` ([`organization_anchor_ids`]): a revoked or deleted
+/// anchor leaves the listener serving this request at once rather than at the
+/// next start. A read that failed on either side counts as a change. Not
+/// fatal: the rows are the source of truth every reload and start reads, so a
+/// failure is logged. A deployment with no reloader has nothing to do.
+pub(crate) async fn reload_anchors_if_changed<C: Connection + Clone>(
+    state: &AppState<C>,
+    org_id: Uuid,
+    before: Option<Vec<Uuid>>,
+    context: &'static str,
+) {
+    let Some(reloader) = state.pki.trust_anchor_reloader.as_ref() else {
+        return;
+    };
+    let after = organization_anchor_ids(state, org_id).await;
+    if matches!((&before, &after), (Some(b), Some(a)) if b == a) {
+        return;
+    }
+    if let Err(error) = reloader.reload().await {
+        tracing::error!(
+            organization_id = %org_id,
+            %error,
+            context,
+            "the mTLS trust store could not be reloaded; a revoked or deleted anchor leaves \
+             the listener at the next start"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

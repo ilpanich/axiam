@@ -1001,3 +1001,124 @@ async fn pseudonymize_actor_reaches_every_tenant_of_the_organization_only() {
         }
     }
 }
+
+/// Wave-4 review of SB-15 (M3): the scrub also reaches the organization's own
+/// rows in the system partition (`tenant_id` nil, `organization_id` the
+/// subject's organization) and the rows a purged tenant of the organization
+/// left for the retention sweep (its tenant row is gone; the system log's
+/// `tenants.deleted` record still names its organization). Another
+/// organization's system rows, and a purged tenant of another organization,
+/// are untouched.
+#[tokio::test]
+async fn m3_pseudonymize_actor_reaches_system_rows_and_purged_tenants_of_the_organization() {
+    let (db, home_tenant) = setup().await;
+    let orgs = SurrealOrganizationRepository::new(db.clone());
+    let tenants = SurrealTenantRepository::new(db.clone());
+    let org_id = tenants
+        .get_by_id(home_tenant)
+        .await
+        .unwrap()
+        .organization_id;
+    let other_org = orgs
+        .create(CreateOrganization {
+            name: "Elsewhere".into(),
+            slug: "elsewhere".into(),
+            metadata: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let mut purged = Vec::new();
+    for (org, slug) in [(org_id, "purged-own"), (other_org, "purged-foreign")] {
+        purged.push(
+            tenants
+                .create(CreateTenant {
+                    organization_id: org,
+                    kind: TenantKind::Standard,
+                    name: slug.into(),
+                    slug: slug.into(),
+                    metadata: None,
+                })
+                .await
+                .unwrap()
+                .id,
+        );
+    }
+
+    let repo = SurrealAuditLogRepository::new(db.clone());
+    let user_id = Uuid::new_v4();
+    let operator = Uuid::new_v4();
+    // The organization admin's own rows in the system log, and another
+    // organization's system row naming the same id.
+    let mut system = Vec::new();
+    for org in [org_id, other_org] {
+        let mut e = entry(
+            Uuid::nil(),
+            user_id,
+            "auth.login",
+            AuditOutcome::Success,
+            None,
+        );
+        e.organization_id = Some(org);
+        system.push((org, repo.append(e).await.unwrap().id));
+    }
+    // Rows the purged tenants keep for the retention sweep, then the tenants'
+    // deletion records in the system log, then the purge's removal of the
+    // tenant rows.
+    let mut retained = Vec::new();
+    for (t, org) in [(purged[0], org_id), (purged[1], other_org)] {
+        let row = repo
+            .append(entry(
+                t,
+                user_id,
+                "users.update",
+                AuditOutcome::Success,
+                None,
+            ))
+            .await
+            .unwrap();
+        retained.push((t, org, row.id));
+        let mut deleted = entry(
+            Uuid::nil(),
+            operator,
+            "tenants.deleted",
+            AuditOutcome::Success,
+            Some(t),
+        );
+        deleted.organization_id = Some(org);
+        repo.append(deleted).await.unwrap();
+        db.query("DELETE type::record('tenant', $id)")
+            .bind(("id", t.to_string()))
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+    }
+
+    repo.pseudonymize_actor(home_tenant, user_id, "DELETED_USER_m3")
+        .await
+        .unwrap();
+
+    let mut observed = Vec::new();
+    for (org, id) in &system {
+        let row = repo
+            .get_by_ids(Uuid::nil(), &[*id])
+            .await
+            .unwrap()
+            .remove(0);
+        observed.push(("system", *org == org_id, row.actor_id == Uuid::nil()));
+    }
+    for (t, org, id) in &retained {
+        let row = repo.get_by_ids(*t, &[*id]).await.unwrap().remove(0);
+        observed.push(("purged", *org == org_id, row.actor_id == Uuid::nil()));
+    }
+    eprintln!("m3 observed (partition, own organization, scrubbed): {observed:?}");
+    for (partition, own, scrubbed) in observed {
+        assert_eq!(
+            scrubbed,
+            own,
+            "{partition} row of {} organization",
+            if own { "the subject's" } else { "another" }
+        );
+    }
+}

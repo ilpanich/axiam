@@ -10,7 +10,7 @@
       "name": "Apache-2.0"
     },
     "version": "1.6.0",
-    "x-axiam-spec-digest": "sha256:a5c3e86bde1a83722d72f1d9ac3cb3660834def38f99e0d87005f5a9fe90e798"
+    "x-axiam-spec-digest": "sha256:6e4000c3d085df9ea4e09c3291994e491ac5bae0978a4d8f5651f9cbb6cb8215"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -714,6 +714,9 @@
           },
           "403": {
             "description": "Forbidden: the token is not a console sign-in's (AXIAM minted it for an OAuth2 client), or the caller lacks the permission to act for another user"
+          },
+          "409": {
+            "description": "`conflict`: the account was deleted or anonymized; there is nothing left to erase, and nothing was written"
           }
         },
         "security": [
@@ -7882,6 +7885,9 @@
               }
             }
           },
+          "409": {
+            "description": "`conflict`: the organization is being deleted (its delete has started and not failed), so no tenant can be created in it; or the slug is taken"
+          },
           "422": {
             "description": "`reserved_metadata_key`: the metadata uses a key the server reserves"
           }
@@ -8045,7 +8051,7 @@
             "description": "Tenant not found"
           },
           "409": {
-            "description": "The tenant's audit trail was not exported first: no audit-export receipt less than 6 hours old exists, or the newest receipt claims to cover rows written after itself, which no export writes (R101W3-03). Nothing has changed; export again with POST /api/v1/organizations/{org_id}/tenants/{tenant_id}/audit-export and retry"
+            "description": "The tenant is the organization's own scope, which holds every organization principal and ends only with the organization (DELETE /api/v1/organizations/{org_id}); or its audit trail was not exported first: no audit-export receipt less than 6 hours old exists, or the newest receipt claims to cover rows written after itself, which no export writes (R101W3-03). Nothing has changed; export again with POST /api/v1/organizations/{org_id}/tenants/{tenant_id}/audit-export and retry"
           }
         },
         "security": [
@@ -14400,7 +14406,7 @@
             "description": "User not found"
           },
           "409": {
-            "description": "`conflict`: `status: Active` was sent for an account with an open account-lock report (resolve the report instead), or a status was sent for a deleted or anonymized account, which cannot be reactivated"
+            "description": "`conflict`: `status: Active` was sent for an account with an open account-lock report (resolve the report instead), or the account was deleted or anonymized, which no write changes or reactivates"
           }
         },
         "security": [

@@ -2004,6 +2004,63 @@ async fn n12_an_admin_delete_retires_the_opaque_record_and_the_tombstone_stays_d
     assert!(!signed_in, "no session for a deleted account");
 }
 
+/// Wave-4 review of SB-14 (M2 a, b): after `DELETE /api/v1/users/{id}`,
+/// neither an administrator's `PUT` that sends no status nor an Art. 17
+/// erasure request filed by an administrator (`POST /api/v1/account/delete`,
+/// which parks the account `Inactive`) writes the tombstone: both `409`, and a
+/// later `PUT status=Active` cannot hop it back through `Inactive`.
+#[actix_web::test]
+async fn m2_no_admin_write_reaches_a_deleted_account() {
+    let (db, org_id, tenant_id, user_id, app) = enrolled_app!("m2-tombstone");
+    let admin = administrator(&app, &db, org_id, tenant_id).await;
+    let deleted = admin_call(
+        &app,
+        test::TestRequest::delete().uri(&format!("/api/v1/users/{user_id}")),
+        &admin,
+    )
+    .await;
+    assert_eq!(deleted, 204);
+
+    let put_name = admin_call(
+        &app,
+        test::TestRequest::put()
+            .uri(&format!("/api/v1/users/{user_id}"))
+            .set_json(serde_json::json!({ "username": "revived" })),
+        &admin,
+    )
+    .await;
+    let erasure = admin_call(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/v1/account/delete")
+            .set_json(serde_json::json!({ "user_id": user_id })),
+        &admin,
+    )
+    .await;
+    let put_active = admin_call(
+        &app,
+        test::TestRequest::put()
+            .uri(&format!("/api/v1/users/{user_id}"))
+            .set_json(serde_json::json!({ "status": "Active" })),
+        &admin,
+    )
+    .await;
+    let after = SurrealUserRepository::new(db.clone())
+        .get_by_id(tenant_id, user_id)
+        .await
+        .unwrap();
+    eprintln!(
+        "m2 observed (put name, erasure request, put active, status, username): \
+         {put_name}, {erasure}, {put_active}, {:?}, {}",
+        after.status, after.username
+    );
+    assert_eq!(put_name, 409, "a PUT without status onto a tombstone");
+    assert_eq!(erasure, 409, "an erasure request for a tombstone");
+    assert_eq!(put_active, 409);
+    assert_eq!(after.status, UserStatus::Deleted);
+    assert_eq!(after.username, format!("deleted-{user_id}"));
+}
+
 // -----------------------------------------------------------------------
 // U-5: a refused account status answers as a wrong password does
 // -----------------------------------------------------------------------

@@ -776,6 +776,9 @@ pub async fn unlock<C: Connection + Clone>(
         // Verified explicitly: the reviewer confirmed the person out of band,
         // and the address was the account's own before the dispute.
         email_verified_at: Some(Some(Utc::now())),
+        // The one write that may set `Active` while the report is open: it
+        // is resolved below, last (O-7c, wave-4 review L4).
+        resolves_lock_report: true,
         ..Default::default()
     };
     if !account.is_directory_account() {

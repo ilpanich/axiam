@@ -649,6 +649,115 @@ async fn the_handoff_redemption_checks_the_binding_the_return_carried() {
     assert_eq!(r.status().as_u16(), 200, "the browser that started it");
 }
 
+/// Wave-4 review of SB-14 (L3): a handoff code minted for an account that is
+/// then locked, deactivated or deleted does not become a session. The
+/// redemption asks the account question every federated sign-in asks, and
+/// answers a refused account as it answers a spent code (U-5: the status is
+/// never named).
+#[actix_rt::test]
+async fn l3_a_handoff_code_does_not_outlive_its_account() {
+    use axiam_core::models::user::{UpdateUser, UserStatus};
+    use axiam_core::repository::{
+        SSO_HANDOFF_TTL_SECS, SsoHandoffCode, SsoHandoffCodeRepository, UserRepository,
+    };
+    use axiam_db::repository::{SurrealSsoHandoffCodeRepository, SurrealUserRepository};
+    use sha2::{Digest, Sha256};
+
+    let (db, _org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let jwks_cache = Arc::new(JwksCache::new_allow_private_networks());
+    let app = test_app!(db, auth, jwks_cache);
+    let repo = SurrealSsoHandoffCodeRepository::new(db.clone());
+    let users = SurrealUserRepository::new(db.clone());
+    let digest = |v: &str| hex::encode(Sha256::digest(v.as_bytes()));
+
+    let mut observed = Vec::new();
+    for (n, status) in [UserStatus::Locked, UserStatus::Inactive]
+        .into_iter()
+        .map(Some)
+        .chain([None])
+        .enumerate()
+    {
+        // A fresh account each round; `None` is the administrator's delete.
+        let user_id = users
+            .create(axiam_core::models::user::CreateUser {
+                tenant_id,
+                username: format!("l3-handoff-{n}"),
+                email: format!("l3-handoff-{n}@example.com"),
+                password: axiam_test_support::test_password(),
+                metadata: None,
+            })
+            .await
+            .unwrap()
+            .id;
+        users
+            .update(
+                tenant_id,
+                user_id,
+                UpdateUser {
+                    status: Some(UserStatus::Active),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let code = format!("l3-code-{n}");
+        repo.insert(&SsoHandoffCode {
+            code_hash: digest(&code),
+            tenant_id,
+            user_id,
+            redirect_uri: "https://spa.example.com/dashboard".into(),
+            expires_at: chrono::Utc::now() + chrono::Duration::seconds(SSO_HANDOFF_TTL_SECS),
+            authenticated_at: None,
+            browser_binding_hash: Some(digest(WELL_FORMED)),
+        })
+        .await
+        .unwrap();
+        match &status {
+            Some(s) => {
+                users
+                    .update(
+                        tenant_id,
+                        user_id,
+                        UpdateUser {
+                            status: Some(s.clone()),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+            }
+            None => users.delete(tenant_id, user_id).await.unwrap(),
+        }
+        let req = test::TestRequest::post()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri("/api/v1/auth/federation/handoff")
+            .cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+                BINDING_COOKIE,
+                WELL_FORMED.to_owned(),
+            ))
+            .set_json(json!({ "code": code }))
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        let session = resp
+            .response()
+            .cookies_0_18()
+            .any(|c| c.name() == "axiam_access");
+        observed.push((
+            status
+                .clone()
+                .map_or("Deleted".to_string(), |s| format!("{s:?}")),
+            resp.status().as_u16(),
+            session,
+        ));
+    }
+    eprintln!("l3 handoff observed (status, http, session): {observed:?}");
+    for (status, http, session) in observed {
+        assert_eq!(http, 401, "{status}: refused as a spent code is");
+        assert!(!session, "{status}: no session");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // #838 — re-authentication forwarded upstream and verified
 // ---------------------------------------------------------------------------

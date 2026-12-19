@@ -517,3 +517,34 @@ async fn bulk_is_still_not_implemented() {
         .to_request();
     assert_eq!(test::call_service(&app, req).await.status().as_u16(), 501);
 }
+
+/// Wave-4 review of O-7c (L4): the refusal no longer trusts the account's
+/// status as the handler read it. Here the account reads `Active` while its
+/// report is open (the read raced the lock); `active: true` is still refused,
+/// and the in-transaction guard of `update()` would refuse it even had the
+/// pre-check passed.
+#[actix_rt::test]
+async fn l4_active_true_is_refused_with_an_open_report_whatever_the_status_read() {
+    let (w, auth, authz, token, target, _) = locked_target().await;
+    w.db.query("UPDATE type::record('user', $id) SET status = 'Active'")
+        .bind(("id", target.to_string()))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    let app = test_app!(w.db, auth, authz);
+    let (name, email) = target_identity(&w, target).await;
+
+    let (status, body) =
+        put_user(&app, &token, target, put_body(&name, &email, true, "Raced")).await;
+    eprintln!("l4 observed: PUT active:true over an Active row with an open report: {status}");
+    assert_scim_conflict(status, &body);
+    let u = SurrealUserRepository::new(w.db.clone())
+        .get_by_id(w.tenant_id, target)
+        .await
+        .unwrap();
+    assert!(
+        u.metadata.get("scim").is_none(),
+        "nothing of the refused PUT may be applied"
+    );
+}

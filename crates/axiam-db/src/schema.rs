@@ -658,6 +658,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "account_lock_report_lock_state_and_outcome",
         sql: SCHEMA_V125,
     },
+    Migration {
+        version: 126,
+        name: "organization_deleting_at_and_tenants_created",
+        sql: SCHEMA_V126,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -6150,9 +6155,61 @@ DEFINE FIELD IF NOT EXISTS outcome ON TABLE account_lock_report TYPE option<stri
     ASSERT $value = NONE OR $value IN ['restore_previous', 'reject_report'];
 ";
 
+// -----------------------------------------------------------------------
+// Schema v126 — wave-4 review of SB-13 (L1): the organization delete's mark
+// -----------------------------------------------------------------------
+//
+// Two new optional fields on `organization`, additive DDL only (`DEFINE FIELD
+// … IF NOT EXISTS`), nothing backfilled, no existing definition restated:
+//
+// * `deleting_at` — set by the organization delete, in a transaction that
+//   re-checks that no tenant is live, before it revokes anything; cleared if
+//   the delete fails. A tenant is not created while it is set.
+// * `tenants_created` — bumped by every tenant creation in its own
+//   transaction, so the creation and the delete's mark write the same row and
+//   conflict instead of both committing.
+//
+// Both are `option<…>`: an organization written before v126 reads `NONE`,
+// which is "not being deleted" and "no count yet".
+const SCHEMA_V126: &str = "\
+DEFINE FIELD IF NOT EXISTS deleting_at ON TABLE organization TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS tenants_created ON TABLE organization TYPE option<int>;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Wave-4 review of SB-13 (L1) — v126 only adds two optional fields to
+    /// `organization`, `IF NOT EXISTS`, and restates or rewrites nothing.
+    #[test]
+    fn v126_is_additive_and_only_adds_organization_fields() {
+        for statement in SCHEMA_V126
+            .split(';')
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+        {
+            assert!(
+                statement.starts_with("DEFINE FIELD IF NOT EXISTS"),
+                "not additive: {statement}"
+            );
+            assert!(
+                statement.contains("ON TABLE organization TYPE option<"),
+                "touches another table or is not optional: {statement}"
+            );
+        }
+        for forbidden in [
+            "UPDATE",
+            "REMOVE",
+            "DELETE",
+            "OVERWRITE",
+            "DEFINE TABLE",
+            "DEFAULT",
+        ] {
+            assert!(!SCHEMA_V126.contains(forbidden), "{forbidden} in v126");
+        }
+        assert!(is_additive(SCHEMA_V126));
+    }
 
     /// O-7b — v125 only adds optional fields to `account_lock_report`,
     /// `IF NOT EXISTS`, and restates or rewrites nothing.
@@ -8542,8 +8599,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&125),
-            "v125 is the newest migration (O-7b: four optional fields on \
+            Some(&126),
+            "v126 is the newest migration (wave-4 review of SB-13: \
+             `organization.deleting_at` and `organization.tenants_created`, optional, additive, \
+             no backfill); v125 was (O-7b: four optional fields on \
              `account_lock_report`, additive, no backfill); v124 was (O-7: the \
              `email_change_notice` and \
              `account_lock_report` tables, additive, no backfill); v123 was \

@@ -153,7 +153,11 @@ does not unlock a locked account either.
   `PATCH` that sets `active` true (path form, add or replace, or the path-less
   value object) answer `409` in the SCIM error format, with no `scimType`
   (RFC 7644 defines only `uniqueness` for 409), and apply nothing, so the rest
-  of the same request is dropped too. `active: false` and writes that do not
+  of the same request is dropped too. The refusal does not depend on the
+  status the request read: the user repository refuses any write of `Active`
+  while a report is open inside the write's own transaction, so a report filed
+  between a caller's check and its write still holds; only the report's own
+  unlock passes. `active: false` and writes that do not
   touch `active` still work, and a resolved report no longer blocks. SCIM has
   no bulk endpoint (`/Bulk` is `501`). Directory sync and federation
   just-in-time updates are not guarded.

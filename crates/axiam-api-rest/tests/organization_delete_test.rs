@@ -166,6 +166,9 @@ async fn fixture(with_tenant: bool) -> Fixture {
 /// can sign.
 macro_rules! app {
     ($db:expr, $auth:expr) => {
+        app!($db, $auth, None)
+    };
+    ($db:expr, $auth:expr, $reloader:expr) => {
         test::init_service(
             App::new()
                 .app_data(web::Data::new($auth.clone()))
@@ -191,6 +194,7 @@ macro_rules! app {
                                 .expect("test CA key custodians"),
                         ),
                     );
+                    state.pki.trust_anchor_reloader = $reloader;
                     state
                 }))
                 .app_data(web::Data::new(
@@ -617,4 +621,244 @@ async fn the_repository_refuses_to_delete_an_organization_with_a_live_tenant() {
             .is_ok(),
         "a refused delete leaves the organization's scope live"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Wave-4 review of SB-13 (M1, L2)
+// ---------------------------------------------------------------------------
+
+/// A trust-anchor reloader that counts its calls.
+#[derive(Default)]
+struct CountingReloader(std::sync::atomic::AtomicUsize);
+
+impl CountingReloader {
+    fn calls(&self) -> usize {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl axiam_api_rest::TrustAnchorReloader for CountingReloader {
+    fn reload<'a>(
+        &'a self,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = axiam_core::error::AxiamResult<Option<usize>>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Some(0))
+        })
+    }
+}
+
+/// The reloader as `AppState` holds it, and a handle to read its count.
+fn counting_reloader() -> (
+    Arc<CountingReloader>,
+    Option<Arc<dyn axiam_api_rest::TrustAnchorReloader>>,
+) {
+    let counter = Arc::new(CountingReloader::default());
+    let as_state: Arc<dyn axiam_api_rest::TrustAnchorReloader> = counter.clone();
+    (counter, Some(as_state))
+}
+
+/// M1: the organization's own scope is a tenant holding every organization
+/// principal, the caller included; deleting it through the tenant route would
+/// leave nobody able to delete the organization or revoke its CAs. The route
+/// refuses it `409` and points at the organization delete — even with a fresh
+/// audit export, so the refusal is not the export's — and nothing changes.
+#[actix_rt::test]
+async fn m1_the_scope_tenant_is_not_deleted_through_the_tenant_route() {
+    let fx = fixture(false).await;
+    let auth = test_auth_config();
+    let app = app!(fx.db, auth);
+    let (admin_token, _) = sign_in(&app, fx.org_id, fx.org_tenant, "admin")
+        .await
+        .expect("the administrator signs in");
+    let scope_path = format!(
+        "/api/v1/organizations/{}/tenants/{}",
+        fx.org_id, fx.org_tenant
+    );
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        &format!("{scope_path}/audit-export"),
+        &admin_token,
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "audit export: {body}");
+
+    let (status, body) = send(&app, Method::DELETE, &scope_path, &admin_token, None).await;
+    let me = send(&app, Method::GET, "/api/v1/auth/me", &admin_token, None)
+        .await
+        .0;
+    let scope_live = SurrealTenantRepository::new(fx.db.clone())
+        .get_by_id(fx.org_tenant)
+        .await
+        .is_ok();
+    eprintln!("m1 observed: scope delete {status} {body}; /auth/me {me}; scope live {scope_live}");
+    assert_eq!(status, 409, "{body}");
+    assert!(
+        body.to_string().contains("/api/v1/organizations/"),
+        "the refusal points at the organization delete: {body}"
+    );
+    assert_eq!(me, 200, "the administrator is untouched");
+    assert!(scope_live);
+
+    // The organization delete still ends the scope.
+    let (status, body) = send(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/organizations/{}", fx.org_id),
+        &admin_token,
+        None,
+    )
+    .await;
+    assert_eq!(status, 204, "organization delete: {body}");
+}
+
+/// L2: revoking an mTLS trust anchor reloads the live listener's anchors at
+/// once, as flagging it does; revoking a CA that is not an anchor does not.
+#[actix_rt::test]
+async fn l2_revoking_an_anchor_ca_reloads_the_trust_store() {
+    let fx = fixture(false).await;
+    let auth = test_auth_config();
+    let (counter, reloader) = counting_reloader();
+    let app = app!(fx.db, auth, reloader);
+    let (admin_token, _) = sign_in(&app, fx.org_id, fx.org_tenant, "admin")
+        .await
+        .expect("the administrator signs in");
+    let ca = anchor_ca(&app, fx.org_id, &admin_token).await;
+    let after_flag = counter.calls();
+
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        &format!(
+            "/api/v1/organizations/{}/ca-certificates/{ca}/revoke",
+            fx.org_id
+        ),
+        &admin_token,
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "revoke: {body}");
+    let after_revoke = counter.calls();
+    eprintln!(
+        "l2 observed (CA revoke): reloads after flag {after_flag}, after revoke {after_revoke}"
+    );
+    assert_eq!(after_flag, 1);
+    assert_eq!(after_revoke, 2, "the revocation reloads the anchors");
+}
+
+/// A tenant signing CA of `tenant_id`, issued by the organization CA
+/// `parent`, flagged as an mTLS trust anchor; its id.
+async fn anchored_signing_ca(
+    app: &impl actix_web::dev::Service<
+        actix_http::Request,
+        Response = actix_web::dev::ServiceResponse,
+        Error = actix_web::Error,
+    >,
+    org_id: Uuid,
+    tenant_id: Uuid,
+    parent: Uuid,
+    admin_token: &str,
+) -> Uuid {
+    let (status, body) = send(
+        app,
+        Method::POST,
+        &format!("/api/v1/organizations/{org_id}/tenants/{tenant_id}/signing-cas"),
+        admin_token,
+        Some(serde_json::json!({
+            "parent_ca_id": parent,
+            "subject": "Tenant Signing CA",
+            "key_algorithm": "Ed25519",
+            "validity_days": 30
+        })),
+    )
+    .await;
+    assert_eq!(status, 201, "signing CA: {body}");
+    let id: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+    let (status, body) = send(
+        app,
+        Method::PUT,
+        &format!("/api/v1/organizations/{org_id}/ca-certificates/{id}/mtls-trust-anchor"),
+        admin_token,
+        Some(serde_json::json!({ "enabled": true })),
+    )
+    .await;
+    assert_eq!(status, 200, "flag the signing CA: {body}");
+    id
+}
+
+/// L2: deleting a tenant whose signing CA is an mTLS trust anchor, and
+/// deleting an organization whose scope's signing CA is one, reload the
+/// anchors: the count is taken across every CA the delete revokes, tenant
+/// signing CAs included, not only the organization's own.
+#[actix_rt::test]
+async fn l2_tenant_and_organization_deletes_reload_for_an_anchored_signing_ca() {
+    let fx = fixture(true).await;
+    let tenant = fx.tenant.unwrap();
+    let auth = test_auth_config();
+    let (counter, reloader) = counting_reloader();
+    let app = app!(fx.db, auth, reloader);
+    let (admin_token, _) = sign_in(&app, fx.org_id, fx.org_tenant, "admin")
+        .await
+        .expect("the administrator signs in");
+    // The organization CA is the parent only; it is not itself an anchor.
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/organizations/{}/ca-certificates", fx.org_id),
+        &admin_token,
+        Some(serde_json::json!({
+            "subject": "Parent CA",
+            "key_algorithm": "Ed25519",
+            "validity_days": 365
+        })),
+    )
+    .await;
+    assert_eq!(status, 201, "organization CA: {body}");
+    let parent: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+
+    let tenant_ca = anchored_signing_ca(&app, fx.org_id, tenant, parent, &admin_token).await;
+    let scope_ca = anchored_signing_ca(&app, fx.org_id, fx.org_tenant, parent, &admin_token).await;
+    let flagged = counter.calls();
+
+    let tenant_path = format!("/api/v1/organizations/{}/tenants/{tenant}", fx.org_id);
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        &format!("{tenant_path}/audit-export"),
+        &admin_token,
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "audit export: {body}");
+    let (status, body) = send(&app, Method::DELETE, &tenant_path, &admin_token, None).await;
+    assert_eq!(status, 204, "tenant delete: {body}");
+    let after_tenant = counter.calls();
+
+    let (status, body) = send(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/organizations/{}", fx.org_id),
+        &admin_token,
+        None,
+    )
+    .await;
+    assert_eq!(status, 204, "organization delete: {body}");
+    let after_org = counter.calls();
+    let anchors = trust_anchors(&fx.db).await;
+    eprintln!(
+        "l2 observed (deletes): reloads after flags {flagged}, after tenant delete \
+         {after_tenant}, after organization delete {after_org}"
+    );
+    assert!(!anchors.contains(&tenant_ca) && !anchors.contains(&scope_ca));
+    assert_eq!(flagged, 2);
+    assert_eq!(after_tenant, 3, "the tenant delete reloads the anchors");
+    assert_eq!(after_org, 4, "the organization delete reloads the anchors");
 }

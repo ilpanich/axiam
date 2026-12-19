@@ -132,23 +132,22 @@ async fn the_tombstone_deletes_the_opaque_record_and_scim_tokens_and_stays_delet
             "{to:?} over a tombstone: {refused:?}"
         );
     }
-    // Writing what it already is, and writes that leave the status alone, are
-    // not refused.
-    users
-        .update(tenant_id, id, status(UserStatus::Deleted))
-        .await
-        .unwrap();
-    users
-        .update(
-            tenant_id,
-            id,
-            UpdateUser {
-                failed_login_attempts: Some(0),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
+    // Wave-4 review (M2 a): no write reaches a tombstone, not even one that
+    // restates its status or leaves the status alone (rewritten from the pin
+    // that allowed them, ground rule 2).
+    for write in [
+        status(UserStatus::Deleted),
+        UpdateUser {
+            failed_login_attempts: Some(0),
+            ..Default::default()
+        },
+    ] {
+        let refused = users.update(tenant_id, id, write).await;
+        assert!(
+            matches!(refused, Err(AxiamError::Conflict { .. })),
+            "a write onto a tombstone: {refused:?}"
+        );
+    }
     // A cancelled erasure request does not reactivate it either.
     users.clear_deletion_pending(tenant_id, id).await.unwrap();
     assert_eq!(
@@ -190,4 +189,395 @@ async fn the_anonymization_deletes_the_opaque_record_and_scim_tokens_and_stays_a
         users.get_by_id(tenant_id, id).await.unwrap().status,
         UserStatus::Anonymized
     );
+}
+
+// ---------------------------------------------------------------------------
+// Wave-4 review follow-ups (M2, L3, L4)
+// ---------------------------------------------------------------------------
+
+/// Rows of `table` naming `user_id` in `tenant_id` (`extra` narrows them).
+async fn rows_of(
+    db: &Surreal<TestDb>,
+    table: &str,
+    tenant_id: Uuid,
+    user_id: Uuid,
+    extra: &str,
+) -> u64 {
+    let mut result = db
+        .query(format!(
+            "SELECT count() AS total FROM {table} \
+             WHERE tenant_id = $t AND user_id = $u {extra} GROUP ALL"
+        ))
+        .bind(("t", tenant_id.to_string()))
+        .bind(("u", user_id.to_string()))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    let rows: Vec<axiam_db::CountRow> = result.take(0).unwrap();
+    rows.first().map_or(0, |r| r.total)
+}
+
+/// Every per-user row the wave-4 review asked the tombstone and the
+/// anonymization to remove in their own transaction: mailed reset and
+/// verification links (M2 c), and a sign-in that raced the credential routine
+/// (L3): a session, an unrevoked refresh token, an SSO handoff code, a passkey
+/// and a federation link.
+async fn plant_late_credentials(db: &Surreal<TestDb>, tenant_id: Uuid, user_id: Uuid) {
+    use axiam_core::models::email_verification::CreateEmailVerificationToken;
+    use axiam_core::models::federation::CreateFederationLink;
+    use axiam_core::models::oauth2_client::CreateRefreshToken;
+    use axiam_core::models::password_reset::CreatePasswordResetToken;
+    use axiam_core::models::session::CreateSession;
+    use axiam_core::models::webauthn_credential::{
+        CreateWebauthnCredential, WebauthnCredentialType,
+    };
+    use axiam_core::repository::{
+        EmailVerificationTokenRepository, FederationLinkRepository, PasswordResetTokenRepository,
+        RefreshTokenRepository, SessionRepository, SsoHandoffCode, SsoHandoffCodeRepository,
+        WebauthnCredentialRepository,
+    };
+    use chrono::{Duration, Utc};
+    let hex = || format!("{:064x}", Uuid::new_v4().as_u128());
+    axiam_db::SurrealPasswordResetTokenRepository::new(db.clone())
+        .create(CreatePasswordResetToken {
+            tenant_id,
+            user_id,
+            token_hash: hex(),
+            expires_at: Utc::now() + Duration::hours(1),
+        })
+        .await
+        .unwrap();
+    axiam_db::SurrealEmailVerificationTokenRepository::new(db.clone())
+        .create(CreateEmailVerificationToken {
+            tenant_id,
+            user_id,
+            token_hash: hex(),
+            email: "late@example.com".into(),
+            expires_at: Utc::now() + Duration::hours(1),
+        })
+        .await
+        .unwrap();
+    axiam_db::SurrealSessionRepository::new(db.clone())
+        .create(CreateSession {
+            tenant_id,
+            user_id,
+            token_hash: hex(),
+            ip_address: None,
+            user_agent: None,
+            expires_at: Utc::now() + Duration::hours(1),
+            authenticated_at: Utc::now(),
+            amr: vec![],
+            browser_token_hash: None,
+            lineage_id: None,
+        })
+        .await
+        .unwrap();
+    axiam_db::SurrealRefreshTokenRepository::new(db.clone())
+        .create(CreateRefreshToken {
+            tenant_id,
+            user_id: Some(user_id),
+            token_hash: hex(),
+            client_id: "late-client".into(),
+            scopes: vec![],
+            session_id: None,
+            requested_userinfo_claims: Vec::new(),
+            dpop_jkt: None,
+            expires_at: Utc::now() + Duration::days(30),
+            resource: None,
+            auth_time: None,
+            acr: None,
+            amr: Vec::new(),
+            lineage_id: None,
+        })
+        .await
+        .unwrap();
+    axiam_db::SurrealSsoHandoffCodeRepository::new(db.clone())
+        .insert(&SsoHandoffCode {
+            code_hash: hex(),
+            tenant_id,
+            user_id,
+            redirect_uri: "https://app.example.com/cb".into(),
+            expires_at: Utc::now() + Duration::seconds(60),
+            authenticated_at: None,
+            browser_binding_hash: None,
+        })
+        .await
+        .unwrap();
+    axiam_db::SurrealWebauthnCredentialRepository::new(db.clone())
+        .create(CreateWebauthnCredential {
+            tenant_id,
+            user_id,
+            credential_id: format!("cred-{}", Uuid::new_v4()),
+            name: "late key".into(),
+            credential_type: WebauthnCredentialType::SecurityKey,
+            passkey_json: r#"{"encrypted":"placeholder"}"#.into(),
+            aaguid: None,
+            attestation_format: None,
+            attested: false,
+            authenticator_name: None,
+        })
+        .await
+        .unwrap();
+    axiam_db::SurrealFederationLinkRepository::new(db.clone())
+        .create(CreateFederationLink {
+            tenant_id,
+            user_id,
+            federation_config_id: Uuid::new_v4(),
+            external_subject: format!("sub-{}", Uuid::new_v4()),
+            external_email: None,
+        })
+        .await
+        .unwrap();
+}
+
+/// What is left of [`plant_late_credentials`]: (reset links, verification
+/// links, sessions, live refresh tokens, handoff codes, passkeys, links).
+async fn late_credentials_left(db: &Surreal<TestDb>, tenant_id: Uuid, user_id: Uuid) -> [u64; 7] {
+    [
+        rows_of(db, "password_reset_token", tenant_id, user_id, "").await,
+        rows_of(db, "email_verification_token", tenant_id, user_id, "").await,
+        rows_of(db, "session", tenant_id, user_id, "").await,
+        rows_of(
+            db,
+            "oauth2_refresh_token",
+            tenant_id,
+            user_id,
+            "AND revoked = false",
+        )
+        .await,
+        rows_of(db, "sso_handoff_code", tenant_id, user_id, "").await,
+        rows_of(db, "webauthn_credential", tenant_id, user_id, "").await,
+        rows_of(db, "federation_link", tenant_id, user_id, "").await,
+    ]
+}
+
+/// M2 (c) and L3: the tombstone and the anonymization each remove, in their
+/// own transaction, the mailed links and whatever a sign-in that raced the
+/// credential routine left behind; another account's rows stay.
+#[tokio::test]
+async fn m2c_l3_the_tombstone_and_the_anonymization_remove_late_credentials() {
+    let db = setup().await;
+    let tenant_id = Uuid::new_v4();
+    let users = SurrealUserRepository::new(db.clone());
+    let deleted = account(&db, tenant_id, "late-deleted").await;
+    let erased = account(&db, tenant_id, "late-erased").await;
+    let bystander = account(&db, tenant_id, "late-bystander").await;
+    for id in [deleted, erased, bystander] {
+        plant_late_credentials(&db, tenant_id, id).await;
+    }
+
+    users.delete(tenant_id, deleted).await.unwrap();
+    users
+        .anonymize_user(tenant_id, erased, &"00".repeat(32), "pseudonym-l3")
+        .await
+        .unwrap();
+
+    let after_delete = late_credentials_left(&db, tenant_id, deleted).await;
+    let after_erasure = late_credentials_left(&db, tenant_id, erased).await;
+    eprintln!(
+        "m2c/l3 observed (reset, verify, session, refresh, handoff, passkey, link): \
+         delete {after_delete:?}, anonymize {after_erasure:?}"
+    );
+    assert_eq!(after_delete, [0; 7], "left by the tombstone");
+    assert_eq!(after_erasure, [0; 7], "left by the anonymization");
+    assert_eq!(
+        late_credentials_left(&db, tenant_id, bystander).await,
+        [1; 7],
+        "another account's rows are untouched"
+    );
+}
+
+/// M2 (a): a write that names no status is refused on an anonymized row too.
+#[tokio::test]
+async fn m2a_an_anonymized_row_takes_no_write_at_all() {
+    let db = setup().await;
+    let tenant_id = Uuid::new_v4();
+    let users = SurrealUserRepository::new(db.clone());
+    let id = account(&db, tenant_id, "anon-write").await;
+    users
+        .anonymize_user(tenant_id, id, &"11".repeat(32), "pseudonym-m2a")
+        .await
+        .unwrap();
+    let before = users.get_by_id(tenant_id, id).await.unwrap();
+
+    let writes = [
+        UpdateUser {
+            username: Some("revived".into()),
+            ..Default::default()
+        },
+        UpdateUser {
+            email: Some("revived@example.com".into()),
+            ..Default::default()
+        },
+        UpdateUser {
+            password_hash: Some("$argon2id$revived".into()),
+            ..Default::default()
+        },
+        UpdateUser {
+            metadata: Some(serde_json::json!({ "revived": true })),
+            ..Default::default()
+        },
+    ];
+    let outcomes: Vec<_> = {
+        let mut out = Vec::new();
+        for write in writes {
+            out.push(users.update(tenant_id, id, write).await);
+        }
+        out
+    };
+    let after = users.get_by_id(tenant_id, id).await.unwrap();
+    eprintln!(
+        "m2a observed: {:?}; username {} -> {}",
+        outcomes.iter().map(|o| o.is_ok()).collect::<Vec<_>>(),
+        before.username,
+        after.username
+    );
+    for outcome in &outcomes {
+        assert!(
+            matches!(outcome, Err(AxiamError::Conflict { .. })),
+            "a write onto an anonymized row: {outcome:?}"
+        );
+    }
+    assert_eq!(after.username, before.username);
+    assert_eq!(after.email, before.email);
+    assert_eq!(after.password_hash, before.password_hash);
+    assert_eq!(after.status, UserStatus::Anonymized);
+    // A write to an account that does not exist still reads as not found.
+    let missing = users
+        .update(
+            tenant_id,
+            Uuid::new_v4(),
+            UpdateUser {
+                username: Some("ghost".into()),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(
+        matches!(missing, Err(AxiamError::NotFound { .. })),
+        "{missing:?}"
+    );
+}
+
+/// M2 (b): an erasure request filed for a tombstone does not hop it to
+/// `Inactive` (from where a status write would make it `Active`); refused
+/// `409`, and nothing is written. `mark_deletion_pending` leaves it alone too.
+#[tokio::test]
+async fn m2b_an_erasure_request_does_not_hop_a_tombstone_to_inactive() {
+    let db = setup().await;
+    let tenant_id = Uuid::new_v4();
+    let users = SurrealUserRepository::new(db.clone());
+    let deletions = axiam_db::SurrealAccountDeletionRepository::new(db.clone());
+    let purge_at = chrono::Utc::now() + chrono::Duration::days(30);
+
+    let deleted = account(&db, tenant_id, "hop-deleted").await;
+    users.delete(tenant_id, deleted).await.unwrap();
+    let erased = account(&db, tenant_id, "hop-erased").await;
+    users
+        .anonymize_user(tenant_id, erased, &"22".repeat(32), "pseudonym-m2b")
+        .await
+        .unwrap();
+
+    for (id, was) in [
+        (deleted, UserStatus::Deleted),
+        (erased, UserStatus::Anonymized),
+    ] {
+        let filed = deletions
+            .create_with_pending_flag(tenant_id, id, purge_at, format!("hash-{id}"))
+            .await;
+        let reactivated = users
+            .update(tenant_id, id, status(UserStatus::Active))
+            .await;
+        let marked = users.mark_deletion_pending(tenant_id, id, purge_at).await;
+        let now = users.get_by_id(tenant_id, id).await.unwrap();
+        eprintln!(
+            "m2b observed ({was:?}): filed ok {}, reactivated ok {}, status {:?}, pending {}",
+            filed.is_ok(),
+            reactivated.is_ok(),
+            now.status,
+            now.deletion_pending
+        );
+        assert!(
+            matches!(filed, Err(AxiamError::Conflict { .. })),
+            "{was:?}: {filed:?}"
+        );
+        assert!(reactivated.is_err(), "{was:?}: {reactivated:?}");
+        assert!(
+            matches!(marked, Err(AxiamError::Conflict { .. })),
+            "{was:?}: {marked:?}"
+        );
+        assert_eq!(now.status, was, "the tombstone keeps its status");
+        assert!(!now.deletion_pending, "{was:?}: no pending flag");
+        assert_eq!(
+            rows_of(&db, "account_deletion", tenant_id, id, "").await,
+            0,
+            "{was:?}: no erasure request row"
+        );
+    }
+}
+
+/// L4: the open-report refusal lives in `update()`'s transaction, so a status
+/// write of `Active` read against a stale `Active` row still meets it; only
+/// the reviewed unlock passes.
+#[tokio::test]
+async fn l4_update_refuses_active_while_an_account_lock_report_is_open() {
+    let db = setup().await;
+    let tenant_id = Uuid::new_v4();
+    let users = SurrealUserRepository::new(db.clone());
+    let id = account(&db, tenant_id, "reported").await;
+    db.query(
+        "CREATE account_lock_report SET tenant_id = $t, user_id = $u, \
+         change_id = $c, old_email = 'old@example.com', new_email = 'new@example.com', \
+         changed_at = time::now(), reported_at = time::now(), status = 'open'",
+    )
+    .bind(("t", tenant_id.to_string()))
+    .bind(("u", id.to_string()))
+    .bind(("c", Uuid::new_v4().to_string()))
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+
+    // The account is still `Active` here (the lock raced this caller's read):
+    // the write is refused all the same, and from `Locked` as well.
+    let from_active = users
+        .update(tenant_id, id, status(UserStatus::Active))
+        .await;
+    users
+        .update(tenant_id, id, status(UserStatus::Locked))
+        .await
+        .unwrap();
+    let from_locked = users
+        .update(tenant_id, id, status(UserStatus::Active))
+        .await;
+    eprintln!("l4 observed: from Active {from_active:?}, from Locked {from_locked:?}");
+    for outcome in [&from_active, &from_locked] {
+        assert!(
+            matches!(outcome, Err(AxiamError::Conflict { .. })),
+            "{outcome:?}"
+        );
+    }
+    assert_eq!(
+        users.get_by_id(tenant_id, id).await.unwrap().status,
+        UserStatus::Locked
+    );
+    // Other writes are unaffected.
+    users
+        .update(tenant_id, id, status(UserStatus::Inactive))
+        .await
+        .unwrap();
+    // The reviewed unlock is the one write that may.
+    users
+        .update(
+            tenant_id,
+            id,
+            UpdateUser {
+                status: Some(UserStatus::Active),
+                resolves_lock_report: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
 }

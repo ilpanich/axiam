@@ -84,6 +84,24 @@ pub(crate) const TOMBSTONE_STATEMENTS: &str = "\
          SET deleted_at = time::now(), updated_at = time::now() \
          WHERE deleted_at = NONE;";
 
+/// `THROW`n by [`SurrealTenantRepository::delete`] for the organization's own
+/// scope tenant (wave-4 review of SB-13, M1); also the reason of the `409`.
+/// The scope holds every organization principal, so deleting it as a tenant
+/// would leave nobody able to delete the organization or revoke its CAs; the
+/// organization delete ends it.
+pub const ORGANIZATION_SCOPE_NOT_DELETABLE: &str = "this tenant is the organization scope: \
+     it holds every organization principal and ends only with the organization \
+     (DELETE /api/v1/organizations/{org_id})";
+
+/// `THROW`n by the tenant creation when its organization row does not exist
+/// (wave-4 review of SB-13, L1).
+const TENANT_ORGANIZATION_MISSING: &str = "axiam:tenant_organization_missing";
+
+/// `THROW`n by the tenant creation while its organization is being deleted
+/// (wave-4 review of SB-13, L1); also the reason of the `409`.
+pub const ORGANIZATION_BEING_DELETED: &str =
+    "this organization is being deleted; no tenant can be created in it";
+
 /// D-55: bumped whenever this process creates or deletes a tenant or an
 /// organization, **after** the write commits, so a tenant count cached at an
 /// earlier generation is known to be stale at once (the SSF shared-issuer gate,
@@ -1022,18 +1040,34 @@ impl<C: Connection> TenantRepository for SurrealTenantRepository<C> {
         } else {
             ""
         };
+        //
+        // Wave-4 review of SB-13 (L1): in one transaction with a check that
+        // the organization exists and is not being deleted (`deleting_at`,
+        // schema v126, set by the organization delete before it revokes
+        // anything). The creation also bumps the organization row's
+        // `tenants_created`, so it and a concurrent delete's mark (which reads
+        // the tenants and writes the organization row) write the same row and
+        // conflict, rather than both committing on their own snapshots.
         let query = format!(
-            "CREATE type::record('tenant', $id) SET \
+            "BEGIN TRANSACTION; \
+             LET $org = (SELECT deleting_at FROM type::record('organization', $org_id)); \
+             IF array::len($org) = 0 {{ THROW '{TENANT_ORGANIZATION_MISSING}'; }}; \
+             IF $org[0].deleting_at != NONE {{ THROW '{ORGANIZATION_BEING_DELETED}'; }}; \
+             UPDATE type::record('organization', $org_id) \
+                 SET tenants_created = (tenants_created ?? 0) + 1; \
+             CREATE type::record('tenant', $id) SET \
              organization_id = $org_id, \
              name = $name, slug = $slug, \
              status = 'Active', \
              kind = $kind, \
              metadata = $metadata; \
              RELATE organization:`{org_id_str}` \
-             -> has_tenant -> tenant:`{id_str}`;{claim_scope}"
+             -> has_tenant -> tenant:`{id_str}`;{claim_scope} \
+             COMMIT TRANSACTION;"
         );
+        let org_for_error = org_id_str.clone();
 
-        let result = self
+        let mut result = self
             .db
             .current()
             .query(query)
@@ -1056,12 +1090,33 @@ impl<C: Connection> TenantRepository for SurrealTenantRepository<C> {
         // Per D-09 the marker matching lives in `helpers::classify_write_error`
         // and nowhere else, so that a marker added there reaches every call
         // site at once.
-        let mut result = result
-            .check()
-            .map_err(|e| classify_write_error(e, "tenant"))?;
+        let errors = result.take_errors();
+        if !errors.is_empty() {
+            let combined = errors
+                .values()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; ");
+            if crate::helpers::thrown(&combined, TENANT_ORGANIZATION_MISSING) {
+                return Err(DbError::NotFound {
+                    entity: "organization".into(),
+                    id: org_for_error,
+                }
+                .into());
+            }
+            if crate::helpers::thrown(&combined, ORGANIZATION_BEING_DELETED) {
+                return Err(axiam_core::error::AxiamError::Conflict {
+                    reason: ORGANIZATION_BEING_DELETED.into(),
+                });
+            }
+            if let Some(text) = super::user::tx_error_text(errors) {
+                return Err(classify_write_error(text, "tenant").into());
+            }
+        }
 
-        // Statement 0 is the CREATE, statement 1 is the RELATE.
-        let rows: Vec<TenantRow> = result.take(0).map_err(DbError::from)?;
+        // Slots: BEGIN (0), the LET (1), the two IFs (2, 3), the organization
+        // UPDATE (4), the CREATE (5), then the RELATE.
+        let rows: Vec<TenantRow> = result.take(5).map_err(DbError::from)?;
         let row = take_first_or_not_found(rows, "tenant", &id_str)?;
         bump_tenant_generation();
 
@@ -1291,16 +1346,42 @@ impl<C: Connection> TenantRepository for SurrealTenantRepository<C> {
         // `.await`, so without `check` a cancelled delete answered `Ok` — the
         // handler then answered `204` and wrote a "tenant deleted" record for
         // a tenant that still existed, with its encrypted bind secret.
-        self.db
+        //
+        // Wave-4 review of SB-13 (M1): never the organization's own scope,
+        // decided in the transaction. The organization delete tombstones the
+        // scope with the same statements, in its own transaction, without
+        // this guard.
+        let mut result = self
+            .db
             .current()
             .query(format!(
-                "BEGIN TRANSACTION; {TOMBSTONE_STATEMENTS} COMMIT TRANSACTION;"
+                "BEGIN TRANSACTION; \
+                 LET $kind = (SELECT VALUE kind FROM type::record('tenant', $tombstone_id))[0]; \
+                 IF $kind = 'organization' {{ THROW '{ORGANIZATION_SCOPE_NOT_DELETABLE}'; }}; \
+                 {TOMBSTONE_STATEMENTS} COMMIT TRANSACTION;"
             ))
             .bind(("tombstone_id", id.to_string()))
             .await
-            .map_err(DbError::from)?
-            .check()
             .map_err(DbError::from)?;
+        let errors = result.take_errors();
+        if !errors.is_empty() {
+            let combined = errors
+                .values()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; ");
+            if crate::helpers::thrown(&combined, ORGANIZATION_SCOPE_NOT_DELETABLE) {
+                return Err(axiam_core::error::AxiamError::Conflict {
+                    reason: ORGANIZATION_SCOPE_NOT_DELETABLE.into(),
+                });
+            }
+            let first = errors
+                .into_iter()
+                .min_by_key(|(slot, _)| *slot)
+                .map(|(_, e)| e)
+                .expect("errors is not empty");
+            return Err(DbError::from(first).into());
+        }
 
         bump_tenant_generation();
         Ok(())

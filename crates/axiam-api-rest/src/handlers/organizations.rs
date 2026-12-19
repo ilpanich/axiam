@@ -325,41 +325,30 @@ pub async fn delete<C: Connection + Clone>(
     // 404 before anything is revoked, rather than from the transaction.
     state.org_repo.get_by_id(org_id).await?;
 
-    // The organization's own scope holds every organization principal. It is
-    // ended as `tenants::delete` ends a tenant, first through the repositories
-    // that publish to the revocation feed, drop the validity cache, forward to
-    // Vault and release keys; the transaction then revokes once more and
-    // tombstones it atomically with the organization row's removal.
-    let scope = match state.tenant_repo.get_organization_tenant(org_id).await {
-        Ok(scope) => Some(scope),
-        Err(AxiamError::NotFound { .. }) => None,
-        Err(other) => return Err(other.into()),
+    // Wave-4 review (L1): the organization is marked as being deleted before
+    // anything is revoked, in a transaction that decides the refusal again;
+    // from then on no tenant is created in it. A delete that fails below
+    // clears the mark; one that succeeds removes the row.
+    state.org_repo.begin_delete(org_id).await?;
+    // L2: the active trust anchors of the organization, every CA of it
+    // (tenant signing CAs included), compared after the delete.
+    let anchors_before =
+        crate::handlers::ca_certificates::organization_anchor_ids(state.get_ref(), org_id).await;
+    let ended = match end_organization(state.get_ref(), org_id).await {
+        Ok(ended) => ended,
+        Err(error) => {
+            if let Err(clear) = state.org_repo.abort_delete(org_id).await {
+                tracing::error!(
+                    organization_id = %org_id,
+                    error = %clear,
+                    "organization delete failed and its mark could not be cleared; no tenant \
+                     can be created in it until the delete is retried"
+                );
+            }
+            return Err(error);
+        }
     };
-    let mut ended = None;
-    if let Some(scope) = &scope {
-        state
-            .session_repo
-            .invalidate_tenant_sessions(scope.id)
-            .await?;
-        state
-            .refresh_token_repo
-            .revoke_all_for_tenant(scope.id)
-            .await?;
-        let certificates = state.pki.cert_service.revoke_tenant(scope.id).await?;
-        let signing_cas = state
-            .pki
-            .ca_service
-            .revoke_tenant_cas(org_id, scope.id)
-            .await?;
-        ended = Some((certificates, signing_cas));
-    }
-    // Plan §5.6: the organization's CAs leave the mTLS trust store with it.
-    // Each is revoked through the CA service, which releases its key at its
-    // custodian and puts a subordinate on its parent's list in Vault; the
-    // transaction then deletes the rows.
-    let cas = revoke_organization_cas(state.get_ref(), org_id).await?;
-
-    state.org_repo.delete(org_id).await?;
+    let (scope, ended, cas) = ended;
 
     if let Some(scope) = &scope {
         state.tenant_org_cache.invalidate(scope.id);
@@ -370,17 +359,13 @@ pub async fn delete<C: Connection + Clone>(
     // The listener serving this request stops trusting the organization's CAs
     // at once. Not fatal: the rows are gone, so the next start, and every
     // reload, builds the anchor set without them.
-    if cas.anchors > 0
-        && let Some(reloader) = state.pki.trust_anchor_reloader.as_ref()
-        && let Err(error) = reloader.reload().await
-    {
-        tracing::error!(
-            organization_id = %org_id,
-            %error,
-            "organization deleted, but the mTLS trust store could not be reloaded; its \
-             CAs leave the listener at the next start"
-        );
-    }
+    crate::handlers::ca_certificates::reload_anchors_if_changed(
+        state.get_ref(),
+        org_id,
+        anchors_before,
+        "organization deleted",
+    )
+    .await;
 
     // The scope's deletion record, in the system log, as `tenants::delete`
     // writes one. It names no audit export, so the purge deletes none of the
@@ -417,6 +402,61 @@ pub async fn delete<C: Connection + Clone>(
     Ok(HttpResponse::NoContent().finish())
 }
 
+/// What [`end_organization`] revoked, for the scope's deletion record.
+type EndedOrganization = (
+    Option<axiam_core::models::tenant::Tenant>,
+    Option<(
+        axiam_pki::TenantCertificatesRevoked,
+        axiam_pki::TenantCasRevoked,
+    )>,
+    OrganizationCasRevoked,
+);
+
+/// The revocations and the delete's transaction (SB-13): everything between
+/// the mark and the record. An error leaves the organization in place for a
+/// retry; the caller clears the mark.
+async fn end_organization<C: Connection + Clone>(
+    state: &AppState<C>,
+    org_id: Uuid,
+) -> Result<EndedOrganization, AxiamApiError> {
+    // The organization's own scope holds every organization principal. It is
+    // ended as `tenants::delete` ends a tenant, first through the repositories
+    // that publish to the revocation feed, drop the validity cache, forward to
+    // Vault and release keys; the transaction then revokes once more and
+    // tombstones it atomically with the organization row's removal.
+    let scope = match state.tenant_repo.get_organization_tenant(org_id).await {
+        Ok(scope) => Some(scope),
+        Err(AxiamError::NotFound { .. }) => None,
+        Err(other) => return Err(other.into()),
+    };
+    let mut ended = None;
+    if let Some(scope) = &scope {
+        state
+            .session_repo
+            .invalidate_tenant_sessions(scope.id)
+            .await?;
+        state
+            .refresh_token_repo
+            .revoke_all_for_tenant(scope.id)
+            .await?;
+        let certificates = state.pki.cert_service.revoke_tenant(scope.id).await?;
+        let signing_cas = state
+            .pki
+            .ca_service
+            .revoke_tenant_cas(org_id, scope.id)
+            .await?;
+        ended = Some((certificates, signing_cas));
+    }
+    // Plan §5.6: the organization's CAs leave the mTLS trust store with it.
+    // Each is revoked through the CA service, which releases its key at its
+    // custodian and puts a subordinate on its parent's list in Vault; the
+    // transaction then deletes the rows.
+    let cas = revoke_organization_cas(state, org_id).await?;
+
+    state.org_repo.delete(org_id).await?;
+    Ok((scope, ended, cas))
+}
+
 /// Whether a tenant of `org_id` other than its own scope is live (not
 /// tombstoned).
 async fn has_live_tenant<C: Connection + Clone>(
@@ -444,7 +484,6 @@ async fn has_live_tenant<C: Connection + Clone>(
 struct OrganizationCasRevoked {
     revoked: usize,
     vault_pending: usize,
-    anchors: usize,
 }
 
 /// Revoke every active organization-level CA of `org_id` (no `tenant_id`)
@@ -479,10 +518,7 @@ async fn revoke_organization_cas<C: Connection + Clone>(
             break;
         }
     }
-    let mut done = OrganizationCasRevoked {
-        anchors: cas.iter().filter(|ca| ca.mtls_trust_anchor).count(),
-        ..Default::default()
-    };
+    let mut done = OrganizationCasRevoked::default();
     let mut active: Vec<_> = cas
         .into_iter()
         .filter(|ca| ca.status == CertificateStatus::Active)

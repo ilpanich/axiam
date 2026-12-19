@@ -385,7 +385,7 @@ pub async fn get<C: Connection + Clone>(
         (status = 401, description = "A self-service email change with a wrong `current_password`"),
         (status = 403, description = "Missing `users:update` on another user, or `authorization_denied`: a console sign-in is required and the caller is updating their own account with a token minted for an OAuth2 client"),
         (status = 404, description = "User not found"),
-        (status = 409, description = "`conflict`: `status: Active` was sent for an account with an open account-lock report (resolve the report instead), or a status was sent for a deleted or anonymized account, which cannot be reactivated"),
+        (status = 409, description = "`conflict`: `status: Active` was sent for an account with an open account-lock report (resolve the report instead), or the account was deleted or anonymized, which no write changes or reactivates"),
     ),
     security(("bearer" = []))
 )]

@@ -238,6 +238,7 @@ pub struct TenantPath {
     request_body = CreateTenantRequest,
     responses(
         (status = 422, description = "`reserved_metadata_key`: the metadata uses a key the server reserves"),
+        (status = 409, description = "`conflict`: the organization is being deleted (its delete has started and not failed), so no tenant can be created in it; or the slug is taken"),
         (status = 201, description = "Tenant created", body = Tenant),
     ),
     security(("bearer" = []))
@@ -781,7 +782,9 @@ pub async fn update<C: Connection + Clone>(
             sign-in at once, its sessions, refresh tokens, certificates and signing CAs are \
             revoked, and its data is purged by the cleanup job"),
         (status = 404, description = "Tenant not found"),
-        (status = 409, description = "The tenant's audit trail was not exported first: no \
+        (status = 409, description = "The tenant is the organization's own scope, which \
+            holds every organization principal and ends only with the organization (DELETE \
+            /api/v1/organizations/{org_id}); or its audit trail was not exported first: no \
             audit-export receipt less than 6 hours old exists, or the newest receipt claims \
             to cover rows written after itself, which no export writes (R101W3-03). Nothing \
             has changed; export again with POST \
@@ -824,6 +827,19 @@ pub async fn delete<C: Connection + Clone>(
         return Err(AxiamError::NotFound {
             entity: "Tenant".into(),
             id: path.tenant_id.to_string(),
+        }
+        .into());
+    }
+
+    // Wave-4 review of SB-13 (M1): the organization's own scope holds every
+    // organization principal, the caller included. Tombstoning it here would
+    // leave nobody able to delete the organization or revoke its CAs, and the
+    // anchors would stay trusted. It ends only with the organization
+    // (`organizations::delete`). Refused before anything changes; the
+    // repository refuses it again inside the tombstone's transaction.
+    if existing.is_organization_scope() {
+        return Err(AxiamError::Conflict {
+            reason: axiam_db::repository::ORGANIZATION_SCOPE_NOT_DELETABLE.into(),
         }
         .into());
     }
@@ -888,6 +904,13 @@ pub async fn delete<C: Connection + Clone>(
     // naming them after the tenant is gone. Each signing CA its parent signed
     // through Vault goes on the parent's list there too (#612). A Vault forward
     // that did not complete here is retried by the cleanup job's sweep.
+    //
+    // Wave-4 review (L2): the organization's active trust anchors before the
+    // revocations, so a signing CA of this tenant that was one leaves the live
+    // listener below.
+    let anchors_before =
+        crate::handlers::ca_certificates::organization_anchor_ids(state.get_ref(), path.org_id)
+            .await;
     let certificates = state.pki.cert_service.revoke_tenant(path.tenant_id).await?;
     let signing_cas = state
         .pki
@@ -901,6 +924,13 @@ pub async fn delete<C: Connection + Clone>(
     if let Some(cache) = state.session_repo.validation_cache() {
         cache.invalidate_tenant(path.tenant_id);
     }
+    crate::handlers::ca_certificates::reload_anchors_if_changed(
+        state.get_ref(),
+        path.org_id,
+        anchors_before,
+        "tenant deleted",
+    )
+    .await;
 
     // The tenant's own audit entries the export holds are removed by the
     // cleanup job's `tenant_purge` sweep with the rest of its data (T-118);

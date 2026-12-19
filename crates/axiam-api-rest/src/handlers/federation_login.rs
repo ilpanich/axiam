@@ -844,6 +844,26 @@ pub async fn sso_handoff_public<C: Connection + Clone>(
             reason: "user not found after federation login".into(),
         })?;
 
+    // Wave-4 review of SB-14 (L3): the account may have been locked,
+    // deactivated or deleted in the minute since the code was minted; the
+    // redemption asks what every federated sign-in asks. A refusal is recorded
+    // (U-5: the status goes to the audit trail) and answered as a spent code.
+    if state
+        .auth_service
+        .admit_federated_account(
+            &user,
+            "federation_handoff",
+            crate::extractors::client_info::client_ip(&http_req).as_deref(),
+        )
+        .await
+        .is_err()
+    {
+        return Err(AxiamError::AuthenticationFailed {
+            reason: "handoff code not found or expired".into(),
+        }
+        .into());
+    }
+
     // The `login.post_auth` gate already fired when the code was minted — the
     // moment the IdP verified the credentials. Firing it again here would ask
     // a reactor to adjudicate the same sign-in twice.

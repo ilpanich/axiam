@@ -406,6 +406,14 @@ pub struct UpdateUser {
     pub phone_number_verified_at: Option<Option<DateTime<Utc>>>,
     /// X7 G8. `Some(Some(val))` = set, `Some(None)` = clear, `None` = no change.
     pub address: Option<Option<Address>>,
+    /// O-7c (wave-4 review, L4): set only by the reviewed unlock of an
+    /// account-lock report (`POST /api/v1/account-lock-reports/{id}/unlock`),
+    /// the one write that may set `status: Active` while the account has an
+    /// open report. Every other writer leaves it `false`, and the repository
+    /// refuses that write `409` inside its own transaction. Internal-only.
+    #[serde(skip)]
+    #[schema(ignore = true)]
+    pub resolves_lock_report: bool,
 }
 
 // ---------------------------------------------------------------------------

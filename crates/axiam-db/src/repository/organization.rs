@@ -69,6 +69,83 @@ impl<C: Connection> SurrealOrganizationRepository<C> {
         let db = db.into();
         Self { db }
     }
+
+    /// Mark the organization as being deleted (wave-4 review of SB-13, L1),
+    /// before the delete revokes anything: from this commit on no tenant is
+    /// created in it ([`crate::repository::ORGANIZATION_BEING_DELETED`]).
+    ///
+    /// Refused as the delete itself is, in the same transaction as the mark:
+    /// [`AxiamError::Conflict`](axiam_core::error::AxiamError::Conflict) while a
+    /// tenant other than the scope is live, `NotFound` when no such
+    /// organization is stored. Idempotent: a retried delete marks again and
+    /// keeps the first stamp. A failed delete clears it with
+    /// [`Self::abort_delete`].
+    ///
+    /// # Errors
+    ///
+    /// The refusals above, or a datastore failure.
+    pub async fn begin_delete(&self, id: Uuid) -> AxiamResult<()> {
+        let query = format!(
+            "BEGIN TRANSACTION; \
+             LET $org = (SELECT VALUE meta::id(id) FROM type::record('organization', $id)); \
+             IF array::len($org) = 0 {{ THROW '{ORGANIZATION_GONE}'; }}; \
+             LET $live = (SELECT VALUE meta::id(id) FROM tenant \
+                 WHERE organization_id = $id AND deleted_at = NONE \
+                   AND (kind = NONE OR kind != 'organization') LIMIT 1); \
+             IF array::len($live) > 0 {{ THROW '{ORGANIZATION_HAS_TENANTS}'; }}; \
+             UPDATE type::record('organization', $id) \
+                 SET deleting_at = deleting_at ?? time::now(); \
+             COMMIT TRANSACTION;"
+        );
+        let mut result = self
+            .db
+            .current()
+            .query(query)
+            .bind(("id", id.to_string()))
+            .await
+            .map_err(DbError::from)?;
+        let errors = result.take_errors();
+        if errors.is_empty() {
+            return Ok(());
+        }
+        let combined = errors
+            .into_values()
+            .map(|e| e.to_string())
+            .collect::<Vec<_>>()
+            .join("; ");
+        if combined.contains(ORGANIZATION_GONE) {
+            return Err(DbError::NotFound {
+                entity: "organization".into(),
+                id: id.to_string(),
+            }
+            .into());
+        }
+        if combined.contains(ORGANIZATION_HAS_TENANTS) {
+            return Err(axiam_core::error::AxiamError::Conflict {
+                reason: ORGANIZATION_HAS_TENANTS.into(),
+            });
+        }
+        Err(classify_write_error(combined, "organization").into())
+    }
+
+    /// Clear the mark [`Self::begin_delete`] set, after a delete that failed
+    /// before it removed the organization, so tenants can be created again.
+    /// A no-op for an organization that is not marked or no longer stored.
+    ///
+    /// # Errors
+    ///
+    /// A datastore failure.
+    pub async fn abort_delete(&self, id: Uuid) -> AxiamResult<()> {
+        self.db
+            .current()
+            .query("UPDATE type::record('organization', $id) SET deleting_at = NONE")
+            .bind(("id", id.to_string()))
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(|e| classify_write_error(e, "organization"))?;
+        Ok(())
+    }
 }
 
 impl<C: Connection> OrganizationRepository for SurrealOrganizationRepository<C> {

@@ -197,8 +197,14 @@ impl<C: Connection> SurrealAccountDeletionRepository<C> {
     /// `cancel_tx` restores it instead of re-activating a suspended, locked or
     /// unverified account.
     ///
-    /// Result slots: BEGIN=0, LET $prior=1, UPDATE user=2, LET $existing=3,
-    /// IF/THROW=4, CREATE account_deletion=5, COMMIT=6. Every field of the returned
+    /// Wave-4 review of SB-14 (M2 b): a `Deleted` or `Anonymized` account is
+    /// refused (`409`, nothing written). Parking a tombstone `Inactive` would
+    /// let a later status write make it `Active`, and its erasure is already
+    /// done.
+    ///
+    /// Result slots: BEGIN=0, LET $prior=1, IF/THROW=2, UPDATE user=3,
+    /// LET $existing=4, IF/THROW=5, CREATE account_deletion=6, COMMIT=7. Every
+    /// field of the returned
     /// `AccountDeletion` is already known client-side (the id is generated
     /// here, everything else is an input or a literal), so we don't
     /// `.take()` any statement result — `.check()` alone proves the whole
@@ -216,6 +222,9 @@ impl<C: Connection> SurrealAccountDeletionRepository<C> {
         let query = "BEGIN TRANSACTION; \
             LET $prior = (SELECT VALUE status FROM type::record('user', $user_id) \
                 WHERE tenant_id = $tenant_id); \
+            IF $prior[0] IN ['Deleted', 'Anonymized'] { \
+                THROW 'axiam:erasure_request_for_tombstone'; \
+            }; \
             UPDATE type::record('user', $user_id) SET \
                 deletion_pending = true, \
                 scheduled_purge_at = $purge_at, \
@@ -238,7 +247,7 @@ impl<C: Connection> SurrealAccountDeletionRepository<C> {
                 created_at = $created_at; \
             COMMIT TRANSACTION";
 
-        let result = self
+        let mut result = self
             .db
             .current()
             .query(query)
@@ -251,9 +260,28 @@ impl<C: Connection> SurrealAccountDeletionRepository<C> {
             .await
             .map_err(DbError::from)?;
 
-        result
-            .check()
-            .map_err(|e| classify_write_error(e.to_string(), "account_deletion"))?;
+        let errors = result.take_errors();
+        if !errors.is_empty() {
+            let combined = errors
+                .values()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; ");
+            if crate::helpers::thrown(&combined, "axiam:erasure_request_for_tombstone") {
+                return Err(AxiamError::Conflict {
+                    reason: "the account was deleted or anonymized; there is nothing left to \
+                             erase"
+                        .into(),
+                });
+            }
+            // As `check()` reported it: the first failed statement's error.
+            let first = errors
+                .into_iter()
+                .min_by_key(|(slot, _)| *slot)
+                .map(|(_, e)| e.to_string())
+                .unwrap_or_default();
+            return Err(classify_write_error(first, "account_deletion").into());
+        }
 
         // The user is `Inactive` now: a provisioned field changed.
         if let Some(sink) = &self.provisioning_sink {

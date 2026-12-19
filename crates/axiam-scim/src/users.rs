@@ -753,13 +753,15 @@ fn require_first_party_for_own_record(user: &ScimPrincipal, id: Uuid) -> Result<
 /// refusal applies nothing. No `scimType`: RFC 7644 §3.12 defines `uniqueness`
 /// as the only one for 409 and `mutability` as 400's, and neither describes
 /// this.
+///
+/// Whatever status `current` was read with (wave-4 review, L4): a read that
+/// raced the lock may still say `Active`. This check gives the friendly
+/// error; the repository's `update()` refuses the same write inside its own
+/// transaction, so a lock that lands after this check still holds.
 async fn refuse_reactivation_with_open_report<C: Connection + Clone>(
     state: &AppState<C>,
     current: &User,
 ) -> Result<(), ScimError> {
-    if current.status == UserStatus::Active {
-        return Ok(());
-    }
     if state
         .mail
         .account_lock_report_repo

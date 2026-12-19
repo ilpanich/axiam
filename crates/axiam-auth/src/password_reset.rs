@@ -362,6 +362,20 @@ where
             .get_by_id(tenant_id, consumed.user_id)
             .await?;
 
+        // Wave-4 review of SB-14 (M2 d): a link mailed before the account was
+        // deleted or anonymized writes nothing onto the tombstone (no hash, no
+        // OPAQUE record, no history row), and is answered as an invalid link,
+        // before anything is written. Only the tombstones: a locked or
+        // inactive account keeps the reset as its way back in (a reset does
+        // not change the status).
+        if matches!(
+            user.status,
+            axiam_core::models::user::UserStatus::Deleted
+                | axiam_core::models::user::UserStatus::Anonymized
+        ) {
+            return Err(AuthError::ResetTokenInvalid.into());
+        }
+
         // Federated users cannot reset passwords.
         let links = self
             .federation_repo
@@ -1803,5 +1817,76 @@ mod tests {
             "unknown-email and federated-user branches diverged too far: \
              mean_unknown={mean_unknown:?}, mean_fed={mean_fed:?}"
         );
+    }
+
+    /// Wave-4 review of SB-14 (M2 d): a reset link minted before the account
+    /// was deleted (here: one the tombstone's own token deletion missed, as a
+    /// mint racing it would) writes nothing onto the tombstone — no password,
+    /// no history row, no OPAQUE record — and is answered as an invalid link.
+    #[tokio::test]
+    async fn m2d_a_reset_confirmed_after_the_delete_writes_nothing() {
+        let (
+            user_repo,
+            token_repo,
+            fed_repo,
+            hist_repo,
+            session_repo,
+            refresh_token_repo,
+            tid,
+            user,
+        ) = full_setup().await;
+        user_repo.delete(tid, user.id).await.unwrap();
+        let tombstone = user_repo.get_by_id(tid, user.id).await.unwrap();
+        let raw = "m2d-raw-reset-token";
+        token_repo
+            .create(CreatePasswordResetToken {
+                tenant_id: tid,
+                user_id: user.id,
+                token_hash: token::hash_refresh_token(raw),
+                expires_at: Utc::now() + Duration::hours(1),
+            })
+            .await
+            .unwrap();
+        let history_before = hist_repo.get_recent(tid, user.id, 50).await.unwrap().len();
+        let svc = PasswordResetService::new(
+            user_repo.clone(),
+            token_repo,
+            fed_repo,
+            hist_repo.clone(),
+            session_repo,
+            refresh_token_repo,
+            Arc::new(Semaphore::new(4)),
+            5,
+        );
+
+        let result = svc
+            .confirm_reset(
+                tid,
+                raw,
+                "Nn1!AfterTheDelete",
+                &relaxed_policy(),
+                None,
+                None,
+            )
+            .await;
+        let after = user_repo.get_by_id(tid, user.id).await.unwrap();
+        let history_after = hist_repo.get_recent(tid, user.id, 50).await.unwrap().len();
+        eprintln!(
+            "m2d observed: {result:?}; hash changed {}, history {history_before} -> \
+             {history_after}, status {:?}",
+            after.password_hash != tombstone.password_hash,
+            after.status
+        );
+        assert!(
+            matches!(
+                &result,
+                Err(AxiamError::Validation { message })
+                    if *message == AuthError::ResetTokenInvalid.to_string()
+            ),
+            "answered as an invalid link: {result:?}"
+        );
+        assert_eq!(after.password_hash, tombstone.password_hash, "no password");
+        assert_eq!(history_after, history_before, "no history row");
+        assert_eq!(after.status, axiam_core::models::user::UserStatus::Deleted);
     }
 }

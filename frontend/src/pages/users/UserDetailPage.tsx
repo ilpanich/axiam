@@ -6,7 +6,9 @@ import {
   type MfaMethod,
   type UpdateUserPayload,
 } from "@/services/users";
-import { roleService } from "@/services/roles";
+import { roleService, type UserRoleAssignment } from "@/services/roles";
+import { resourceService } from "@/services/resources";
+import { AssignmentScopeBadge } from "@/components/AssignmentScope";
 import {
   federationService,
   federationLinkService,
@@ -272,6 +274,86 @@ export function UserDetailPage() {
   // only says who is being granted the role and what to refresh afterwards.
   const [assignRoleOpen, setAssignRoleOpen] = useState(false);
 
+  // Direct and group-inherited assignments, one row each. A role held both ways
+  // is two rows: they are removed in different places.
+  const { data: userRoles = [], isLoading: userRolesLoading } = useQuery({
+    queryKey: ["user-roles", userId],
+    queryFn: () => roleService.listByUser(userId!),
+    enabled: !!userId,
+  });
+  const { data: resources = [] } = useQuery({
+    queryKey: ["resources"],
+    queryFn: () => resourceService.list(),
+  });
+  const resourceName = (id: string) =>
+    resources.find((r) => r.id === id)?.name ?? id;
+
+  const [unassignTarget, setUnassignTarget] =
+    useState<UserRoleAssignment | null>(null);
+  const unassignRoleMutation = useMutation({
+    mutationFn: (a: UserRoleAssignment) =>
+      roleService.unassignFromUser(a.role.id, userId!, a.resource_id),
+    onSuccess: () => {
+      invalidateEntity(queryClient, "role-users");
+      setUnassignTarget(null);
+    },
+  });
+
+  const userRoleColumns: Column<UserRoleAssignment>[] = [
+    {
+      key: "role",
+      header: "Role",
+      render: (row) => (
+        <span className="text-sm text-foreground/90">{row.role.name}</span>
+      ),
+    },
+    {
+      key: "scope",
+      header: "Scope",
+      render: (row) => (
+        <AssignmentScopeBadge
+          resourceId={row.resource_id}
+          nameFor={resourceName}
+          tenantScope={row.tenant_scope}
+          inherit={row.inherit}
+        />
+      ),
+    },
+    {
+      key: "source",
+      header: "Assigned",
+      render: (row) =>
+        row.source === "group" ? (
+          <span className="text-sm text-muted-foreground">
+            via group{" "}
+            <Link
+              to={`/groups/${row.group_id}`}
+              className="text-primary"
+            >
+              {row.group_name ?? row.group_id}
+            </Link>
+          </span>
+        ) : (
+          <span className="text-sm text-muted-foreground">Directly</span>
+        ),
+    },
+    {
+      key: "actions",
+      header: "Actions",
+      width: "w-20",
+      render: (row) =>
+        row.source === "group" ? null : (
+          <button
+            aria-label={`Unassign ${row.role.name}`}
+            onClick={() => setUnassignTarget(row)}
+            className="p-1.5 rounded hover:bg-destructive/20 text-muted-foreground hover:text-destructive transition-colors"
+          >
+            <Unlink size={14} />
+          </button>
+        ),
+    },
+  ];
+
   // ─── MFA table columns ────────────────────────────────────────────────────────
   const mfaColumns: Column<MfaMethod>[] = [
     {
@@ -478,12 +560,20 @@ export function UserDetailPage() {
           </Button>
         }
       >
-        <p className="text-sm text-muted-foreground">
+        <p className="mb-3 text-sm text-muted-foreground">
           Use "Assign Role" above to grant this user a role, optionally confined
-          to one resource or to particular tenants. The assignments a role
-          already carries are listed on the{" "}
-          <span className="text-primary">Roles</span> page.
+          to one resource or to particular tenants. Roles inherited through a
+          group are listed too; change those on the group.
         </p>
+        <DataTable
+          columns={userRoleColumns}
+          data={userRoles}
+          getRowKey={(row) =>
+            `${row.source ?? "direct"}:${row.group_id ?? ""}:${row.role.id}:${row.resource_id ?? "global"}`
+          }
+          isLoading={userRolesLoading}
+          emptyMessage="No roles assigned to this user."
+        />
       </SectionCard>
 
       {/* Edit dialog */}
@@ -564,6 +654,24 @@ export function UserDetailPage() {
         error={
           resetMfaMutation.isError
             ? getApiErrorMessage(resetMfaMutation.error)
+            : null
+        }
+      />
+
+      {/* Unassign a direct role confirm */}
+      <ConfirmDialog
+        open={unassignTarget !== null}
+        onClose={() => setUnassignTarget(null)}
+        onConfirm={() =>
+          unassignTarget && unassignRoleMutation.mutate(unassignTarget)
+        }
+        title="Unassign Role"
+        description={`Remove "${unassignTarget?.role.name}" from this user? Roles they hold through a group are not affected.`}
+        confirmLabel="Unassign"
+        isLoading={unassignRoleMutation.isPending}
+        error={
+          unassignRoleMutation.isError
+            ? getApiErrorMessage(unassignRoleMutation.error)
             : null
         }
       />

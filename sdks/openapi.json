@@ -10,7 +10,7 @@
       "name": "Apache-2.0"
     },
     "version": "1.6.0",
-    "x-axiam-spec-digest": "sha256:6e4000c3d085df9ea4e09c3291994e491ac5bae0978a4d8f5651f9cbb6cb8215"
+    "x-axiam-spec-digest": "sha256:0cc264584ea6e63da0553683cce5142bf3fb1c9288676c8f030e08b3226ba99b"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -14643,7 +14643,7 @@
           "roles"
         ],
         "summary": "`GET /api/v1/users/{user_id}/roles`",
-        "description": "Lists a user's role assignments with the resource each is scoped to.\n\nIncludes roles reaching the user **through group membership**, not only the\nones assigned to them directly — that is what a user's effective role list\nis, and splitting the two would give a caller a list that disagrees with the\nauthorization decision. Anything the role detail page's members panel shows\nas a group assignment therefore also appears here for each member.",
+        "description": "Lists a user's role assignments with the resource each is scoped to.\n\nIncludes roles reaching the user **through group membership**, not only the\nones assigned to them directly — that is what a user's effective role list\nis, and splitting the two would give a caller a list that disagrees with the\nauthorization decision. Anything the role detail page's members panel shows\nas a group assignment therefore also appears here for each member.\n\nEach row carries `source` (`direct` or `group`) and, for group rows,\n`group_id` and `group_name`, so a caller can tell what it may unassign from\nthe user and what has to be changed on the group.",
         "operationId": "list_user_roles",
         "parameters": [
           {
@@ -14659,13 +14659,13 @@
         ],
         "responses": {
           "200": {
-            "description": "Role assignments of this user",
+            "description": "Role assignments of this user, each with its source",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/RoleAssignment"
+                    "$ref": "#/components/schemas/UserRoleAssignment"
                   }
                 }
               }
@@ -31027,6 +31027,50 @@
             "type": "string"
           }
         }
+      },
+      "UserRoleAssignment": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/RoleAssignment",
+            "description": "The assignment and its scope."
+          },
+          {
+            "type": "object",
+            "required": [
+              "source"
+            ],
+            "properties": {
+              "group_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "uuid",
+                "description": "The group the role comes from; present only for `source: \"group\"`."
+              },
+              "group_name": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Name of that group."
+              },
+              "source": {
+                "$ref": "#/components/schemas/UserRoleSource",
+                "description": "Whether the role was assigned to the user or inherited from a group. A\nrole held both ways is listed twice, once per source."
+              }
+            }
+          }
+        ],
+        "description": "One row of `GET /users/{user_id}/roles`: the assignment plus its origin."
+      },
+      "UserRoleSource": {
+        "type": "string",
+        "description": "Where a user's role assignment comes from.",
+        "enum": [
+          "direct",
+          "group"
+        ]
       },
       "UserStatus": {
         "type": "string",

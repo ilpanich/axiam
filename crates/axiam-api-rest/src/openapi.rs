@@ -511,6 +511,8 @@ use crate::handlers;
         handlers::roles::RoleServiceAccountAssignment,
         handlers::roles::RoleUserAssignment,
         handlers::roles::RoleGroupAssignment,
+        handlers::roles::UserRoleAssignment,
+        handlers::roles::UserRoleSource,
         // Permissions
         axiam_core::models::permission::Permission,
         axiam_core::models::permission::CreatePermission,

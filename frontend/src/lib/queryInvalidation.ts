@@ -48,7 +48,7 @@ export const INVALIDATION_GRAPH: Record<string, readonly string[]> = {
   // Deleting or renaming a role reaches its members, the groups it is assigned
   // to, and the permission summary shown beside it. `user` and `users` because
   // the user detail page lists the roles a user holds.
-  roles: ["roles", "role", "role-permissions", "role-users", "role-groups", "group-roles", "user", "users"],
+  roles: ["roles", "role", "role-permissions", "role-users", "role-groups", "group-roles", "user", "users", "user-roles"],
 
   // Grants are the edge between a role and a permission; both sides list them.
   // `roles` as well as `role`: the roles *list* shows a permission count
@@ -57,13 +57,16 @@ export const INVALIDATION_GRAPH: Record<string, readonly string[]> = {
 
   // Membership edges: a user's roles and a role's users are the same fact from
   // two ends, and neither view can tell the other changed.
-  "role-users": ["role-users", "role", "roles", "user", "users"],
-  "role-groups": ["role-groups", "role", "roles", "group", "group-roles", "groups"],
+  "role-users": ["role-users", "role", "roles", "user", "users", "user-roles"],
+  "role-groups": ["role-groups", "role", "roles", "group", "group-roles", "groups", "user-roles"],
 
   // A group's members appear on the group page and its roles on the user page.
-  groups: ["groups", "group", "group-members", "group-roles", "role-groups", "user", "users"],
-  "group-members": ["group-members", "group", "groups", "users", "user"],
-  "group-roles": ["group-roles", "group", "groups", "role-groups", "role", "user"],
+  groups: ["groups", "group", "group-members", "group-roles", "role-groups", "user", "users", "user-roles"],
+  "group-members": ["group-members", "group", "groups", "users", "user", "user-roles"],
+  "group-roles": ["group-roles", "group", "groups", "role-groups", "role", "user", "user-roles"],
+
+  // The user page's role list (direct and group-inherited rows).
+  "user-roles": ["user-roles", "role-users", "role"],
 
   // A user's own row is echoed in group membership and role assignment lists,
   // and in the picker `UserSearchDialog` caches under its own root — which is
@@ -74,6 +77,7 @@ export const INVALIDATION_GRAPH: Record<string, readonly string[]> = {
     "user",
     "group-members",
     "role-users",
+    "user-roles",
     "currentUser",
     "user-search",
     // A lock report shows the account's state (locked, active, its address), so

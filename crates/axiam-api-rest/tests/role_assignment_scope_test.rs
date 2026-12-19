@@ -442,6 +442,98 @@ async fn user_roles_lists_direct_and_group_inherited_assignments_with_scope() {
 }
 
 #[actix_rt::test]
+async fn user_roles_say_whether_each_assignment_is_direct_or_through_which_group() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let admin = create_user(&db, tenant_id).await;
+    let member = create_user(&db, tenant_id).await;
+    let fx = Fixture {
+        token: mint_token(&auth, admin, tenant_id, org_id),
+    };
+    let app = test_app!(db, auth);
+
+    let group = post_json(
+        &app,
+        &fx,
+        "/api/v1/groups",
+        json!({ "name": "Finance", "description": "d" }),
+        201,
+    )
+    .await;
+    let group_id = group["id"].as_str().unwrap();
+    post_json(
+        &app,
+        &fx,
+        &format!("/api/v1/groups/{group_id}/members"),
+        json!({ "user_id": member }),
+        204,
+    )
+    .await;
+
+    let direct = post_json(
+        &app,
+        &fx,
+        "/api/v1/roles",
+        json!({ "name": "auditor", "description": "d", "is_global": true }),
+        201,
+    )
+    .await;
+    let inherited = post_json(
+        &app,
+        &fx,
+        "/api/v1/roles",
+        json!({ "name": "approver", "description": "d", "is_global": true }),
+        201,
+    )
+    .await;
+    let direct_id = direct["id"].as_str().unwrap();
+    let inherited_id = inherited["id"].as_str().unwrap();
+
+    post_json(
+        &app,
+        &fx,
+        &format!("/api/v1/roles/{direct_id}/users"),
+        json!({ "user_id": member }),
+        204,
+    )
+    .await;
+    post_json(
+        &app,
+        &fx,
+        &format!("/api/v1/roles/{inherited_id}/groups"),
+        json!({ "group_id": group_id }),
+        204,
+    )
+    .await;
+
+    let body = get_json(&app, &fx, &format!("/api/v1/users/{member}/roles")).await;
+    let rows = body.as_array().unwrap();
+    assert_eq!(
+        rows.len(),
+        2,
+        "one direct row and one inherited row: {body}"
+    );
+
+    let direct_row = rows
+        .iter()
+        .find(|r| r["role"]["id"] == json!(direct_id))
+        .unwrap();
+    assert_eq!(direct_row["source"], json!("direct"), "{direct_row}");
+    assert!(
+        direct_row.get("group_id").is_none_or(Value::is_null),
+        "a direct row names no group: {direct_row}"
+    );
+
+    let inherited_row = rows
+        .iter()
+        .find(|r| r["role"]["id"] == json!(inherited_id))
+        .unwrap();
+    assert_eq!(inherited_row["source"], json!("group"), "{inherited_row}");
+    assert_eq!(inherited_row["group_id"], json!(group_id));
+    assert_eq!(inherited_row["group_name"], json!("Finance"));
+}
+
+#[actix_rt::test]
 async fn user_roles_404s_for_a_user_that_does_not_exist() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();

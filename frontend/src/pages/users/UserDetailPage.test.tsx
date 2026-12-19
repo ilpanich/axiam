@@ -502,4 +502,75 @@ describe("UserDetailPage", () => {
       screen.queryByRole("button", { name: /Unlink federated identity/ })
     ).not.toBeInTheDocument();
   });
+
+  // U-1: the page never loaded the user's roles, so an assignment succeeded and
+  // then showed nowhere on the page that made it.
+  describe("role assignments list", () => {
+    const direct = {
+      role: { id: "r1", name: "Admin", is_global: true, created_at: "t" },
+      resource_id: null,
+      source: "direct",
+    };
+    const inherited = {
+      role: { id: "r2", name: "Viewer", is_global: true, created_at: "t" },
+      resource_id: null,
+      source: "group",
+      group_id: "g1",
+      group_name: "Finance",
+    };
+
+    it("lists direct and group-inherited roles, unassign on direct rows only", async () => {
+      routeGet(defaults({ "/api/v1/users/u1/roles": [direct, inherited] }));
+      renderPage();
+      expect(await screen.findByRole("button", { name: "Unassign Admin" })).toBeInTheDocument();
+      expect(screen.getByText("Viewer")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Unassign Viewer" })).not.toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "Finance" })).toHaveAttribute("href", "/groups/g1");
+    });
+
+    it("shows the new role after an assignment", async () => {
+      let assigned = false;
+      apiMock.get.mockImplementation((url: string) => {
+        const map: Record<string, unknown> = {
+          ...defaults(),
+          "/api/v1/users/u1/roles": assigned ? [direct] : [],
+        };
+        return Promise.resolve(res(url in map ? map[url] : []));
+      });
+      apiMock.post.mockImplementation(() => {
+        assigned = true;
+        return Promise.resolve(res(undefined));
+      });
+      renderPage();
+      expect(await screen.findByText("No roles assigned to this user.")).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Assign Role" }));
+      const dialog = screen.getByRole("dialog");
+      await userEvent.selectOptions(within(dialog).getByLabelText("Role"), "r1");
+      await userEvent.click(within(dialog).getByRole("button", { name: "Assign" }));
+      expect(await screen.findByRole("button", { name: "Unassign Admin" })).toBeInTheDocument();
+    });
+
+    it("unassigns a direct role and refetches", async () => {
+      let present = true;
+      apiMock.get.mockImplementation((url: string) => {
+        const map: Record<string, unknown> = {
+          ...defaults(),
+          "/api/v1/users/u1/roles": present ? [direct] : [],
+        };
+        return Promise.resolve(res(url in map ? map[url] : []));
+      });
+      apiMock.delete.mockImplementation(() => {
+        present = false;
+        return Promise.resolve(res(undefined));
+      });
+      renderPage();
+      await userEvent.click(await screen.findByRole("button", { name: "Unassign Admin" }));
+      const dialog = await screen.findByRole("dialog");
+      await userEvent.click(within(dialog).getByRole("button", { name: "Unassign" }));
+      await waitFor(() =>
+        expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/roles/r1/users/u1", {})
+      );
+      expect(await screen.findByText("No roles assigned to this user.")).toBeInTheDocument();
+    });
+  });
 });

@@ -162,6 +162,33 @@ pub struct RoleUserAssignment {
     pub inherit: bool,
 }
 
+/// Where a user's role assignment comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UserRoleSource {
+    /// Assigned to the user themselves.
+    Direct,
+    /// Reaches the user through membership of `group_id`.
+    Group,
+}
+
+/// One row of `GET /users/{user_id}/roles`: the assignment plus its origin.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct UserRoleAssignment {
+    /// The assignment and its scope.
+    #[serde(flatten)]
+    pub assignment: RoleAssignment,
+    /// Whether the role was assigned to the user or inherited from a group. A
+    /// role held both ways is listed twice, once per source.
+    pub source: UserRoleSource,
+    /// The group the role comes from; present only for `source: "group"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<Uuid>,
+    /// Name of that group.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_name: Option<String>,
+}
+
 /// A group together with the resource scope of its assignment of this role.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct RoleGroupAssignment {
@@ -1313,14 +1340,18 @@ pub async fn list_groups<C: Connection + Clone>(
 /// is, and splitting the two would give a caller a list that disagrees with the
 /// authorization decision. Anything the role detail page's members panel shows
 /// as a group assignment therefore also appears here for each member.
+///
+/// Each row carries `source` (`direct` or `group`) and, for group rows,
+/// `group_id` and `group_name`, so a caller can tell what it may unassign from
+/// the user and what has to be changed on the group.
 #[utoipa::path(
     get,
     path = "/api/v1/users/{user_id}/roles",
     tag = "roles",
     params(("user_id" = Uuid, Path, description = "User ID")),
     responses(
-        (status = 200, description = "Role assignments of this user",
-         body = [RoleAssignment]),
+        (status = 200, description = "Role assignments of this user, each with its source",
+         body = [UserRoleAssignment]),
     ),
     security(("bearer" = []), ("service_account" = []))
 )]
@@ -1342,11 +1373,57 @@ pub async fn list_user_roles<C: Connection + Clone>(
         .user_repo
         .get_by_id(principal.tenant_id, target)
         .await?;
-    let assignments = state
+    let all = state
         .role_repo
         .get_user_role_assignments(principal.tenant_id, target)
         .await?;
-    Ok(HttpResponse::Ok().json(assignments))
+
+    // The repository answers direct and group-inherited edges as one list (the
+    // authorization engine does not care which is which). Recover the split by
+    // reading each of the user's groups' own assignments, which are exactly the
+    // inherited rows, and taking them out of the combined list one for one;
+    // what remains is direct.
+    let groups = state
+        .group_repo
+        .get_user_groups(principal.tenant_id, target)
+        .await?;
+    let mut rows = Vec::with_capacity(all.len());
+    let mut inherited = Vec::new();
+    for group in groups {
+        for a in state
+            .role_repo
+            .get_group_role_assignments(principal.tenant_id, group.id)
+            .await?
+        {
+            inherited.push((group.id, group.name.clone(), a));
+        }
+    }
+    let mut remaining = all;
+    for (_, _, a) in &inherited {
+        if let Some(pos) = remaining
+            .iter()
+            .position(|r| r.role.id == a.role.id && r.resource_id == a.resource_id)
+        {
+            remaining.remove(pos);
+        }
+    }
+    for assignment in remaining {
+        rows.push(UserRoleAssignment {
+            assignment,
+            source: UserRoleSource::Direct,
+            group_id: None,
+            group_name: None,
+        });
+    }
+    for (group_id, group_name, assignment) in inherited {
+        rows.push(UserRoleAssignment {
+            assignment,
+            source: UserRoleSource::Group,
+            group_id: Some(group_id),
+            group_name: Some(group_name),
+        });
+    }
+    Ok(HttpResponse::Ok().json(rows))
 }
 
 /// `GET /api/v1/groups/{group_id}/roles`

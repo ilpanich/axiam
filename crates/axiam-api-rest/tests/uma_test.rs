@@ -1501,3 +1501,149 @@ async fn introspecting_a_plain_access_token_omits_the_permissions_key() {
         "a non-RPT must not carry the key at all"
     );
 }
+
+// ---------------------------------------------------------------------------
+// SB-16 / N3: the claim_token must still be a live principal
+// ---------------------------------------------------------------------------
+
+/// Mint a ticket for `resource_id` / `view` and return it.
+macro_rules! mint_view_ticket {
+    ($app:expr, $f:expr) => {{
+        let (status, body) = perm!(
+            $app,
+            $f,
+            pat(&$f, &$f.rs_client_id),
+            json!([{ "resource_id": $f.resource_id, "resource_scopes": ["view"] }])
+        );
+        assert_eq!(status, 201, "minting failed: {body}");
+        body["ticket"].as_str().unwrap().to_string()
+    }};
+}
+
+/// POST /oauth2/introspect for `token` as the resource server.
+macro_rules! introspect {
+    ($app:expr, $f:expr, $token:expr) => {{
+        let form = format!(
+            "token={}&client_id={}&client_secret={}",
+            $token, $f.rs_client_id, $f.rs_client_secret
+        );
+        let req = test::TestRequest::post()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri(&format!("/oauth2/introspect?tenant_id={}", $f.tenant_id))
+            .insert_header(("content-type", "application/x-www-form-urlencoded"))
+            .set_payload(form)
+            .to_request();
+        let resp = test::call_service(&$app, req).await;
+        assert_eq!(resp.status().as_u16(), 200);
+        let json: Value = test::read_body_json(resp).await;
+        json
+    }};
+}
+
+/// **N3.** A logged-out user's still-unexpired access token must not be
+/// accepted as the `claim_token`: REST admission, introspection and every
+/// other grant refuse it, and an RPT minted from it would introspect active.
+#[actix_web::test]
+async fn the_grant_refuses_a_claim_token_whose_session_is_revoked() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let ticket = mint_view_ticket!(app, f);
+    let claim = user_token(&f);
+
+    // The user logs out: the session row goes, the token is still unexpired.
+    SurrealSessionRepository::new(f.db.clone())
+        .invalidate(f.tenant_id, f.session_id)
+        .await
+        .unwrap();
+
+    let (status, body) = redeem!(app, f, f.rs_client_id, f.rs_client_secret, ticket, claim);
+    assert_eq!(
+        status, 400,
+        "a claim_token of a revoked session minted an RPT: {body}"
+    );
+    assert_eq!(body["error"], "invalid_grant");
+}
+
+/// **N3.** A locked account's token is refused too, so a resource server that
+/// verifies RPTs locally never receives one.
+#[actix_web::test]
+async fn the_grant_refuses_a_claim_token_of_a_locked_account() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let ticket = mint_view_ticket!(app, f);
+    let claim = user_token(&f);
+
+    SurrealUserRepository::new(f.db.clone())
+        .update(
+            f.tenant_id,
+            f.user_id,
+            UpdateUser {
+                status: Some(UserStatus::Locked),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let (status, body) = redeem!(app, f, f.rs_client_id, f.rs_client_secret, ticket, claim);
+    assert_eq!(
+        status, 400,
+        "a claim_token of a locked account minted an RPT: {body}"
+    );
+    assert_eq!(body["error"], "invalid_grant");
+}
+
+/// **N3.** Only a user token names a requesting party. A machine token whose
+/// `sub` happens to parse as a user id must not be evaluated as that user.
+#[actix_web::test]
+async fn the_grant_refuses_a_claim_token_that_is_not_a_user_token() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let ticket = mint_view_ticket!(app, f);
+    let machine = client_token(&f, &f.user_id.to_string(), &[]);
+
+    let (status, body) = redeem!(app, f, f.rs_client_id, f.rs_client_secret, ticket, machine);
+    assert_eq!(status, 400, "a machine claim_token minted an RPT: {body}");
+    assert_eq!(body["error"], "invalid_grant");
+}
+
+/// **N3.** The RPT names the session it rests on, so it dies with it: after
+/// the user logs out, the RPT introspects inactive at once, not at its `exp`.
+#[actix_web::test]
+async fn an_rpt_ends_with_the_session_it_was_minted_from() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let ticket = mint_view_ticket!(app, f);
+
+    let (status, body) = redeem!(
+        app,
+        f,
+        f.rs_client_id,
+        f.rs_client_secret,
+        ticket,
+        user_token(&f)
+    );
+    assert_eq!(status, 200, "redemption failed: {body}");
+    let rpt = body["access_token"].as_str().unwrap().to_string();
+
+    let claims = axiam_auth::token::validate_access_token(&rpt, &f.auth)
+        .unwrap()
+        .0;
+    assert_eq!(
+        claims.sid.as_deref(),
+        Some(f.session_id.to_string().as_str()),
+        "the RPT must carry the session of its claim_token as sid"
+    );
+    assert_eq!(introspect!(app, f, rpt)["active"], true);
+
+    SurrealSessionRepository::new(f.db.clone())
+        .invalidate(f.tenant_id, f.session_id)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        introspect!(app, f, rpt)["active"],
+        false,
+        "an RPT must not outlive the session it was minted from"
+    );
+}

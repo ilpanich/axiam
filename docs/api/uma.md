@@ -152,7 +152,7 @@ single-use exists to prevent.
 
 ### Lifetime
 
-`min(claim_token's remaining life, configured ceiling, 300 s)`. An RPT must
+`min(claim_token's remaining life, configured ceiling, 300 s)`. The RPT carries the claim_token's session as `sid`, so it ends when that session does. An RPT must
 never outlive the token that authorised it. There is **no refresh token** —
 re-run the grant.
 
@@ -209,7 +209,7 @@ the 403 pointed at.
 | Protection API | `403` | not a PAT — wrong subject kind, or no `uma_protection` scope |
 | `/uma2/perm` | `400` | a scope the resource has not declared, or a resource this resource server did not register (the same body as an unknown id) |
 | ticket grant | `invalid_request` | `ticket` or `claim_token` absent, or an unsupported `claim_token_format` |
-| ticket grant | `invalid_grant` | ticket unknown, expired, used, or presented by the wrong client; or `claim_token` invalid, expired, or cross-tenant |
+| ticket grant | `invalid_grant` | ticket unknown, expired, used, or presented by the wrong client; or `claim_token` invalid, expired, cross-tenant, not a user token, of a revoked or expired session, or of an account that may no longer act (locked, inactive, deleted) |
 | ticket grant | `access_denied` (**403**) | the requesting party is not authorized for every requested pair |
 
 **The four ticket refusals answer one message on purpose.** Unknown, expired,

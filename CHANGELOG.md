@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **uma-ticket grant checks the `claim_token`'s session and account (N3).** `/oauth2/token` with
+  the `uma-ticket` grant refuses (`invalid_grant`) a `claim_token` that is not a user token, whose
+  session is revoked or expired, or whose account is locked, inactive or deleted, and the RPT now
+  carries that session as `sid`, so a logout or session revocation ends it at once (introspection
+  reports it inactive) instead of at its `exp`.
 - **Account-linking review follow-ups (U-1, U-2a, U-2b).** Linking or unlinking a sign-in
   provider now always proves the caller's password: a directory account's by a bind to its
   directory (the exemption for a directory account without a second factor is gone), and an

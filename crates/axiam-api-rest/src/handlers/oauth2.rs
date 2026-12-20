@@ -4884,6 +4884,67 @@ async fn handle_uma_ticket<C: Connection + Clone>(
         ));
     }
 
+    // N3 — the claim_token is a bearer credential presented for a decision,
+    // so it must still be a live principal by the same rules REST admission,
+    // introspection and the refresh/code/CIBA grants apply: a user token (a
+    // machine token whose `sub` happens to parse as a user id is not a
+    // requesting party), whose session has not been revoked or expired, and
+    // whose account may still act. The signature and `exp` alone left a
+    // logged-out user's token good for an RPT until its `exp`.
+    if claims.sub_kind != axiam_auth::token::SubjectKind::User {
+        return build_oauth2_error_response(&OAuth2Error::InvalidGrant(
+            "claim_token is not a user access token".into(),
+        ));
+    }
+    // The session the token names (`sid`, else `jti` for a first-party
+    // sign-in token). A user token that names none, or one that is not a
+    // session id, cannot be live.
+    let session_id = match claims.session_reference().map(Uuid::parse_str) {
+        Some(Ok(session_id)) => session_id,
+        _ => {
+            return build_oauth2_error_response(&OAuth2Error::InvalidGrant(
+                "claim_token does not name a live session".into(),
+            ));
+        }
+    };
+    if !state
+        .session_validator
+        .is_session_active(tenant_id, session_id)
+        .await
+    {
+        return build_oauth2_error_response(&OAuth2Error::InvalidGrant(
+            "claim_token's session is revoked or expired".into(),
+        ));
+    }
+    match state
+        .user_repo
+        .get_by_id_cached(tenant_id, subject_id)
+        .await
+    {
+        Ok(account) => {
+            if let Err(reason) = axiam_auth::service::account_may_act(&account) {
+                tracing::info!(
+                    target: "axiam::audit",
+                    event = "uma.rpt_refused",
+                    tenant_id = %tenant_id,
+                    client_id = %client.client_id,
+                    subject = %subject_id,
+                    reason = %reason,
+                    "uma-ticket grant refused: the claim_token's account may not act"
+                );
+                return build_oauth2_error_response(&OAuth2Error::InvalidGrant(
+                    "the claim_token's account may not act".into(),
+                ));
+            }
+        }
+        Err(AxiamError::NotFound { .. }) => {
+            return build_oauth2_error_response(&OAuth2Error::InvalidGrant(
+                "the claim_token's account may not act".into(),
+            ));
+        }
+        Err(e) => return build_oauth2_error_response(&OAuth2Error::ServerError(e.to_string())),
+    }
+
     let subject_remaining_secs = claims.exp - chrono::Utc::now().timestamp();
 
     let granted = match state
@@ -4927,6 +4988,9 @@ async fn handle_uma_ticket<C: Connection + Clone>(
         org_id,
         granted.permissions.clone(),
         granted.lifetime_secs,
+        // N3 — the RPT names the session it rests on, so introspection's
+        // session gate ends it with that session instead of at `exp`.
+        Some(session_id),
         // T21.6 — the RPT is a token this request minted, so it names the
         // issuer the request arrived under like every other one.
         &uma_issuer_config(ctx, state),

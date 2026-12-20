@@ -1444,9 +1444,10 @@ pub(crate) struct CsrFacts {
     /// The names of the requested extensions AXIAM refuses to sign over, in
     /// the order they appear. Empty when the request asks for none of them.
     ///
-    /// Exactly `subjectAltName`, `keyUsage` and `extendedKeyUsage` — the three
-    /// a leaf caller can put in a CSR that would otherwise reach the
-    /// certificate, and the three that must be refused rather than dropped.
+    /// Every requested extension except `basicConstraints` (an allow-list, SB-21):
+    /// `subjectAltName`, `keyUsage` and `extendedKeyUsage` are named, as are
+    /// the CRL distribution point, AIA and certificate policies extensions;
+    /// anything else is reported by OID. All are refused rather than dropped.
     ///
     /// Refused, and not silently stripped, for two reasons. A caller who put
     /// SANs in a leaf CSR meant them, and a certificate issued without them
@@ -1463,7 +1464,7 @@ pub(crate) struct CsrFacts {
     /// constraints outright (warning that it did). A CSR asking to be a CA is
     /// signed as a leaf on both, which is the test
     /// `a_csr_that_asked_to_be_a_ca_does_not_get_to_be_one` asserts.
-    pub(crate) refused_extensions: Vec<&'static str>,
+    pub(crate) refused_extensions: Vec<String>,
 }
 
 /// Read a CSR, refusing anything that does not prove possession of its own key.
@@ -1596,20 +1597,38 @@ pub(crate) fn inspect_csr(pem: &str) -> AxiamResult<CsrFacts> {
         }
     };
 
-    let mut refused_extensions = Vec::new();
-    if let Some(exts) = csr.requested_extensions() {
-        use x509_parser::extensions::ParsedExtension;
-        for ext in exts {
-            match ext {
-                ParsedExtension::SubjectAlternativeName(_) => {
-                    refused_extensions.push("subjectAltName")
+    // An allow-list, not a deny-list. Under `vault_pki` custody `sign-verbatim`
+    // copies the CSR's extensions into the leaf, so anything let through here
+    // (CRL distribution points, AIA/OCSP, certificate policies, a private
+    // identity-bearing OID) is asserted by the caller under the tenant signing
+    // CA. The only extension a CSR may carry is basicConstraints, which both
+    // custodians already neutralise (the in-process signer overwrites it and
+    // Vault ignores it, so a CA-requesting CSR comes back a leaf).
+    //
+    // Every extensionRequest attribute is read, not only the first: PKCS#9
+    // allows several and the Go X.509 parser Vault uses collects them all.
+    let mut refused_extensions: Vec<String> = Vec::new();
+    for attribute in csr.certification_request_info.iter_attributes() {
+        if let x509_parser::cri_attributes::ParsedCriAttribute::ExtensionRequest(requested) =
+            attribute.parsed_attribute()
+        {
+            for ext in &requested.extensions {
+                let oid = ext.oid.to_id_string();
+                let name = match oid.as_str() {
+                    OID_BASIC_CONSTRAINTS => continue,
+                    "2.5.29.17" => "subjectAltName".to_owned(),
+                    "2.5.29.15" => "keyUsage".to_owned(),
+                    "2.5.29.37" => "extendedKeyUsage".to_owned(),
+                    "2.5.29.31" => "cRLDistributionPoints".to_owned(),
+                    "1.3.6.1.5.5.7.1.1" => "authorityInfoAccess".to_owned(),
+                    "2.5.29.32" => "certificatePolicies".to_owned(),
+                    _ => format!("the extension {oid}"),
+                };
+                if !refused_extensions.contains(&name) {
+                    refused_extensions.push(name);
                 }
-                ParsedExtension::KeyUsage(_) => refused_extensions.push("keyUsage"),
-                ParsedExtension::ExtendedKeyUsage(_) => refused_extensions.push("extendedKeyUsage"),
-                _ => {}
             }
         }
-        refused_extensions.dedup();
     }
 
     Ok(CsrFacts {
@@ -1654,6 +1673,7 @@ fn csr_common_name(pem: &str) -> AxiamResult<String> {
 
 /// RFC 5480 `id-ecPublicKey`.
 const OID_EC_PUBLIC_KEY: &str = "1.2.840.10045.2.1";
+const OID_BASIC_CONSTRAINTS: &str = "2.5.29.19";
 /// RFC 5480 `secp384r1`.
 const OID_SECP384R1: &str = "1.3.132.0.34";
 /// RFC 5480 `secp521r1`.

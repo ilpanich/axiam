@@ -710,12 +710,12 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
     /// - **The key** must be Ed25519, or RSA with a modulus of at least
     ///   [`Self::MIN_CSR_RSA_MODULUS_BITS`] bits. The modulus is measured, not
     ///   taken from a label.
-    /// - **The extensions** are AXIAM's. A CSR requesting `subjectAltName`,
-    ///   `keyUsage` or `extendedKeyUsage` is refused by name rather than
-    ///   silently stripped; every other requested extension is discarded when
-    ///   the parameter set is overwritten with the leaf parameters
-    ///   [`Self::generate`] builds. A CSR asking to be an unconstrained CA
-    ///   comes back a leaf.
+    /// - **The extensions** are AXIAM's. A CSR requesting any extension other
+    ///   than `basicConstraints` (`subjectAltName`, `keyUsage`,
+    ///   `extendedKeyUsage`, CRL distribution points, AIA, policies, a private
+    ///   OID) is refused by name rather than silently stripped. A CSR asking to
+    ///   be an unconstrained CA comes back a leaf, and the issued certificate
+    ///   is checked against the leaf profile before it is stored.
     /// - **The validity, the issuer and the tenant** come from
     ///   [`Self::prepare_leaf_issuance`], the same function `generate` uses, so
     ///   the two paths cannot drift on a revoked CA, an expired one, a CA
@@ -1549,6 +1549,50 @@ fn san_types(sans: &[RequestedName]) -> AxiamResult<Vec<SanType>> {
         .collect()
 }
 
+/// Extension OIDs an issued leaf may carry, whichever custodian signed it:
+/// basicConstraints, keyUsage, extendedKeyUsage, subjectAltName, subject and
+/// authority key identifiers, CRL distribution points, authority information
+/// access and certificate policies.
+const LEAF_EXTENSION_ALLOW_LIST: &[&str] = &[
+    "2.5.29.19",
+    "2.5.29.15",
+    "2.5.29.37",
+    "2.5.29.17",
+    "2.5.29.14",
+    "2.5.29.35",
+    "2.5.29.31",
+    "1.3.6.1.5.5.7.1.1",
+    "2.5.29.32",
+];
+
+/// Refuse an issued certificate that is not an end-entity leaf of the shape
+/// AXIAM asks for (SB-21, N7). The CSR inspection is the first line; this is
+/// the second, because a custodian that copies a CSR's extensions (Vault's
+/// `sign-verbatim`) is outside AXIAM's code and its behaviour is not
+/// something AXIAM can assume. A CA certificate, or one carrying an
+/// extension outside [`LEAF_EXTENSION_ALLOW_LIST`] (an identity-bearing
+/// private OID, say), is never stored.
+fn assert_leaf_profile(cert: &X509Certificate<'_>) -> AxiamResult<()> {
+    if let Ok(Some(bc)) = cert.basic_constraints()
+        && bc.value.ca
+    {
+        return Err(AxiamError::Certificate(
+            "the signer returned a CA certificate where an end-entity leaf was requested"
+                .to_string(),
+        ));
+    }
+    for ext in cert.extensions() {
+        let oid = ext.oid.to_id_string();
+        if !LEAF_EXTENSION_ALLOW_LIST.contains(&oid.as_str()) {
+            return Err(AxiamError::Certificate(format!(
+                "the signer returned a certificate carrying the extension {oid}, which is \
+                 outside AXIAM's leaf profile; it was not stored"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Read back a signed leaf, so the row describes the certificate rather than
 /// the request that produced it.
 fn parse_issued_leaf(pem: &str) -> AxiamResult<IssuedLeaf> {
@@ -1567,6 +1611,8 @@ fn parse_issued_leaf(pem: &str) -> AxiamResult<IssuedLeaf> {
         })
     };
 
+    assert_leaf_profile(&cert)?;
+
     Ok(IssuedLeaf {
         fingerprint: compute_fingerprint(&block.contents),
         not_before: to_utc(cert.validity().not_before.timestamp(), "notBefore")?,
@@ -1577,6 +1623,42 @@ fn parse_issued_leaf(pem: &str) -> AxiamResult<IssuedLeaf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn leaf_pem(configure: impl FnOnce(&mut rcgen::CertificateParams)) -> String {
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("key");
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "leaf");
+        configure(&mut params);
+        params.self_signed(&key).expect("cert").pem()
+    }
+
+    #[test]
+    fn an_issued_leaf_with_a_private_extension_or_ca_flag_is_not_accepted() {
+        assert!(parse_issued_leaf(&leaf_pem(|_| {})).is_ok());
+        assert!(
+            parse_issued_leaf(&leaf_pem(|p| {
+                p.crl_distribution_points = vec![rcgen::CrlDistributionPoint {
+                    uris: vec!["http://crl.example.test/a.crl".to_string()],
+                }];
+            }))
+            .is_ok(),
+            "a CRL distribution point is part of the profile"
+        );
+        let sid = parse_issued_leaf(&leaf_pem(|p| {
+            p.custom_extensions
+                .push(rcgen::CustomExtension::from_oid_content(
+                    &[1, 3, 6, 1, 4, 1, 311, 25, 2],
+                    vec![0x04, 0x01, 0x00],
+                ));
+        }));
+        assert!(sid.is_err(), "a private identity extension is refused");
+        let ca = parse_issued_leaf(&leaf_pem(|p| {
+            p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        }));
+        assert!(ca.is_err(), "a CA certificate is refused as a leaf");
+    }
 
     #[test]
     fn leaf_cert_validity_constants_are_sane() {

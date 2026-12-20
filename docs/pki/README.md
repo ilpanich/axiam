@@ -966,13 +966,15 @@ else's key rather than mint your own:
   read off the CSR itself, not accepted as separate request fields — the
   certificate says what the CSR asked for its name and key to be, and there
   is no second place for those two facts to disagree.
-- **`subjectAltName`, `keyUsage` and `extendedKeyUsage` requests are refused
-  outright, all three — not silently dropped.** A `Server` certificate's names
+- **Any requested extension other than `basicConstraints` is refused
+  outright — not silently dropped.** That covers `subjectAltName`, `keyUsage`,
+  `extendedKeyUsage`, CRL distribution points, authority information access,
+  certificate policies and any private OID. A `Server` certificate's names
   go in the request's `subject_alt_names` field, never in the CSR, and its
   usages are AXIAM's profile. A CSR asking for any of them
   is rejected with `400` before signing, on any custodian. This is stricter
   than it needs to be for the in-process signer, which would simply overwrite
-  them — but under Vault custody, `sign-verbatim` honours exactly these three
+  them — but under Vault custody, `sign-verbatim` honours the CSR's key usage
   extensions when the CSR carries them, discarding whatever AXIAM's request
   otherwise says about key usage. Silently stripping the extensions would
   therefore keep the promise "a CSR's requested extensions never reach the
@@ -981,7 +983,8 @@ else's key rather than mint your own:
   promise true everywhere, at the cost of asking you to submit a plainer CSR.
   `basicConstraints` needs no such rule: a CA-requesting CSR comes back a
   leaf either way, since the in-process path overwrites it and Vault ignores
-  it.
+  it. As a second line, a certificate a custodian returns that is a CA, or
+  carries an extension outside AXIAM's leaf profile, is never stored.
 - **Key policy is enforced on the actual key, not its label.** The CSR's
   public key must be Ed25519, ECDSA on P-384 or P-521 (signed with SHA-256,
   SHA-384 or SHA-512 — `openssl req` uses SHA-256 unless told otherwise), or

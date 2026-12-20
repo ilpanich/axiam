@@ -732,6 +732,98 @@ async fn a_csr_requesting_an_extended_key_usage_is_refused() {
     assert!(validation_message(&err).contains("extendedKeyUsage"));
 }
 
+/// A CSR whose only extension request is `extension`, an arbitrary one.
+fn csr_with_custom_extension(oid: &[u64], content: Vec<u8>) -> String {
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("key");
+    let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "byok-device");
+    params
+        .custom_extensions
+        .push(rcgen::CustomExtension::from_oid_content(oid, content));
+    params
+        .serialize_request(&key)
+        .expect("csr")
+        .pem()
+        .expect("pem")
+}
+
+#[tokio::test]
+async fn a_csr_carrying_any_extension_outside_the_allow_list_is_refused() {
+    // SB-21 / N7. `inspect_csr` used to refuse three named extensions and let
+    // every other one through; under `vault_pki` custody `sign-verbatim` then
+    // copies the CSR's extensions into the leaf, so a tenant admin could assert
+    // their own CRL distribution point, OCSP/AIA URL or an identity-bearing
+    // private OID. The local signer discards them, so the two custodians
+    // disagreed about the same CSR. The rule is now an allow-list.
+    let f = fixture().await;
+
+    // DER of `SEQUENCE { SEQUENCE { OID 1.3.6.1.5.5.7.48.1, [6] "http://attacker.invalid/ocsp" } }`
+    let uri = b"http://attacker.invalid/ocsp";
+    let mut access_description = vec![0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01];
+    access_description.push(0x86);
+    access_description.push(uri.len() as u8);
+    access_description.extend_from_slice(uri);
+    let mut inner = vec![0x30, access_description.len() as u8];
+    inner.extend(access_description);
+    let mut aia = vec![0x30, inner.len() as u8];
+    aia.extend(inner);
+
+    // `CRLDistributionPoints ::= SEQUENCE { DistributionPoint { [0] { [0] { [6] uri } } } }`
+    // (rcgen refuses to put one in a CSR itself, so it is built by hand).
+    let crl_uri = b"http://attacker.invalid/none.crl";
+    let wrap = |tag: u8, body: Vec<u8>| -> Vec<u8> {
+        let mut out = vec![tag, body.len() as u8];
+        out.extend(body);
+        out
+    };
+    let mut general_name = vec![0x86, crl_uri.len() as u8];
+    general_name.extend_from_slice(crl_uri);
+    let crldp = wrap(0x30, wrap(0x30, wrap(0xa0, wrap(0xa0, general_name))));
+
+    let cases: Vec<(&str, String)> = vec![
+        (
+            "authorityInfoAccess (1.3.6.1.5.5.7.1.1)",
+            csr_with_custom_extension(&[1, 3, 6, 1, 5, 5, 7, 1, 1], aia),
+        ),
+        (
+            "AD SID private extension (1.3.6.1.4.1.311.25.2)",
+            csr_with_custom_extension(&[1, 3, 6, 1, 4, 1, 311, 25, 2], vec![0x04, 0x01, 0x00]),
+        ),
+        (
+            "unknown private OID",
+            csr_with_custom_extension(&[1, 3, 6, 1, 4, 1, 99999, 1], vec![0x05, 0x00]),
+        ),
+        (
+            "cRLDistributionPoints (2.5.29.31)",
+            csr_with_custom_extension(&[2, 5, 29, 31], crldp),
+        ),
+    ];
+
+    for (label, csr) in cases {
+        let result = f
+            .certs
+            .sign_csr(
+                f.org_id,
+                IssuingScope::Organization,
+                f.request(csr),
+                None,
+                &[],
+            )
+            .await;
+        let err = match result {
+            Ok(cert) => panic!("{label}: a CSR carrying it was signed: {}", cert.id),
+            Err(err) => err,
+        };
+        let message = validation_message(&err);
+        assert!(
+            message.contains("Remove the extension request"),
+            "{label}: the refusal must say what to do: {message}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Rule 4 — tenant and issuer scope (T-98)
 // ---------------------------------------------------------------------------

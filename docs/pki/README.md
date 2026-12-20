@@ -1199,6 +1199,18 @@ what you left unset and logs what it did. A `required` you configured is never
 relaxed to `optional`, and a bundle you curated is never replaced with one
 assembled from database rows.
 
+That holds at runtime too, not only at boot. When the listener was built from a
+`CLIENT_CA_PATH` of your own, flagging or un-flagging a CA re-reads **your**
+bundle rather than installing the flagged set, exactly as the next start would
+— so a flagged CA is trusted only if your bundle carries it, and an edit you
+made to your bundle is picked up by the next flag change. Under
+`CLIENT_AUTH=required` a reload that would leave the listener with no anchors at
+all (un-flagging the last CA when the listener reads the flagged-CA bundle) is
+refused: the listener keeps the anchors it has and keeps requiring a
+certificate, and the response says `restart_required: true`. Earlier releases
+let either change replace your bundle, or drop `required` to "no certificate
+requested", until the next restart (audit lead N19).
+
 ### The private key never leaves its custodian
 
 Only `public_cert_pem` is written to the volume. The CA's signing key stays

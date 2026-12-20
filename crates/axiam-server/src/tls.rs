@@ -275,7 +275,13 @@ fn read_client_ca_roots(tls: &TlsConfig) -> io::Result<ClientAnchors> {
              server.tls.client_ca_path is not set",
         )
     })?;
+    read_client_ca_bundle(ca_path)
+}
 
+/// Read a client-CA bundle the way boot reads it: unreadable, malformed or
+/// empty is an error. Shared by boot and by a reload of an operator's own
+/// bundle, so a reload cannot install a set the next boot would refuse.
+fn read_client_ca_bundle(ca_path: &std::path::Path) -> io::Result<ClientAnchors> {
     let pem = std::fs::read_to_string(ca_path).map_err(|e| {
         io::Error::new(
             e.kind(),
@@ -295,23 +301,72 @@ fn read_client_ca_roots(tls: &TlsConfig) -> io::Result<ClientAnchors> {
     Ok(roots)
 }
 
-/// The verifier the live listener is using, and the provider to rebuild with.
+/// The verifier the live listener is using, the provider to rebuild with, and
+/// where a reload takes its anchors from.
 ///
 /// A process-global because there is one TLS listener per process and the
 /// handler that flags a CA has no path to the `ServerConfig` actix built — it
 /// runs inside it. Set once, during `build_rustls_server_config`.
-static LIVE_VERIFIER: std::sync::OnceLock<(
-    Arc<ReloadableClientCertVerifier>,
-    Arc<rustls::crypto::CryptoProvider>,
-)> = std::sync::OnceLock::new();
+static LIVE_VERIFIER: std::sync::OnceLock<LiveVerifier> = std::sync::OnceLock::new();
+
+/// The REST listener's client-certificate verifier, as [`LIVE_VERIFIER`] holds
+/// it.
+struct LiveVerifier {
+    verifier: Arc<ReloadableClientCertVerifier>,
+    provider: Arc<rustls::crypto::CryptoProvider>,
+    /// The bundle the operator curated, when the listener was built from one:
+    /// `client_ca_path` set and naming a file other than the one flagged CAs
+    /// are written to ([`crate::mtls_anchors::bundle_path`]). `None` when the
+    /// listener reads that bundle, or verified nobody at boot.
+    ///
+    /// A reload re-reads this file rather than installing the set built from
+    /// database rows (N19). Boot never replaces an operator's path
+    /// (`mtls_anchors::plan`), so installing the database set here would have
+    /// the listener trusting something its next boot would not read — and
+    /// distrusting what the operator chose.
+    operator_bundle: Option<std::path::PathBuf>,
+}
 
 fn install_reloadable_verifier(
     verifier: Arc<ReloadableClientCertVerifier>,
     provider: Arc<rustls::crypto::CryptoProvider>,
+    operator_bundle: Option<std::path::PathBuf>,
 ) {
     // `set` fails only if called twice, which means a second listener was
     // built. The first one is the one actix is serving on.
-    let _ = LIVE_VERIFIER.set((verifier, provider));
+    let _ = LIVE_VERIFIER.set(LiveVerifier {
+        verifier,
+        provider,
+        operator_bundle,
+    });
+}
+
+/// The bundle an operator curated for the listener `tls` describes, if any —
+/// see [`LiveVerifier::operator_bundle`].
+///
+/// `tls` is the configuration *after* `mtls_anchors::apply`, so a
+/// `client_ca_path` that names the bundle path is the one boot derived from
+/// flagged CAs (or an operator pointing at that same file, which reads the
+/// same set either way).
+fn operator_curated_bundle(tls: &TlsConfig) -> Option<std::path::PathBuf> {
+    if !tls.client_auth.requests_client_certificate() {
+        return None;
+    }
+    let configured = tls.client_ca_path.as_ref()?;
+    match crate::mtls_anchors::bundle_path(tls) {
+        Some(bundle) if same_file(&bundle, configured) => None,
+        _ => Some(configured.clone()),
+    }
+}
+
+/// Whether two paths name the same file. Compared canonically where both
+/// sides resolve, so `./a/../bundle.pem` and a symlinked directory still name
+/// the same file.
+fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
 }
 
 /// Classify a peer certificate the live listener accepted (RFC 8705 §2.2).
@@ -336,7 +391,7 @@ pub fn peer_certificate_trust(
     intermediates: &[CertificateDer<'_>],
 ) -> CertTrust {
     match LIVE_VERIFIER.get() {
-        Some((verifier, _)) => verifier.trust_of(leaf, intermediates),
+        Some(live) => live.verifier.trust_of(leaf, intermediates),
         None => {
             tracing::warn!(
                 "a TLS connection presented a peer certificate but no client-certificate \
@@ -361,7 +416,7 @@ pub fn peer_certificate_issuer_path(
 ) -> Option<Vec<String>> {
     LIVE_VERIFIER
         .get()
-        .and_then(|(verifier, _)| verifier.issuer_path(leaf, intermediates))
+        .and_then(|live| live.verifier.issuer_path(leaf, intermediates))
 }
 
 /// The REST listener's `on_connect` hook: lift the client certificate rustls
@@ -432,6 +487,20 @@ pub fn lift_verified_client_certificate(
 /// anchor. The live anchor set is left **unchanged** in that case: the new
 /// bundle is fully parsed and the verifier fully built before anything is
 /// swapped, so a bad reload cannot leave the listener trusting nothing.
+/// Likewise an empty set under `client_auth = required`, which would stop the
+/// listener requesting certificates at all
+/// ([`ReloadableClientCertVerifier::replace`]).
+///
+/// # An operator's own bundle (N19)
+///
+/// `pem` is the set built from flagged CAs, and reaches the REST listener only
+/// when that listener reads the bundle flagged CAs are written to. A listener
+/// built from a `client_ca_path` the operator curated re-reads **that file**
+/// instead, as boot does: boot never replaces an operator's path, so the
+/// database set installed here would be one the next boot does not read, and
+/// it would drop every anchor the operator chose. Re-reading also means an
+/// operator's edit to their own bundle is picked up by the next flag change,
+/// as it would be by the next start.
 ///
 /// # The gRPC listener (S-8)
 ///
@@ -455,9 +524,16 @@ pub fn reload_trust_anchors(
     written_to: Option<&std::path::Path>,
 ) -> io::Result<Option<usize>> {
     let rest = match LIVE_VERIFIER.get() {
-        Some((verifier, provider)) => {
-            let roots = roots_from_pem(pem, "the mTLS trust anchor bundle")?;
-            Some(verifier.replace(roots, provider)?)
+        Some(live) => {
+            let roots = match live.operator_bundle.as_deref() {
+                // The operator's own bundle: re-read it, exactly as boot does,
+                // and leave `pem` out of it (N19). An empty or unreadable file
+                // is refused, as boot refuses it, and the listener keeps what
+                // it has.
+                Some(path) => read_client_ca_bundle(path)?,
+                None => roots_from_pem(pem, "the mTLS trust anchor bundle")?,
+            };
+            Some(live.verifier.replace(roots, &live.provider)?)
         }
         None => None,
     };
@@ -1021,6 +1097,15 @@ impl ReloadableClientCertVerifier {
     /// verifier that trusts nothing: a verifier that requests a certificate and
     /// then rejects every one is strictly worse than not requesting one, and it
     /// is what un-flagging the last CA should produce.
+    ///
+    /// # Errors
+    ///
+    /// Under [`ClientAuth::Required`] an empty `roots` is refused and the
+    /// installed anchors are kept (N19). [`Anchors::None`] stops requesting a
+    /// certificate at all, so installing it would relax `required` to "anyone
+    /// may connect" — a posture boot cannot reach, because it refuses an empty
+    /// bundle under `required`. Also an error: a set webpki refuses to build a
+    /// verifier over, again leaving the installed anchors in place.
     pub fn replace(
         &self,
         anchors: impl Into<ClientAnchors>,
@@ -1031,6 +1116,14 @@ impl ReloadableClientCertVerifier {
             fingerprints,
         } = anchors.into();
         if roots.is_empty() {
+            if self.policy == ClientAuth::Required {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "refusing to install an empty client trust anchor set under \
+                     client_auth = required: the listener would stop requesting \
+                     client certificates; keeping the anchors it has",
+                ));
+            }
             self.anchors.store(Arc::new(Anchors::None));
             return Ok(0);
         }
@@ -1227,8 +1320,9 @@ impl ClientCertVerifier for ReloadableClientCertVerifier {
     fn client_auth_mandatory(&self) -> bool {
         // Only meaningful while anchors exist. Answering `true` with none
         // installed would refuse every connection to a server that cannot
-        // verify anybody — a self-inflicted outage on a deployment that
-        // un-flagged its last CA.
+        // verify anybody. Under `Required` that state is unreachable: boot
+        // refuses an empty bundle and `replace` refuses an empty set (N19), so
+        // this is defence in depth, not the guard.
         self.policy == ClientAuth::Required && self.current().is_some()
     }
 
@@ -1413,7 +1507,11 @@ pub fn build_rustls_server_config(tls: &TlsConfig) -> io::Result<ServerConfig> {
     }
     let builder =
         builder.with_client_cert_verifier(reloadable.clone() as Arc<dyn ClientCertVerifier>);
-    install_reloadable_verifier(reloadable, Arc::clone(&provider));
+    install_reloadable_verifier(
+        reloadable,
+        Arc::clone(&provider),
+        operator_curated_bundle(tls),
+    );
 
     // The leaf. Read, parsed and proven to match its key in `shared_resolver`,
     // then installed behind an `ArcSwap` so a renewal can replace it without a
@@ -1947,7 +2045,8 @@ fn register_grpc_verifier(
 ///
 /// An unreadable, unparsable or **empty** bundle is logged and the listener
 /// keeps the anchors it has. Empty is included deliberately, and differs from
-/// the REST listener, whose empty set means "stop asking": the gRPC listener
+/// the REST listener reading the flagged-CA bundle, whose empty set means
+/// "stop asking" outside `required`: the gRPC listener
 /// refuses to *boot* on an empty bundle, and a reload must not reach a state
 /// the boot path forbids — under `required`, that state is a listener that
 /// verifies nobody.
@@ -1956,16 +2055,6 @@ fn reload_grpc_trust_anchors(written_to: Option<&std::path::Path>) -> Option<usi
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     sources.retain(|s| s.verifier.strong_count() > 0);
-
-    // Compared canonically where both sides resolve, so `./a/../bundle.pem`
-    // and a symlinked directory still name the same file.
-    let same_file = |a: &std::path::Path, b: &std::path::Path| match (
-        std::fs::canonicalize(a),
-        std::fs::canonicalize(b),
-    ) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => a == b,
-    };
 
     let mut reloaded = None;
     for source in sources.iter() {
@@ -2431,6 +2520,105 @@ mod tests {
         );
         assert!(!verifier.offer_client_auth());
         assert!(!verifier.client_auth_mandatory());
+    }
+
+    /// Under `required`, an empty set is refused and the installed anchors stay
+    /// (N19). Returning to `Anchors::None` would stop the listener requesting
+    /// a certificate at all — `required` relaxed to "anyone may connect", a
+    /// posture boot cannot reach.
+    #[test]
+    fn an_empty_set_is_refused_under_required_and_the_anchors_stay() {
+        let pki = gen_test_pki();
+        let provider = Arc::new(axiam_core::tls::crypto_provider());
+        let tls = TlsConfig {
+            enabled: true,
+            client_auth: ClientAuth::Required,
+            client_ca_path: Some(write_tmp("ca", &pki.ca_pem)),
+            ..TlsConfig::default()
+        };
+        let verifier = ReloadableClientCertVerifier::empty(ClientAuth::Required);
+        verifier
+            .replace(read_client_ca_roots(&tls).unwrap(), &provider)
+            .unwrap();
+
+        let refused = verifier.replace(RootCertStore::empty(), &provider);
+        assert_eq!(
+            refused.map_err(|e| e.kind()),
+            Err(io::ErrorKind::InvalidInput),
+            "an empty set must be refused under required"
+        );
+        assert_eq!(verifier.anchor_count(), 1, "the installed anchor stays");
+        assert!(verifier.offer_client_auth());
+        assert!(
+            verifier.client_auth_mandatory(),
+            "required must still be enforced"
+        );
+    }
+
+    /// Which listeners re-read an operator's own bundle on a reload (N19): one
+    /// that verifies clients from a `client_ca_path` other than the bundle
+    /// flagged CAs are written to. One reading that bundle — what boot points
+    /// `client_ca_path` at when the operator left it unset — takes the
+    /// database set, as before; so does one that verified nobody at boot.
+    #[test]
+    fn only_an_operator_curated_client_ca_path_is_re_read_on_reload() {
+        let dir = std::env::temp_dir().join(format!(
+            "axiam-n19-{}-{}",
+            std::process::id(),
+            TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(dir.join("operator")).unwrap();
+        let bundle = dir.join("client-ca-bundle.pem");
+        let curated = dir.join("operator").join("ca.pem");
+        std::fs::write(&bundle, "").unwrap();
+        std::fs::write(&curated, "").unwrap();
+        let tls = |client_auth, client_ca_path: Option<&std::path::Path>| TlsConfig {
+            enabled: true,
+            cert_path: Some(dir.join("server.pem")),
+            client_auth,
+            client_ca_path: client_ca_path.map(std::path::Path::to_path_buf),
+            ..TlsConfig::default()
+        };
+
+        for mode in [
+            ClientAuth::Optional,
+            ClientAuth::Required,
+            ClientAuth::OptionalSelfSigned,
+        ] {
+            assert_eq!(
+                operator_curated_bundle(&tls(mode, Some(&curated))),
+                Some(curated.clone()),
+                "{mode:?}: the operator's own bundle is re-read"
+            );
+            assert_eq!(
+                operator_curated_bundle(&tls(mode, Some(&bundle))),
+                None,
+                "{mode:?}: the flagged-CA bundle takes the database set"
+            );
+            assert_eq!(
+                operator_curated_bundle(&tls(
+                    mode,
+                    Some(&dir.join(".").join("client-ca-bundle.pem"))
+                )),
+                None,
+                "{mode:?}: the same file under another spelling is still the bundle"
+            );
+        }
+        assert_eq!(
+            operator_curated_bundle(&tls(ClientAuth::Off, Some(&curated))),
+            None,
+            "a listener that verified nobody at boot has no bundle to re-read"
+        );
+
+        // An explicit bundle path moves the bundle; the operator's file is
+        // then theirs even if it sits where the default would have been.
+        let explicit = TlsConfig {
+            client_ca_bundle_path: Some(dir.join("elsewhere.pem")),
+            ..tls(ClientAuth::Required, Some(&bundle))
+        };
+        assert_eq!(operator_curated_bundle(&explicit), Some(bundle.clone()));
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// With no anchors installed, a presented certificate is **refused**.

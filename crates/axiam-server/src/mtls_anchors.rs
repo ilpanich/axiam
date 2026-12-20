@@ -39,6 +39,14 @@
 //! CA. The bundle on disk is still written and still read at every boot, so a
 //! restart reaches the same state by the same path.
 //!
+//! A REST listener built from a `client_ca_path` the operator curated is the
+//! exception: a reload re-reads that file rather than installing the flagged
+//! set, because boot never replaces an operator's path and a reload must not
+//! reach a state the next boot would not. Under `client_auth = required` an
+//! empty set is refused rather than installed, so a reload never stops the
+//! listener requesting certificates (N19). See
+//! [`crate::tls::reload_trust_anchors`].
+//!
 //! The gRPC listener, when `AXIAM__GRPC_TLS_CLIENT_AUTH` verifies clients,
 //! holds a verifier of its own on the same mechanism and is reloaded by the
 //! same call: it re-reads `AXIAM__GRPC_TLS_CLIENT_CA_PATH`, so pointing that at

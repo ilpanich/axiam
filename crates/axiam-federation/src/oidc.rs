@@ -1162,27 +1162,59 @@ where
             metadata["display_name"] = serde_json::Value::String(display_name.clone());
         }
 
-        let create_user = CreateUser {
-            tenant_id,
-            username,
-            email,
-            password: random_password,
-            metadata: Some(metadata),
-        };
-
-        let user = self
-            .user_repo
-            .create(create_user)
-            .await
-            .map_err(|e| match e {
-                // The mapped username or email is another account's. Its own
-                // variant so native sign-in can answer it as a refusal (F4-W2-10)
-                // and the browser callback as a 409 (U-2a).
-                AxiamError::AlreadyExists { .. } => {
-                    FederationError::ProvisioningConflict(format!("Failed to create user: {e}"))
+        // U-bundle review L6: a username is not an account's identity, an
+        // email is. When the mapped username alone is taken (by an account
+        // with another address), the newcomer gets a free variant of it rather
+        // than the refusal meant for an address that already has an account
+        // ("not linked, sign in with your password"), which would send them to
+        // sign in as somebody else.
+        let mut candidate = username.clone();
+        let mut renamed = 0;
+        let user = loop {
+            let create_user = CreateUser {
+                tenant_id,
+                username: candidate.clone(),
+                email: email.clone(),
+                password: random_password.clone(),
+                metadata: Some(metadata.clone()),
+            };
+            match self.user_repo.create(create_user).await {
+                Ok(user) => break user,
+                Err(AxiamError::AlreadyExists { .. })
+                    if !self.email_in_use(tenant_id, &email).await? =>
+                {
+                    if renamed == USERNAME_VARIANT_ATTEMPTS {
+                        return Err(FederationError::ProvisioningFailed(
+                            "no free variant of the mapped username was found".into(),
+                        ));
+                    }
+                    renamed += 1;
+                    candidate = username_variant(&username);
                 }
-                e => FederationError::ProvisioningFailed(format!("Failed to create user: {e}")),
-            })?;
+                // The mapped email is another account's. Its own variant so
+                // native sign-in can answer it as a refusal (F4-W2-10) and the
+                // browser callback as a 409 (U-2a).
+                Err(e @ AxiamError::AlreadyExists { .. }) => {
+                    return Err(FederationError::ProvisioningConflict(format!(
+                        "Failed to create user: {e}"
+                    )));
+                }
+                Err(e) => {
+                    return Err(FederationError::ProvisioningFailed(format!(
+                        "Failed to create user: {e}"
+                    )));
+                }
+            }
+        };
+        if renamed > 0 {
+            info!(
+                tenant_id = %tenant_id,
+                user_id = %user.id,
+                "federated sign-in: the mapped username was taken by another account; \
+                 provisioned under a variant of it"
+            );
+        }
+        mark_federation_provisioned(&self.user_repo, tenant_id, user.id).await;
 
         let create_link = CreateFederationLink {
             tenant_id,
@@ -1221,6 +1253,56 @@ where
 // ---------------------------------------------------------------------------
 // Private helpers (also used by unit tests via direct calls)
 // ---------------------------------------------------------------------------
+
+/// How many variants of a taken username a first federated sign-in tries.
+const USERNAME_VARIANT_ATTEMPTS: u32 = 3;
+
+/// `username` with a short random suffix: a candidate for a newcomer whose
+/// mapped username another account already holds.
+fn username_variant(username: &str) -> String {
+    let suffix = Uuid::new_v4().simple().to_string();
+    format!("{username}-{}", &suffix[..8])
+}
+
+impl<FC, FL, UR> OidcFederationService<FC, FL, UR>
+where
+    UR: UserRepository,
+{
+    /// Whether `email` is already an account's address in `tenant_id` — what
+    /// tells a provisioning conflict on the address (refused) from one on the
+    /// username alone (renamed).
+    async fn email_in_use(&self, tenant_id: Uuid, email: &str) -> Result<bool, FederationError> {
+        match self.user_repo.get_by_email(tenant_id, email).await {
+            Ok(_) => Ok(true),
+            Err(AxiamError::NotFound { .. }) => Ok(false),
+            Err(e) => Err(FederationError::ProvisioningFailed(format!(
+                "Failed to look up the address: {e}"
+            ))),
+        }
+    }
+}
+
+/// Record that a just-provisioned account came from a federated sign-in
+/// (U-bundle review L3, schema v128). The account exists either way; a
+/// failure here only leaves the pre-v128 metadata marker to say so, and is
+/// logged.
+pub(crate) async fn mark_federation_provisioned<UR: UserRepository>(
+    user_repo: &UR,
+    tenant_id: Uuid,
+    user_id: Uuid,
+) {
+    if let Err(error) = user_repo
+        .mark_federation_provisioned(tenant_id, user_id)
+        .await
+    {
+        tracing::warn!(
+            %tenant_id,
+            %user_id,
+            %error,
+            "federated provisioning: the federation marker was not recorded"
+        );
+    }
+}
 
 /// Belt-and-suspenders `alg=none` rejection (D-04).
 ///

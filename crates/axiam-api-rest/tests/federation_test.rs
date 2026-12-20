@@ -1670,8 +1670,11 @@ async fn oidc_authorize_rejects_empty_redirect_uri() {
     assert_eq!(resp.status().as_u16(), 400);
 }
 
+/// U-bundle review L4: the request's `state` is ignored (the server makes its
+/// own), so an empty one is no longer an error in itself. What is refused here
+/// is the redirect, which is not on an origin this deployment serves.
 #[actix_rt::test]
-async fn oidc_authorize_rejects_empty_state() {
+async fn oidc_authorize_ignores_an_empty_state_and_refuses_a_foreign_redirect() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
@@ -1928,7 +1931,9 @@ async fn saml_authn_request_nonexistent_config_returns_error() {
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(serde_json::json!({
             "config_id": Uuid::new_v4(),
-            "acs_url": "https://example.com/acs"
+            "acs_url": "https://example.com/acs",
+            // Past the link step-up, so the refusal is the missing config.
+            "current_password": "password12345"
         }))
         .to_request();
 
@@ -2792,7 +2797,10 @@ async fn p23w3_07_a_cached_sign_in_fetches_once_and_a_moved_sso_host_is_audited(
             .insert_header(("X-CSRF-Token", CSRF_TOKEN))
             .set_json(serde_json::json!({
                 "config_id": config_id,
-                "acs_url": "https://axiam.example.com/acs"
+                "acs_url": "https://axiam.example.com/acs",
+                // U-bundle H1: starting a signed-in SAML sign-in is a link,
+                // and a link needs the caller's step-up.
+                "current_password": "password12345"
             }))
             .to_request()
     };

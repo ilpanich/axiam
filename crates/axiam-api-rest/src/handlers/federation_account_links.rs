@@ -39,16 +39,30 @@
 //! make is noticed.
 //!
 //! The caller lists their own links and removes one
-//! (`DELETE /api/v1/users/me/federation-links/{link_id}`); removing the last
-//! way to sign in — no usable password, no other link, no passkey, not a
-//! directory account — is refused with `409`.
+//! (`DELETE /api/v1/users/me/federation-links/{link_id}`, with the same
+//! step-up as a link, and a mail to the account); removing the last way to
+//! sign in — no usable password, no other link, no passkey, not a directory
+//! account — is refused with `409`.
+//!
+//! # The link step-up (U-bundle review H1)
+//!
+//! Every path that adds or removes a link proves the caller's password first
+//! ([`require_link_step_up`]), whatever kind of account it is:
+//!
+//! * a local account: its password, as every other self-service change;
+//! * a directory account: its password **verified by a bind to its directory**
+//!   (there is no exemption for a directory account without a second factor);
+//! * a federated-only account (provisioned by a federated sign-in, never set a
+//!   password of its own): it has no password to prove, so it is refused with
+//!   `403` and told to set one first (a password reset) — never let through.
 
 use actix_web::{HttpRequest, HttpResponse, web};
 use axiam_core::error::AxiamError;
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::federation::{
     CreateFederationLink, CreateFederationLinkInvitation, FEDERATION_LINK_INVITATION_TTL_DAYS,
-    FederationConfig, FederationLink, FederationProtocol, ProviderKind,
+    FEDERATION_LINK_INVITATIONS_PER_USER_PER_DAY, FederationConfig, FederationLink,
+    FederationProtocol, ProviderKind,
 };
 use axiam_core::models::federation_claims::MappedIdentity;
 use axiam_core::models::mail::{MailType, OutboundMailMessage};
@@ -56,7 +70,7 @@ use axiam_core::models::user::{User, UserStatus};
 use axiam_core::repository::{
     AuditLogRepository, FederationConfigRepository, FederationLinkInvitationRepository,
     FederationLinkRepository, FederationLoginState, FederationLoginStateRepository,
-    TenantRepository, UserRepository, WebauthnCredentialRepository,
+    SettingsRepository, TenantRepository, UserRepository, WebauthnCredentialRepository,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -121,8 +135,28 @@ pub struct LinkedProviderResponse {
     /// The email the provider reported when the link was made, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_email: Option<String>,
+    /// The provider account that is linked, as its owner can recognise it:
+    /// the email the provider reported, or — when it reported none — the
+    /// provider's subject identifier, masked to its last four characters
+    /// (U-bundle review M2).
+    pub external_account: String,
     /// When the link was made.
     pub created_at: DateTime<Utc>,
+}
+
+/// How a linked provider account is shown to its owner (U-bundle review M2):
+/// the email the provider reported, else the subject masked to its last four
+/// characters — enough to tell two accounts apart, not enough to name one.
+pub(crate) fn external_account(email: Option<&str>, subject: &str) -> String {
+    if let Some(email) = email.filter(|e| !e.trim().is_empty()) {
+        return email.to_owned();
+    }
+    let chars: Vec<char> = subject.chars().collect();
+    if chars.len() <= 4 {
+        return "account ****".to_owned();
+    }
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("account ****{tail}")
 }
 
 fn linked_response(
@@ -138,6 +172,7 @@ fn linked_response(
         provider_kind: config
             .map(|c| c.provider_kind.as_str().to_owned())
             .unwrap_or_default(),
+        external_account: external_account(link.external_email.as_deref(), &link.external_subject),
         external_email: link.external_email,
         created_at: link.created_at,
     }
@@ -258,6 +293,21 @@ impl std::fmt::Debug for NativeFederationLinkRequest {
     }
 }
 
+/// `DELETE /api/v1/users/me/federation-links/{link_id}` (U-bundle review L3).
+#[derive(Default, Deserialize, utoipa::ToSchema)]
+pub struct UnlinkFederationLinkRequest {
+    /// The caller's current password (step-up). Required.
+    #[serde(default)]
+    pub current_password: Option<String>,
+}
+
+impl std::fmt::Debug for UnlinkFederationLinkRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UnlinkFederationLinkRequest")
+            .finish_non_exhaustive()
+    }
+}
+
 /// `POST /api/v1/users/{user_id}/federation-link-invitations`.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct CreateFederationLinkInvitationRequest {
@@ -360,6 +410,10 @@ async fn mail_linked<C: Connection + Clone>(
         template_context: serde_json::json!({
             "provider_name": config.provider,
             "linked_at": link.created_at.to_rfc3339(),
+            "external_account": external_account(
+                link.external_email.as_deref(),
+                &link.external_subject,
+            ),
         }),
         attempt_count: 0,
         enqueued_at: Utc::now(),
@@ -369,9 +423,34 @@ async fn mail_linked<C: Connection + Clone>(
     }
 }
 
+/// Mail the account that its owner unlinked a provider (U-bundle review L3).
+/// Best-effort, as [`mail_linked`].
+async fn mail_unlinked<C: Connection + Clone>(
+    state: &AppState<C>,
+    user: &User,
+    provider_name: &str,
+) {
+    let msg = OutboundMailMessage {
+        mail_type: MailType::FederationUnlinked,
+        tenant_id: user.tenant_id,
+        org_id: org_of(state, user.tenant_id).await,
+        user_id: user.id,
+        to_address: user.email.clone(),
+        template_context: serde_json::json!({
+            "provider_name": provider_name,
+            "unlinked_at": Utc::now().to_rfc3339(),
+        }),
+        attempt_count: 0,
+        enqueued_at: Utc::now(),
+    };
+    if let Err(error) = state.mail.mail_outbound_publisher.publish(msg).await {
+        tracing::warn!(%error, "failed to enqueue the federation-unlinked notice; continuing");
+    }
+}
+
 /// Bind a verified provider identity to the signed-in account. The one place
 /// the 409 / idempotent / audit / mail rules live, for all three flows.
-async fn bind_identity<C: Connection + Clone>(
+pub(crate) async fn bind_identity<C: Connection + Clone>(
     state: &AppState<C>,
     http_req: &HttpRequest,
     tenant_id: Uuid,
@@ -416,6 +495,10 @@ async fn bind_identity<C: Connection + Clone>(
                             "federation_config_id": config.id,
                             "federation_link_id": link.id,
                             "flow": flow,
+                            "external_account": external_account(
+                                link.external_email.as_deref(),
+                                &link.external_subject,
+                            ),
                         }),
                     )
                     .await;
@@ -455,15 +538,93 @@ async fn bind_identity<C: Connection + Clone>(
     Err(linked_elsewhere(&config.provider))
 }
 
+/// Whether the account has no password of its own: provisioned by a
+/// federated sign-in and no credential set since (U-bundle review L3).
+///
+/// Decided by `user.federation_provisioned_at` (schema v128), which only the
+/// provisioning path writes, and `credential_changed_at`, which only a
+/// credential change writes — neither is the owner's to edit. The pre-v128
+/// marker `metadata.provisioned_by`, which the owner CAN rewrite, still counts
+/// for accounts provisioned before v128, but only ever towards
+/// "federated-only": writing it can add a refusal for the writer's own
+/// account, and removing it releases nothing the v128 marker holds.
+pub(crate) async fn is_federated_only<C: Connection + Clone>(
+    state: &AppState<C>,
+    account: &User,
+) -> Result<bool, AxiamApiError> {
+    if account.is_directory_account() || account.credential_changed_at.is_some() {
+        return Ok(false);
+    }
+    let legacy_marker = account
+        .metadata
+        .get("provisioned_by")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|p| p.ends_with("_federation"));
+    if legacy_marker {
+        return Ok(true);
+    }
+    Ok(state
+        .user_repo
+        .is_federation_provisioned(account.tenant_id, account.id)
+        .await?)
+}
+
+/// The step-up every link and unlink takes (U-bundle review H1): see the
+/// module docs. Missing password: `400`; wrong: `401`, counted against the
+/// tenant's lockout policy (for a directory account, as a refused bind);
+/// an account without a password of its own: `403`.
+pub(crate) async fn require_link_step_up<C: Connection + Clone>(
+    state: &AppState<C>,
+    user: &AuthenticatedUser,
+    current_password: Option<&str>,
+    action: &str,
+) -> Result<(), AxiamApiError> {
+    let tenant_id = user.principal_tenant_id;
+    let account = state.user_repo.get_by_id(tenant_id, user.user_id).await?;
+    if is_federated_only(state, &account).await? {
+        return Err(AxiamError::AuthorizationDenied {
+            reason: format!(
+                "this account has no password of its own; set a password (reset it from the \
+                 sign-in page) before you {action}"
+            ),
+            action: None,
+            resource_id: None,
+        }
+        .into());
+    }
+    if !account.is_directory_account() {
+        return super::auth::require_step_up(state, user, current_password, action).await;
+    }
+    let Some(password) = current_password.filter(|p| !p.is_empty()) else {
+        return Err(AxiamError::Validation {
+            message: format!("current_password is required to {action}"),
+        }
+        .into());
+    };
+    if password.len() > 1024 {
+        return Err(AxiamError::Validation {
+            message: "current_password exceeds maximum length of 1024 bytes".into(),
+        }
+        .into());
+    }
+    let tenant = state.tenant_repo.get_by_id(tenant_id).await?;
+    let settings = state
+        .settings_repo
+        .get_effective_settings(tenant.organization_id, tenant_id)
+        .await?;
+    state
+        .auth_service
+        .verify_directory_password(tenant_id, user.user_id, password, Some(&settings.lockout))
+        .await?;
+    Ok(())
+}
+
 /// Whether the account keeps a way to sign in once `removing` is gone.
 ///
-/// A usable password counts unless the account is a JIT-provisioned federated
-/// one that never set its own (its stored hash is random and unknown to
-/// anyone): `metadata.provisioned_by` names the federation path and
-/// `credential_changed_at` is unset. That marker is self-editable, which is
-/// acceptable here: this check protects the owner from locking themselves out
-/// and decides nothing about anybody else's access. A directory account always
-/// keeps its directory password.
+/// A usable password counts unless the account is federated-only
+/// ([`is_federated_only`]). A directory account always keeps its directory
+/// password. This rule protects the owner from locking themselves out; an
+/// administrator's unlink does not apply it (and its audit row says so).
 async fn keeps_a_way_in<C: Connection + Clone>(
     state: &AppState<C>,
     account: &User,
@@ -476,13 +637,7 @@ async fn keeps_a_way_in<C: Connection + Clone>(
     if links.iter().any(|l| l.id != removing) {
         return Ok(true);
     }
-    let federated_only = account
-        .metadata
-        .get("provisioned_by")
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|p| p.ends_with("_federation"))
-        && account.credential_changed_at.is_none();
-    if !federated_only {
+    if !is_federated_only(state, account).await? {
         return Ok(true);
     }
     Ok(!state
@@ -544,6 +699,13 @@ pub(crate) struct StartedLink {
 ///
 /// The step-up is the caller's (it differs between the two routes only in
 /// where the password is read from).
+///
+/// The provider is asked to authenticate the user again and the completion
+/// refuses an answer from an earlier provider session where the provider
+/// states when it authenticated (U-bundle review M2, the #838 machinery); a
+/// provider with no re-authentication parameter (GitHub) and Google are also
+/// asked to show their account chooser, so the account linked is one the
+/// user picked rather than whichever the browser was signed in to.
 pub(crate) async fn start_browser_link<C: Connection + Clone>(
     state: &AppState<C>,
     user: &AuthenticatedUser,
@@ -573,7 +735,7 @@ pub(crate) async fn start_browser_link<C: Connection + Clone>(
                     redirect_uri,
                     &state_value,
                     &pkce.challenge,
-                    false,
+                    true,
                 )
                 .await
         }
@@ -585,13 +747,14 @@ pub(crate) async fn start_browser_link<C: Connection + Clone>(
                     &state_value,
                     &nonce,
                     Some(pkce.challenge.as_str()),
-                    false,
+                    true,
                 )
                 .await
         }
     }
     .map_err(AxiamError::from)?
     .url;
+    let authorize_url = with_account_chooser(config.provider_kind, authorize_url);
 
     state
         .federation
@@ -611,7 +774,7 @@ pub(crate) async fn start_browser_link<C: Connection + Clone>(
             code_verifier: Some(pkce.verifier),
             idp_redirect_uri: None,
             browser_binding_hash,
-            reauthenticate_after: None,
+            reauthenticate_after: Some(Utc::now()),
             link_user_id: Some(user.user_id),
         })
         .await?;
@@ -620,6 +783,25 @@ pub(crate) async fn start_browser_link<C: Connection + Clone>(
         authorize_url,
         state: state_value,
     })
+}
+
+/// Add `prompt=select_account` for the providers that offer an account
+/// chooser and are not already sent a `prompt` (Google, which refuses
+/// `prompt=login`, and GitHub, which has no re-authentication parameter).
+fn with_account_chooser(kind: ProviderKind, url: String) -> String {
+    if !matches!(kind, ProviderKind::Google | ProviderKind::Github) {
+        return url;
+    }
+    let Ok(mut parsed) = url::Url::parse(&url) else {
+        return url;
+    };
+    if parsed.query_pairs().any(|(k, _)| k == "prompt") {
+        return url;
+    }
+    parsed
+        .query_pairs_mut()
+        .append_pair("prompt", "select_account");
+    parsed.into()
 }
 
 /// Consume a link row and refuse it unless it is a link started by the
@@ -687,18 +869,23 @@ pub(crate) async fn complete_browser_link<C: Connection + Clone>(
     let resolved = resolve_config_for_login(state, workspace, row.federation_config_id).await?;
     let config = resolved.config;
     let service = oidc_service(state)?;
-    let identity = match config.protocol {
-        FederationProtocol::OAuth2 => service
-            .resolve_oauth2_identity(
-                &config,
-                code,
-                row.token_exchange_redirect_uri(),
-                row.code_verifier.as_deref().unwrap_or_default(),
-            )
-            .await
-            .map_err(AxiamError::from)?,
-        _ => {
+    let (identity, upstream_auth_time) = match config.protocol {
+        // A plain OAuth2 provider asserts no authentication instant: the
+        // re-authentication request is the whole measure (T-493).
+        FederationProtocol::OAuth2 => (
             service
+                .resolve_oauth2_identity(
+                    &config,
+                    code,
+                    row.token_exchange_redirect_uri(),
+                    row.code_verifier.as_deref().unwrap_or_default(),
+                )
+                .await
+                .map_err(AxiamError::from)?,
+            None,
+        ),
+        _ => {
+            let verified = service
                 .verify_callback_identity_for(
                     &config,
                     code,
@@ -708,10 +895,17 @@ pub(crate) async fn complete_browser_link<C: Connection + Clone>(
                     None,
                 )
                 .await
-                .map_err(AxiamError::from)?
-                .identity
+                .map_err(AxiamError::from)?;
+            (verified.identity, verified.upstream_auth_time)
         }
     };
+    // M2 — a provider asked to authenticate again that answered from an
+    // earlier session is refused, before anything is linked.
+    super::federation_login::require_fresh_upstream(
+        &config,
+        row.reauthenticate_after,
+        upstream_auth_time,
+    )?;
     let (link, already) = bind_identity(
         state,
         http_req,
@@ -805,7 +999,7 @@ pub async fn start_link<C: Connection + Clone>(
     body: web::Json<StartFederationLinkRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     let b = body.into_inner();
-    super::auth::require_enrolment_step_up(
+    require_link_step_up(
         &state,
         &user,
         b.current_password.as_deref(),
@@ -818,8 +1012,23 @@ pub async fn start_link<C: Connection + Clone>(
     validate_redirect_uri(&b.redirect_uri)?;
     require_deployment_spa_origin(&state, &b.redirect_uri)?;
 
+    let binding = browser_binding_for_start(&http_req, state.auth_config.cookie_secure);
+    let started = start_browser_link(
+        &state,
+        &user,
+        b.federation_config_id,
+        &b.redirect_uri,
+        random_base64url(),
+        Some(binding.hash),
+    )
+    .await?;
+
+    // U-bundle review L7: the invitation is spent only once the start has
+    // succeeded, so a start refused for any other reason leaves it usable. A
+    // spend that fails burns the link row just written, so the refused
+    // invitation started nothing.
     if let Some(token) = b.invitation_token.as_deref().filter(|t| !t.is_empty()) {
-        let invitation = state
+        let spent = state
             .federation
             .federation_link_invitation_repo
             .consume(
@@ -828,14 +1037,27 @@ pub async fn start_link<C: Connection + Clone>(
                 b.federation_config_id,
                 &super::gdpr::sha256_hex(token),
             )
-            .await
-            .map_err(|e| match e {
-                AxiamError::NotFound { .. } => validation_err(
-                    "this invitation is not valid: it has expired, was already used, or is \
-                     for another account or provider",
-                ),
-                other => other.into(),
-            })?;
+            .await;
+        let invitation = match spent {
+            Ok(invitation) => invitation,
+            Err(e) => {
+                if let Err(error) = state
+                    .federation
+                    .federation_login_state_repo
+                    .consume_by_state(&started.state)
+                    .await
+                {
+                    tracing::warn!(%error, "a refused invitation's link row was not burned");
+                }
+                return Err(match e {
+                    AxiamError::NotFound { .. } => validation_err(
+                        "this invitation is not valid: it has expired, was already used, was \
+                         replaced by a newer one, or is for another account or provider",
+                    ),
+                    other => other.into(),
+                });
+            }
+        };
         audit(
             &state,
             &http_req,
@@ -853,16 +1075,6 @@ pub async fn start_link<C: Connection + Clone>(
         .await;
     }
 
-    let binding = browser_binding_for_start(&http_req, state.auth_config.cookie_secure);
-    let started = start_browser_link(
-        &state,
-        &user,
-        b.federation_config_id,
-        &b.redirect_uri,
-        random_base64url(),
-        Some(binding.hash),
-    )
-    .await?;
     Ok(HttpResponse::Ok()
         .cookie_0_18(binding.cookie)
         .json(StartFederationLinkResponse {
@@ -943,7 +1155,7 @@ pub async fn native_link<C: Connection + Clone>(
     body: web::Json<NativeFederationLinkRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     let b = body.into_inner();
-    super::auth::require_enrolment_step_up(
+    require_link_step_up(
         &state,
         &user,
         b.current_password.as_deref(),
@@ -1013,15 +1225,20 @@ pub async fn native_link<C: Connection + Clone>(
 
 /// `DELETE /api/v1/users/me/federation-links/{link_id}`
 ///
-/// Remove one of the caller's own provider links. Refused with `409` when it
-/// is the account's last way to sign in.
+/// Remove one of the caller's own provider links. Requires the caller's
+/// current password, as a link does (U-bundle review L3), and mails the
+/// account. Refused with `409` when it is the account's last way to sign in.
 #[utoipa::path(
     delete,
     path = "/api/v1/users/me/federation-links/{link_id}",
     tag = "federation",
     params(("link_id" = Uuid, Path, description = "Federation link ID")),
+    request_body = UnlinkFederationLinkRequest,
     responses(
         (status = 204, description = "Unlinked"),
+        (status = 400, description = "Missing step-up"),
+        (status = 401, description = "Wrong current password"),
+        (status = 403, description = "The account has no password of its own to step up with"),
         (status = 404, description = "No such link on the caller's account"),
         (status = 409, description = "It is the account's last way to sign in"),
     ),
@@ -1032,8 +1249,10 @@ pub async fn unlink<C: Connection + Clone>(
     state: web::Data<AppState<C>>,
     http_req: HttpRequest,
     path: web::Path<Uuid>,
+    body: Option<web::Json<UnlinkFederationLinkRequest>>,
 ) -> Result<HttpResponse, AxiamApiError> {
     let link_id = path.into_inner();
+    let body = body.map(web::Json::into_inner).unwrap_or_default();
     let tenant_id = user.principal_tenant_id;
     let links = state
         .federation
@@ -1056,6 +1275,13 @@ pub async fn unlink<C: Connection + Clone>(
         }
         .into());
     }
+    require_link_step_up(
+        &state,
+        &user,
+        body.current_password.as_deref(),
+        "unlink a sign-in provider",
+    )
+    .await?;
     state
         .federation
         .federation_link_repo
@@ -1076,6 +1302,14 @@ pub async fn unlink<C: Connection + Clone>(
         }),
     )
     .await;
+    let provider_name = state
+        .federation
+        .federation_config_repo
+        .get_by_id(tenant_id, link.federation_config_id)
+        .await
+        .map(|c| c.provider)
+        .unwrap_or_else(|_| "A sign-in provider".into());
+    mail_unlinked(&state, &account, &provider_name).await;
     Ok(HttpResponse::NoContent().finish())
 }
 
@@ -1102,6 +1336,7 @@ pub async fn unlink<C: Connection + Clone>(
         (status = 403, description = "Missing users:update"),
         (status = 404, description = "No such user in the tenant"),
         (status = 409, description = "The user already has a link to this provider"),
+        (status = 429, description = "The user was sent the day's cap of invitations"),
     ),
     security(("bearer" = []))
 )]
@@ -1154,18 +1389,27 @@ pub async fn create_invitation<C: Connection + Clone>(
         let bytes: [u8; 32] = rand::rng().random();
         hex::encode(bytes)
     };
-    let invitation = state
+    // U-bundle review L8: capped per invited user per day, and a new
+    // invitation revokes the user's earlier unused ones for this provider.
+    let Some(invitation) = state
         .federation
         .federation_link_invitation_repo
-        .create(CreateFederationLinkInvitation {
-            tenant_id,
-            user_id: target_id,
-            federation_config_id: config_id,
-            token_hash: super::gdpr::sha256_hex(&raw_token),
-            invited_by: user.user_id,
-            expires_at: Utc::now() + chrono::Duration::days(FEDERATION_LINK_INVITATION_TTL_DAYS),
-        })
-        .await?;
+        .create_within_daily_cap(
+            CreateFederationLinkInvitation {
+                tenant_id,
+                user_id: target_id,
+                federation_config_id: config_id,
+                token_hash: super::gdpr::sha256_hex(&raw_token),
+                invited_by: user.user_id,
+                expires_at: Utc::now()
+                    + chrono::Duration::days(FEDERATION_LINK_INVITATION_TTL_DAYS),
+            },
+            FEDERATION_LINK_INVITATIONS_PER_USER_PER_DAY,
+        )
+        .await?
+    else {
+        return Err(AxiamError::RateLimited.into());
+    };
 
     // The secret rides in the fragment, which no access log, proxy or
     // `Referer` carries; the public landing page keeps it in this tab and

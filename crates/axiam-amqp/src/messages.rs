@@ -493,6 +493,7 @@ mod tests {
             MailType::EmailChangeNotice,
             MailType::FederationLinked,
             MailType::FederationLinkInvitation,
+            MailType::FederationUnlinked,
         ];
 
         for variant in variants {

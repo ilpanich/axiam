@@ -361,13 +361,15 @@ administrators are asked to review it.</p>
 <h1>A sign-in provider was linked to your account</h1>
 <p>Hi {{username}},</p>
 <p><strong>{{provider_name}}</strong> was linked to your <strong>{{tenant_name}}</strong>
-account at {{linked_at}}. You can now sign in with it.</p>
+account at {{linked_at}}. The {{provider_name}} account linked is
+<strong>{{external_account}}</strong>. You can now sign in with it.</p>
 <p>If you made this change, you do not need to do anything.</p>
 <p>If you did <strong>not</strong>, sign in, remove it under <em>Profile &rarr; Linked
 sign-in providers</em>, change your password, and tell your administrator.</p>
 </body></html>"#,
             "Hi {{username}},\n\n\
              {{provider_name}} was linked to your {{tenant_name}} account at {{linked_at}}. \
+             The {{provider_name}} account linked is {{external_account}}. \
              You can now sign in with it.\n\n\
              If you made this change, you do not need to do anything.\n\n\
              If you did NOT, sign in, remove it under Profile > Linked sign-in providers, \
@@ -397,6 +399,27 @@ ignore this email.</p>
              {{action_url}}\n\n\
              The link works once and expires at {{expiry_time}}. If you were not \
              expecting this, ignore this email.",
+        ),
+        // U-bundle review L3: the owner removed a provider link. Sent to the
+        // account's own address, so an unlink its owner did not make is
+        // noticed. No link to follow, as for the linked notice.
+        TemplateKind::FederationUnlinked => (
+            "{{provider_name}} was unlinked from your {{tenant_name}} account",
+            r#"<!DOCTYPE html>
+<html><body>
+<h1>A sign-in provider was removed from your account</h1>
+<p>Hi {{username}},</p>
+<p><strong>{{provider_name}}</strong> was unlinked from your <strong>{{tenant_name}}</strong>
+account at {{unlinked_at}}. You can no longer sign in with it.</p>
+<p>If you made this change, you do not need to do anything.</p>
+<p>If you did <strong>not</strong>, sign in, change your password, and tell your
+administrator.</p>
+</body></html>"#,
+            "Hi {{username}},\n\n\
+             {{provider_name}} was unlinked from your {{tenant_name}} account at \
+             {{unlinked_at}}. You can no longer sign in with it.\n\n\
+             If you made this change, you do not need to do anything.\n\n\
+             If you did NOT, sign in, change your password, and tell your administrator.",
         ),
     };
 
@@ -659,8 +682,13 @@ mod tests {
         let mut ctx = full_context();
         ctx.insert("provider_name".into(), "<Okta>".into());
         ctx.insert("linked_at".into(), "2026-12-19T10:00:00Z".into());
+        ctx.insert("external_account".into(), "ada@okta.example".into());
         let text = render(&linked.text_body, &ctx);
         assert!(text.contains("<Okta>") && !text.contains("{{"));
+        assert!(
+            text.contains("ada@okta.example"),
+            "names the account linked"
+        );
         let html = render_html(&linked.html_body, &ctx);
         assert!(html.contains("&lt;Okta&gt;") && !html.contains("{{"));
         assert!(!render(&linked.subject, &ctx).contains("{{"));
@@ -675,6 +703,13 @@ mod tests {
         assert!(!text.contains("{{"));
         assert!(!render_html(&invite.html_body, &ctx).contains("{{"));
         assert!(!render(&invite.subject, &ctx).contains("{{"));
+
+        let unlinked = builtin_template(TemplateKind::FederationUnlinked);
+        ctx.insert("unlinked_at".into(), "2026-12-19T11:00:00Z".into());
+        let text = render(&unlinked.text_body, &ctx);
+        assert!(text.contains("<Okta>") && !text.contains("{{"));
+        assert!(!render_html(&unlinked.html_body, &ctx).contains("{{"));
+        assert!(!render(&unlinked.subject, &ctx).contains("{{"));
     }
 
     // --- render_html / escape_html ---

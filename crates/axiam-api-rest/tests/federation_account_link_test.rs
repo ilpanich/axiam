@@ -29,11 +29,14 @@ use axiam_api_rest::state::AppState;
 use axiam_auth::config::AuthConfig;
 use axiam_auth::token::issue_access_token;
 use axiam_core::error::AxiamResult;
+use axiam_core::models::directory::{
+    DirectoryAuthError, DirectoryAuthenticator, DirectoryIdentity,
+};
 use axiam_core::models::federation::CreateFederationLink;
 use axiam_core::models::mail::OutboundMailMessage;
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
-use axiam_core::models::user::CreateUser;
+use axiam_core::models::user::{CreateUser, UpdateUser};
 use axiam_core::repository::{
     FederationLinkRepository, MailPublisher, OrganizationRepository, TenantRepository,
     UserRepository,
@@ -342,6 +345,9 @@ macro_rules! app {
         app!($w, Arc::new(AllowAllAuthzChecker) as Arc<dyn AuthzChecker>)
     };
     ($w:expr, $authz:expr) => {
+        app!($w, $authz, |_state: &mut AppState<TestDb>| {})
+    };
+    ($w:expr, $authz:expr, $customize:expr) => {
         test::init_service(
             App::new()
                 .app_data(web::Data::new($w.auth.clone()))
@@ -364,6 +370,8 @@ macro_rules! app {
                         .with_tenant_admission(Arc::new(state.tenant_repo.clone())),
                     );
                     state.mail.mail_outbound_publisher = Arc::new($w.mail.clone());
+                    let customize = $customize;
+                    customize(&mut state);
                     state
                 }))
                 .app_data(web::Data::new($authz))
@@ -386,6 +394,7 @@ fn req(
     let r = match method_ {
         "GET" => test::TestRequest::get(),
         "DELETE" => test::TestRequest::delete(),
+        "PUT" => test::TestRequest::put(),
         _ => test::TestRequest::post(),
     }
     .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
@@ -550,7 +559,7 @@ async fn the_authenticated_oidc_pair_links_to_the_caller_not_a_new_user() {
             "",
             Some(json!({
                 "config_id": config_id,
-                "redirect_uri": "https://rp.example.com/cb",
+                "redirect_uri": SPA_CALLBACK,
                 "state": "legacy-client-state-0001",
                 "nonce": "ignored",
                 "current_password": PASSWORD,
@@ -559,6 +568,10 @@ async fn the_authenticated_oidc_pair_links_to_the_caller_not_a_new_user() {
     )
     .await;
     assert_eq!(status, 200, "authorize: {body}");
+    // Review L4: the server generates the state and returns it; the caller's
+    // value is ignored.
+    let server_state = body["state"].as_str().unwrap().to_owned();
+    assert_ne!(server_state, "legacy-client-state-0001");
     let url = body["url"].as_str().unwrap();
     idp.answer_code("legacy-code", "legacy-sub", &query_param(url, "nonce"))
         .await;
@@ -572,8 +585,8 @@ async fn the_authenticated_oidc_pair_links_to_the_caller_not_a_new_user() {
             Some(json!({
                 "config_id": config_id,
                 "code": "legacy-code",
-                "redirect_uri": "https://rp.example.com/cb",
-                "state": "legacy-client-state-0001",
+                "redirect_uri": SPA_CALLBACK,
+                "state": server_state,
                 "nonce": "ignored",
             })),
         ),
@@ -618,7 +631,7 @@ async fn the_authenticated_oidc_authorize_requires_the_current_password() {
             "",
             Some(json!({
                 "config_id": config_id,
-                "redirect_uri": "https://rp.example.com/cb",
+                "redirect_uri": SPA_CALLBACK,
                 "state": "legacy-client-state-0002",
                 "nonce": "n",
             })),
@@ -862,10 +875,15 @@ async fn linking_the_same_identity_again_is_idempotent() {
 // Unlink
 // ---------------------------------------------------------------------------
 
+/// The last-way-in rule, and the step-up in front of every unlink (review
+/// L3). A federated-only account (no password of its own) cannot pass the
+/// step-up at all: it is told to set a password first, and once it has, it
+/// unlinks with that password.
 #[actix_rt::test]
 async fn unlinking_the_last_way_in_is_refused_and_otherwise_allowed() {
     let w = world().await;
-    // A JIT-provisioned federated account that never set its own password.
+    // A JIT-provisioned federated account that never set its own password
+    // (the pre-review marker, which still counts: it can only add a refusal).
     let jit = w
         .user(
             w.tenant_id,
@@ -889,7 +907,9 @@ async fn unlinking_the_last_way_in_is_refused_and_otherwise_allowed() {
         .await
         .unwrap();
     let uri = format!("/api/v1/users/me/federation-links/{}", only.id);
-    let (status, body, _) = call(&app, req("DELETE", &uri, &token, "", None)).await;
+    let with_password = Some(json!({ "current_password": PASSWORD }));
+    let (status, body, _) =
+        call(&app, req("DELETE", &uri, &token, "", with_password.clone())).await;
     assert_eq!(status, 409, "the only way in: {body}");
     assert_eq!(w.links_of(jit).await, 1);
 
@@ -902,8 +922,29 @@ async fn unlinking_the_last_way_in_is_refused_and_otherwise_allowed() {
     })
     .await
     .unwrap();
-    let (status, ..) = call(&app, req("DELETE", &uri, &token, "", None)).await;
-    assert_eq!(status, 204, "another link remains");
+    let (status, body, _) =
+        call(&app, req("DELETE", &uri, &token, "", with_password.clone())).await;
+    assert_eq!(
+        status, 403,
+        "no password of its own: the step-up cannot be passed: {body}"
+    );
+    assert_eq!(w.links_of(jit).await, 2);
+
+    // Once the account sets a password (here written as a reset would), it
+    // passes the step-up with it.
+    SurrealUserRepository::new(w.db.clone())
+        .update(
+            w.tenant_id,
+            jit,
+            UpdateUser {
+                password_hash: Some(axiam_auth::password::hash_password(PASSWORD, None).unwrap()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let (status, body, _) = call(&app, req("DELETE", &uri, &token, "", with_password)).await;
+    assert_eq!(status, 204, "another link remains: {body}");
     assert_eq!(w.links_of(jit).await, 1);
     assert!(
         w.audit_actions()
@@ -913,7 +954,8 @@ async fn unlinking_the_last_way_in_is_refused_and_otherwise_allowed() {
     );
 }
 
-/// An account with its own password may remove its only link.
+/// An account with its own password may remove its only link, with that
+/// password.
 #[actix_rt::test]
 async fn a_password_account_may_remove_its_only_link() {
     let w = world().await;
@@ -935,7 +977,17 @@ async fn a_password_account_may_remove_its_only_link() {
         .await
         .unwrap();
     let uri = format!("/api/v1/users/me/federation-links/{}", only.id);
-    let (status, ..) = call(&app, req("DELETE", &uri, &token, "", None)).await;
+    let (status, ..) = call(
+        &app,
+        req(
+            "DELETE",
+            &uri,
+            &token,
+            "",
+            Some(json!({ "current_password": PASSWORD })),
+        ),
+    )
+    .await;
     assert_eq!(status, 204);
     assert_eq!(w.links_of(alice).await, 0);
 }
@@ -1279,4 +1331,949 @@ async fn a_provider_without_native_trust_accepts_no_native_link() {
     let (status, _) = native(&app, &token, &config_id, &id_token, "n1", Some(PASSWORD)).await;
     assert_eq!(status, 400);
     assert_eq!(w.links_of(caller).await, 0);
+}
+
+// ===========================================================================
+// U-bundle review follow-ups (2026-12-19)
+// ===========================================================================
+
+/// The password the stub directory accepts for the directory account.
+const DIRECTORY_PASSWORD: &str = "directory-secret-42"; // gitleaks:allow
+/// The directory entry the directory account is bound to.
+const ENTRY: &str = "6f9619ff-8b86-d011-b42d-00c04fc964ff";
+
+/// A directory that accepts exactly [`DIRECTORY_PASSWORD`], as [`ENTRY`].
+struct OnePasswordDirectory;
+
+impl DirectoryAuthenticator for OnePasswordDirectory {
+    fn authenticate<'a>(
+        &'a self,
+        _tenant_id: Uuid,
+        _login_name: &'a str,
+        password: &'a str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<DirectoryIdentity, DirectoryAuthError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            if password != DIRECTORY_PASSWORD {
+                return Err(DirectoryAuthError::InvalidCredentials);
+            }
+            Ok(DirectoryIdentity {
+                external_id: ENTRY.into(),
+                dn: "uid=dora,ou=people,dc=example,dc=com".into(),
+                username: Some("dora".into()),
+                email: Some("dora@example.com".into()),
+                display_name: None,
+            })
+        })
+    }
+}
+
+/// An app whose auth service binds directory accounts to [`OnePasswordDirectory`].
+macro_rules! directory_app {
+    ($w:expr) => {
+        app!(
+            $w,
+            Arc::new(AllowAllAuthzChecker) as Arc<dyn AuthzChecker>,
+            |state: &mut AppState<TestDb>| {
+                state.auth_service = state
+                    .auth_service
+                    .clone()
+                    .with_directory_authenticator(Arc::new(OnePasswordDirectory));
+            }
+        )
+    };
+}
+
+impl World {
+    /// A directory account without any second factor: its local hash is the
+    /// one it had before it was bound (`PASSWORD`), which must not count.
+    async fn directory_user(&self, name: &str) -> Uuid {
+        let id = self.user(self.tenant_id, name, None).await;
+        SurrealUserRepository::new(self.db.clone())
+            .mark_directory_account(self.tenant_id, id, ENTRY)
+            .await
+            .unwrap();
+        id
+    }
+
+    /// Audit rows of `action`, newest last, with their metadata.
+    async fn audit_rows(&self, action: &str) -> Vec<Value> {
+        let mut res = self
+            .db
+            .query("SELECT action, metadata, outcome FROM audit_log WHERE action = $action")
+            .bind(("action", action.to_owned()))
+            .await
+            .unwrap();
+        res.take(0).unwrap()
+    }
+
+    async fn user_id_by_email(&self, email: &str) -> Uuid {
+        let mut res = self
+            .db
+            .query("SELECT VALUE meta::id(id) FROM user WHERE email = $email")
+            .bind(("email", email.to_owned()))
+            .await
+            .unwrap();
+        let ids: Vec<String> = res.take(0).unwrap();
+        ids.first()
+            .unwrap_or_else(|| panic!("no user {email}"))
+            .parse()
+            .unwrap()
+    }
+}
+
+/// A first-time federated sign-in through the public flow, which provisions a
+/// federated-only account for `sub`. Returns that account's id.
+async fn jit_sign_in<S>(app: &S, w: &World, idp: &Idp, config_id: &str, sub: &str) -> Uuid
+where
+    S: actix_web::dev::Service<
+            actix_http::Request,
+            Response = actix_web::dev::ServiceResponse,
+            Error = actix_web::Error,
+        >,
+{
+    let r = test::TestRequest::post()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri("/api/v1/auth/federation/oidc/start")
+        .set_json(json!({
+            "org_id": w.org_id,
+            "tenant_id": w.tenant_id,
+            "federation_config_id": config_id,
+            "redirect_uri": SPA_CALLBACK,
+        }))
+        .to_request();
+    let (status, started, cookies) = call(app, r).await;
+    assert_eq!(status, 200, "sign-in start: {started}");
+    let code = format!("jit-code-{sub}");
+    idp.answer_code(
+        &code,
+        sub,
+        &query_param(started["authorize_url"].as_str().unwrap(), "nonce"),
+    )
+    .await;
+    let r = test::TestRequest::post()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri("/api/v1/auth/federation/oidc/callback")
+        .insert_header(("Cookie", cookies.trim_start_matches("; ").to_owned()))
+        .set_json(json!({ "state": started["state"], "code": code }))
+        .to_request();
+    let (status, body, _) = call(app, r).await;
+    assert_eq!(status, 200, "sign-in callback: {body}");
+    w.user_id_by_email(&format!("{sub}@idp.example")).await
+}
+
+// --- H1: the legacy pair takes a console sign-in only -----------------------
+
+/// A token AXIAM minted for an OAuth2 client names the user, and the legacy
+/// pair used to accept it: a relying party holding one of its users' tokens
+/// could link an identity of its choosing to that user.
+#[actix_rt::test]
+async fn a_token_minted_for_an_oauth2_client_cannot_use_the_legacy_pair() {
+    let w = world().await;
+    let caller = w.user(w.tenant_id, "alice", None).await;
+    let console = w.token(caller, w.tenant_id);
+    let client_token = axiam_auth::token::issue_access_token_for_client(
+        caller,
+        w.tenant_id,
+        w.org_id,
+        &[],
+        &w.auth,
+        Uuid::new_v4().to_string(),
+        axiam_auth::token::AUD_USER,
+        None,
+        None,
+        Some("some-relying-party"),
+        None,
+        &[],
+    )
+    .unwrap();
+    let idp = Idp::start().await;
+    let app = app!(w);
+    let config_id = create_provider(&app, &w, &console, &idp, false).await;
+
+    let (status, body, _) = call(
+        &app,
+        req(
+            "POST",
+            "/api/v1/federation/oidc/authorize",
+            &client_token,
+            "",
+            Some(json!({
+                "config_id": config_id,
+                "redirect_uri": SPA_CALLBACK,
+                "state": "s",
+                "nonce": "n",
+                "current_password": PASSWORD,
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, 403, "authorize with a client's token: {body}");
+    let (status, body, _) = call(
+        &app,
+        req(
+            "POST",
+            "/api/v1/federation/oidc/callback",
+            &client_token,
+            "",
+            Some(json!({
+                "config_id": config_id,
+                "code": "c",
+                "redirect_uri": SPA_CALLBACK,
+                "state": "s",
+                "nonce": "n",
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, 403, "callback with a client's token: {body}");
+    assert_eq!(w.links_of(caller).await, 0);
+}
+
+/// A directory account without a second factor used to be exempt from the
+/// step-up on every link path. It now proves its password by a directory bind:
+/// a missing or wrong one is refused, the directory's is accepted.
+#[actix_rt::test]
+async fn a_directory_account_links_only_after_a_directory_bind() {
+    let w = world().await;
+    let dora = w.directory_user("dora").await;
+    let token = w.token(dora, w.tenant_id);
+    let idp = Idp::start().await;
+    let app = directory_app!(w);
+    let config_id = create_provider(&app, &w, &token, &idp, true).await;
+
+    // Browser start.
+    let (missing, ..) = start(
+        &app,
+        &token,
+        &config_id,
+        json!({ "current_password": null }),
+    )
+    .await;
+    assert_eq!(missing, 400, "no password");
+    let (stale, ..) = start(
+        &app,
+        &token,
+        &config_id,
+        json!({ "current_password": PASSWORD }),
+    )
+    .await;
+    assert_eq!(
+        stale, 401,
+        "the local hash of a directory account does not count"
+    );
+    let (wrong, ..) = start(
+        &app,
+        &token,
+        &config_id,
+        json!({ "current_password": "nope" }),
+    )
+    .await;
+    assert_eq!(wrong, 401, "a password the directory refuses");
+    let (right, body, _) = start(
+        &app,
+        &token,
+        &config_id,
+        json!({ "current_password": DIRECTORY_PASSWORD }),
+    )
+    .await;
+    assert_eq!(right, 200, "the directory's password: {body}");
+
+    // Native link.
+    let id_token = idp.native_token("dora-native", "dn-1", json!({}));
+    let (status, body) = native(&app, &token, &config_id, &id_token, "dn-1", Some("nope")).await;
+    assert_eq!(status, 401, "native, wrong directory password: {body}");
+    assert_eq!(w.links_of(dora).await, 0);
+
+    // Legacy authorize.
+    let legacy = |password: &str| {
+        req(
+            "POST",
+            "/api/v1/federation/oidc/authorize",
+            &token,
+            "",
+            Some(json!({
+                "config_id": config_id,
+                "redirect_uri": SPA_CALLBACK,
+                "state": "s",
+                "nonce": "n",
+                "current_password": password,
+            })),
+        )
+    };
+    let (status, body, _) = call(&app, legacy("nope")).await;
+    assert_eq!(status, 401, "legacy, wrong directory password: {body}");
+    let (status, body, _) = call(&app, legacy(DIRECTORY_PASSWORD)).await;
+    assert_eq!(status, 200, "legacy, the directory's password: {body}");
+}
+
+/// An account with no password of its own (provisioned by a federated
+/// sign-in, never set one) cannot pass the link step-up: it is refused with a
+/// `403` that says to set a password first, never let through.
+#[actix_rt::test]
+async fn an_account_without_a_password_of_its_own_cannot_link() {
+    let w = world().await;
+    let admin = w.user(w.tenant_id, "admin", None).await;
+    let admin_token = w.token(admin, w.tenant_id);
+    let idp = Idp::start().await;
+    let app = app!(w);
+    let config_id = create_provider(&app, &w, &admin_token, &idp, false).await;
+    let fed = jit_sign_in(&app, &w, &idp, &config_id, "fed-only").await;
+    let token = w.token(fed, w.tenant_id);
+
+    let (status, body, _) = start(
+        &app,
+        &token,
+        &config_id,
+        json!({ "current_password": "anything" }),
+    )
+    .await;
+    assert_eq!(status, 403, "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("password"),
+        "says what to do: {body}"
+    );
+}
+
+// --- M2: the provider is asked to show the account; the result names it ----
+
+#[actix_rt::test]
+async fn a_link_asks_the_provider_to_authenticate_again_and_names_the_linked_account() {
+    let w = world().await;
+    let caller = w.user(w.tenant_id, "alice", None).await;
+    let token = w.token(caller, w.tenant_id);
+    let idp = Idp::start().await;
+    let app = app!(w);
+    let config_id = create_provider(&app, &w, &token, &idp, false).await;
+
+    let (status, started, cookies) = start(&app, &token, &config_id, json!({})).await;
+    assert_eq!(status, 200);
+    let url = started["authorize_url"].as_str().unwrap();
+    assert_eq!(query_param(url, "max_age"), "0", "{url}");
+    assert_eq!(query_param(url, "prompt"), "login", "{url}");
+
+    idp.answer_code("code-m", "sub-m", &query_param(url, "nonce"))
+        .await;
+    let (status, body, _) = call(
+        &app,
+        req(
+            "POST",
+            "/api/v1/users/me/federation-links/complete",
+            &token,
+            &cookies,
+            Some(json!({ "state": started["state"], "code": "code-m" })),
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["link"]["external_account"], json!("sub-m@idp.example"));
+
+    let mails = w.mail.of_type("federation_linked");
+    assert_eq!(mails.len(), 1);
+    assert_eq!(
+        mails[0].template_context["external_account"],
+        json!("sub-m@idp.example")
+    );
+    let rows = w.audit_rows("federation.identity_linked").await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0]["metadata"]["external_account"],
+        json!("sub-m@idp.example")
+    );
+}
+
+// --- L3: unlink -----------------------------------------------------------
+
+#[actix_rt::test]
+async fn unlinking_needs_the_step_up_and_mails_the_owner() {
+    let w = world().await;
+    let alice = w.user(w.tenant_id, "alice", None).await;
+    let token = w.token(alice, w.tenant_id);
+    let idp = Idp::start().await;
+    let app = app!(w);
+    let config_id = create_provider(&app, &w, &token, &idp, false).await;
+    let (_, linked) = link(&app, &idp, &token, &config_id, "code-u1", "sub-u1").await;
+    let uri = format!(
+        "/api/v1/users/me/federation-links/{}",
+        linked["link"]["id"].as_str().unwrap()
+    );
+
+    let (status, body, _) = call(&app, req("DELETE", &uri, &token, "", None)).await;
+    assert_eq!(status, 400, "no password: {body}");
+    let (status, body, _) = call(
+        &app,
+        req(
+            "DELETE",
+            &uri,
+            &token,
+            "",
+            Some(json!({ "current_password": "nope" })),
+        ),
+    )
+    .await;
+    assert_eq!(status, 401, "wrong password: {body}");
+    assert_eq!(w.links_of(alice).await, 1);
+    assert!(w.mail.of_type("federation_unlinked").is_empty());
+
+    let (status, body, _) = call(
+        &app,
+        req(
+            "DELETE",
+            &uri,
+            &token,
+            "",
+            Some(json!({ "current_password": PASSWORD })),
+        ),
+    )
+    .await;
+    assert_eq!(status, 204, "{body}");
+    assert_eq!(w.links_of(alice).await, 0);
+    let mails = w.mail.of_type("federation_unlinked");
+    assert_eq!(mails.len(), 1, "the owner is told");
+    assert_eq!(mails[0].user_id, alice);
+    assert_eq!(mails[0].template_context["provider_name"], json!("MockIdP"));
+}
+
+/// "Federated-only" used to be read from `metadata.provisioned_by`, which the
+/// account's owner can rewrite. Rewriting it no longer releases the last link.
+#[actix_rt::test]
+async fn editing_ones_own_metadata_does_not_release_the_last_link() {
+    let w = world().await;
+    let admin = w.user(w.tenant_id, "admin", None).await;
+    let admin_token = w.token(admin, w.tenant_id);
+    let idp = Idp::start().await;
+    let app = app!(w);
+    let config_id = create_provider(&app, &w, &admin_token, &idp, false).await;
+    let fed = jit_sign_in(&app, &w, &idp, &config_id, "fed-meta").await;
+    let token = w.token(fed, w.tenant_id);
+
+    let (status, body, _) = call(
+        &app,
+        req(
+            "PUT",
+            &format!("/api/v1/users/{fed}"),
+            &token,
+            "",
+            Some(json!({ "metadata": { "note": "mine" } })),
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "own metadata update: {body}");
+
+    let (_, list, _) = call(
+        &app,
+        req("GET", "/api/v1/users/me/federation-links", &token, "", None),
+    )
+    .await;
+    let link_id = list["links"][0]["id"].as_str().unwrap().to_owned();
+    let (status, body, _) = call(
+        &app,
+        req(
+            "DELETE",
+            &format!("/api/v1/users/me/federation-links/{link_id}"),
+            &token,
+            "",
+            Some(json!({ "current_password": "anything" })),
+        ),
+    )
+    .await;
+    assert_eq!(status, 409, "still the only way in: {body}");
+    assert_eq!(w.links_of(fed).await, 1);
+}
+
+/// An administrator's unlink keeps no last-way-in rule, and says so in its
+/// audit row.
+#[actix_rt::test]
+async fn an_administrators_unlink_is_audited_and_says_the_last_way_in_rule_was_not_applied() {
+    let w = world().await;
+    let admin = w.user(w.tenant_id, "admin", None).await;
+    let alice = w.user(w.tenant_id, "alice", None).await;
+    let admin_token = w.token(admin, w.tenant_id);
+    let idp = Idp::start().await;
+    let app = app!(w);
+    let config_id = create_provider(&app, &w, &admin_token, &idp, false).await;
+    let only = SurrealFederationLinkRepository::new(w.db.clone())
+        .create(CreateFederationLink {
+            tenant_id: w.tenant_id,
+            user_id: alice,
+            federation_config_id: config_id.parse().unwrap(),
+            external_subject: "sub-admin-unlink".into(),
+            external_email: None,
+        })
+        .await
+        .unwrap();
+    let (status, body, _) = call(
+        &app,
+        req(
+            "DELETE",
+            &format!("/api/v1/federation-links/{}", only.id),
+            &admin_token,
+            "",
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, 204, "{body}");
+    let rows = w.audit_rows("federation.identity_unlinked").await;
+    assert_eq!(rows.len(), 1, "audited");
+    assert_eq!(rows[0]["metadata"]["by_administrator"], json!(true));
+    assert_eq!(
+        rows[0]["metadata"]["last_way_in_rule"],
+        json!("not_applied")
+    );
+    assert_eq!(rows[0]["metadata"]["user_id"], json!(alice.to_string()));
+}
+
+// --- L4: the legacy authorize ----------------------------------------------
+
+#[actix_rt::test]
+async fn the_legacy_authorize_refuses_a_foreign_redirect_and_makes_its_own_state() {
+    let w = world().await;
+    let caller = w.user(w.tenant_id, "alice", None).await;
+    let token = w.token(caller, w.tenant_id);
+    let idp = Idp::start().await;
+    let app = app!(w);
+    let config_id = create_provider(&app, &w, &token, &idp, false).await;
+    let authorize = |redirect: &str| {
+        req(
+            "POST",
+            "/api/v1/federation/oidc/authorize",
+            &token,
+            "",
+            Some(json!({
+                "config_id": config_id,
+                "redirect_uri": redirect,
+                "state": "caller-chosen-state",
+                "nonce": "n",
+                "current_password": PASSWORD,
+            })),
+        )
+    };
+    let (status, body, _) = call(&app, authorize("https://rp.example.com/cb")).await;
+    assert_eq!(status, 400, "a redirect off this deployment: {body}");
+
+    let (status, body, _) = call(&app, authorize(SPA_CALLBACK)).await;
+    assert_eq!(status, 200, "{body}");
+    let server_state = body["state"].as_str().expect("state returned").to_owned();
+    assert_ne!(server_state, "caller-chosen-state");
+    let url = body["url"].as_str().unwrap();
+    assert_eq!(query_param(url, "state"), server_state);
+    idp.answer_code("code-l4", "sub-l4", &query_param(url, "nonce"))
+        .await;
+    let callback = |state: &str| {
+        req(
+            "POST",
+            "/api/v1/federation/oidc/callback",
+            &token,
+            "",
+            Some(json!({
+                "config_id": config_id,
+                "code": "code-l4",
+                "redirect_uri": SPA_CALLBACK,
+                "state": state,
+                "nonce": "n",
+            })),
+        )
+    };
+    let (status, ..) = call(&app, callback("caller-chosen-state")).await;
+    assert_eq!(status, 401, "the caller's own value names no attempt");
+    let (status, body, _) = call(&app, callback(&server_state)).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["user_id"], json!(caller.to_string()));
+    assert_eq!(body["external_account"], json!("sub-l4@idp.example"));
+}
+
+// --- L7 / L8: invitations --------------------------------------------------
+
+async fn invite<S>(app: &S, admin_token: &str, user: Uuid, config_id: &str) -> (u16, Value)
+where
+    S: actix_web::dev::Service<
+            actix_http::Request,
+            Response = actix_web::dev::ServiceResponse,
+            Error = actix_web::Error,
+        >,
+{
+    let (status, body, _) = call(
+        app,
+        req(
+            "POST",
+            &format!("/api/v1/users/{user}/federation-link-invitations"),
+            admin_token,
+            "",
+            Some(json!({ "federation_config_id": config_id })),
+        ),
+    )
+    .await;
+    (status, body)
+}
+
+/// A start that fails after the invitation was checked must not spend it.
+#[actix_rt::test]
+async fn a_start_that_fails_does_not_spend_the_invitation() {
+    let w = world().await;
+    let admin = w.user(w.tenant_id, "admin", None).await;
+    let alice = w.user(w.tenant_id, "alice", None).await;
+    let admin_token = w.token(admin, w.tenant_id);
+    let alice_token = w.token(alice, w.tenant_id);
+    let idp = Idp::start().await;
+    let app = app!(w);
+    let config_id = create_provider(&app, &w, &admin_token, &idp, false).await;
+    let (status, _) = invite(&app, &admin_token, alice, &config_id).await;
+    assert_eq!(status, 201);
+    let secret = invitation_token(&w.mail.of_type("federation_link_invitation")[0]);
+
+    let set_enabled = |enabled: bool| {
+        req(
+            "PUT",
+            &format!("/api/v1/federation-configs/{config_id}"),
+            &admin_token,
+            "",
+            Some(json!({ "enabled": enabled })),
+        )
+    };
+    let (status, ..) = call(&app, set_enabled(false)).await;
+    assert_eq!(status, 200);
+    let (status, ..) = start(
+        &app,
+        &alice_token,
+        &config_id,
+        json!({ "invitation_token": secret }),
+    )
+    .await;
+    assert_eq!(status, 400, "the provider is disabled");
+
+    let (status, ..) = call(&app, set_enabled(true)).await;
+    assert_eq!(status, 200);
+    let (status, body, _) = start(
+        &app,
+        &alice_token,
+        &config_id,
+        json!({ "invitation_token": secret }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "the invitation survived the failed start: {body}"
+    );
+}
+
+#[actix_rt::test]
+async fn a_new_invitation_revokes_the_earlier_unused_one() {
+    let w = world().await;
+    let admin = w.user(w.tenant_id, "admin", None).await;
+    let alice = w.user(w.tenant_id, "alice", None).await;
+    let admin_token = w.token(admin, w.tenant_id);
+    let alice_token = w.token(alice, w.tenant_id);
+    let idp = Idp::start().await;
+    let app = app!(w);
+    let config_id = create_provider(&app, &w, &admin_token, &idp, false).await;
+    for _ in 0..2 {
+        let (status, body) = invite(&app, &admin_token, alice, &config_id).await;
+        assert_eq!(status, 201, "{body}");
+    }
+    let mails = w.mail.of_type("federation_link_invitation");
+    let (first, second) = (invitation_token(&mails[0]), invitation_token(&mails[1]));
+    let (status, ..) = start(
+        &app,
+        &alice_token,
+        &config_id,
+        json!({ "invitation_token": first }),
+    )
+    .await;
+    assert_eq!(status, 400, "the earlier invitation was revoked");
+    let (status, ..) = start(
+        &app,
+        &alice_token,
+        &config_id,
+        json!({ "invitation_token": second }),
+    )
+    .await;
+    assert_eq!(status, 200, "the newest one works");
+}
+
+#[actix_rt::test]
+async fn invitations_to_one_user_are_capped_per_day() {
+    let w = world().await;
+    let admin = w.user(w.tenant_id, "admin", None).await;
+    let alice = w.user(w.tenant_id, "alice", None).await;
+    let bob = w.user(w.tenant_id, "bob", None).await;
+    let admin_token = w.token(admin, w.tenant_id);
+    let idp = Idp::start().await;
+    let app = app!(w);
+    let config_id = create_provider(&app, &w, &admin_token, &idp, false).await;
+    for n in 0..5 {
+        let (status, body) = invite(&app, &admin_token, alice, &config_id).await;
+        assert_eq!(status, 201, "invitation {n}: {body}");
+    }
+    let (status, body) = invite(&app, &admin_token, alice, &config_id).await;
+    assert_eq!(status, 429, "the sixth to one user in a day: {body}");
+    assert_eq!(w.mail.of_type("federation_link_invitation").len(), 5);
+    let (status, _) = invite(&app, &admin_token, bob, &config_id).await;
+    assert_eq!(status, 201, "the cap is per invited user");
+}
+
+// --- L5: the signed-in SAML ACS links to the caller ------------------------
+
+#[cfg(feature = "saml")]
+mod saml_link {
+    use super::*;
+    use axiam_core::repository::{FederationLoginState, FederationLoginStateRepository};
+    use base64::engine::general_purpose::STANDARD;
+
+    const FIXTURES_DIR: &str = "../axiam-federation/tests/fixtures/saml";
+    /// The `@InResponseTo` baked into `scd_valid_response.xml`.
+    const FIXTURE_REQUEST_ID: &str = "_axiam-req-1";
+    /// The `<Audience>` baked into the same fixture.
+    const FIXTURE_SP_ENTITY_ID: &str = "https://sp.example.com";
+    /// The ACS URL the fixture's signed `@Recipient` names.
+    const FIXTURE_ACS_URL: &str = "https://sp.example.com/api/v1/federation/saml/acs";
+    /// The fixture's `NameID`.
+    const FIXTURE_NAME_ID: &str = "user@example.com";
+
+    fn fixture(name: &str) -> String {
+        let p = std::path::Path::new(FIXTURES_DIR).join(name);
+        std::fs::read_to_string(&p)
+            .unwrap_or_else(|e| panic!("failed to load SAML fixture {}: {e}", p.display()))
+    }
+
+    async fn saml_config(w: &World) -> Uuid {
+        let config_id = Uuid::new_v4();
+        w.db.query(
+            "CREATE type::record('federation_config', $id) SET \
+             tenant_id = $tenant_id, provider = 'test-saml-idp', protocol = 'Saml', \
+             metadata_url = 'https://idp.example.com/metadata', client_id = $client_id, \
+             client_secret = '', attribute_map = {}, enabled = true, \
+             allowed_algorithms = ['RS256'], idp_signing_cert_pem = $cert, \
+             created_at = time::now(), updated_at = time::now()",
+        )
+        .bind(("id", config_id.to_string()))
+        .bind(("tenant_id", w.tenant_id.to_string()))
+        .bind(("client_id", FIXTURE_SP_ENTITY_ID.to_string()))
+        .bind(("cert", fixture("signing_cert.pem")))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+        config_id
+    }
+
+    /// The row the signed-in `authn-request` writes for `user` when it issues
+    /// the request the fixture answers.
+    async fn issued_for(w: &World, user: Uuid, config_id: Uuid) {
+        axiam_db::repository::SurrealFederationLoginStateRepository::new(w.db.clone())
+            .insert(&FederationLoginState {
+                state: format!("saml-link:{FIXTURE_REQUEST_ID}"),
+                nonce: String::new(),
+                tenant_id: w.tenant_id,
+                federation_config_id: config_id,
+                redirect_uri: String::new(),
+                expires_at: chrono::Utc::now() + chrono::Duration::minutes(10),
+                request_id: FIXTURE_REQUEST_ID.into(),
+                code_verifier: None,
+                idp_redirect_uri: Some(FIXTURE_ACS_URL.into()),
+                browser_binding_hash: None,
+                reauthenticate_after: None,
+                link_user_id: Some(user),
+            })
+            .await
+            .unwrap();
+    }
+
+    fn acs(token: &str, config_id: Uuid) -> actix_http::Request {
+        req(
+            "POST",
+            "/api/v1/federation/saml/acs",
+            token,
+            "",
+            Some(json!({
+                "config_id": config_id,
+                "saml_response": STANDARD.encode(fixture("scd_valid_response.xml")),
+                "acs_url": FIXTURE_ACS_URL,
+            })),
+        )
+    }
+
+    async fn users(w: &World) -> u64 {
+        w.count("SELECT id FROM user WHERE $user_id != NONE", Uuid::nil())
+            .await
+    }
+
+    /// Before the review this provisioned (or linked) whoever the assertion
+    /// named, for any signed-in caller, with no request issued to them.
+    #[actix_rt::test]
+    async fn an_assertion_answering_no_request_issued_to_the_caller_links_nothing() {
+        let w = world().await;
+        let alice = w.user(w.tenant_id, "alice", None).await;
+        let token = w.token(alice, w.tenant_id);
+        let config_id = saml_config(&w).await;
+        let app = app!(w);
+        let before = users(&w).await;
+        let (status, body, _) = call(&app, acs(&token, config_id)).await;
+        assert_eq!(status, 401, "{body}");
+        assert_eq!(users(&w).await, before, "nobody provisioned");
+        assert_eq!(w.links_of(alice).await, 0);
+    }
+
+    #[actix_rt::test]
+    async fn the_asserted_identity_is_linked_to_the_caller_once() {
+        let w = world().await;
+        let alice = w.user(w.tenant_id, "alice", None).await;
+        let token = w.token(alice, w.tenant_id);
+        let config_id = saml_config(&w).await;
+        issued_for(&w, alice, config_id).await;
+        let app = app!(w);
+        let before = users(&w).await;
+        let (status, body, _) = call(&app, acs(&token, config_id)).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["user_id"], json!(alice.to_string()));
+        assert_eq!(body["newly_provisioned"], json!(false));
+        assert_eq!(body["external_account"], json!(FIXTURE_NAME_ID));
+        assert_eq!(w.links_of(alice).await, 1);
+        assert_eq!(users(&w).await, before, "nobody provisioned");
+        assert_eq!(w.mail.of_type("federation_linked").len(), 1);
+
+        let (status, ..) = call(&app, acs(&token, config_id)).await;
+        assert_eq!(status, 401, "the request id is spent");
+    }
+
+    #[actix_rt::test]
+    async fn a_request_issued_to_another_account_is_refused_and_spent() {
+        let w = world().await;
+        let alice = w.user(w.tenant_id, "alice", None).await;
+        let mallory = w.user(w.tenant_id, "mallory", None).await;
+        let config_id = saml_config(&w).await;
+        issued_for(&w, alice, config_id).await;
+        let app = app!(w);
+        let (status, body, _) = call(&app, acs(&w.token(mallory, w.tenant_id), config_id)).await;
+        assert_eq!(status, 401, "{body}");
+        let (status, ..) = call(&app, acs(&w.token(alice, w.tenant_id), config_id)).await;
+        assert_eq!(status, 401, "burned by the refused attempt");
+        assert_eq!(w.links_of(alice).await + w.links_of(mallory).await, 0);
+    }
+
+    #[actix_rt::test]
+    async fn an_identity_linked_to_another_account_is_a_409() {
+        let w = world().await;
+        let alice = w.user(w.tenant_id, "alice", None).await;
+        let bob = w.user(w.tenant_id, "bob", None).await;
+        let config_id = saml_config(&w).await;
+        SurrealFederationLinkRepository::new(w.db.clone())
+            .create(CreateFederationLink {
+                tenant_id: w.tenant_id,
+                user_id: bob,
+                federation_config_id: config_id,
+                external_subject: FIXTURE_NAME_ID.into(),
+                external_email: None,
+            })
+            .await
+            .unwrap();
+        issued_for(&w, alice, config_id).await;
+        let app = app!(w);
+        let (status, body, _) = call(&app, acs(&w.token(alice, w.tenant_id), config_id)).await;
+        assert_eq!(status, 409, "{body}");
+        assert_eq!(w.links_of(alice).await, 0);
+    }
+
+    #[actix_rt::test]
+    async fn a_token_minted_for_an_oauth2_client_is_refused() {
+        let w = world().await;
+        let alice = w.user(w.tenant_id, "alice", None).await;
+        let config_id = saml_config(&w).await;
+        issued_for(&w, alice, config_id).await;
+        let client_token = axiam_auth::token::issue_access_token_for_client(
+            alice,
+            w.tenant_id,
+            w.org_id,
+            &[],
+            &w.auth,
+            Uuid::new_v4().to_string(),
+            axiam_auth::token::AUD_USER,
+            None,
+            None,
+            Some("some-relying-party"),
+            None,
+            &[],
+        )
+        .unwrap();
+        let app = app!(w);
+        let (status, body, _) = call(&app, acs(&client_token, config_id)).await;
+        assert_eq!(status, 403, "{body}");
+        let (status, body, _) = call(
+            &app,
+            req(
+                "POST",
+                "/api/v1/federation/saml/authn-request",
+                &client_token,
+                "",
+                Some(json!({
+                    "config_id": config_id,
+                    "acs_url": FIXTURE_ACS_URL,
+                    "current_password": PASSWORD,
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(status, 403, "{body}");
+    }
+
+    /// The signed-in AuthnRequest needs the step-up, and records the request
+    /// id for the caller (single use, consumed by the ACS above).
+    #[actix_rt::test]
+    async fn the_authn_request_needs_the_step_up_and_is_recorded_for_the_caller() {
+        let w = world().await;
+        let alice = w.user(w.tenant_id, "alice", None).await;
+        let token = w.token(alice, w.tenant_id);
+        let config_id = saml_config(&w).await;
+        let fetcher: axiam_federation::saml_metadata::MetadataFetcher = Arc::new(|_url: String| {
+            Box::pin(async {
+                Ok(r#"<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" entityID="https://idp.example.com/metadata"><md:IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol"><md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://sso.idp.example.com/saml"/></md:IDPSSODescriptor></md:EntityDescriptor>"#.to_owned())
+            })
+        });
+        let app = app!(
+            w,
+            Arc::new(AllowAllAuthzChecker) as Arc<dyn AuthzChecker>,
+            move |state: &mut AppState<TestDb>| {
+                state.federation.saml_federation_service = state
+                    .federation
+                    .saml_federation_service
+                    .clone()
+                    .with_metadata_fetcher(fetcher.clone());
+            }
+        );
+        let authn = |password: Option<&str>| {
+            req(
+                "POST",
+                "/api/v1/federation/saml/authn-request",
+                &token,
+                "",
+                Some(json!({
+                    "config_id": config_id,
+                    "acs_url": FIXTURE_ACS_URL,
+                    "current_password": password,
+                })),
+            )
+        };
+        let (status, body, _) = call(&app, authn(None)).await;
+        assert_eq!(status, 400, "no step-up: {body}");
+        let (status, body, _) = call(&app, authn(Some("nope"))).await;
+        assert_eq!(status, 401, "wrong password: {body}");
+        let (status, body, _) = call(&app, authn(Some(PASSWORD))).await;
+        assert_eq!(status, 200, "{body}");
+        let rows = w
+            .count(
+                "SELECT state FROM federation_login_state WHERE link_user_id = $user_id \
+                 AND string::starts_with(state, 'saml-link:')",
+                alice,
+            )
+            .await;
+        assert_eq!(rows, 1, "the request is recorded for the caller");
+    }
 }

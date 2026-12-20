@@ -18,7 +18,8 @@ use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::handle::DbHandle;
-use crate::helpers::{classify_conflict_write_error, parse_uuid};
+use crate::helpers::{parse_uuid, retry_hot_row};
+use crate::repository::mail_cap;
 
 #[derive(Debug, SurrealValue)]
 struct InvitationRow {
@@ -68,38 +69,71 @@ const RETURN_FIELDS: &str = "meta::id(id) AS record_id, tenant_id, user_id, \
 impl<C: Connection> FederationLinkInvitationRepository
     for SurrealFederationLinkInvitationRepository<C>
 {
-    async fn create(
+    async fn create_within_daily_cap(
         &self,
         input: CreateFederationLinkInvitation,
-    ) -> AxiamResult<FederationLinkInvitation> {
+        daily_cap: u64,
+    ) -> AxiamResult<Option<FederationLinkInvitation>> {
+        // The capped mint of `mail_cap` (the reset and verification links'
+        // pattern): count today's invitations to this user and refuse at the
+        // cap, revoke the earlier unused ones for this provider, write the new
+        // one — one transaction, retried on a write conflict on the user row.
         let id = new_id().to_string();
-        let mut result = self
-            .db
-            .current()
-            .query(format!(
-                "CREATE type::record('federation_link_invitation', $id) SET \
+        let user_id_str = input.user_id.to_string();
+        let query = format!(
+            "BEGIN TRANSACTION; {claim}\
+             UPDATE federation_link_invitation SET revoked_at = time::now() \
+                 WHERE tenant_id = $tenant_id AND user_id = $user_id \
+                 AND federation_config_id = $config_id \
+                 AND used_at = NONE AND revoked_at = NONE; \
+             CREATE type::record('federation_link_invitation', $id) SET \
                  tenant_id = $tenant_id, user_id = $user_id, \
                  federation_config_id = $config_id, token_hash = $token_hash, \
                  invited_by = $invited_by, created_at = time::now(), \
-                 expires_at = $expires_at, used_at = NONE \
-                 RETURN {RETURN_FIELDS}"
-            ))
-            .bind(("id", id.clone()))
-            .bind(("tenant_id", input.tenant_id.to_string()))
-            .bind(("user_id", input.user_id.to_string()))
-            .bind(("config_id", input.federation_config_id.to_string()))
-            .bind(("token_hash", input.token_hash))
-            .bind(("invited_by", input.invited_by.to_string()))
-            .bind(("expires_at", input.expires_at))
-            .await
-            .map_err(DbError::from)?
-            .check()
-            .map_err(|e| classify_conflict_write_error(e, "federation_link_invitation"))?;
-        let rows: Vec<InvitationRow> = result.take(0).map_err(DbError::from)?;
+                 expires_at = $expires_at, used_at = NONE, revoked_at = NONE \
+                 RETURN {RETURN_FIELDS}; \
+             COMMIT TRANSACTION",
+            claim = mail_cap::claim("federation_link_invitation"),
+        );
+        // Result slots: BEGIN, the claim's, the revoking UPDATE, the CREATE.
+        let create_slot = 2 + mail_cap::CLAIM_SLOTS;
+        let daily_cap = i64::try_from(daily_cap).unwrap_or(i64::MAX);
+        let day_start = mail_cap::day_start();
+
+        let rows = retry_hot_row(|| async {
+            let mut result = self
+                .db
+                .current()
+                .query(query.as_str())
+                .bind(("id", id.clone()))
+                .bind(("tenant_id", input.tenant_id.to_string()))
+                .bind(("user_id", user_id_str.clone()))
+                .bind(("config_id", input.federation_config_id.to_string()))
+                .bind(("token_hash", input.token_hash.clone()))
+                .bind(("invited_by", input.invited_by.to_string()))
+                .bind(("expires_at", input.expires_at))
+                .bind(("day_start", day_start))
+                .bind(("daily_cap", daily_cap))
+                .await
+                .map_err(DbError::from)?;
+            if mail_cap::outcome(
+                result.take_errors(),
+                "federation_link_invitation",
+                &user_id_str,
+            )? {
+                return Ok(None);
+            }
+            let rows: Vec<InvitationRow> = result.take(create_slot).map_err(DbError::from)?;
+            Ok(Some(rows))
+        })
+        .await?;
+        let Some(rows) = rows else {
+            return Ok(None);
+        };
         let row = rows.into_iter().next().ok_or_else(|| {
             AxiamError::Database("federation_link_invitation create returned no row".into())
         })?;
-        Ok(row.into_domain()?)
+        Ok(Some(row.into_domain()?))
     }
 
     async fn consume(
@@ -116,7 +150,8 @@ impl<C: Connection> FederationLinkInvitationRepository
                 "UPDATE federation_link_invitation SET used_at = time::now() \
                  WHERE tenant_id = $tenant_id AND user_id = $user_id \
                  AND federation_config_id = $config_id AND token_hash = $token_hash \
-                 AND used_at = NONE AND expires_at > time::now() \
+                 AND used_at = NONE AND revoked_at = NONE \
+                 AND expires_at > time::now() \
                  RETURN {RETURN_FIELDS}"
             ))
             .bind(("tenant_id", tenant_id.to_string()))

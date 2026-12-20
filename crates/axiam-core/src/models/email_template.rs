@@ -38,6 +38,9 @@ pub enum TemplateKind {
     /// Sent when an administrator invites a user to link a federation
     /// provider to their account (U-2b).
     FederationLinkInvitation,
+    /// Sent to an account after its owner unlinked a federation provider from
+    /// it (U-bundle review L3).
+    FederationUnlinked,
 }
 
 impl TemplateKind {
@@ -53,6 +56,7 @@ impl TemplateKind {
         Self::EmailChangeNotice,
         Self::FederationLinked,
         Self::FederationLinkInvitation,
+        Self::FederationUnlinked,
     ];
 
     /// Return a built-in default template for this kind.
@@ -103,6 +107,7 @@ impl std::fmt::Display for TemplateKind {
             Self::EmailChangeNotice => write!(f, "email_change_notice"),
             Self::FederationLinked => write!(f, "federation_linked"),
             Self::FederationLinkInvitation => write!(f, "federation_link_invitation"),
+            Self::FederationUnlinked => write!(f, "federation_unlinked"),
         }
     }
 }
@@ -122,6 +127,7 @@ impl std::str::FromStr for TemplateKind {
             "email_change_notice" => Ok(Self::EmailChangeNotice),
             "federation_linked" => Ok(Self::FederationLinked),
             "federation_link_invitation" => Ok(Self::FederationLinkInvitation),
+            "federation_unlinked" => Ok(Self::FederationUnlinked),
             other => Err(format!("invalid template kind: {other}")),
         }
     }
@@ -272,8 +278,8 @@ mod tests {
     // --- TemplateKind::ALL ---
 
     #[test]
-    fn all_contains_ten_kinds() {
-        assert_eq!(TemplateKind::ALL.len(), 10);
+    fn all_contains_eleven_kinds() {
+        assert_eq!(TemplateKind::ALL.len(), 11);
     }
 
     #[test]
@@ -285,6 +291,7 @@ mod tests {
             TemplateKind::EmailChangeNotice,
             TemplateKind::FederationLinked,
             TemplateKind::FederationLinkInvitation,
+            TemplateKind::FederationUnlinked,
         ] {
             let s = kind.to_string();
             let parsed: TemplateKind = s.parse().unwrap();

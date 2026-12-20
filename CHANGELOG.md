@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Account-linking review follow-ups (U-1, U-2a, U-2b).** Linking or unlinking a sign-in
+  provider now always proves the caller's password: a directory account's by a bind to its
+  directory (the exemption for a directory account without a second factor is gone), and an
+  account provisioned by a federated sign-in that never set a password is refused (`403`) until it
+  sets one. The legacy authenticated `POST /api/v1/federation/oidc/authorize` + `/callback` take a
+  console sign-in only (a token minted for an OAuth2 client gets `403`), require a redirect on the
+  deployment's own origin and ignore the caller's `state`: the server generates it and returns it
+  in the new response field `state`. Links ask the provider to authenticate again and refuse an
+  answer from an earlier provider session; the result names the linked account
+  (`external_account`), as do the `federation_linked` mail and audit row. Unlinking needs the
+  password and mails the owner (new `federation_unlinked` template); "federated-only" is read from
+  a marker the owner cannot write (`user.federation_provisioned_at`, schema v128, additive);
+  an administrator's unlink is audited with `last_way_in_rule: "not_applied"`. The signed-in
+  SAML `authn-request` + `acs` now link the asserted identity to the caller only, for a request
+  issued to that caller, single use, never provisioning. Invitations are spent only after the
+  start succeeds, a new one revokes the earlier unused one, and a user is sent at most five a day
+  (`429`). A first federated sign-in whose mapped username (not email) is taken is provisioned
+  under a unique variant instead of being told to sign in with a password. A user's role list
+  keeps direct and group-inherited assignments apart at the source, and names the group only to a
+  caller holding `groups:get`. SDK contract §38 (pending 1.73) updated; no version bump.
+
 - **One generic answer for every refused account status at sign-in (U-5).** A correct
   credential for a locked, inactive, deleted, anonymised or pending-verification account
   used to be answered `account is locked` / `account is inactive` / `account is pending

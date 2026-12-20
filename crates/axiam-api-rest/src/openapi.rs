@@ -640,6 +640,7 @@ use crate::handlers;
         handlers::federation_account_links::CompleteFederationLinkRequest,
         handlers::federation_account_links::FederationLinkResultResponse,
         handlers::federation_account_links::NativeFederationLinkRequest,
+        handlers::federation_account_links::UnlinkFederationLinkRequest,
         handlers::federation_account_links::CreateFederationLinkInvitationRequest,
         handlers::federation_account_links::FederationLinkInvitationResponse,
         handlers::federation_login::PublicFederationProvider,

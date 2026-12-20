@@ -102,6 +102,7 @@ pub fn template_kind_for(mail_type: &MailType) -> TemplateKind {
         MailType::EmailChangeNotice => TemplateKind::EmailChangeNotice,
         MailType::FederationLinked => TemplateKind::FederationLinked,
         MailType::FederationLinkInvitation => TemplateKind::FederationLinkInvitation,
+        MailType::FederationUnlinked => TemplateKind::FederationUnlinked,
     }
 }
 
@@ -880,6 +881,10 @@ mod mail_retry_backoff_tests {
         assert_eq!(
             template_kind_for(&MailType::FederationLinkInvitation),
             TemplateKind::FederationLinkInvitation
+        );
+        assert_eq!(
+            template_kind_for(&MailType::FederationUnlinked),
+            TemplateKind::FederationUnlinked
         );
         // And nothing in `MailType::ALL` is left unmapped.
         for mail_type in MailType::ALL {

@@ -21,6 +21,8 @@ import { ssoCallbackUrl } from "@/services/ssoLogin";
 /** What `SsoCallbackPage` hands back after completing a link. */
 export interface LinkOutcomeState {
   linkedProvider?: string;
+  /** The provider account that was linked (its email, or a masked subject). */
+  linkedAccount?: string;
   alreadyLinked?: boolean;
 }
 
@@ -44,6 +46,7 @@ export function LinkedProvidersSection() {
   const [password, setPassword] = useState("");
   const [startError, setStartError] = useState<string | null>(null);
   const [unlinkTarget, setUnlinkTarget] = useState<LinkedProvider | null>(null);
+  const [unlinkPassword, setUnlinkPassword] = useState("");
   const [unlinkError, setUnlinkError] = useState<string | null>(null);
 
   const { data, isLoading, error } = useQuery({
@@ -87,7 +90,7 @@ export function LinkedProvidersSection() {
         clearInvitation();
       }
       setStartError(
-        status === 401 || status === 403
+        status === 401
           ? "Your current password was not accepted."
           : getApiErrorMessage(err, `Could not start linking ${provider.provider_name}.`),
       );
@@ -95,17 +98,22 @@ export function LinkedProvidersSection() {
   });
 
   const unlinkMutation = useMutation({
-    mutationFn: (link: LinkedProvider) => federationLinksService.unlink(link.id),
+    mutationFn: (link: LinkedProvider) =>
+      federationLinksService.unlink(link.id, unlinkPassword),
     onSuccess: () => {
       setUnlinkTarget(null);
+      setUnlinkPassword("");
       setUnlinkError(null);
       invalidateEntity(queryClient, "my-federation-links");
     },
     onError: (err: unknown) => {
+      const status = getApiErrorStatus(err);
       setUnlinkError(
-        getApiErrorStatus(err) === 409
+        status === 409
           ? "This is your only way to sign in. Set a password or add a passkey first, then remove it."
-          : getApiErrorMessage(err, "Could not remove this link."),
+          : status === 401
+            ? "Your current password was not accepted."
+            : getApiErrorMessage(err, "Could not remove this link."),
       );
     },
   });
@@ -129,9 +137,7 @@ export function LinkedProvidersSection() {
           className="mb-4 flex items-center gap-2 text-sm text-emerald-400"
         >
           <CheckCircle2 size={14} aria-hidden="true" />
-          {outcome.alreadyLinked
-            ? `${outcome.linkedProvider} was already linked to your account.`
-            : `${outcome.linkedProvider} is now linked to your account.`}
+          {linkOutcomeMessage(outcome.linkedProvider, outcome.linkedAccount, outcome.alreadyLinked)}
         </p>
       )}
 
@@ -170,31 +176,52 @@ export function LinkedProvidersSection() {
                   <div>
                     <p className="text-sm font-medium text-foreground">{link.provider_name}</p>
                     <p className="text-xs text-muted-foreground">
-                      {link.external_email ?? "No email shared"} · linked{" "}
+                      {link.external_account || link.external_email || "No email shared"} · linked{" "}
                       {new Date(link.created_at).toLocaleDateString()}
                     </p>
                   </div>
                   {unlinkTarget?.id === link.id ? (
-                    <div className="flex gap-2">
+                    <form
+                      className="flex items-end gap-2"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (unlinkPassword) unlinkMutation.mutate(link);
+                      }}
+                    >
+                      <div className="space-y-1">
+                        <Label htmlFor="unlink_current_password" className="text-xs">
+                          Current password to unlink
+                        </Label>
+                        <Input
+                          id="unlink_current_password"
+                          type="password"
+                          autoComplete="current-password"
+                          value={unlinkPassword}
+                          onChange={(e) => setUnlinkPassword(e.target.value)}
+                          autoFocus
+                        />
+                      </div>
                       <Button
+                        type="submit"
                         size="sm"
                         variant="destructive"
-                        disabled={unlinkMutation.isPending}
-                        onClick={() => unlinkMutation.mutate(link)}
+                        disabled={unlinkMutation.isPending || unlinkPassword.length === 0}
                       >
                         Remove
                       </Button>
                       <Button
+                        type="button"
                         size="sm"
                         variant="outline"
                         onClick={() => {
                           setUnlinkTarget(null);
+                          setUnlinkPassword("");
                           setUnlinkError(null);
                         }}
                       >
                         Cancel
                       </Button>
-                    </div>
+                    </form>
                   ) : (
                     <Button
                       size="sm"
@@ -202,6 +229,7 @@ export function LinkedProvidersSection() {
                       aria-label={`Unlink ${link.provider_name}`}
                       onClick={() => {
                         setUnlinkTarget(link);
+                        setUnlinkPassword("");
                         setUnlinkError(null);
                       }}
                     >
@@ -280,4 +308,19 @@ export function LinkedProvidersSection() {
       )}
     </section>
   );
+}
+
+/**
+ * The success line after a link (U-bundle review M2): it names the provider
+ * account that was linked, so the person can see it is theirs.
+ */
+function linkOutcomeMessage(
+  provider: string,
+  account: string | undefined,
+  alreadyLinked: boolean | undefined,
+): string {
+  const who = account ? `${provider} account ${account}` : provider;
+  return alreadyLinked
+    ? `${who} was already linked to your account.`
+    : `${who} is now linked to your account.`;
 }

@@ -10,7 +10,7 @@
       "name": "Apache-2.0"
     },
     "version": "1.6.0",
-    "x-axiam-spec-digest": "sha256:8c38343988bd2908e449d0857d21b324496746f73cd70c377af3aa84ad80da69"
+    "x-axiam-spec-digest": "sha256:271bd3aef6efcf05aa7db7cd7be01f2c2927c5463f84d46a96ae89c302f36e2b"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -3834,6 +3834,7 @@
           "federation"
         ],
         "summary": "`DELETE /api/v1/federation-links/{id}`",
+        "description": "An administrator's unlink. It keeps no last-way-in rule — an administrator\nmay remove an account's only sign-in method, for instance to cut off a\ncompromised provider account — and its audit row\n(`federation.identity_unlinked`, `by_administrator: true`) records that the\nrule was not applied (U-bundle review L3).",
         "operationId": "delete_link",
         "parameters": [
           {
@@ -3868,7 +3869,7 @@
           "federation"
         ],
         "summary": "`POST /api/v1/federation/oidc/authorize`",
-        "description": "Start linking an OIDC provider to the **caller's own** account (U-2b).\n\nThe older, application-driven half of the browser link flow; the console\nuses `POST /api/v1/users/me/federation-links/start`. Both write the same\nsingle-use link row naming the signed-in caller, and the matching callback\nlinks the provider identity to that caller and nobody else. Requires the\ncaller's `current_password` (step-up), like every change to how an\naccount is signed into.\n\n`state` is the caller's (the application compares it when the provider\nreturns); `nonce` is ignored — a server nonce is generated and kept\nserver-side (SECHRD-07). A PKCE pair is always added.",
+        "description": "Start linking an OIDC provider to the **caller's own** account (U-2b).\n\nThe older, application-driven half of the browser link flow; the console\nuses `POST /api/v1/users/me/federation-links/start`. Both write the same\nsingle-use link row naming the signed-in caller, and the matching callback\nlinks the provider identity to that caller and nobody else. Requires the\ncaller's `current_password` (step-up), like every change to how an\naccount is signed into.\n\nTakes a console sign-in only: a token AXIAM minted for an OAuth2 client is\nrefused with `403` (U-bundle review H1), as on `/users/me/federation-links/*`.\nThe step-up is the link step-up (a directory account binds to its\ndirectory; an account without a password of its own is refused with\n`403`). `redirect_uri` must be on an origin this deployment's console is\nserved from. `state` in the body is ignored: the server generates one and\nreturns it (U-bundle review L4); `nonce` is ignored — a server nonce is\ngenerated and kept server-side (SECHRD-07). A PKCE pair is always added,\nand the provider is asked to authenticate the user again.",
         "operationId": "oidc_authorize",
         "requestBody": {
           "content": {
@@ -3896,6 +3897,9 @@
           },
           "401": {
             "description": "Wrong current password, or provider not available"
+          },
+          "403": {
+            "description": "Not a console sign-in, or the account has no password of its own"
           }
         },
         "security": [
@@ -3936,6 +3940,9 @@
           },
           "401": {
             "description": "Unknown, expired, used, or another account's link attempt"
+          },
+          "403": {
+            "description": "Not a console sign-in"
           },
           "409": {
             "description": "The provider identity is linked to another account"
@@ -14494,7 +14501,7 @@
           "federation"
         ],
         "summary": "`DELETE /api/v1/users/me/federation-links/{link_id}`",
-        "description": "Remove one of the caller's own provider links. Refused with `409` when it\nis the account's last way to sign in.",
+        "description": "Remove one of the caller's own provider links. Requires the caller's\ncurrent password, as a link does (U-bundle review L3), and mails the\naccount. Refused with `409` when it is the account's last way to sign in.",
         "operationId": "unlink",
         "parameters": [
           {
@@ -14508,9 +14515,28 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnlinkFederationLinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "204": {
             "description": "Unlinked"
+          },
+          "400": {
+            "description": "Missing step-up"
+          },
+          "401": {
+            "description": "Wrong current password"
+          },
+          "403": {
+            "description": "The account has no password of its own to step up with"
           },
           "404": {
             "description": "No such link on the caller's account"
@@ -14742,6 +14768,9 @@
           },
           "409": {
             "description": "The user already has a link to this provider"
+          },
+          "429": {
+            "description": "The user was sent the day's cap of invitations"
           }
         },
         "security": [
@@ -14942,7 +14971,7 @@
           "roles"
         ],
         "summary": "`GET /api/v1/users/{user_id}/roles`",
-        "description": "Lists a user's role assignments with the resource each is scoped to.\n\nIncludes roles reaching the user **through group membership**, not only the\nones assigned to them directly — that is what a user's effective role list\nis, and splitting the two would give a caller a list that disagrees with the\nauthorization decision. Anything the role detail page's members panel shows\nas a group assignment therefore also appears here for each member.\n\nEach row carries `source` (`direct` or `group`) and, for group rows,\n`group_id` and `group_name`, so a caller can tell what it may unassign from\nthe user and what has to be changed on the group.",
+        "description": "Lists a user's role assignments with the resource each is scoped to.\n\nIncludes roles reaching the user **through group membership**, not only the\nones assigned to them directly — that is what a user's effective role list\nis, and splitting the two would give a caller a list that disagrees with the\nauthorization decision. Anything the role detail page's members panel shows\nas a group assignment therefore also appears here for each member.\n\nEach row carries `source` (`direct` or `group`) and, for group rows,\n`group_id` and `group_name`, so a caller can tell what it may unassign from\nthe user and what has to be changed on the group. The group's id and name\nare included only when the caller also holds `groups:get` (U-bundle review\nL2); without it a group row says `source: group` and nothing more.",
         "operationId": "list_user_roles",
         "parameters": [
           {
@@ -22011,6 +22040,7 @@
           "federation_config_id",
           "provider_name",
           "provider_kind",
+          "external_account",
           "created_at"
         ],
         "properties": {
@@ -22018,6 +22048,10 @@
             "type": "string",
             "format": "date-time",
             "description": "When the link was made."
+          },
+          "external_account": {
+            "type": "string",
+            "description": "The provider account that is linked, as its owner can recognise it:\nthe email the provider reported, or — when it reported none — the\nprovider's subject identifier, masked to its last four characters\n(U-bundle review M2)."
           },
           "external_email": {
             "type": [
@@ -23733,7 +23767,6 @@
         "required": [
           "config_id",
           "redirect_uri",
-          "state",
           "nonce"
         ],
         "properties": {
@@ -23755,20 +23788,25 @@
           },
           "redirect_uri": {
             "type": "string",
-            "description": "Redirect URI the external IdP should return the user to."
+            "description": "Redirect URI the external IdP should return the user to: an origin this\ndeployment's console is served from (U-bundle review L4), as for\n`/users/me/federation-links/start`."
           },
           "state": {
             "type": "string",
-            "description": "CSRF state value (generated by the caller)."
+            "description": "Accepted for compatibility and **ignored** (U-bundle review L4): the\nserver generates the `state`, writes it into the authorization URL and\nreturns it in the response. A caller-chosen value would let whoever\nchose it plant a link attempt another session completes."
           }
         }
       },
       "OidcAuthorizeResponse": {
         "type": "object",
         "required": [
-          "url"
+          "url",
+          "state"
         ],
         "properties": {
+          "state": {
+            "type": "string",
+            "description": "The `state` the server generated and put in `url` (U-bundle review\nL4). The provider returns it; pass it to `oidc/callback`."
+          },
           "url": {
             "type": "string",
             "description": "The full authorization URL to redirect the user to."
@@ -23813,9 +23851,14 @@
         "required": [
           "user_id",
           "federation_link_id",
-          "newly_provisioned"
+          "newly_provisioned",
+          "external_account"
         ],
         "properties": {
+          "external_account": {
+            "type": "string",
+            "description": "The provider account that was linked, as its owner can recognise it:\nthe email the provider reported, or its subject masked to the last\nfour characters (U-bundle review M2)."
+          },
           "federation_link_id": {
             "type": "string",
             "format": "uuid"
@@ -30094,6 +30137,19 @@
           "deny"
         ]
       },
+      "UnlinkFederationLinkRequest": {
+        "type": "object",
+        "description": "`DELETE /api/v1/users/me/federation-links/{link_id}` (U-bundle review L3).",
+        "properties": {
+          "current_password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The caller's current password (step-up). Required."
+          }
+        }
+      },
       "UnlockOutcome": {
         "type": "string",
         "description": "Where the unlock's password-reset mail goes: the reviewer's decision\n(O-7b, maintainer decision D-b), recorded on the report.",
@@ -31663,14 +31719,14 @@
                   "null"
                 ],
                 "format": "uuid",
-                "description": "The group the role comes from; present only for `source: \"group\"`."
+                "description": "The group the role comes from; present only for `source: \"group\"`,\nand only when the caller also holds `groups:get` (U-bundle review L2)."
               },
               "group_name": {
                 "type": [
                   "string",
                   "null"
                 ],
-                "description": "Name of that group."
+                "description": "Name of that group, under the same condition as `group_id`."
               },
               "source": {
                 "$ref": "#/components/schemas/UserRoleSource",

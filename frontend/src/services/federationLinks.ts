@@ -26,6 +26,11 @@ export interface LinkedProvider {
   provider_name: string;
   provider_kind: string;
   external_email: string | null;
+  /**
+   * Which provider account this is: its email, or a masked subject when the
+   * provider shared none. Shown before a link is declared done.
+   */
+  external_account: string;
   created_at: string;
 }
 
@@ -93,9 +98,12 @@ export const federationLinksService = {
       })
       .then((r) => r.data),
 
-  unlink: (linkId: string): Promise<void> =>
+  /** Needs the current password, like a link (U-bundle review L3). */
+  unlink: (linkId: string, currentPassword: string): Promise<void> =>
     api
-      .delete(`/api/v1/users/me/federation-links/${linkId}`)
+      .delete(`/api/v1/users/me/federation-links/${linkId}`, {
+        data: { current_password: currentPassword },
+      })
       .then(() => undefined),
 
   /** `users:update`. Mails the user; the token never reaches this client. */

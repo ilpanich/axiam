@@ -33,15 +33,21 @@ the providers they could link (`linkable_in_browser`,
 ```
 
 - `current_password` is checked before anything is stored or any provider is
-  contacted: `400` when missing, `401` when wrong (a directory account without
-  a second factor is exempt, as for every enrolment step-up).
+  contacted: `400` when missing, `401` when wrong. A directory account's is
+  verified by a bind to its directory (no exemption). An account provisioned
+  by a federated sign-in that never set a password of its own gets `403`: it
+  must set one first.
 - `404` for a provider that is not available to the caller's tenant, `400` for
   the tenant's own disabled provider or one that cannot be linked in a browser
   (SAML; Apple links from an app).
 - `redirect_uri` must be on the deployment's SPA origin list, exactly as for
   sign-in.
-- `invitation_token` (optional) must be an unspent, unexpired invitation for
-  **this** account and this provider, or the start answers `400`.
+- `invitation_token` (optional) must be an unspent, unrevoked, unexpired
+  invitation for **this** account and this provider, or the start answers
+  `400`. It is spent only after the rest of the start has succeeded.
+- The authorization URL asks the provider to authenticate the user again
+  (`prompt=login`/`max_age=0` as the provider supports; `prompt=select_account`
+  for Google and GitHub).
 - The response is `{ authorize_url, state, expires_in_secs }` and sets the
   `__Host-axiam_fed_bind` browser-binding cookie. The state row (ten minutes,
   single use) records the caller's user id and tenant; PKCE and a server nonce
@@ -49,17 +55,22 @@ the providers they could link (`linkable_in_browser`,
 
 `complete` body: `{ "state": "…", "code": "…" }`, posted from the same browser.
 It answers `401` for an unknown, spent or expired state, a state started by
-another account, a sign-in state, or a missing binding cookie; `409` when the
+another account, a sign-in state, a missing binding cookie, or a provider whose
+`auth_time` predates the start; `409` when the
 provider identity is linked to another account; `200` with
 `{ "link": {...}, "already_linked": false }` on success, and
 `already_linked: true` (no change) when it was already linked to the caller.
+`link.external_account` names the provider account linked (its email, or the
+subject masked to the last four characters); show it before saying "linked".
 
 A sign-in completion (`/api/v1/auth/federation/oidc/callback`,
 `/oauth2/callback`) refuses a link state, and `complete` refuses a sign-in state.
 
-`DELETE` answers `404` for a link that is not the caller's and `409` when it is
-the account's last way in (no chosen password, no other link, no directory
-binding, no passkey).
+`DELETE` takes `{ "current_password": "…" }` (the same step-up as `start`:
+`400` missing, `401` wrong, `403` no password of its own) and mails the account
+holder. It answers `404` for a link that is not the caller's and `409` when it
+is the account's last way in (no chosen password, no other link, no directory
+binding, no passkey); both are checked before the password.
 
 ## 2. Administrator invitation
 
@@ -73,8 +84,9 @@ POST /api/v1/users/{user_id}/federation-link-invitations
 only in the mail. `404` for a user or provider outside the tenant, or a deleted
 or anonymized user; `400` for a disabled provider or one that cannot be linked
 in a browser; `409` when the user
-already has that provider linked. Seven days, single use, stored as a SHA-256
-hash.
+already has that provider linked; `429` when the user was already sent five
+invitations today. Seven days, single use, stored as a SHA-256 hash; a new
+invitation revokes the user's earlier unused ones for that provider.
 
 ## 3. Native ID-token link
 
@@ -96,9 +108,25 @@ apply unchanged.
 
 `POST /api/v1/federation/oidc/authorize` and `/callback` (authenticated) used to
 provision or link the **provider's** account regardless of who called them. They
-now follow the rules above: `authorize` requires `current_password` (new
-optional field) and records the caller on the state; `callback` links to the
-caller only, answers `401` for another caller's state and `409` for an identity
-owned by another account. Paths and response shape are unchanged;
-`newly_provisioned` is always `false` and `user_id` is the caller. New clients
-should use the `/users/me/federation-links` routes.
+now follow the rules above: both take a console sign-in only (a token minted
+for an OAuth2 client gets `403`); `authorize` requires `current_password` (new
+optional field), a `redirect_uri` on the SPA origin list, and records the
+caller on the state. The request's `state` is still accepted but **ignored**:
+the server generates the state and returns it as `state` in the response (new
+field); pass that value to `callback`. `callback` links to the caller only,
+answers `401` for another caller's state and `409` for an identity owned by
+another account, and returns `external_account`. `newly_provisioned` is always
+`false` and `user_id` is the caller. New clients should use the
+`/users/me/federation-links` routes.
+
+## The signed-in SAML pair (`saml` feature)
+
+`POST /api/v1/federation/saml/authn-request` (console sign-in;
+`current_password` required, as for `start`) builds an AuthnRequest with
+`ForceAuthn` and records its ID for the caller, single use, ten minutes.
+`POST /api/v1/federation/saml/acs` (console sign-in) accepts only a response
+answering such a request of the caller's (`401` otherwise, and a request
+presented by another account is spent), verifies it in full against that
+request's ID and ACS URL, and links the asserted `NameID` to the caller: `409`
+if it is linked to another account. It never provisions; the response shape is
+unchanged (`newly_provisioned` always `false`), plus `external_account`.

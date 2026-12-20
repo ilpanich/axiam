@@ -181,10 +181,11 @@ pub struct UserRoleAssignment {
     /// Whether the role was assigned to the user or inherited from a group. A
     /// role held both ways is listed twice, once per source.
     pub source: UserRoleSource,
-    /// The group the role comes from; present only for `source: "group"`.
+    /// The group the role comes from; present only for `source: "group"`,
+    /// and only when the caller also holds `groups:get` (U-bundle review L2).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group_id: Option<Uuid>,
-    /// Name of that group.
+    /// Name of that group, under the same condition as `group_id`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group_name: Option<String>,
 }
@@ -1343,7 +1344,9 @@ pub async fn list_groups<C: Connection + Clone>(
 ///
 /// Each row carries `source` (`direct` or `group`) and, for group rows,
 /// `group_id` and `group_name`, so a caller can tell what it may unassign from
-/// the user and what has to be changed on the group.
+/// the user and what has to be changed on the group. The group's id and name
+/// are included only when the caller also holds `groups:get` (U-bundle review
+/// L2); without it a group row says `source: group` and nothing more.
 #[utoipa::path(
     get,
     path = "/api/v1/users/{user_id}/roles",
@@ -1373,41 +1376,39 @@ pub async fn list_user_roles<C: Connection + Clone>(
         .user_repo
         .get_by_id(principal.tenant_id, target)
         .await?;
-    let all = state
+    // U-bundle review L1: the repository answers the two halves apart, each
+    // inherited row with the group it comes through — no matching of one list
+    // against another, which mixed up a direct and a group assignment of the
+    // same role on the same resource.
+    let (direct, inherited) = state
         .role_repo
-        .get_user_role_assignments(principal.tenant_id, target)
+        .get_user_role_assignments_by_source(principal.tenant_id, target)
         .await?;
 
-    // The repository answers direct and group-inherited edges as one list (the
-    // authorization engine does not care which is which). Recover the split by
-    // reading each of the user's groups' own assignments, which are exactly the
-    // inherited rows, and taking them out of the combined list one for one;
-    // what remains is direct.
-    let groups = state
-        .group_repo
-        .get_user_groups(principal.tenant_id, target)
-        .await?;
-    let mut rows = Vec::with_capacity(all.len());
-    let mut inherited = Vec::new();
-    for group in groups {
-        for a in state
-            .role_repo
-            .get_group_role_assignments(principal.tenant_id, group.id)
-            .await?
+    // U-bundle review L2: which groups a user belongs to is the groups
+    // resource's to disclose. A caller without `groups:get` still sees that a
+    // row comes from a group, never which one.
+    let group_names: Option<std::collections::HashMap<Uuid, String>> =
+        if RequirePermission::new("groups:get", Uuid::nil())
+            .check(&principal, authz.get_ref().as_ref())
+            .await
+            .is_ok()
         {
-            inherited.push((group.id, group.name.clone(), a));
-        }
-    }
-    let mut remaining = all;
-    for (_, _, a) in &inherited {
-        if let Some(pos) = remaining
-            .iter()
-            .position(|r| r.role.id == a.role.id && r.resource_id == a.resource_id)
-        {
-            remaining.remove(pos);
-        }
-    }
-    for assignment in remaining {
+            Some(
+                state
+                    .group_repo
+                    .get_user_groups(principal.tenant_id, target)
+                    .await?
+                    .into_iter()
+                    .map(|g| (g.id, g.name))
+                    .collect(),
+            )
+        } else {
+            None
+        };
+
+    let mut rows = Vec::with_capacity(direct.len() + inherited.len());
+    for assignment in direct {
         rows.push(UserRoleAssignment {
             assignment,
             source: UserRoleSource::Direct,
@@ -1415,12 +1416,16 @@ pub async fn list_user_roles<C: Connection + Clone>(
             group_name: None,
         });
     }
-    for (group_id, group_name, assignment) in inherited {
+    for (group_id, assignment) in inherited {
+        let (group_id, group_name) = match &group_names {
+            Some(names) => (Some(group_id), names.get(&group_id).cloned()),
+            None => (None, None),
+        };
         rows.push(UserRoleAssignment {
             assignment,
             source: UserRoleSource::Group,
-            group_id: Some(group_id),
-            group_name: Some(group_name),
+            group_id,
+            group_name,
         });
     }
     Ok(HttpResponse::Ok().json(rows))

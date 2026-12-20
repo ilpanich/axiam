@@ -399,7 +399,8 @@ describe("SsoCallbackPage — the login hop", () => {
           federation_config_id: "c1",
           provider_name: "Okta",
           provider_kind: "generic",
-          external_email: null,
+          external_email: "ada@okta.example",
+          external_account: "ada@okta.example",
           created_at: "2026-12-19T00:00:00Z",
         },
         already_linked: false,
@@ -415,10 +416,16 @@ describe("SsoCallbackPage — the login hop", () => {
         { state: "link-state", code: "c" },
       ),
     );
+    // U-bundle review M2: the profile is told WHICH provider account was
+    // linked, so the person can see it is theirs before reading "linked".
     await vi.waitFor(() =>
       expect(navigate).toHaveBeenCalledWith("/profile", {
         replace: true,
-        state: { linkedProvider: "Okta", alreadyLinked: false },
+        state: {
+          linkedProvider: "Okta",
+          linkedAccount: "ada@okta.example",
+          alreadyLinked: false,
+        },
       }),
     );
     expect(fetchCurrentUserMock).not.toHaveBeenCalled();

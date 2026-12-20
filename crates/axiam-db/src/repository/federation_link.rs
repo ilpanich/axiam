@@ -206,6 +206,15 @@ impl<C: Connection> FederationLinkRepository for SurrealFederationLinkRepository
     }
 
     async fn delete(&self, tenant_id: Uuid, id: Uuid) -> AxiamResult<()> {
+        self.delete_returning(tenant_id, id).await.map(|_| ())
+    }
+}
+
+impl<C: Connection> SurrealFederationLinkRepository<C> {
+    /// [`FederationLinkRepository::delete`], answering the link it removed —
+    /// in the same statement, so an administrator's unlink can audit whose
+    /// link it was without a read that could race the delete.
+    pub async fn delete_returning(&self, tenant_id: Uuid, id: Uuid) -> AxiamResult<FederationLink> {
         let result = self
             .db
             .current()
@@ -222,13 +231,13 @@ impl<C: Connection> FederationLinkRepository for SurrealFederationLinkRepository
             .check()
             .map_err(|e| DbError::Migration(e.to_string()))?;
         let rows: Vec<FederationLinkRow> = result.take(0).map_err(DbError::from)?;
-        if rows.is_empty() {
+        let Some(row) = rows.into_iter().next() else {
             return Err(DbError::NotFound {
                 entity: "federation_link".into(),
                 id: id.to_string(),
             }
             .into());
-        }
-        Ok(())
+        };
+        Ok(row.try_into_entry(id)?)
     }
 }

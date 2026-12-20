@@ -668,6 +668,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "federation_account_linking",
         sql: SCHEMA_V127,
     },
+    Migration {
+        version: 128,
+        name: "federation_provisioned_marker_and_invitation_revocation",
+        sql: SCHEMA_V128,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -6217,9 +6222,56 @@ DEFINE INDEX IF NOT EXISTS idx_fed_link_invitation_hash ON TABLE federation_link
     COLUMNS token_hash UNIQUE;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v128 — U-bundle review: a federation marker the owner cannot write,
+// and revocable link invitations
+// -----------------------------------------------------------------------
+//
+// Additive DDL only (`DEFINE FIELD IF NOT EXISTS`), nothing backfilled:
+//
+// * `user.federation_provisioned_at` (`option<datetime>`) — stamped by
+//   just-in-time provisioning from a federated sign-in (OIDC, OAuth2, SAML)
+//   and written by nothing else. "Federated-only" (no password of the
+//   account's own) is this marker with `credential_changed_at` unset; it used
+//   to be read from `metadata.provisioned_by`, which the owner can rewrite.
+//   `NONE` on every account provisioned before v128: those still carry the
+//   metadata marker, which keeps counting, since it can only add a refusal.
+// * `federation_link_invitation.revoked_at` (`option<datetime>`) — set on
+//   every earlier unused invitation of the same user for the same provider
+//   when a new one is sent, so only the newest mailed link works. `NONE` on
+//   every row written before v128.
+const SCHEMA_V128: &str = "\
+DEFINE FIELD IF NOT EXISTS federation_provisioned_at ON TABLE user TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS revoked_at ON TABLE federation_link_invitation TYPE option<datetime>;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// U-bundle review — v128 adds two optional fields, `IF NOT EXISTS`, and
+    /// restates, rewrites or backfills nothing.
+    #[test]
+    fn v128_is_additive_and_only_adds_two_optional_fields() {
+        let statements: Vec<&str> = SCHEMA_V128
+            .split(';')
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        assert_eq!(
+            statements,
+            [
+                "DEFINE FIELD IF NOT EXISTS federation_provisioned_at ON TABLE user \
+                 TYPE option<datetime>",
+                "DEFINE FIELD IF NOT EXISTS revoked_at ON TABLE federation_link_invitation \
+                 TYPE option<datetime>",
+            ]
+        );
+        for forbidden in ["UPDATE", "REMOVE", "DELETE", "OVERWRITE", "DEFAULT"] {
+            assert!(!SCHEMA_V128.contains(forbidden), "{forbidden} in v128");
+        }
+        assert!(is_additive(SCHEMA_V128));
+    }
 
     /// U-2b — v127 adds one optional field to `federation_login_state` and
     /// defines the new `federation_link_invitation` table, `IF NOT EXISTS`,
@@ -8670,8 +8722,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&127),
-            "v127 is the newest migration (U-2b: `federation_login_state.link_user_id`, \
+            Some(&128),
+            "v128 is the newest migration (U-bundle review: \
+             `user.federation_provisioned_at` and `federation_link_invitation.revoked_at`, \
+             optional, additive, no backfill); v127 was (U-2b: `federation_login_state.link_user_id`, \
              optional, and the `federation_link_invitation` table, additive, no backfill); \
              v126 was (wave-4 review of SB-13: \
              `organization.deleting_at` and `organization.tenants_created`, optional, additive, \

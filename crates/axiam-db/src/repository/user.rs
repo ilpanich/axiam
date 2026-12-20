@@ -1400,6 +1400,32 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
         Ok(user)
     }
 
+    async fn mark_federation_provisioned(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<()> {
+        let _forget = RecordCaches::user_write(self.record_caches.as_deref(), tenant_id, user_id);
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "UPDATE type::record('user', $id) SET federation_provisioned_at = time::now() \
+                 WHERE tenant_id = $tenant_id RETURN VALUE meta::id(id)",
+            )
+            .bind(("id", user_id.to_string()))
+            .bind(("tenant_id", tenant_id.to_string()))
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(|e| classify_write_error(e.to_string(), "user"))?;
+        let ids: Vec<String> = result.take(0).map_err(DbError::from)?;
+        if ids.is_empty() {
+            return Err(DbError::NotFound {
+                entity: "user".into(),
+                id: user_id.to_string(),
+            }
+            .into());
+        }
+        Ok(())
+    }
+
     async fn create_directory_account(&self, input: CreateDirectoryAccount) -> AxiamResult<User> {
         if input.external_id.trim().is_empty() {
             return Err(
@@ -2229,6 +2255,31 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
 }
 
 impl<C: Connection> SurrealUserRepository<C> {
+    /// Whether `user_id` was provisioned by a federated sign-in
+    /// ([`UserRepository::mark_federation_provisioned`], schema v128). Read
+    /// from the datastore, not from the user cache: it decides a step-up.
+    pub async fn is_federation_provisioned(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+    ) -> AxiamResult<bool> {
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "SELECT VALUE federation_provisioned_at != NONE \
+                 FROM type::record('user', $id) WHERE tenant_id = $tenant_id",
+            )
+            .bind(("id", user_id.to_string()))
+            .bind(("tenant_id", tenant_id.to_string()))
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(DbError::from)?;
+        let marked: Vec<bool> = result.take(0).map_err(DbError::from)?;
+        Ok(marked.first().copied().unwrap_or(false))
+    }
+
     /// The anonymization of [`UserRepository::anonymize_user`] and
     /// [`UserRepository::anonymize_user_marked`]: `true` when it wrote the
     /// row. With `only_pending` it writes only a row still deletion-pending,

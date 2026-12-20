@@ -1237,3 +1237,173 @@ async fn changing_the_flag_is_unassign_then_assign_and_both_invalidate() {
         "the unassign and the assign must each flush the subject's decisions"
     );
 }
+
+// ---------------------------------------------------------------------------
+// U-bundle review L1 / L2 — the user's role list
+// ---------------------------------------------------------------------------
+
+/// L1: the split used to be recovered by subtracting each group's assignments
+/// from the combined list, one for one on (role, resource). With the same role
+/// on the same resource held both directly and through a group, the subtraction
+/// removed the DIRECT row and labelled the group's row "direct". Each row now
+/// comes from its own query, so each keeps its own attributes.
+#[actix_rt::test]
+async fn the_same_role_on_the_same_resource_directly_and_through_a_group_keeps_both_rows_apart() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let app = test_app!(db, auth);
+    let f = inherit_fixture(&app, &db, &auth, org_id, tenant_id).await;
+    post_json(
+        &app,
+        &f.fx,
+        &format!("/api/v1/groups/{}/members", f.group_id),
+        json!({ "user_id": f.member }),
+        204,
+    )
+    .await;
+    // Direct: at the resource only. Through the group: the resource and below.
+    post_json(
+        &app,
+        &f.fx,
+        &format!("/api/v1/roles/{}/users", f.role_id),
+        json!({ "user_id": f.member, "resource_id": f.resource_id, "inherit": false }),
+        204,
+    )
+    .await;
+    post_json(
+        &app,
+        &f.fx,
+        &format!("/api/v1/roles/{}/groups", f.role_id),
+        json!({ "group_id": f.group_id, "resource_id": f.resource_id, "inherit": true }),
+        204,
+    )
+    .await;
+
+    let body = get_json(&app, &f.fx, &format!("/api/v1/users/{}/roles", f.member)).await;
+    let rows = body.as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{body}");
+    let direct: Vec<&Value> = rows.iter().filter(|r| r["source"] == "direct").collect();
+    let group: Vec<&Value> = rows.iter().filter(|r| r["source"] == "group").collect();
+    assert_eq!((direct.len(), group.len()), (1, 1), "{body}");
+    assert_eq!(
+        direct[0]["inherit"],
+        json!(false),
+        "the direct row is the direct edge: {body}"
+    );
+    assert_eq!(
+        group[0]["inherit"],
+        json!(true),
+        "the group row is the group's edge: {body}"
+    );
+    assert_eq!(group[0]["group_id"], json!(f.group_id));
+}
+
+/// An `AuthzChecker` that allows everything except one action.
+struct DenyOneAction(&'static str);
+
+impl AuthzChecker for DenyOneAction {
+    fn check_access<'a>(
+        &'a self,
+        request: &'a axiam_authz::AccessRequest,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = axiam_core::error::AxiamResult<axiam_authz::AccessDecision>,
+                > + Send
+                + 'a,
+        >,
+    > {
+        let denied = request.action == self.0;
+        Box::pin(async move {
+            Ok(if denied {
+                axiam_authz::AccessDecision::Deny("denied by the test".into())
+            } else {
+                axiam_authz::AccessDecision::Allow
+            })
+        })
+    }
+
+    fn invalidate_tenant<'a>(
+        &'a self,
+        _tenant_id: Uuid,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = axiam_core::error::AxiamResult<()>> + Send + 'a>,
+    > {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn invalidate_subject<'a>(
+        &'a self,
+        _tenant_id: Uuid,
+        _subject_id: Uuid,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = axiam_core::error::AxiamResult<()>> + Send + 'a>,
+    > {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// L2: a caller who may read roles but not groups still learns that a role
+/// comes through a group, but not which one.
+#[actix_rt::test]
+async fn a_caller_without_groups_get_sees_a_group_row_without_the_groups_name_or_id() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let admin = create_user(&db, tenant_id).await;
+    let member = create_user(&db, tenant_id).await;
+    let fx = Fixture {
+        token: mint_token(&auth, admin, tenant_id, org_id),
+    };
+    {
+        let app = test_app!(db, auth.clone());
+        let group = post_json(
+            &app,
+            &fx,
+            "/api/v1/groups",
+            json!({ "name": "Secret Project", "description": "d" }),
+            201,
+        )
+        .await;
+        let group_id = group["id"].as_str().unwrap().to_owned();
+        post_json(
+            &app,
+            &fx,
+            &format!("/api/v1/groups/{group_id}/members"),
+            json!({ "user_id": member }),
+            204,
+        )
+        .await;
+        let role = post_json(
+            &app,
+            &fx,
+            "/api/v1/roles",
+            json!({ "name": "approver", "description": "d", "is_global": true }),
+            201,
+        )
+        .await;
+        post_json(
+            &app,
+            &fx,
+            &format!("/api/v1/roles/{}/groups", role["id"].as_str().unwrap()),
+            json!({ "group_id": group_id }),
+            204,
+        )
+        .await;
+        // With groups:get, the name and id are there.
+        let body = get_json(&app, &fx, &format!("/api/v1/users/{member}/roles")).await;
+        assert_eq!(body[0]["group_name"], json!("Secret Project"), "{body}");
+    }
+
+    let app = test_app!(db, auth, Arc::new(DenyOneAction("groups:get")));
+    let body = get_json(&app, &fx, &format!("/api/v1/users/{member}/roles")).await;
+    let row = &body.as_array().unwrap()[0];
+    assert_eq!(row["source"], json!("group"), "{body}");
+    assert!(
+        row.get("group_name").is_none(),
+        "no name without groups:get: {body}"
+    );
+    assert!(
+        row.get("group_id").is_none(),
+        "no id without groups:get: {body}"
+    );
+}

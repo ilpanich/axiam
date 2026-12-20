@@ -101,6 +101,7 @@ export function SsoCallbackPage() {
             replace: true,
             state: {
               linkedProvider: result.link.provider_name,
+              linkedAccount: result.link.external_account,
               alreadyLinked: result.already_linked,
             },
           });

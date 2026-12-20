@@ -46,8 +46,11 @@ describe("federationLinksService", () => {
       { state: "s", code: "c" },
     );
 
-    await federationLinksService.unlink("l1");
-    expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/users/me/federation-links/l1");
+    // U-bundle review L3: the unlink carries the current password.
+    await federationLinksService.unlink("l1", "pw");
+    expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/users/me/federation-links/l1", {
+      data: { current_password: "pw" },
+    });
 
     await federationLinksService.invite("u1", CONFIG);
     expect(apiMock.post).toHaveBeenCalledWith(

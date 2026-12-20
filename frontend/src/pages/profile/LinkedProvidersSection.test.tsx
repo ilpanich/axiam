@@ -1,12 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router";
 import userEvent from "@testing-library/user-event";
 import { apiMock, res } from "@/test/apiMock";
 
 vi.mock("@/lib/api", () => ({ default: apiMock }));
 
 import { LinkedProvidersSection } from "./LinkedProvidersSection";
-import { renderWithProviders } from "@/test/renderWithProviders";
+import { makeClient, renderWithProviders } from "@/test/renderWithProviders";
 import { peekInvitation, rememberInvitation, takePendingLink } from "@/services/federationLinks";
 
 const OKTA = "11111111-2222-4333-8444-555555555555";
@@ -104,12 +106,51 @@ describe("LinkedProvidersSection", () => {
     await vi.waitFor(() => expect(peekInvitation()).toBeNull());
   });
 
+  // U-bundle review L3: an unlink needs the current password, like a link.
+  it("asks for the current password before unlinking and sends it", async () => {
+    apiMock.delete.mockResolvedValue(res(undefined));
+    renderWithProviders(<LinkedProvidersSection />);
+    await userEvent.click(await screen.findByRole("button", { name: "Unlink GitHub" }));
+    expect(screen.getByRole("button", { name: "Remove" })).toBeDisabled();
+    await userEvent.type(screen.getByLabelText("Current password to unlink"), "pw-9");
+    await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await vi.waitFor(() =>
+      expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/users/me/federation-links/l1", {
+        data: { current_password: "pw-9" },
+      }),
+    );
+  });
+
   it("explains a refused unlink of the last way in", async () => {
     apiMock.delete.mockRejectedValue({ isAxiosError: true, response: { status: 409, data: {} } });
     renderWithProviders(<LinkedProvidersSection />);
     await userEvent.click(await screen.findByRole("button", { name: "Unlink GitHub" }));
+    await userEvent.type(screen.getByLabelText("Current password to unlink"), "pw");
     await userEvent.click(screen.getByRole("button", { name: "Remove" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(/only way to sign in/);
-    expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/users/me/federation-links/l1");
+    expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/users/me/federation-links/l1", {
+      data: { current_password: "pw" },
+    });
+  });
+
+  // U-bundle review M2: the success line names the provider account.
+  it("names the provider account that was linked", async () => {
+    render(
+      <QueryClientProvider client={makeClient()}>
+        <MemoryRouter
+          initialEntries={[
+            {
+              pathname: "/profile",
+              state: { linkedProvider: "Okta", linkedAccount: "ada@okta.example" },
+            },
+          ]}
+        >
+          <LinkedProvidersSection />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Okta account ada@okta.example is now linked to your account.",
+    );
   });
 });

@@ -43,6 +43,11 @@ pub enum MailType {
     /// their account (U-2b). The link leads, after sign-in, into the
     /// self-service link flow for that provider; it grants nothing by itself.
     FederationLinkInvitation,
+    /// A federation provider identity was unlinked from the account by its
+    /// owner (U-bundle review L3). Sent to the account's own address, so an
+    /// unlink the owner did not make is noticed. Carries the provider's
+    /// display name only.
+    FederationUnlinked,
 }
 
 impl MailType {
@@ -63,6 +68,7 @@ impl MailType {
         Self::EmailChangeNotice,
         Self::FederationLinked,
         Self::FederationLinkInvitation,
+        Self::FederationUnlinked,
     ];
 }
 

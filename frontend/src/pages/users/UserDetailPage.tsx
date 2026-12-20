@@ -361,15 +361,21 @@ export function UserDetailPage() {
       header: "Assigned",
       render: (row) =>
         row.source === "group" ? (
-          <span className="text-sm text-muted-foreground">
-            via group{" "}
-            <Link
-              to={`/groups/${row.group_id}`}
-              className="text-primary"
-            >
-              {row.group_name ?? row.group_id}
-            </Link>
-          </span>
+          row.group_id ? (
+            <span className="text-sm text-muted-foreground">
+              via group{" "}
+              <Link
+                to={`/groups/${row.group_id}`}
+                className="text-primary"
+              >
+                {row.group_name ?? row.group_id}
+              </Link>
+            </span>
+          ) : (
+            // Without `groups:get` the server names no group (U-bundle
+            // review L2): the role still comes through one.
+            <span className="text-sm text-muted-foreground">via a group</span>
+          )
         ) : (
           <span className="text-sm text-muted-foreground">Directly</span>
         ),

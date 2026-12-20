@@ -1318,6 +1318,13 @@ pub struct CreateFederationLink {
 /// (U-2b): seven days, as an email-change notice's link (O-7).
 pub const FEDERATION_LINK_INVITATION_TTL_DAYS: i64 = 7;
 
+/// How many link invitations one user may be sent per UTC day (U-bundle
+/// review L8), counted at the datastore inside the mint, like the daily cap on
+/// reset and verification links. Each invitation is a mail to that user; the
+/// cap bounds what a holder of `users:update` can make the system send to one
+/// mailbox.
+pub const FEDERATION_LINK_INVITATIONS_PER_USER_PER_DAY: u64 = 5;
+
 /// An administrator's invitation to a user to link one federation provider to
 /// their own account (U-2b, schema v127).
 ///

@@ -2459,6 +2459,88 @@ impl<
         Ok(())
     }
 
+    /// Re-verify a **directory** account's password by a bind to its
+    /// directory, for a step-up (U-bundle review H1).
+    ///
+    /// [`Self::verify_current_password`] refuses a directory account outright
+    /// (its local hash is an unusable random one), so a signed-in directory
+    /// account used to be waved through the link step-up instead. This is the
+    /// same proof directory sign-in takes ([`Self::login_directory_account`]):
+    /// a bind as the account's login name through the injected
+    /// [`DirectoryAuthenticator`](axiam_core::models::directory::DirectoryAuthenticator),
+    /// accepted only when the entry that answered is the one the account is
+    /// bound to. A lock in force, an account whose status refuses sign-in, an
+    /// empty password and a deployment without a directory authenticator are
+    /// refused before the directory is contacted; a refused bind (or one that
+    /// answers as another entry) counts against the account as a wrong
+    /// password does; an unreachable or misconfigured directory fails closed
+    /// without counting. Every refusal is `InvalidCredentials`.
+    ///
+    /// For a non-directory account this is a refusal too, never a fallback to
+    /// the local hash: the caller chooses the verifier by the account's kind.
+    pub async fn verify_directory_password(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        password: &str,
+        lockout_policy: Option<&LockoutPolicy>,
+    ) -> AxiamResult<()> {
+        let user = self.user_repo.get_by_id(tenant_id, user_id).await?;
+        let Some(marker) = user.directory_external_id.clone() else {
+            return Err(AuthError::InvalidCredentials.into());
+        };
+        if let Some(locked_until) = user.locked_until
+            && locked_until > Utc::now()
+        {
+            return Err(AuthError::InvalidCredentials.into());
+        }
+        let status_permits = Self::check_user_status(
+            &user.status,
+            user.created_at,
+            self.config.email_verification_grace_period_hours,
+        )
+        .is_ok();
+        if !status_permits {
+            return Err(AuthError::InvalidCredentials.into());
+        }
+        let Some(authenticator) = self.directory_authenticator.as_ref().map(Arc::clone) else {
+            tracing::warn!(
+                target: "axiam::directory",
+                %tenant_id,
+                %user_id,
+                "directory step-up refused: no directory authenticator is configured in this \
+                 deployment"
+            );
+            return Err(AuthError::InvalidCredentials.into());
+        };
+        if password.is_empty() {
+            self.record_failed_login(tenant_id, &user, lockout_policy)
+                .await?;
+            return Err(AuthError::InvalidCredentials.into());
+        }
+        match authenticator
+            .authenticate(tenant_id, &user.username, password)
+            .await
+        {
+            Ok(identity) if identity.external_id.eq_ignore_ascii_case(&marker) => Ok(()),
+            Ok(_) | Err(DirectoryAuthError::InvalidCredentials) => {
+                self.record_failed_login(tenant_id, &user, lockout_policy)
+                    .await?;
+                Err(AuthError::InvalidCredentials.into())
+            }
+            Err(other) => {
+                tracing::info!(
+                    target: "axiam::directory",
+                    %tenant_id,
+                    %user_id,
+                    outcome = ?other,
+                    "directory step-up refused without counting against the account"
+                );
+                Err(AuthError::InvalidCredentials.into())
+            }
+        }
+    }
+
     /// Start MFA enrollment using an MFA setup token (enforcement flow).
     ///
     /// This is the same as `enroll_mfa` but authenticates via the

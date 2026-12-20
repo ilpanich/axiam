@@ -16905,7 +16905,7 @@ Three ways, all bound to an account that **already exists** and whose owner is *
 | 1 | the signed-in person, in a browser | `list_my_provider_links()` | `GET /api/v1/users/me/federation-links` |
 |   |  | `start_provider_link(federation_config_id, redirect_uri, current_password?, invitation_token?)` | `POST /api/v1/users/me/federation-links/start` |
 |   |  | `complete_provider_link(state, code)` | `POST /api/v1/users/me/federation-links/complete` |
-|   |  | `unlink_provider(link_id)` | `DELETE /api/v1/users/me/federation-links/{link_id}` |
+|   |  | `unlink_provider(link_id, current_password)` | `DELETE /api/v1/users/me/federation-links/{link_id}` (JSON body `{current_password}`) |
 | 2 | an administrator (`users:update`) | `invite_provider_link(user_id, federation_config_id)` | `POST /api/v1/users/{user_id}/federation-link-invitations` |
 | 3 | the signed-in person, in a native app | `link_provider_id_token(provider, id_token, nonce, current_password?)` | `POST /api/v1/users/me/federation-links/native` |
 
@@ -16916,14 +16916,25 @@ Three ways, all bound to an account that **already exists** and whose owner is *
    completion refuses (`401`) a state started by another account, an already-spent state, an
    expired one, and a sign-in state. A link state can never complete a sign-in either. The browser
    leg is additionally bound to the starting browser by the `__Host-axiam_fed_bind` cookie.
-2. **Step-up.** Start (1) and native link (3) require the current password (or the deployment's
-   enrolment step-up, `require_enrolment_step_up`) **before** any provider round-trip.
+2. **Step-up.** Start (1), native link (3), unlink, and the legacy pair and SAML link of rule 8
+   require the caller's current password **before** any provider round-trip or change: a local
+   account's password; a **directory account's password verified by a bind to its directory** (no
+   exemption for a directory account without a second factor); an account with no password of its
+   own (provisioned by a federated sign-in, never set one) is refused with `403` and must set a
+   password first. The provider is asked to authenticate the user again, and a completion whose
+   provider says it authenticated the user before the start is refused (`401`).
 3. **One owner per identity.** A `(provider, subject)` linked to another account answers `409`;
-   linked to the caller already, `200` with `already_linked: true` and no change.
+   linked to the caller already, `200` with `already_linked: true` and no change. A link carries
+   `external_account`: the email the provider reported, or its subject masked to the last four
+   characters, which an SDK shows the person before it calls the link done.
 4. **Removing the last way in is refused** (`409`): a link is not removed when the account has no
-   password it chose, no other link, no directory binding and no passkey.
+   password it chose, no other link, no directory binding and no passkey. An unlink mails the
+   account holder. An administrator's unlink (`DELETE /api/v1/federation-links/{id}`) applies no
+   such rule and its audit row says so (`by_administrator`, `last_way_in_rule: "not_applied"`).
 5. **Invitations** are single-use, expire after **seven days**, are tenant-isolated, never carry a
-   provider subject, and are spent only by the account they were issued to, at start (1).
+   provider subject, and are spent only by the account they were issued to, once start (1) has
+   succeeded (a refused start leaves it usable). A new invitation revokes the user's earlier unused
+   ones for the same provider, and a user is sent at most **five** a UTC day (`429` beyond).
 6. **Native linking (3)** verifies the ID token exactly as §37 does (audience by `azp` first, the
    listed client IDs, nonce as SHA-256 hex, replay refusal, expiry), and its refusal is the same
    single generic `400` description.
@@ -16931,8 +16942,17 @@ Three ways, all bound to an account that **already exists** and whose owner is *
    link and an invitation each send the account holder a mail.
 8. The pre-existing authenticated pair `POST /api/v1/federation/oidc/authorize` +
    `/callback` now follows rules 1–3 (it links to the **caller**; it no longer provisions or links
-   another account) and accepts an optional `current_password` field. Its paths and response shape
-   are unchanged; `newly_provisioned` is always `false`.
+   another account) and accepts an optional `current_password` field. Both take a **console
+   sign-in only**: a token AXIAM minted for an OAuth2 client is refused with `403`. `authorize`
+   requires `redirect_uri` on the deployment's SPA origin list and **ignores** the request's
+   `state` (still accepted, so older callers do not break): the server generates the state, puts
+   it in the URL and returns it as the additive response field `state`, which the caller passes to
+   `/callback`. `/callback` adds `external_account`. Paths are unchanged; `newly_provisioned` is
+   always `false`. With the `saml` feature, `POST /api/v1/federation/saml/authn-request`
+   (console sign-in, rule 2's step-up, `current_password` field) records its request ID for the
+   caller, and `POST /api/v1/federation/saml/acs` (console sign-in) links the asserted identity to
+   the caller only if the response answers that request (single use; `401` otherwise), `409` if it
+   is linked elsewhere, never provisioning.
 
 ### §38.2 Error mapping
 
@@ -16940,11 +16960,12 @@ The general table of §3 applies unchanged; the rows below say what each status 
 
 | Status | Meaning here | Error type (§3) |
 |---|---|---|
-| `400` | missing current password, invalid redirect URI, provider disabled or not linkable this way, invalid/expired/used invitation, refused native ID token (one generic description) | `NetworkError` |
-| `401` | wrong current password; unknown, spent, foreign or expired state | `AuthError` — a refresh does not cure it; the §9 guard re-sends at most once |
-| `403` | the caller lacks `users:update` (invitation), or the token is not a console sign-in | `AuthzError` |
+| `400` | missing current password, invalid redirect URI, provider disabled or not linkable this way, invalid/expired/used/revoked invitation, refused native ID token (one generic description) | `NetworkError` |
+| `401` | wrong current password (for a directory account: refused by the directory); unknown, spent, foreign or expired state; a SAML response answering no request issued to the caller; a provider that did not authenticate the user again | `AuthError` — a refresh does not cure it; the §9 guard re-sends at most once |
+| `403` | the caller lacks `users:update` (invitation); the token is not a console sign-in (including a token minted for an OAuth2 client on the legacy pair); the account has no password of its own to step up with | `AuthzError` |
 | `404` | link not the caller's; user or provider not in the acting tenant (not told apart from "does not exist") | the SDK's §27 not-found error |
 | `409` | identity linked to another account; unlink would remove the last way in; invitee already linked | `AuthzError` |
+| `429` | the invited user was already sent the day's five invitations | the SDK's §3 rate-limit error |
 
 ### §38.3 `Sensitive<T>` applicability
 

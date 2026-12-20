@@ -590,6 +590,22 @@ describe("UserDetailPage", () => {
       expect(screen.getByRole("link", { name: "Finance" })).toHaveAttribute("href", "/groups/g1");
     });
 
+    // U-bundle review L2: without groups:get the server omits the group's id
+    // and name; the row still says the role comes through a group.
+    it("renders a group row without a group name or link", async () => {
+      const anonymous = {
+        role: { id: "r3", name: "Approver", is_global: true, created_at: "t" },
+        resource_id: null,
+        source: "group",
+      };
+      routeGet(defaults({ "/api/v1/users/u1/roles": [anonymous] }));
+      renderPage();
+      expect(await screen.findByText("Approver")).toBeInTheDocument();
+      expect(screen.getByText("via a group")).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: /undefined/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Unassign Approver" })).not.toBeInTheDocument();
+    });
+
     it("shows the new role after an assignment", async () => {
       let assigned = false;
       apiMock.get.mockImplementation((url: string) => {

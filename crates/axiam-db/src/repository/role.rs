@@ -135,6 +135,43 @@ impl RoleAssignmentRow {
     }
 }
 
+/// A group-inherited [`RoleAssignmentRow`] with the group it reaches the user
+/// through (`meta::id(in)` of the `has_role` edge).
+#[derive(Debug, SurrealValue)]
+struct InheritedAssignmentRow {
+    group_id: String,
+    record_id: String,
+    tenant_id: String,
+    name: String,
+    description: String,
+    is_global: bool,
+    resource_id: Option<String>,
+    tenant_scope: Option<Vec<String>>,
+    inherit: Option<bool>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+impl InheritedAssignmentRow {
+    fn try_into_assignment(self) -> Result<(Uuid, RoleAssignment), DbError> {
+        let group_id = parse_uuid(&self.group_id, "group_id")?;
+        let assignment = RoleAssignmentRow {
+            record_id: self.record_id,
+            tenant_id: self.tenant_id,
+            name: self.name,
+            description: self.description,
+            is_global: self.is_global,
+            resource_id: self.resource_id,
+            tenant_scope: self.tenant_scope,
+            inherit: self.inherit,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        }
+        .try_into_assignment()?;
+        Ok((group_id, assignment))
+    }
+}
+
 /// Row for querying `has_role` edges from the role's side: the subject holding
 /// the assignment plus the resource it is scoped to.
 #[derive(Debug, SurrealValue)]
@@ -388,6 +425,62 @@ impl<C: Connection> SurrealRoleRepository<C> {
     pub fn new(db: impl Into<DbHandle<C>>) -> Self {
         let db = db.into();
         Self { db }
+    }
+
+    /// A user's role assignments, the direct ones and the group-inherited ones
+    /// apart, each inherited one with the group it comes through (U-bundle
+    /// review L1).
+    ///
+    /// The same two edge reads as [`RoleRepository::get_user_role_assignments`]
+    /// (the same `LET`-hoisted membership set, the same tenant predicates), kept
+    /// apart instead of chained, and the group half projecting `meta::id(in)`.
+    /// The user's role list used to recover the split by subtracting each
+    /// group's assignments from the combined list one for one, matching on
+    /// role and resource only — so a direct assignment and a group assignment
+    /// of the same role on the same resource, differing in scope or
+    /// inheritance, could be reported with each other's attributes.
+    pub async fn get_user_role_assignments_by_source(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+    ) -> AxiamResult<(Vec<RoleAssignment>, Vec<(Uuid, RoleAssignment)>)> {
+        let mut result = self
+            .db
+            .current()
+            .query(format!(
+                "LET $subject_records = [\
+                     type::record('user', $user_id), \
+                     type::record('service_account', $user_id)\
+                 ]; \
+                 SELECT {ASSIGNMENT_COLUMNS} FROM has_role \
+                 WHERE in IN $subject_records \
+                 AND out.tenant_id = $tenant_id; \
+                 LET $group_records = (\
+                     SELECT VALUE out FROM member_of \
+                     WHERE in IN $subject_records \
+                     AND out.tenant_id = $tenant_id\
+                 ); \
+                 SELECT meta::id(in) AS group_id, {ASSIGNMENT_COLUMNS} FROM has_role \
+                 WHERE in IN $group_records \
+                 AND out.tenant_id = $tenant_id;"
+            ))
+            .bind(("tenant_id", tenant_id.to_string()))
+            .bind(("user_id", user_id.to_string()))
+            .await
+            .map_err(DbError::from)?;
+        // 0 = LET $subject_records, 1 = direct, 2 = LET $group_records,
+        // 3 = group-inherited.
+        let direct: Vec<RoleAssignmentRow> = result.take(1).map_err(DbError::from)?;
+        let inherited: Vec<InheritedAssignmentRow> = result.take(3).map_err(DbError::from)?;
+        let direct = direct
+            .into_iter()
+            .map(RoleAssignmentRow::try_into_assignment)
+            .collect::<Result<Vec<_>, _>>()?;
+        let inherited = inherited
+            .into_iter()
+            .map(InheritedAssignmentRow::try_into_assignment)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((direct, inherited))
     }
 
     /// Look up a single role by name within a tenant (CQ-B42: replaces list()+scan pattern).

@@ -729,6 +729,29 @@ pub trait UserRepository: Send + Sync {
         }
     }
 
+    /// Record that `user_id` was provisioned by a federated sign-in (OIDC,
+    /// OAuth2 or SAML just-in-time provisioning) and so holds no password of
+    /// its own (U-bundle review L3).
+    ///
+    /// The marker (`user.federation_provisioned_at`, schema v128) is written
+    /// only here, by the provisioning path, and no REST, SCIM or gRPC write
+    /// reaches it — unlike `metadata.provisioned_by`, which the account's owner
+    /// can rewrite. "Federated-only" is the marker with no credential change
+    /// since (`credential_changed_at` unset). The default implementation
+    /// refuses, so a test double that never provisions needs nothing new; the
+    /// provisioning path logs a refusal and continues.
+    fn mark_federation_provisioned(
+        &self,
+        _tenant_id: Uuid,
+        _user_id: Uuid,
+    ) -> impl Future<Output = AxiamResult<()>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "this user repository does not record federation provisioning".into(),
+            ))
+        }
+    }
+
     /// Create a directory account in **one write** (G-3, T23.3.3): `Active`,
     /// the marker set, and `password_hash` an Argon2id hash of 32 random bytes
     /// nobody holds — the row never exists in any other state, so just-in-time
@@ -3249,14 +3272,22 @@ pub trait FederationLinkRepository: Send + Sync {
 
 /// Storage for administrators' invitations to link a provider (U-2b).
 pub trait FederationLinkInvitationRepository: Send + Sync {
-    /// Store a new, unused invitation.
-    fn create(
+    /// Store a new, unused invitation, unless the invited user has already
+    /// been sent `daily_cap` invitations this UTC day (U-bundle review L8).
+    ///
+    /// One transaction: it counts the user's invitations minted today, refuses
+    /// at the cap (`Ok(None)`, nothing written), **revokes** every earlier
+    /// unused invitation of the same user for the same provider (so only the
+    /// newest mailed link works), and writes the new one. `NotFound` when the
+    /// user is not the tenant's.
+    fn create_within_daily_cap(
         &self,
         input: CreateFederationLinkInvitation,
-    ) -> impl Future<Output = AxiamResult<FederationLinkInvitation>> + Send;
+        daily_cap: u64,
+    ) -> impl Future<Output = AxiamResult<Option<FederationLinkInvitation>>> + Send;
 
-    /// Spend an invitation: in one statement, mark the unused, unexpired
-    /// invitation of `user_id` in `tenant_id` for `federation_config_id` whose
+    /// Spend an invitation: in one statement, mark the unused, unrevoked,
+    /// unexpired invitation of `user_id` in `tenant_id` for `federation_config_id` whose
     /// hash is `token_hash` as used, at the datastore's clock, and return it.
     ///
     /// `NotFound` when no such invitation exists: wrong user, tenant,

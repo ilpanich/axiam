@@ -720,7 +720,11 @@ fn publisher_site(mail_type: &MailType) -> PublisherSite {
         },
         MailType::FederationLinked => PublisherSite {
             file: "crates/axiam-api-rest/src/handlers/federation_account_links.rs",
-            keys: &["provider_name", "linked_at"],
+            keys: &["provider_name", "linked_at", "external_account"],
+        },
+        MailType::FederationUnlinked => PublisherSite {
+            file: "crates/axiam-api-rest/src/handlers/federation_account_links.rs",
+            keys: &["provider_name", "unlinked_at"],
         },
         MailType::FederationLinkInvitation => PublisherSite {
             file: "crates/axiam-api-rest/src/handlers/federation_account_links.rs",

@@ -7694,6 +7694,28 @@ operator's `login.post_auth` veto — the embargoed-region example in §22.5's o
 worked case — could be sidestepped by choosing "sign in with a passkey" instead
 of typing a password.
 
+**`login.post_auth` also covers the external token exchange, and `token.pre_issue`
+covers every OAuth2 grant that mints an access token (clarified 2026-12, SB-18,
+informative; no SDK change).** The external RFC 8693 exchange (§15.2: a partner
+IdP's access token presented as `subject_token`) is an authentication — the
+partner's token is the credential and the resolved or JIT-provisioned user is who
+it signs in — so `login.post_auth` fires after the partner's token verifies and
+the user resolves, and before any token is minted. A veto, a `fail_closed`
+failure or a `require_mfa` answer (the grant has no step-up branch) refuses the
+exchange as the generic `invalid_grant`. `token.pre_issue` fires, with the
+payload `sub`, `sub_kind`, `client_id`, `tenant_id` and `scopes`, on authorization
+code, refresh token, client credentials, device code, CIBA, token exchange (the
+same-domain and the external path), the UMA ticket grant (the RPT; `scopes` are
+the distinct resource scopes granted) and the native provider-ID-token grant. A
+veto is `invalid_grant`, and an allow-listed patch becomes `ext.` claims on the
+token. The first-party console endpoints that are not OAuth2 grants — password
+login and `/auth/refresh`, and the certificate-authenticated device sign-in —
+are gated by `login.post_auth` where they authenticate and do not fire
+`token.pre_issue`. Before this clarification the exchange, the device grant and
+the UMA ticket grant minted tokens no reactor was asked about, although this
+section's row for `login.post_auth` and the `token.pre_issue` registry entry read
+as covering them.
+
 One difference is worth stating because it is not discoverable from the table.
 The federated paths have no step-up branch — a SAML or OIDC sign-in completes in
 one round trip, with no `MfaRequired` result for the caller to act on — so a

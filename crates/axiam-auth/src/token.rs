@@ -1628,6 +1628,30 @@ pub fn issue_rpt(
     config: &AuthConfig,
     cnf: Option<CnfClaim>,
 ) -> Result<String, AuthError> {
+    rpt_spec(
+        subject_id,
+        tenant_id,
+        org_id,
+        permissions,
+        lifetime_secs,
+        session_id,
+        cnf,
+    )
+    .issue(config)
+}
+
+/// The [`AccessTokenSpec`] [`issue_rpt`] signs, for a caller that adds to it
+/// first — the UMA ticket grant adds the `ext` claims a `token.pre_issue`
+/// reactor contributed (X1, SB-18) before signing.
+pub fn rpt_spec(
+    subject_id: Uuid,
+    tenant_id: Uuid,
+    org_id: Uuid,
+    permissions: Vec<RptPermission>,
+    lifetime_secs: i64,
+    session_id: Option<Uuid>,
+    cnf: Option<CnfClaim>,
+) -> AccessTokenSpec {
     AccessTokenSpec::user(subject_id, tenant_id, org_id, Uuid::new_v4().to_string())
         // The session of the claim_token the RPT was minted from (N3): with a
         // `sid` the RPT is no longer "a grant that names no session", so
@@ -1644,7 +1668,6 @@ pub fn issue_rpt(
         // grant. `None` for a client that registered no binding, which
         // reproduces the pre-SEC-096 bytes.
         .cnf(cnf)
-        .issue(config)
 }
 
 /// Issue a JWT access token for a service account authenticated via mTLS

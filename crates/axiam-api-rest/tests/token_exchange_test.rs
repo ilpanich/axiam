@@ -235,15 +235,32 @@ fn decode_claims(token: &str) -> Value {
     serde_json::from_slice(&bytes).expect("claims are JSON")
 }
 
+#[path = "support/event_gate.rs"]
+mod event_gate;
+
 macro_rules! test_app {
     ($f:expr) => {
+        test_app!($f, None)
+    };
+    // SB-18 (N17): the exchange service with a reactor gate installed, as the
+    // composition root installs it.
+    ($f:expr, $gate:expr) => {
         test::init_service(
             App::new()
                 .app_data(web::Data::new($f.auth.clone()))
-                .app_data(web::Data::new(AppState::for_test(
-                    $f.db.clone(),
-                    $f.auth.clone(),
-                )))
+                .app_data(web::Data::new({
+                    let mut state = AppState::for_test($f.db.clone(), $f.auth.clone());
+                    let gate: Option<axiam_core::models::reactor::SharedReactorGate> = $gate;
+                    if let Some(gate) = gate {
+                        state.oauth2.token_exchange_service = state
+                            .oauth2
+                            .token_exchange_service
+                            .clone()
+                            .with_reactor_gate(gate.clone());
+                        state.events.reactor_gate = gate;
+                    }
+                    state
+                }))
                 .app_data(web::Data::new(
                     Arc::new(AllowAllAuthzChecker) as Arc<dyn AuthzChecker>
                 ))
@@ -1282,4 +1299,55 @@ async fn a_target_on_neither_list_is_still_invalid_target() {
     let (status, body) = exchange!(app, f, f.client_id, f.client_secret, extra);
     assert_eq!(status, 400, "{body}");
     assert_eq!(body["error"], "invalid_target");
+}
+
+// ---------------------------------------------------------------------------
+// SB-18 (N17) — `token.pre_issue` on the same-domain exchange (audit D-3)
+// ---------------------------------------------------------------------------
+
+/// Every grant that mints an access token runs `token.pre_issue`; the
+/// same-domain exchange mints one, so a reactor's veto refuses it.
+#[actix_web::test]
+async fn a_token_pre_issue_veto_refuses_the_same_domain_exchange() {
+    let f = setup().await;
+    let (gate, seen) = event_gate::denying(&["token.pre_issue"]);
+    let app = test_app!(f, Some(gate));
+
+    let extra = format!("{}&scope=read", subject_params(&f, &["read", "write"]));
+    let (status, body) = exchange!(app, f, f.client_id, f.client_secret, extra);
+
+    assert_eq!(status, 400, "a veto must refuse the exchange: {body:?}");
+    assert_eq!(body["error"], "invalid_grant", "{body:?}");
+    assert!(body.get("access_token").is_none(), "{body:?}");
+    let calls = event_gate::calls(&seen, "token.pre_issue");
+    assert_eq!(
+        calls.len(),
+        1,
+        "the gate was not asked: {:?}",
+        event_gate::events(&seen)
+    );
+    assert_eq!(calls[0]["sub"], f.user_id.to_string());
+    assert_eq!(calls[0]["sub_kind"], "user");
+    assert_eq!(calls[0]["client_id"], f.client_id);
+    assert_eq!(calls[0]["scopes"], serde_json::json!(["read"]));
+    assert!(
+        event_gate::calls(&seen, "login.post_auth").is_empty(),
+        "login.post_auth belongs to the external exchange, where the partner's \
+         token is the credential; here the subject token already was a sign-in"
+    );
+}
+
+/// The enrichment an allowing reactor writes reaches the exchanged token.
+#[actix_web::test]
+async fn a_token_pre_issue_patch_enriches_the_same_domain_exchange() {
+    let f = setup().await;
+    let (gate, _) = event_gate::enriching(&[("ext.region", "eu")]);
+    let app = test_app!(f, Some(gate));
+
+    let extra = format!("{}&scope=read", subject_params(&f, &["read", "write"]));
+    let (status, body) = exchange!(app, f, f.client_id, f.client_secret, extra);
+
+    assert_eq!(status, 200, "{body:?}");
+    let claims = decode_claims(body["access_token"].as_str().unwrap());
+    assert_eq!(claims["ext"]["region"], "eu", "{claims:?}");
 }

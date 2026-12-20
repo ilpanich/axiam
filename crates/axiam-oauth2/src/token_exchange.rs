@@ -183,6 +183,10 @@ pub struct ResolvedExternalSubject {
     /// The partner-local `sub`. Audit only.
     pub external_subject: String,
     pub user_id: Uuid,
+    /// The resolved user's username, for the `login.post_auth` payload (SB-18).
+    pub username: String,
+    /// Whether the resolved user has MFA enrolled, for the same payload.
+    pub mfa_enabled: bool,
     pub newly_provisioned: bool,
     /// AXIAM scope names the provider's `scope_map` produced.
     ///
@@ -441,6 +445,30 @@ fn parse_scopes(raw: Option<&str>) -> Option<Vec<String>> {
     raw.map(|s| s.split_whitespace().map(str::to_owned).collect())
 }
 
+/// Where an exchange request came from, for the `login.post_auth` payload of
+/// the external exchange (SB-18, N17).
+///
+/// The service never sees the HTTP request; the token endpoint hands over what
+/// every other sign-in door sends a reactor — the caller's address and user
+/// agent — so an address-based rule (the embargoed-region example) can refuse
+/// this door as it refuses the others. Both absent for a caller that has none
+/// (the default), which is what the tests of the exchange's own arithmetic
+/// pass.
+#[derive(Debug, Clone, Default)]
+pub struct ExchangeOrigin {
+    pub ip_address: Option<String>,
+    pub user_agent: Option<String>,
+}
+
+/// The `sub_kind` label a `token.pre_issue` payload carries for a subject.
+fn pre_issue_subject_kind(kind: SubjectKind) -> &'static str {
+    match kind {
+        SubjectKind::User => "user",
+        SubjectKind::ServiceAccount => "service_account",
+        SubjectKind::OAuth2Client => "oauth2_client",
+    }
+}
+
 /// Token-exchange service.
 #[derive(Clone)]
 pub struct TokenExchangeService<TR> {
@@ -464,6 +492,14 @@ pub struct TokenExchangeService<TR> {
     /// SA-18 (N15) — where the subject's global role names are read when the
     /// narrowed scopes keep `roles`. See [`crate::roles_claim`].
     role_source: crate::roles_claim::SharedRoleSource,
+    /// X1 / SB-18 (N17) — the reactor chain behind `token.pre_issue`, which
+    /// every exchange runs, and `login.post_auth`, which the external exchange
+    /// also runs (the partner's token is the credential, so it is a sign-in).
+    ///
+    /// A field rather than an `Option` for the reason
+    /// `TokenService::reactor_gate` is: a deployment without reactors holds the
+    /// no-op gate, so every exchange runs the same code.
+    reactor_gate: axiam_core::models::reactor::SharedReactorGate,
 }
 
 impl<TR> TokenExchangeService<TR>
@@ -478,7 +514,19 @@ where
             external_resolver: None,
             scope_authority: None,
             role_source: crate::roles_claim::unwired(),
+            reactor_gate: axiam_core::models::reactor::noop_reactor_gate(),
         }
+    }
+
+    /// Install the reactor gate (X1, SB-18). Until one is installed the no-op
+    /// gate answers every event with `allow`.
+    #[must_use]
+    pub fn with_reactor_gate(
+        mut self,
+        gate: axiam_core::models::reactor::SharedReactorGate,
+    ) -> Self {
+        self.reactor_gate = gate;
+        self
     }
 
     /// Install the role source for the `roles` claim (SA-18). Until one is
@@ -575,6 +623,26 @@ where
         self.exchange_at(tenant_id, client, req, cnf, None).await
     }
 
+    /// [`Self::exchange_from`] for a caller that has no origin to report.
+    pub async fn exchange_at(
+        &self,
+        tenant_id: Uuid,
+        client: &OAuth2Client,
+        req: TokenExchangeRequest,
+        cnf: Option<axiam_auth::token::CnfClaim>,
+        issuer: Option<&str>,
+    ) -> Result<ExchangeOutcome, OAuth2Error> {
+        self.exchange_from(
+            tenant_id,
+            client,
+            req,
+            cnf,
+            issuer,
+            &ExchangeOrigin::default(),
+        )
+        .await
+    }
+
     /// RFC 8693 token exchange, told which issuer the request arrived under.
     ///
     /// `issuer` is `None` for `/oauth2/token` and `Some("{root}/t/{tenant}")`
@@ -583,13 +651,17 @@ where
     /// audiences may be named and every other decision here reads the
     /// deployment's own issuer set, so a caller cannot widen its rights by
     /// choosing a path.
-    pub async fn exchange_at(
+    ///
+    /// `origin` is where the request came from; the external path forwards it
+    /// to the `login.post_auth` reactor (SB-18).
+    pub async fn exchange_from(
         &self,
         tenant_id: Uuid,
         client: &OAuth2Client,
         req: TokenExchangeRequest,
         cnf: Option<axiam_auth::token::CnfClaim>,
         issuer: Option<&str>,
+        origin: &ExchangeOrigin,
     ) -> Result<ExchangeOutcome, OAuth2Error> {
         if !client
             .grant_types
@@ -668,7 +740,7 @@ where
 
         if is_external {
             return self
-                .exchange_external(tenant_id, client, req, cnf, issuer)
+                .exchange_external(tenant_id, client, req, cnf, issuer, origin)
                 .await;
         }
 
@@ -867,6 +939,19 @@ where
         let roles = self
             .exchanged_roles(tenant_id, &subject.sub, subject.sub_kind, &granted)
             .await?;
+        // X1 / SB-18 (N17, D-3) — an exchange mints an access token, so
+        // `token.pre_issue` runs, with the subject the token is for and the
+        // scopes it carries. Last before the mint, so a veto leaves nothing
+        // behind.
+        let ext = crate::token::run_pre_issue_gate(
+            &self.reactor_gate,
+            tenant_id,
+            &subject.sub,
+            pre_issue_subject_kind(subject.sub_kind),
+            &client.client_id,
+            &granted,
+        )
+        .await?;
         let access_token = exchanged_token_spec(
             &subject.sub,
             subject.sub_kind,
@@ -885,6 +970,7 @@ where
             &client.client_id,
         )
         .roles(roles)
+        .ext(ext)
         .issue(&self.minting_config(issuer))
         .map_err(|e| OAuth2Error::ServerError(e.to_string()))?;
 
@@ -931,6 +1017,7 @@ where
         req: TokenExchangeRequest,
         cnf: Option<axiam_auth::token::CnfClaim>,
         issuer: Option<&str>,
+        origin: &ExchangeOrigin,
     ) -> Result<ExchangeOutcome, OAuth2Error> {
         // Not configured ⇒ the external path does not exist. Deliberately the
         // same answer as "no provider trusts this issuer": whether a
@@ -1100,6 +1187,51 @@ where
             return Err(OAuth2Error::TenantSuspended);
         }
 
+        // X1 / SB-18 (N17, D-3) — the partner's token is the credential and the
+        // resolved user is who it signs in, so this is a sign-in door and
+        // `login.post_auth` fires: after the credentials verify (the partner's
+        // signature, audience and age, and the link or JIT provisioning, all
+        // above) and before any token exists. It is the same verdict function
+        // the SAML, OIDC, passkey and native-grant doors use (SEC-095), so a
+        // `require_mfa` this one-round-trip grant cannot perform is refused
+        // rather than dropped. A veto is the generic `invalid_grant` the
+        // partner-token refusals already are, so it tells the caller nothing a
+        // bad token would not.
+        axiam_auth::service::federated_login_post_auth_verdict(
+            &self.reactor_gate,
+            tenant_id,
+            tenant.organization_id,
+            external.user_id,
+            &external.username,
+            external.mfa_enabled,
+            origin.ip_address.as_deref(),
+            origin.user_agent.as_deref(),
+        )
+        .await
+        .map_err(|e| {
+            tracing::info!(
+                target: "axiam::audit",
+                event = "oauth2.token_exchange.reactor_refused",
+                tenant_id = %tenant_id,
+                client_id = %client.client_id,
+                user_id = %external.user_id,
+                error = %e,
+                "external token exchange refused by a login.post_auth reactor"
+            );
+            OAuth2Error::InvalidGrant("subject token is not valid".into())
+        })?;
+        // ... and `token.pre_issue`, the hook every grant that mints an access
+        // token goes through.
+        let ext = crate::token::run_pre_issue_gate(
+            &self.reactor_gate,
+            tenant_id,
+            &external.user_id.to_string(),
+            "user",
+            &client.client_id,
+            &granted,
+        )
+        .await?;
+
         // SA-18 (N15) — the resolved local user's roles, when `roles` was
         // granted.
         let roles = crate::roles_claim::roles_claim(
@@ -1133,6 +1265,7 @@ where
             &client.client_id,
         )
         .roles(roles)
+        .ext(ext)
         .issue(&self.minting_config(issuer))
         .map_err(|e| OAuth2Error::ServerError(e.to_string()))?;
 
@@ -1534,6 +1667,8 @@ mod tests {
                 provider_name: "PartnerIdP".into(),
                 external_subject: "partner-user-1".into(),
                 user_id: Uuid::new_v4(),
+                username: "partner-user".into(),
+                mfa_enabled: false,
                 newly_provisioned: false,
                 candidate_scopes: candidates.iter().map(|s| (*s).to_string()).collect(),
                 subject_exp: Utc::now().timestamp() + 600,

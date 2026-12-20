@@ -404,9 +404,15 @@ async fn setup(spec: TrustSpec) -> Fixture {
 use axiam_core::models::role::AssignmentScope;
 use axiam_db::repository::SurrealFederationLinkRepository;
 
+#[path = "support/event_gate.rs"]
+mod event_gate;
+
 /// Build the app with X4 switched on, exactly as production does.
 macro_rules! test_app {
-    ($f:expr) => {{
+    ($f:expr) => {{ test_app!($f, None) }};
+    // SB-18 (N17): with a reactor gate installed on the exchange service as
+    // the composition root installs it.
+    ($f:expr, $gate:expr) => {{
         let jwks_cache = Arc::new(JwksCache::new_allow_private_networks());
         test::init_service(
             App::new()
@@ -434,6 +440,15 @@ macro_rules! test_app {
                         state.enable_external_token_exchange(),
                         "the federation service is installed, so X4 must switch on"
                     );
+                    let gate: Option<axiam_core::models::reactor::SharedReactorGate> = $gate;
+                    if let Some(gate) = gate {
+                        state.oauth2.token_exchange_service = state
+                            .oauth2
+                            .token_exchange_service
+                            .clone()
+                            .with_reactor_gate(gate.clone());
+                        state.events.reactor_gate = gate;
+                    }
                     state
                 }))
                 .app_data(web::Data::new(
@@ -1132,4 +1147,112 @@ async fn an_axiam_token_presented_as_the_generic_jwt_type_is_told_so() {
             .contains("external issuers"),
         "{body:?}"
     );
+}
+
+// ===========================================================================
+// SB-18 (N17) — the reactor gates on the exchange grant (audit D-3)
+// ===========================================================================
+
+async fn refused_by_policy(
+    f: &Fixture,
+    gate: (
+        axiam_core::models::reactor::SharedReactorGate,
+        event_gate::GateLog,
+    ),
+) -> event_gate::GateLog {
+    let (gate, seen) = gate;
+    let app = test_app!(f, Some(gate));
+    let token = partner_token(f, |_| {});
+    let (status, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+    assert_eq!(
+        status, 400,
+        "a reactor veto must refuse the exchange: {body:?}"
+    );
+    assert_eq!(body["error"], "invalid_grant", "{body:?}");
+    assert!(
+        body.get("access_token").is_none(),
+        "a vetoed exchange minted a token: {body:?}"
+    );
+    assert!(
+        !body["error_description"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("SB-18"),
+        "a reactor's own text must not reach the client: {body:?}"
+    );
+    seen
+}
+
+/// N17: `login.post_auth` is the fail-closed veto every other sign-in door
+/// runs after the credentials verify. The partner's token is the credential
+/// here, so a user a reactor refuses cannot buy an AXIAM user token with it.
+#[actix_web::test]
+async fn a_login_post_auth_veto_refuses_the_external_exchange() {
+    let f = setup(TrustSpec::default()).await;
+    let seen = refused_by_policy(&f, event_gate::denying(&["login.post_auth"])).await;
+
+    let calls = event_gate::calls(&seen, "login.post_auth");
+    assert_eq!(
+        calls.len(),
+        1,
+        "the gate was not asked: {:?}",
+        event_gate::events(&seen)
+    );
+    assert_eq!(calls[0]["user_id"], f.user_id.to_string());
+    assert_eq!(calls[0]["username"], "partner-linked-user");
+    assert_eq!(calls[0]["tenant_id"], f.tenant_id.to_string());
+    assert_eq!(
+        calls[0]["ip_address"], "127.0.0.1",
+        "an embargoed-region rule needs the caller's address"
+    );
+    assert!(
+        event_gate::calls(&seen, "token.pre_issue").is_empty(),
+        "no token is about to be minted once the sign-in is refused"
+    );
+}
+
+/// N17: a `require_mfa` the one-round-trip grant cannot honour is refused,
+/// never dropped (the SEC-095 rule for every federated door).
+#[actix_web::test]
+async fn a_login_post_auth_step_up_demand_refuses_the_external_exchange() {
+    let f = setup(TrustSpec::default()).await;
+    refused_by_policy(&f, event_gate::requiring_mfa(&["login.post_auth"])).await;
+}
+
+/// N17 / D-3: `token.pre_issue` covers every grant that mints an access token.
+#[actix_web::test]
+async fn a_token_pre_issue_veto_refuses_the_external_exchange() {
+    let f = setup(TrustSpec::default()).await;
+    let seen = refused_by_policy(&f, event_gate::denying(&["token.pre_issue"])).await;
+
+    assert_eq!(
+        event_gate::events(&seen),
+        vec!["login.post_auth", "token.pre_issue"],
+        "the sign-in gate runs first, the issuance gate second"
+    );
+    let calls = event_gate::calls(&seen, "token.pre_issue");
+    assert_eq!(calls[0]["sub"], f.user_id.to_string());
+    assert_eq!(calls[0]["sub_kind"], "user");
+    assert_eq!(calls[0]["client_id"], f.client_id);
+    assert_eq!(calls[0]["scopes"], json!(["read:orders"]));
+}
+
+/// N17: an allowing gate changes nothing, and what `token.pre_issue` patches
+/// lands in the token's `ext` claim as on every other grant.
+#[actix_web::test]
+async fn an_allowing_gate_lets_the_external_exchange_through_and_enriches_it() {
+    let f = setup(TrustSpec::default()).await;
+    let (gate, seen) = event_gate::enriching(&[("ext.region", "eu")]);
+    let app = test_app!(f, Some(gate));
+
+    let token = partner_token(&f, |_| {});
+    let (status, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+    assert_eq!(status, 200, "{body:?}");
+    assert_eq!(
+        event_gate::events(&seen),
+        vec!["login.post_auth", "token.pre_issue"]
+    );
+    let claims = claims_of(body["access_token"].as_str().unwrap());
+    assert_eq!(claims["ext"]["region"], "eu", "{claims:?}");
+    assert_eq!(claims["sub"], f.user_id.to_string());
 }

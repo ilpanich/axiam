@@ -156,6 +156,15 @@ single-use exists to prevent.
 never outlive the token that authorised it. There is **no refresh token** —
 re-run the grant.
 
+### Reactors
+
+An RPT is an access token, so the tenant's `token.pre_issue`
+[reactor](../admin/reactors.md) runs before it is signed (SB-18; CONTRACT
+§22.5). The payload's `scopes` are the distinct resource scopes the ticket was
+granted. A veto is `invalid_grant` and no RPT; the ticket is already spent, so
+the resource server asks for a new one. A reactor's patch adds `ext.` claims to
+the RPT, which keeps its `permissions` claim.
+
 ### Partial grants are refused whole
 
 If a ticket names three pairs and the engine allows two, the answer is

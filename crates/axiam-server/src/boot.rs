@@ -1533,7 +1533,10 @@ where
         device_verification_uri,
     )
     .with_scope_policy(Arc::clone(&scope_policy))
-    .with_role_source(Arc::clone(&role_source));
+    .with_role_source(Arc::clone(&role_source))
+    // X1 / SB-18 (N17) — the device grant mints an access token, so it holds
+    // the same gate `TokenService` does and runs `token.pre_issue`.
+    .with_reactor_gate(Arc::clone(&reactor_gate));
 
     // G-7 — CIBA. The pending-request store seals a ping-mode request's
     // notification credentials under `pki_encryption_key`, the key webhook
@@ -1595,7 +1598,11 @@ where
         i64::try_from(config.auth.access_token_lifetime_secs)
             .expect("access_token_lifetime_secs exceeds i64::MAX"),
     )
-    .with_role_source(Arc::clone(&role_source));
+    .with_role_source(Arc::clone(&role_source))
+    // X1 / SB-18 (N17) — the exchange runs `token.pre_issue` on both paths and
+    // `login.post_auth` on the external one, through the same gate
+    // `AuthService` and `TokenService` hold.
+    .with_reactor_gate(Arc::clone(&reactor_gate));
 
     // B5 / RFC 9126. Composed here at the root, not lazily: an AppState field
     // that only the test builder populates is exactly the gap that left B2's

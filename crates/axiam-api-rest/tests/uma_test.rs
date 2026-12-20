@@ -1647,3 +1647,110 @@ async fn an_rpt_ends_with_the_session_it_was_minted_from() {
         "an RPT must not outlive the session it was minted from"
     );
 }
+
+// ---------------------------------------------------------------------------
+// SB-18 (N17) — `token.pre_issue` on the uma-ticket grant (audit D-3)
+// ---------------------------------------------------------------------------
+
+#[path = "support/event_gate.rs"]
+mod event_gate;
+
+fn uma_state_with_gate(
+    f: &Fixture,
+    gate: axiam_core::models::reactor::SharedReactorGate,
+) -> AppState<TestDb> {
+    let mut state = uma_state(f);
+    state.events.reactor_gate = gate;
+    state
+}
+
+/// An RPT is an access token, so the grant that mints one runs the
+/// `token.pre_issue` veto like every other.
+#[actix_web::test]
+async fn a_token_pre_issue_veto_refuses_the_uma_ticket_grant() {
+    let f = setup().await;
+    let (gate, seen) = event_gate::denying(&["token.pre_issue"]);
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(f.auth.clone()))
+            .app_data(web::Data::new(uma_state_with_gate(&f, gate)))
+            .app_data(web::Data::new(make_authz(&f.db)))
+            .configure(|cfg| register_api_v1_routes::<TestDb>(cfg, &RateLimitConfig::default())),
+    )
+    .await;
+
+    let (status, body) = perm!(
+        app,
+        f,
+        pat(&f, &f.rs_client_id),
+        json!([{ "resource_id": f.resource_id, "resource_scopes": ["view"] }])
+    );
+    assert_eq!(status, 201, "minting failed: {body}");
+    let ticket = body["ticket"].as_str().unwrap().to_string();
+
+    let (status, body) = redeem!(
+        app,
+        f,
+        f.rs_client_id,
+        f.rs_client_secret,
+        ticket,
+        user_token(&f)
+    );
+
+    assert_eq!(status, 400, "a veto must refuse the RPT: {body}");
+    assert_eq!(body["error"], "invalid_grant", "{body}");
+    assert!(body.get("access_token").is_none(), "{body}");
+    let calls = event_gate::calls(&seen, "token.pre_issue");
+    assert_eq!(
+        calls.len(),
+        1,
+        "the gate was not asked: {:?}",
+        event_gate::events(&seen)
+    );
+    assert_eq!(calls[0]["sub"], f.user_id.to_string());
+    assert_eq!(calls[0]["sub_kind"], "user");
+    assert_eq!(calls[0]["client_id"], f.rs_client_id);
+    assert_eq!(calls[0]["scopes"], json!(["view"]));
+}
+
+/// An enriching reactor's claims reach the RPT, which keeps its `permissions`.
+#[actix_web::test]
+async fn a_token_pre_issue_patch_enriches_the_rpt() {
+    let f = setup().await;
+    let (gate, _) = event_gate::enriching(&[("ext.region", "eu")]);
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(f.auth.clone()))
+            .app_data(web::Data::new(uma_state_with_gate(&f, gate)))
+            .app_data(web::Data::new(make_authz(&f.db)))
+            .configure(|cfg| register_api_v1_routes::<TestDb>(cfg, &RateLimitConfig::default())),
+    )
+    .await;
+
+    let (_, body) = perm!(
+        app,
+        f,
+        pat(&f, &f.rs_client_id),
+        json!([{ "resource_id": f.resource_id, "resource_scopes": ["view"] }])
+    );
+    let ticket = body["ticket"].as_str().unwrap().to_string();
+    let (status, body) = redeem!(
+        app,
+        f,
+        f.rs_client_id,
+        f.rs_client_secret,
+        ticket,
+        user_token(&f)
+    );
+
+    assert_eq!(status, 200, "{body}");
+    let claims =
+        axiam_auth::token::validate_access_token(body["access_token"].as_str().unwrap(), &f.auth)
+            .unwrap()
+            .0;
+    assert_eq!(claims.ext.expect("ext claims")["region"], "eu");
+    assert!(
+        claims.permissions.is_some(),
+        "the RPT keeps its permissions"
+    );
+}

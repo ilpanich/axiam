@@ -231,6 +231,26 @@ configuration.
 
 ---
 
+## Reactors
+
+The partner's token is the credential, so an external exchange is a sign-in
+door, and the tenant's [reactors](../admin/reactors.md) gate it like the others
+(SB-18; CONTRACT §22.5):
+
+- **`login.post_auth`** fires after the partner's token has verified and the
+  user is resolved (linked, or JIT-provisioned), and before any token is
+  minted. A veto — an embargoed-region rule, say — refuses the exchange with the
+  generic `invalid_grant`, exactly as it refuses a password, SAML, OIDC, passkey
+  or native sign-in for the same user. The payload carries the user, the
+  tenant and the caller's address and user agent. This grant has no step-up
+  branch, so a reactor's `require_mfa` answer is **refused**, not dropped.
+- **`token.pre_issue`** fires next, with the resolved user, the exchanging
+  client and the granted scopes. A veto is `invalid_grant`; a patch adds `ext.`
+  claims to the issued token. The same event also gates the
+  [same-domain exchange](token-exchange.md).
+
+A deployment with no reactor registered is unaffected.
+
 ## Refusals
 
 | Condition | `error` | Description |
@@ -243,6 +263,8 @@ configuration.
 | Requested scope outside the map / client / engine | `invalid_scope` | names the scope |
 | Nothing survives the four gates | `invalid_scope` | generic |
 | `audience`/`resource` not registered to the client | `invalid_target` | names the target |
+| A `login.post_auth` reactor refused the user (or demanded step-up, which this grant cannot perform) | `invalid_grant` | `subject token is not valid` |
+| A `token.pre_issue` reactor refused the token | `invalid_grant` | `token issuance was refused by policy` |
 
 **Untrusted-issuer is the one failure given a distinguishable message.** The
 exchanging client is an authenticated confidential client of your tenant, not an

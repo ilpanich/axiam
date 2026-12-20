@@ -73,6 +73,8 @@ where
                     provider_name: s.provider_name,
                     external_subject: s.external_subject,
                     user_id: s.user_id,
+                    username: s.username,
+                    mfa_enabled: s.mfa_enabled,
                     newly_provisioned: s.newly_provisioned,
                     candidate_scopes: s.candidate_scopes,
                     subject_exp: s.subject_exp,

@@ -2517,7 +2517,7 @@ async fn token_inner<C: Connection + Clone>(
         // registered for `tls_client_auth` / `private_key_jwt` is
         // authenticated by the credential its registration names rather than
         // by the secret it was also, unavoidably, issued.
-        return handle_token_exchange(tenant_id, form, &state, &ctx).await;
+        return handle_token_exchange(&req, tenant_id, form, &state, &ctx).await;
     }
 
     // G-A (W2.3) — native sign-in with a provider ID token. Its own arm for
@@ -4982,7 +4982,45 @@ async fn handle_uma_ticket<C: Connection + Clone>(
         }
     };
 
-    let rpt = match axiam_auth::token::issue_rpt(
+    // X1 / SB-18 (N17, D-3) — an RPT is an access token, so the grant that
+    // mints one runs the `token.pre_issue` veto like every other. The payload's
+    // `scopes` are the distinct resource scopes the ticket was granted (an RPT
+    // carries no OAuth2 `scope`; these are what it authorises). The ticket is
+    // already spent, as the authorization code is on every other grant when a
+    // reactor vetoes: the resource server obtains a fresh one.
+    let mut granted_scopes: Vec<String> = granted
+        .permissions
+        .iter()
+        .flat_map(|p| p.resource_scopes.iter().cloned())
+        .collect();
+    granted_scopes.sort();
+    granted_scopes.dedup();
+    let ext = match axiam_oauth2::token::run_pre_issue_gate(
+        &state.events.reactor_gate,
+        tenant_id,
+        &subject_id.to_string(),
+        "user",
+        &client.client_id,
+        &granted_scopes,
+    )
+    .await
+    {
+        Ok(ext) => ext,
+        Err(e) => {
+            tracing::info!(
+                target: "axiam::audit",
+                event = "uma.rpt_refused",
+                tenant_id = %tenant_id,
+                client_id = %client.client_id,
+                subject = %subject_id,
+                error = e.error_code(),
+                "uma-ticket grant refused by a token.pre_issue reactor"
+            );
+            return build_oauth2_error_response(&e);
+        }
+    };
+
+    let rpt = match axiam_auth::token::rpt_spec(
         subject_id,
         tenant_id,
         org_id,
@@ -4991,11 +5029,14 @@ async fn handle_uma_ticket<C: Connection + Clone>(
         // N3 — the RPT names the session it rests on, so introspection's
         // session gate ends it with that session instead of at `exp`.
         Some(session_id),
-        // T21.6 — the RPT is a token this request minted, so it names the
-        // issuer the request arrived under like every other one.
-        &uma_issuer_config(ctx, state),
         cnf.clone(),
-    ) {
+    )
+    // X1 / SB-18 — what a `token.pre_issue` reactor contributed.
+    .ext(ext)
+    // T21.6 — the RPT is a token this request minted, so it names the
+    // issuer the request arrived under like every other one.
+    .issue(&uma_issuer_config(ctx, state))
+    {
         Ok(token) => token,
         Err(e) => return build_oauth2_error_response(&OAuth2Error::ServerError(e.to_string())),
     };
@@ -5077,6 +5118,7 @@ fn uma_error_to_oauth2(e: UmaError) -> OAuth2Error {
 }
 
 async fn handle_token_exchange<C: Connection + Clone>(
+    req: &HttpRequest,
     tenant_id: Uuid,
     form: TokenRequest,
     state: &web::Data<AppState<C>>,
@@ -5189,7 +5231,20 @@ async fn handle_token_exchange<C: Connection + Clone>(
     match state
         .oauth2
         .token_exchange_service
-        .exchange_at(tenant_id, &client, exchange_req, cnf, ctx.issuer.as_deref())
+        .exchange_from(
+            tenant_id,
+            &client,
+            exchange_req,
+            cnf,
+            ctx.issuer.as_deref(),
+            // SB-18 (N17): what the external exchange's `login.post_auth`
+            // reactor is told about the caller, as every other sign-in door
+            // tells it.
+            &axiam_oauth2::token_exchange::ExchangeOrigin {
+                ip_address: client_ip(req),
+                user_agent: crate::extractors::client_info::user_agent(req),
+            },
+        )
         .await
     {
         Ok(outcome) => {

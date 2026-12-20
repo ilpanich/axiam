@@ -1159,57 +1159,17 @@ impl<
         ip_address: Option<&str>,
         user_agent: Option<&str>,
     ) -> AxiamResult<bool> {
-        match self
-            .reactor_gate
-            .intercept(
-                tenant_id,
-                reactor_events::LOGIN_POST_AUTH,
-                serde_json::json!({
-                    // What is being decided, never the means to act on it
-                    // elsewhere (§22.3): no password, no token, no session id
-                    // — the session does not exist yet.
-                    "user_id": user.id,
-                    "username": user.username,
-                    "tenant_id": tenant_id,
-                    "org_id": org_id,
-                    "ip_address": ip_address,
-                    "user_agent": user_agent,
-                    "mfa_enabled": user.mfa_enabled,
-                }),
-            )
-            .await
-        {
-            ReactorOutcome::Allow => Ok(false),
-            ReactorOutcome::Deny { reason } => {
-                // The gate has already audited this with the reactor's id; the
-                // reason travels in the typed error for the caller's own audit
-                // record and never reaches the HTTP response body.
-                tracing::info!(
-                    target: "axiam::reactor",
-                    tenant_id = %tenant_id,
-                    user_id = %user.id,
-                    "login vetoed by a reactor on login.post_auth"
-                );
-                Err(AuthError::ReactorDenied { reason }.into())
-            }
-            ReactorOutcome::RequireMfa => Ok(true),
-            // `login.post_auth` is veto-only: the registry marks it
-            // `mutable: false`, the reply validator refuses a `mutate` on it,
-            // and the gate re-checks. Reaching this arm would mean all three
-            // failed, so it is treated as a refusal rather than ignored.
-            ReactorOutcome::Mutate { .. } => {
-                tracing::error!(
-                    target: "axiam::reactor",
-                    tenant_id = %tenant_id,
-                    "a mutation reached the login.post_auth call site, which is a \
-                     veto-only event — refusing the login"
-                );
-                Err(AuthError::ReactorDenied {
-                    reason: "reactor attempted to mutate a veto-only event".into(),
-                }
-                .into())
-            }
-        }
+        login_post_auth_verdict(
+            &self.reactor_gate,
+            tenant_id,
+            org_id,
+            user.id,
+            &user.username,
+            user.mfa_enabled,
+            ip_address,
+            user_agent,
+        )
+        .await
     }
 
     /// [`Self::intercept_login_post_auth`] for a sign-in path that has **no**
@@ -1232,26 +1192,17 @@ impl<
         ip_address: Option<&str>,
         user_agent: Option<&str>,
     ) -> AxiamResult<()> {
-        let requires_mfa = self
-            .intercept_login_post_auth(tenant_id, org_id, user, ip_address, user_agent)
-            .await?;
-        if requires_mfa {
-            tracing::error!(
-                target: "axiam::reactor",
-                tenant_id = %tenant_id,
-                user_id = %user.id,
-                "a reactor demanded step-up MFA on a federated login.post_auth, which \
-                 this sign-in path cannot honour — refusing the login rather than \
-                 issuing a session the reactor did not authorise"
-            );
-            return Err(AuthError::ReactorDenied {
-                reason: "reactor required step-up MFA on a sign-in path that cannot \
-                         perform it"
-                    .into(),
-            }
-            .into());
-        }
-        Ok(())
+        federated_login_post_auth_verdict(
+            &self.reactor_gate,
+            tenant_id,
+            org_id,
+            user.id,
+            &user.username,
+            user.mfa_enabled,
+            ip_address,
+            user_agent,
+        )
+        .await
     }
 
     /// Complete MFA verification after a login challenge.
@@ -3315,4 +3266,126 @@ mod debug_redaction_tests {
             assert!(text.contains("<redacted>"));
         }
     }
+}
+
+/// The `login.post_auth` verdict for a principal whose authentication has just
+/// succeeded, as a function of the gate rather than of an [`AuthService`]
+/// (X1 / R2.2, SEC-095, SB-18).
+///
+/// [`AuthService::intercept_login_post_auth`] is a thin wrapper over this. The
+/// function exists because a sign-in door can live in a service that holds the
+/// gate but not an `AuthService` — the external token exchange in
+/// `axiam-oauth2` is one — and a second copy of the payload and of the verdict
+/// `match` is exactly how SEC-095 and N17 happened: one payload builder, one
+/// verdict `match`, however many doors.
+///
+/// Returns `Ok(true)` when a reactor demanded step-up MFA, `Err(ReactorDenied)`
+/// when the login is vetoed.
+#[allow(clippy::too_many_arguments)]
+pub async fn login_post_auth_verdict(
+    gate: &SharedReactorGate,
+    tenant_id: Uuid,
+    org_id: Uuid,
+    user_id: Uuid,
+    username: &str,
+    mfa_enabled: bool,
+    ip_address: Option<&str>,
+    user_agent: Option<&str>,
+) -> AxiamResult<bool> {
+    match gate
+        .intercept(
+            tenant_id,
+            reactor_events::LOGIN_POST_AUTH,
+            serde_json::json!({
+                // What is being decided, never the means to act on it
+                // elsewhere (§22.3): no password, no token, no session id
+                // — the session does not exist yet.
+                "user_id": user_id,
+                "username": username,
+                "tenant_id": tenant_id,
+                "org_id": org_id,
+                "ip_address": ip_address,
+                "user_agent": user_agent,
+                "mfa_enabled": mfa_enabled,
+            }),
+        )
+        .await
+    {
+        ReactorOutcome::Allow => Ok(false),
+        ReactorOutcome::Deny { reason } => {
+            // The gate has already audited this with the reactor's id; the
+            // reason travels in the typed error for the caller's own audit
+            // record and never reaches the HTTP response body.
+            tracing::info!(
+                target: "axiam::reactor",
+                tenant_id = %tenant_id,
+                user_id = %user_id,
+                "login vetoed by a reactor on login.post_auth"
+            );
+            Err(AuthError::ReactorDenied { reason }.into())
+        }
+        ReactorOutcome::RequireMfa => Ok(true),
+        // `login.post_auth` is veto-only: the registry marks it
+        // `mutable: false`, the reply validator refuses a `mutate` on it,
+        // and the gate re-checks. Reaching this arm would mean all three
+        // failed, so it is treated as a refusal rather than ignored.
+        ReactorOutcome::Mutate { .. } => {
+            tracing::error!(
+                target: "axiam::reactor",
+                tenant_id = %tenant_id,
+                "a mutation reached the login.post_auth call site, which is a \
+                 veto-only event — refusing the login"
+            );
+            Err(AuthError::ReactorDenied {
+                reason: "reactor attempted to mutate a veto-only event".into(),
+            }
+            .into())
+        }
+    }
+}
+
+/// [`login_post_auth_verdict`] for a sign-in path with no step-up branch (SAML
+/// ACS, OIDC callback, usernameless passkey, native provider ID token, and —
+/// since SB-18 — the external token exchange): a `require_mfa` answer is
+/// **refused**, never dropped. See
+/// [`AuthService::intercept_federated_login_post_auth`].
+#[allow(clippy::too_many_arguments)]
+pub async fn federated_login_post_auth_verdict(
+    gate: &SharedReactorGate,
+    tenant_id: Uuid,
+    org_id: Uuid,
+    user_id: Uuid,
+    username: &str,
+    mfa_enabled: bool,
+    ip_address: Option<&str>,
+    user_agent: Option<&str>,
+) -> AxiamResult<()> {
+    let requires_mfa = login_post_auth_verdict(
+        gate,
+        tenant_id,
+        org_id,
+        user_id,
+        username,
+        mfa_enabled,
+        ip_address,
+        user_agent,
+    )
+    .await?;
+    if requires_mfa {
+        tracing::error!(
+            target: "axiam::reactor",
+            tenant_id = %tenant_id,
+            user_id = %user_id,
+            "a reactor demanded step-up MFA on a federated login.post_auth, which \
+             this sign-in path cannot honour — refusing the login rather than \
+             issuing a session the reactor did not authorise"
+        );
+        return Err(AuthError::ReactorDenied {
+            reason: "reactor required step-up MFA on a sign-in path that cannot \
+                     perform it"
+                .into(),
+        }
+        .into());
+    }
+    Ok(())
 }

@@ -355,11 +355,53 @@ pub struct GroupPatchDelta {
     pub member_actions: Vec<MemberAction>,
 }
 
+/// Most `Operations` entries one PATCH may carry (N25).
+pub const MAX_PATCH_OPERATIONS: usize = 100;
+/// Most member actions (one per `members` value entry, plus one per bare
+/// remove or replace) one Group PATCH may carry, counted before deduplication
+/// (N25). Each surviving action is sequential repository work.
+pub const MAX_MEMBER_ACTIONS: usize = 1000;
+
+/// Collapse member actions to the net effect, in a stable order: the last
+/// action on a member id wins, and a `RemoveAll` makes every earlier action
+/// moot. A repeated id therefore costs one repository call, not one per
+/// repetition.
+fn dedupe_member_actions(actions: Vec<MemberAction>) -> Vec<MemberAction> {
+    let mut out: Vec<MemberAction> = Vec::with_capacity(actions.len());
+    let mut index: std::collections::HashMap<Uuid, usize> = std::collections::HashMap::new();
+    for action in actions {
+        match action {
+            MemberAction::RemoveAll => {
+                out.clear();
+                index.clear();
+                out.push(MemberAction::RemoveAll);
+            }
+            MemberAction::Add(id) | MemberAction::Remove(id) => {
+                if let Some(&at) = index.get(&id) {
+                    out[at] = action;
+                } else {
+                    index.insert(id, out.len());
+                    out.push(action);
+                }
+            }
+        }
+    }
+    out
+}
+
 const GROUP_PATCHABLE_PATHS: &[&str] = &["displayname", "externalid", "members"];
 
 pub fn parse_group_patch(body: &PatchRequest) -> Result<GroupPatchDelta, ScimError> {
+    if body.operations.len() > MAX_PATCH_OPERATIONS {
+        return Err(ScimError::too_many(format!(
+            "a PATCH may carry at most {MAX_PATCH_OPERATIONS} operations"
+        )));
+    }
     let mut delta = GroupPatchDelta::default();
     for raw_op in &body.operations {
+        if delta.member_actions.len() > MAX_MEMBER_ACTIONS {
+            break;
+        }
         let op = parse_op(&raw_op.op)?;
         let path = raw_op
             .path
@@ -425,6 +467,12 @@ pub fn parse_group_patch(body: &PatchRequest) -> Result<GroupPatchDelta, ScimErr
             }
         }
     }
+    if delta.member_actions.len() > MAX_MEMBER_ACTIONS {
+        return Err(ScimError::too_many(format!(
+            "a PATCH may carry at most {MAX_MEMBER_ACTIONS} member changes"
+        )));
+    }
+    delta.member_actions = dedupe_member_actions(delta.member_actions);
     Ok(delta)
 }
 
@@ -469,6 +517,50 @@ fn member_id_list(value: Option<&serde_json::Value>) -> Result<Vec<Uuid>, ScimEr
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn dedupe_keeps_the_last_action_per_member_and_resets_on_remove_all() {
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let out = dedupe_member_actions(vec![
+            MemberAction::Remove(a),
+            MemberAction::Remove(a),
+            MemberAction::Add(b),
+            MemberAction::Add(a),
+        ]);
+        assert_eq!(out, vec![MemberAction::Add(a), MemberAction::Add(b)]);
+
+        let out = dedupe_member_actions(vec![
+            MemberAction::Add(a),
+            MemberAction::RemoveAll,
+            MemberAction::Add(b),
+            MemberAction::Add(b),
+        ]);
+        assert_eq!(out, vec![MemberAction::RemoveAll, MemberAction::Add(b)]);
+    }
+
+    #[test]
+    fn group_patch_caps_operations_and_member_actions() {
+        let many_ops = PatchRequest {
+            operations: (0..=MAX_PATCH_OPERATIONS)
+                .map(|_| op("replace", Some("displayName"), Some(json!("x"))))
+                .collect(),
+        };
+        assert_eq!(
+            parse_group_patch(&many_ops).unwrap_err().scim_type,
+            Some("tooMany")
+        );
+
+        let values: Vec<_> = (0..=MAX_MEMBER_ACTIONS)
+            .map(|_| json!({ "value": Uuid::new_v4() }))
+            .collect();
+        let many_members = PatchRequest {
+            operations: vec![op("remove", Some("members"), Some(json!(values)))],
+        };
+        assert_eq!(
+            parse_group_patch(&many_members).unwrap_err().scim_type,
+            Some("tooMany")
+        );
+    }
 
     fn op(o: &str, path: Option<&str>, value: Option<serde_json::Value>) -> PatchOp {
         PatchOp {

@@ -102,6 +102,19 @@ Anything outside these paths — a complex `emails[type eq "work"].value`
 path, an unrecognized op — returns `400` with `scimType: invalidPath` or
 `invalidValue`.
 
+### Request limits
+
+Every `/scim/v2` route refuses a JSON body larger than **64 KiB** with `413`
+(`scimType: tooLarge`), the same bound the `/api/v1` scopes apply. A Group
+`PATCH` may carry at most **100 operations** and **1,000 member changes**
+(one per `members` value entry, plus one per value-less `remove` or
+`replace`); beyond either, the response is `400` with `scimType: tooMany` and
+nothing is applied. Repeated member ids are collapsed before any database
+work (the last action on an id wins, and a value-less `remove` or `replace`
+discards every earlier member action), so a client that re-sends the same id
+costs one repository call. IdPs that push large groups should batch their
+member changes across several requests.
+
 ## Authentication and tenant scoping
 
 `/scim/v2/*` uses the same bearer-token authentication as every other

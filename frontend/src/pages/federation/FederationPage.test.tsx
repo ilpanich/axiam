@@ -1166,6 +1166,22 @@ describe("FederationPage — edit refusals and dialog dismissal", () => {
     expect(apiMock.put).not.toHaveBeenCalled();
   });
 
+  it("refuses a moved discovery URL unless the secret is re-entered (N18)", async () => {
+    mockFederationGets({ configs });
+    renderWithProviders(<FederationPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Edit Okta" }));
+    const dialog = screen.getByRole("dialog");
+    const url = within(dialog).getByLabelText(/Discovery URL/);
+    await userEvent.clear(url);
+    await userEvent.type(url, "https://elsewhere.example.net/.well-known/openid-configuration");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save Changes" }));
+
+    expect(
+      await screen.findByText(/Changing the discovery URL requires re-entering the client secret/),
+    ).toBeInTheDocument();
+    expect(apiMock.put).not.toHaveBeenCalled();
+  });
+
   it("refuses an unparseable scope map rather than sending a partial one", async () => {
     // X4: the trust block is replaced wholesale by the server, so a half-parsed
     // scope map submitted by accident silently changes what a partner is

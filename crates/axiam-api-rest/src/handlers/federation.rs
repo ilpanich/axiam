@@ -1309,6 +1309,26 @@ pub async fn update<C: Connection + Clone>(
         .get_by_id(user.tenant_id, id)
         .await?;
 
+    // N18: the stored upstream secret is bound to the endpoints it is sent to.
+    // OIDC discovery (`metadata_url`) decides where the code is redeemed, and
+    // an OAuth2 provider redeems it at `token_endpoint`; moving either without
+    // re-supplying the secret would send the kept secret to the new host on
+    // the next sign-in. Same rule as the directory, e-mail, SCIM and SSF
+    // siblings. Re-sending the unchanged value is not a move.
+    if existing.protocol != FederationProtocol::Saml && req.client_secret.is_none() {
+        let moved = |patch: &Option<Option<String>>, current: &Option<String>| matches!(patch, Some(Some(new)) if current.as_deref() != Some(new.as_str()));
+        if moved(&req.metadata_url, &existing.metadata_url) {
+            return Err(validation_err(
+                "changing metadata_url requires client_secret in the same request",
+            ));
+        }
+        if moved(&req.token_endpoint, &existing.token_endpoint) {
+            return Err(validation_err(
+                "changing token_endpoint requires client_secret in the same request",
+            ));
+        }
+    }
+
     let token_exchange = req.token_exchange.map(|t| t.into_domain()).transpose()?;
     if let Some(ref t) = token_exchange
         && t.enabled

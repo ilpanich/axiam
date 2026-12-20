@@ -1265,6 +1265,26 @@ export function FederationPage() {
       ...login,
     };
 
+    // N18: the server binds the stored secret to the endpoints it is sent to,
+    // so moving the discovery URL or the token endpoint needs a new secret in
+    // the same save. Say so here instead of surfacing a bare 400.
+    if (editConfig.protocol !== "Saml" && !editForm.clientSecret.trim()) {
+      const moved = (next: string, current: string | null | undefined) =>
+        next.trim() !== "" && next.trim() !== (current ?? "");
+      if (moved(editForm.metadataUrl, editConfig.metadata_url)) {
+        editForm.setError(
+          "Changing the discovery URL requires re-entering the client secret.",
+        );
+        return;
+      }
+      if (moved(editForm.tokenEndpoint, editConfig.token_endpoint)) {
+        editForm.setError(
+          "Changing the token endpoint requires re-entering the client secret.",
+        );
+        return;
+      }
+    }
+
     // client_secret is write-only — only send when the admin entered a new one.
     if (editForm.clientSecret.trim()) {
       payload.client_secret = editForm.clientSecret;

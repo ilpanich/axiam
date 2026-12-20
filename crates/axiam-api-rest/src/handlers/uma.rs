@@ -59,6 +59,12 @@ impl actix_web::FromRequest for ProtectionApiToken {
         Box::pin(async move {
             let admitted = async {
                 let pat = extract_pat(&req)?;
+                // RFC 9449 §11.1: the proof `parse_validated_claims` verified
+                // is made single-use here, after the token is accepted, the
+                // same write the user, service-account and principal
+                // extractors make (N16). DPoP binds no body, so an unrecorded
+                // proof replays against any body within its iat window.
+                crate::extractors::auth::record_pending_dpop_proof(&req).await?;
                 // SA-13 / SR1-7: an OAuth2 client's token has no session for a
                 // suspension to revoke, so its tenant is asked here, on every
                 // request: a suspended tenant's token is refused

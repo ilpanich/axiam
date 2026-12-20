@@ -200,6 +200,16 @@ pub(crate) struct PendingDpopProof {
     pub(crate) proof: axiam_oauth2::dpop::VerifiedDpopProof,
 }
 
+/// [`record_verified_proof`] for an extractor that holds only the request: reads
+/// the stashed [`PendingDpopProof`] and the registered [`DpopReplayGuard`].
+pub(crate) async fn record_pending_dpop_proof(req: &HttpRequest) -> Result<(), AxiamApiError> {
+    let pending = req.extensions().get::<PendingDpopProof>().cloned();
+    let guard = req
+        .app_data::<web::Data<Arc<dyn DpopReplayGuard>>>()
+        .map(|d| d.get_ref().clone());
+    record_verified_proof(pending, guard).await
+}
+
 /// Make a verified DPoP proof single-use (RFC 9449 §11.1).
 ///
 /// A no-op for every request that presented no proof, which is every request
@@ -2794,6 +2804,148 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=\n\
                 "{family}"
             );
         }
+    }
+
+    /// A guard with real memory: the first sight of a `(jkt, jti)` is recorded,
+    /// every later one is a replay.
+    #[derive(Default)]
+    struct MemoryGuard(std::sync::Mutex<std::collections::HashSet<(String, String)>>);
+
+    impl DpopReplayGuard for MemoryGuard {
+        fn record_proof<'a>(
+            &'a self,
+            _tenant_id: Uuid,
+            jkt: &'a str,
+            jti: &'a str,
+            _expires_at: chrono::DateTime<chrono::Utc>,
+        ) -> Pin<Box<dyn Future<Output = Result<(), AxiamError>> + Send + 'a>> {
+            let fresh = self
+                .0
+                .lock()
+                .unwrap()
+                .insert((jkt.to_owned(), jti.to_owned()));
+            Box::pin(async move {
+                if fresh {
+                    Ok(())
+                } else {
+                    Err(AxiamError::ReplayDetected)
+                }
+            })
+        }
+    }
+
+    fn client_token_with_scope(config: &AuthConfig, scope: &str) -> String {
+        issue_client_credentials_token(
+            "resource-server",
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            &[scope.to_owned()],
+            config,
+        )
+        .unwrap()
+    }
+
+    fn pending_proof(jti: &str) -> PendingDpopProof {
+        PendingDpopProof {
+            tenant_id: Uuid::new_v4(),
+            proof: axiam_oauth2::dpop::VerifiedDpopProof {
+                jkt: "jkt".into(),
+                jti: jti.into(),
+                iat: chrono::Utc::now().timestamp(),
+            },
+        }
+    }
+
+    /// N16 / SB-17: the UMA Protection API and SSF receiver extractors verify a
+    /// DPoP proof through `parse_validated_claims`, so they owe the same
+    /// RFC 9449 §11.1 single-use write as every other resource extractor. A
+    /// proof presented twice (DPoP binds no body) is refused the second time,
+    /// and a missing guard fails closed.
+    #[actix_rt::test]
+    async fn a_dpop_proof_is_single_use_on_the_uma_pat_and_ssf_receiver_extractors() {
+        use crate::handlers::{ssf::SsfReceiverToken, uma::ProtectionApiToken};
+
+        let config = test_auth_config();
+        let pat = client_token_with_scope(&config, "uma_protection");
+        let receiver = client_token_with_scope(&config, "ssf.manage");
+
+        let request = |token: &str, guard: Option<Arc<dyn DpopReplayGuard>>, jti: &str| {
+            let mut req = bearer_request(&config, token);
+            if let Some(guard) = guard {
+                req = req.app_data(web::Data::new(guard));
+            }
+            let req = req.to_http_request();
+            req.extensions_mut().insert(pending_proof(jti));
+            req
+        };
+
+        // A guard that has seen everything refuses the first use, so the
+        // extractor must consult it at all.
+        let seen: Arc<dyn DpopReplayGuard> = Arc::new(AlwaysReplayed);
+        let req = request(&pat, Some(seen.clone()), "j");
+        assert!(
+            ProtectionApiToken::extract(&req).await.is_err(),
+            "UMA PAT: a replayed proof must be refused"
+        );
+        assert_eq!(
+            verdict_of(&req),
+            Some(axiam_auth::carrier::AuthVerdict::Refused)
+        );
+        let req = request(&receiver, Some(seen), "j");
+        assert!(
+            SsfReceiverToken::extract(&req).await.is_err(),
+            "SSF receiver: a replayed proof must be refused"
+        );
+        assert_eq!(
+            verdict_of(&req),
+            Some(axiam_auth::carrier::AuthVerdict::Refused)
+        );
+
+        // First use admitted, second use of the same proof refused.
+        let memory: Arc<dyn DpopReplayGuard> = Arc::new(MemoryGuard::default());
+        assert!(
+            ProtectionApiToken::extract(&request(&pat, Some(memory.clone()), "p1"))
+                .await
+                .is_ok(),
+            "UMA PAT: the first use is admitted"
+        );
+        assert!(
+            ProtectionApiToken::extract(&request(&pat, Some(memory.clone()), "p1"))
+                .await
+                .is_err(),
+            "UMA PAT: the second use of the same proof is refused"
+        );
+        assert!(
+            SsfReceiverToken::extract(&request(&receiver, Some(memory.clone()), "s1"))
+                .await
+                .is_ok(),
+            "SSF receiver: the first use is admitted"
+        );
+        assert!(
+            SsfReceiverToken::extract(&request(&receiver, Some(memory), "s1"))
+                .await
+                .is_err(),
+            "SSF receiver: the second use of the same proof is refused"
+        );
+
+        // No guard registered: a verified proof cannot be made single-use, so
+        // it is refused rather than served.
+        assert!(
+            ProtectionApiToken::extract(&request(&pat, None, "p2"))
+                .await
+                .is_err(),
+            "UMA PAT: no guard must fail closed"
+        );
+        assert!(
+            SsfReceiverToken::extract(&request(&receiver, None, "s2"))
+                .await
+                .is_err(),
+            "SSF receiver: no guard must fail closed"
+        );
+
+        // An unbound token presents no proof, so it is untouched.
+        let req = bearer_request(&config, &pat).to_http_request();
+        assert!(ProtectionApiToken::extract(&req).await.is_ok());
     }
 
     /// An admitted machine token leaves no refusal, and the verdict-only mark

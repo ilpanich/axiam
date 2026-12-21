@@ -114,11 +114,11 @@ impl ScimError {
         Self::with_type(StatusCode::BAD_REQUEST, "tooMany", detail)
     }
 
-    /// 413 with `scimType: tooLarge` — the request body exceeds
-    /// [`crate::routes::SCIM_MAX_BODY_BYTES`]. RFC 7644 §3.12 defines no
-    /// `scimType` for 413; `tooLarge` mirrors `tooMany` for the byte bound.
+    /// 413 — the request body exceeds [`crate::routes::SCIM_MAX_BODY_BYTES`].
+    /// RFC 7644 §3.12 defines no `scimType` for 413, so none is sent: an
+    /// invented value would be one a conformant client cannot interpret.
     pub fn payload_too_large(detail: impl Into<String>) -> Self {
-        Self::with_type(StatusCode::PAYLOAD_TOO_LARGE, "tooLarge", detail)
+        Self::new(StatusCode::PAYLOAD_TOO_LARGE, detail)
     }
 
     /// RFC 7644 §3.12: 501 Not Implemented — bulk operations and complex

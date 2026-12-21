@@ -13,7 +13,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the `uma-ticket` grant refuses (`invalid_grant`) a `claim_token` that is not a user token, whose
   session is revoked or expired, or whose account is locked, inactive or deleted, and the RPT now
   carries that session as `sid`, so a logout or session revocation ends it at once (introspection
-  reports it inactive) instead of at its `exp`.
+  reports it inactive) instead of at its `exp`. A `claim_token` must name a live session: a
+  device-grant user token and a token minted by a token exchange before this release are refused. Every `claim_token` refusal answers one `error_description` (locked, revoked and
+  "not a user token" are indistinguishable to the client) and is audited (`uma.rpt_refused`); a
+  datastore failure answers a generic `server_error` and logs the detail.
+- **An RPT is not a REST user credential (wave-5 review).** Since it carries `sid`, an RPT was
+  admitted as its user on `/api/v1` and on console-sign-in-only routes for up to 300 s. Any token
+  carrying UMA `permissions` is now refused (`401`) by the REST user extractors and keyed on its
+  address by the principal rate limiter. Introspection is unchanged.
+- **Same-domain token exchange checks the subject's session and account (wave-5 review, N3
+  pattern).** `/oauth2/token` with the token-exchange grant refuses (`invalid_grant`) a user
+  `subject_token` (or user `actor_token`) whose session is revoked or expired or that names no
+  session (device-grant user tokens, exchanged tokens minted before this release), or whose
+  account is locked, inactive or deleted. The exchanged token now carries the subject's session
+  as `sid`, so it ends with that session; it still carries `client_id`, so console-sign-in-only
+  routes refuse it (`403`). Service-account and client subjects are unchanged.
+- **`sign-csr` extension allow-list and issued-leaf profile check (SB-21, N7).**
+  `POST /api/v1/certificates/sign-csr` answers `400` for a CSR requesting any extension other than
+  `basicConstraints` and a `subjectKeyIdentifier` whose value is the key's own identifier (SHA-1,
+  or SHA-256 truncated to 160 bits, of the public key) — the SKI OpenSSL and Windows `certreq`
+  add by default. Microsoft template extensions, CRL distribution points, AIA, policies and any
+  private OID are refused. Every issued leaf, on both custodians and both issuance paths, is
+  checked against AXIAM's leaf profile (basicConstraints, keyUsage, extendedKeyUsage,
+  subjectAltName, SKI, AKI, CRL distribution points, Freshest CRL, AIA, certificate policies; not
+  a CA) before it is stored; under `vault_pki`, a leaf that fails the check is revoked in Vault and
+  the request fails. One unexpected extension in Vault's output stops issuance under that CA.
+- **SCIM request bounds (SB-22, N25).** `/scim/v2` refuses a JSON body over 64 KiB with `413` in
+  the SCIM error envelope (no `scimType`; RFC 7644 defines none for 413). A Group `PATCH` with
+  more than 100 operations or 1,000 member changes is `400` `scimType: tooMany` and applies
+  nothing.
+- **Moving a federation endpoint needs the client secret (SB-19, N18).**
+  `PUT /api/v1/federation-configs/{id}` answers `400` when a non-SAML config's `metadata_url`,
+  `token_endpoint` or `userinfo_endpoint` moves to a new value without `client_secret` in the same
+  request (the userinfo endpoint receives every signing-in user's upstream access token). The 400
+  is now in the OpenAPI document.
+- **mTLS trust-anchor reload keeps an operator's bundle and fails closed (SB-20, N19).** A REST
+  listener whose `client_ca_path` the operator set — including one naming the default bundle
+  path beside the server certificate — re-reads that file on a CA flag change instead of
+  installing the flagged set, and boot never writes over it. Under `client_auth = required` on the
+  flagged-CA bundle, un-flagging the last CA installs a verifier that still requests a client
+  certificate and refuses every one (every client is refused until a CA is flagged again); the
+  next boot in that state refuses to start, as before. A REST-side reload failure no longer skips
+  the gRPC listener's reload.
 - **Account-linking review follow-ups (U-1, U-2a, U-2b).** Linking or unlinking a sign-in
   provider now always proves the caller's password: a directory account's by a bind to its
   directory (the exemption for a directory account without a second factor is gone), and an

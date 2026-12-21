@@ -21,14 +21,16 @@ use axiam_auth::token::{
 use axiam_core::models::oauth2_client::AuthnRequestParamsMode;
 use axiam_core::models::oauth2_client::CreateOAuth2Client;
 use axiam_core::models::organization::CreateOrganization;
+use axiam_core::models::session::CreateSession;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
 use axiam_core::repository::{
-    OAuth2ClientRepository, OrganizationRepository, TenantRepository, UserRepository,
+    OAuth2ClientRepository, OrganizationRepository, SessionRepository, TenantRepository,
+    UserRepository,
 };
 use axiam_db::repository::{
-    SurrealOAuth2ClientRepository, SurrealOrganizationRepository, SurrealTenantRepository,
-    SurrealUserRepository,
+    SurrealOAuth2ClientRepository, SurrealOrganizationRepository, SurrealSessionRepository,
+    SurrealTenantRepository, SurrealUserRepository,
 };
 use axiam_oauth2::token_exchange::{
     MAY_IMPERSONATE_GRANT, TOKEN_EXCHANGE_GRANT_TYPE, TOKEN_TYPE_ACCESS_TOKEN,
@@ -70,6 +72,9 @@ struct Fixture {
     tenant_id: Uuid,
     org_id: Uuid,
     user_id: Uuid,
+    /// The user's live sign-in session. A user subject (or actor) token must
+    /// name a live session to be exchanged (wave-5 review F2, the N3 rule).
+    session_id: Uuid,
     /// Registered for the exchange grant, scopes {read, write}.
     client_id: String,
     client_secret: String,
@@ -121,6 +126,22 @@ async fn setup() -> Fixture {
                 ..Default::default()
             },
         )
+        .await
+        .unwrap();
+
+    let session = SurrealSessionRepository::new(db.clone())
+        .create(CreateSession {
+            tenant_id: tenant.id,
+            user_id: user.id,
+            token_hash: Uuid::new_v4().to_string(),
+            ip_address: None,
+            user_agent: None,
+            expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+            authenticated_at: chrono::Utc::now(),
+            amr: vec![],
+            browser_token_hash: None,
+            lineage_id: None,
+        })
         .await
         .unwrap();
 
@@ -199,6 +220,7 @@ async fn setup() -> Fixture {
         tenant_id: tenant.id,
         org_id: org.id,
         user_id: user.id,
+        session_id: session.id,
         client_id: client.client_id,
         client_secret: secret,
         imp_client_id: imp_client.client_id,
@@ -206,7 +228,8 @@ async fn setup() -> Fixture {
     }
 }
 
-/// Mint a subject token for the seeded user with the given scopes.
+/// Mint a subject token for the seeded user with the given scopes: a console
+/// sign-in's token, whose `jti` is its live session's id.
 fn subject_token(f: &Fixture, scopes: &[&str]) -> String {
     let scopes: Vec<String> = scopes.iter().map(|s| (*s).to_string()).collect();
     issue_access_token(
@@ -215,7 +238,7 @@ fn subject_token(f: &Fixture, scopes: &[&str]) -> String {
         f.org_id,
         &scopes,
         &f.auth,
-        Uuid::new_v4().to_string(),
+        f.session_id.to_string(),
         AUD_USER,
     )
     .unwrap()
@@ -351,8 +374,14 @@ fn own_actor_token(f: &Fixture) -> String {
 }
 
 /// A user token from the code grant of `client_id`, carrying RFC 9068's
-/// `client_id` claim.
+/// `client_id` claim and the user's live session as `sid`.
 fn code_grant_token(f: &Fixture, client_id: &str) -> String {
+    client_user_token(f, client_id, Some(f.session_id))
+}
+
+/// A user token minted for `client_id`, naming `session` as `sid` (`None` is
+/// the device grant's shape: a client's user token that names no session).
+fn client_user_token(f: &Fixture, client_id: &str, session: Option<Uuid>) -> String {
     issue_access_token_for_client(
         f.user_id,
         f.tenant_id,
@@ -364,7 +393,7 @@ fn code_grant_token(f: &Fixture, client_id: &str) -> String {
         None,
         None,
         Some(client_id),
-        None,
+        session,
         &[],
     )
     .unwrap()
@@ -1350,4 +1379,183 @@ async fn a_token_pre_issue_patch_enriches_the_same_domain_exchange() {
     assert_eq!(status, 200, "{body:?}");
     let claims = decode_claims(body["access_token"].as_str().unwrap());
     assert_eq!(claims["ext"]["region"], "eu", "{claims:?}");
+}
+
+// ---------------------------------------------------------------------------
+// Wave-5 review F2 — the N3 rule on same-domain exchange: a user subject (or
+// actor) must name a live session of an account that may still act, and the
+// exchanged token ends with that session.
+// ---------------------------------------------------------------------------
+
+/// Invalidate the fixture user's session (a logout).
+async fn log_out(f: &Fixture) {
+    SurrealSessionRepository::new(f.db.clone())
+        .invalidate(f.tenant_id, f.session_id)
+        .await
+        .unwrap();
+}
+
+/// A logged-out user's still-unexpired token buys no exchanged token, by
+/// delegation or by impersonation.
+#[actix_web::test]
+async fn a_logged_out_subject_is_refused() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let delegation = subject_params(&f, &["read"]);
+    let impersonation = subject_only_params(&f, &["read"]);
+    log_out(&f).await;
+
+    for (client_id, secret, params) in [
+        (&f.client_id, &f.client_secret, delegation),
+        (&f.imp_client_id, &f.imp_client_secret, impersonation),
+    ] {
+        let (status, body) = exchange!(app, f, client_id, secret, params);
+        assert_eq!(
+            status, 400,
+            "a logged-out subject token was exchanged: {body}"
+        );
+        assert_eq!(body["error"], "invalid_grant", "{body}");
+        assert!(body.get("access_token").is_none(), "{body}");
+    }
+}
+
+/// A locked account's token buys nothing either.
+#[actix_web::test]
+async fn a_locked_subject_is_refused() {
+    let f = setup().await;
+    let app = test_app!(f);
+    SurrealUserRepository::new(f.db.clone())
+        .update(
+            f.tenant_id,
+            f.user_id,
+            UpdateUser {
+                status: Some(UserStatus::Locked),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let (status, body) = exchange!(
+        app,
+        f,
+        f.client_id,
+        f.client_secret,
+        subject_params(&f, &["read"])
+    );
+    assert_eq!(
+        status, 400,
+        "a locked account's token was exchanged: {body}"
+    );
+    assert_eq!(body["error"], "invalid_grant", "{body}");
+}
+
+/// A client's user token that names no session (the device grant's shape)
+/// cannot show it is live, so it is not exchanged.
+#[actix_web::test]
+async fn a_user_subject_naming_no_session_is_refused() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let sessionless = client_user_token(&f, &f.client_id, None);
+    let params = format!(
+        "&subject_token={}&subject_token_type={}&actor_token={}&actor_token_type={}&scope=read",
+        sessionless,
+        enc(TOKEN_TYPE_ACCESS_TOKEN),
+        own_actor_token(&f),
+        enc(TOKEN_TYPE_ACCESS_TOKEN)
+    );
+    let (status, body) = exchange!(app, f, f.client_id, f.client_secret, params);
+    assert_eq!(
+        status, 400,
+        "a sessionless user token was exchanged: {body}"
+    );
+    assert_eq!(body["error"], "invalid_grant", "{body}");
+}
+
+/// A delegation's user actor is held to the same rule: a logged-out user's
+/// code-grant token is not an actor.
+#[actix_web::test]
+async fn a_logged_out_user_actor_is_refused() {
+    let f = setup().await;
+    let app = test_app!(f);
+    // The subject is the exchanging client's own machine token (no session to
+    // check); the actor is the user's code-grant token for that client.
+    let actor = code_grant_token(&f, &f.client_id);
+    let params = format!(
+        "&subject_token={}&subject_token_type={}&actor_token={}&actor_token_type={}&scope=read",
+        own_actor_token(&f),
+        enc(TOKEN_TYPE_ACCESS_TOKEN),
+        actor,
+        enc(TOKEN_TYPE_ACCESS_TOKEN)
+    );
+    let (status, body) = exchange!(app, f, f.client_id, f.client_secret, params.clone());
+    assert_eq!(status, 200, "the live actor is accepted: {body}");
+
+    log_out(&f).await;
+    let (status, body) = exchange!(app, f, f.client_id, f.client_secret, params);
+    assert_eq!(status, 400, "a logged-out actor was accepted: {body}");
+    assert_eq!(body["error"], "invalid_grant", "{body}");
+}
+
+/// The exchanged token names the subject's session as `sid`, so it ends with
+/// that session (introspection reports it inactive at once) instead of living
+/// to its `exp`.
+#[actix_web::test]
+async fn an_exchanged_token_ends_with_the_subjects_session() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let (status, body) = exchange!(
+        app,
+        f,
+        f.imp_client_id,
+        f.imp_client_secret,
+        subject_only_params(&f, &["read"])
+    );
+    assert_eq!(status, 200, "{body}");
+    let token = body["access_token"].as_str().unwrap().to_owned();
+    assert_eq!(
+        decode_claims(&token)["sid"],
+        f.session_id.to_string(),
+        "the exchanged token must carry the subject's session"
+    );
+    assert_eq!(
+        introspect!(app, f, f.imp_client_id, f.imp_client_secret, token)["active"],
+        true
+    );
+
+    log_out(&f).await;
+    assert_eq!(
+        introspect!(app, f, f.imp_client_id, f.imp_client_secret, token)["active"],
+        false,
+        "an exchanged token must not outlive the session it rests on"
+    );
+}
+
+/// With a session the exchanged token is still minted for a client
+/// (`client_id`), so an approval surface refuses it as it refuses every token
+/// a client holds (F1: it gains no console reach).
+#[actix_web::test]
+async fn an_exchanged_token_is_not_a_console_sign_in() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let (status, body) = exchange!(
+        app,
+        f,
+        f.imp_client_id,
+        f.imp_client_secret,
+        subject_only_params(&f, &["read"])
+    );
+    assert_eq!(status, 200, "{body}");
+    let token = body["access_token"].as_str().unwrap().to_owned();
+
+    let req = test::TestRequest::post()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri("/api/v1/auth/mfa/enroll")
+        .insert_header(("Authorization", format!("Bearer {token}")))
+        .to_request();
+    let status = test::call_service(&app, req).await.status().as_u16();
+    assert_eq!(
+        status, 403,
+        "an exchanged token reached a console-sign-in-only route"
+    );
 }

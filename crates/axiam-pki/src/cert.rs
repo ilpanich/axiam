@@ -572,6 +572,8 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
                 let cert = ee_params.signed_by(&ee_key_pair, &ca_issuer).map_err(|e| {
                     AxiamError::Certificate(format!("certificate signing failed: {e}"))
                 })?;
+                // Defence in depth, as on the CSR path (wave-5 review F3(d)).
+                assert_leaf_profile_der(cert.der())?;
 
                 let public_cert_pem = cert.pem();
                 let fingerprint = compute_fingerprint(cert.der());
@@ -669,7 +671,7 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
         // row built from the request would claim a window the certificate does
         // not have — and the fingerprint has to be of the real bytes or every
         // lookup by fingerprint misses.
-        let issued = parse_issued_leaf(&signed.certificate_pem)?;
+        let issued = accept_remote_leaf(store, &key_ref, &signed.certificate_pem).await?;
 
         Ok(LeafMaterial {
             private_key_pem,
@@ -711,11 +713,13 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
     ///   [`Self::MIN_CSR_RSA_MODULUS_BITS`] bits. The modulus is measured, not
     ///   taken from a label.
     /// - **The extensions** are AXIAM's. A CSR requesting any extension other
-    ///   than `basicConstraints` (`subjectAltName`, `keyUsage`,
-    ///   `extendedKeyUsage`, CRL distribution points, AIA, policies, a private
+    ///   than `basicConstraints` and a `subjectKeyIdentifier` naming its own
+    ///   key (`subjectAltName`, `keyUsage`, `extendedKeyUsage`, CRL
+    ///   distribution points, AIA, policies, a Microsoft template, a private
     ///   OID) is refused by name rather than silently stripped. A CSR asking to
     ///   be an unconstrained CA comes back a leaf, and the issued certificate
-    ///   is checked against the leaf profile before it is stored.
+    ///   is checked against the leaf profile before it is stored, on both
+    ///   custodians; a remote signer's leaf that fails it is revoked there.
     /// - **The validity, the issuer and the tenant** come from
     ///   [`Self::prepare_leaf_issuance`], the same function `generate` uses, so
     ///   the two paths cannot drift on a revoked CA, an expired one, a CA
@@ -852,7 +856,7 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
                 .await?;
             // What the signer produced, not what was asked for: a remote signer
             // caps a TTL to its mount's own maximum without failing the call.
-            let issued = parse_issued_leaf(&signed.certificate_pem)?;
+            let issued = accept_remote_leaf(store, &key_ref, &signed.certificate_pem).await?;
             let chain = (!signed.chain_pem.is_empty()).then(|| join_pem(&signed.chain_pem));
             (
                 signed.certificate_pem,
@@ -922,6 +926,12 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
                     let cert = params.signed_by(&public_key, &ca_issuer).map_err(|e| {
                         AxiamError::Certificate(format!("certificate signing failed: {e}"))
                     })?;
+                    // The same leaf-profile check a remote signer's output
+                    // faces (wave-5 review F3(d)). The parameters above are
+                    // AXIAM's own, so this is defence in depth: a change to
+                    // `leaf_params` that added an extension outside the profile
+                    // fails here rather than reaching a relying party.
+                    assert_leaf_profile_der(cert.der())?;
                     let pem = cert.pem();
                     let fingerprint = compute_fingerprint(cert.der());
                     Ok((pem, fingerprint))
@@ -1551,8 +1561,14 @@ fn san_types(sans: &[RequestedName]) -> AxiamResult<Vec<SanType>> {
 
 /// Extension OIDs an issued leaf may carry, whichever custodian signed it:
 /// basicConstraints, keyUsage, extendedKeyUsage, subjectAltName, subject and
-/// authority key identifiers, CRL distribution points, authority information
-/// access and certificate policies.
+/// authority key identifiers, CRL distribution points, Freshest CRL (the
+/// delta-CRL pointer, wave-5 review F3(b)), authority information access and
+/// certificate policies.
+///
+/// Strict on purpose (maintainer decision): the list is inferred from the code
+/// and from what Vault documents, not measured against Vault's output, so an
+/// extension outside it stops issuance under that CA rather than reaching a
+/// relying party.
 const LEAF_EXTENSION_ALLOW_LIST: &[&str] = &[
     "2.5.29.19",
     "2.5.29.15",
@@ -1561,9 +1577,73 @@ const LEAF_EXTENSION_ALLOW_LIST: &[&str] = &[
     "2.5.29.14",
     "2.5.29.35",
     "2.5.29.31",
+    "2.5.29.46",
     "1.3.6.1.5.5.7.1.1",
     "2.5.29.32",
 ];
+
+/// [`assert_leaf_profile`] over a DER certificate the in-process signer just
+/// produced.
+fn assert_leaf_profile_der(der: &[u8]) -> AxiamResult<()> {
+    let (_, cert) = X509Certificate::from_der(der).map_err(|e| {
+        AxiamError::Certificate(format!("the signed certificate does not parse: {e}"))
+    })?;
+    assert_leaf_profile(&cert)
+}
+
+/// Read back a leaf a remote signer (`vault_pki`) issued, and when AXIAM
+/// refuses it — outside the leaf profile, or unreadable — revoke it at the
+/// signer before answering the refusal (wave-5 review F3(c)).
+///
+/// `sign-verbatim` keeps what it issues, so a refused leaf would otherwise
+/// stay valid on the signer's side: AXIAM stores no row for it and its CRL
+/// would never name it. The revocation uses the same custodian call and the
+/// same bounded attempts as revoking a stored leaf; a failure is logged with
+/// the serial, for an operator to revoke by hand, and does not change the
+/// answer — the leaf is refused either way.
+async fn accept_remote_leaf(
+    store: &dyn axiam_core::ca_keys::CaKeyStore,
+    key_ref: &axiam_core::ca_keys::CaKeyRef,
+    certificate_pem: &str,
+) -> AxiamResult<IssuedLeaf> {
+    let refusal = match parse_issued_leaf(certificate_pem) {
+        Ok(issued) => return Ok(issued),
+        Err(refusal) => refusal,
+    };
+    let serial = match serial_hex(certificate_pem) {
+        Ok(serial) => serial,
+        Err(e) => {
+            tracing::error!(
+                error = %e,
+                refusal = %refusal,
+                "the signer returned a certificate AXIAM refused and whose serial cannot be \
+                 read, so it could not be revoked at the signer"
+            );
+            return Err(refusal);
+        }
+    };
+    let deadline = tokio::time::Instant::now() + CUSTODIAN_REVOKE_BUDGET;
+    match attempt_custodian(CUSTODIAN_REVOKE_ATTEMPTS, deadline, || {
+        store.revoke_signed(key_ref, &serial)
+    })
+    .await
+    {
+        Ok(()) => tracing::warn!(
+            serial = %serial,
+            refusal = %refusal,
+            "the signer returned a certificate outside AXIAM's leaf profile; it was not \
+             stored and was revoked at the signer"
+        ),
+        Err(reason) => tracing::error!(
+            serial = %serial,
+            refusal = %refusal,
+            reason = %crate::vault_forward::sanitise_reason(&reason),
+            "the signer returned a certificate outside AXIAM's leaf profile; it was not \
+             stored, and revoking it at the signer FAILED — revoke this serial by hand"
+        ),
+    }
+    Err(refusal)
+}
 
 /// Refuse an issued certificate that is not an end-entity leaf of the shape
 /// AXIAM asks for (SB-21, N7). The CSR inspection is the first line; this is
@@ -1658,6 +1738,35 @@ mod tests {
             p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
         }));
         assert!(ca.is_err(), "a CA certificate is refused as a leaf");
+    }
+
+    /// Wave-5 review F3(b): the profile stays strict, but a Freshest CRL
+    /// (delta-CRL distribution point, 2.5.29.46) is part of it — Vault and
+    /// common CAs may publish one beside the CRL distribution point.
+    #[test]
+    fn a_freshest_crl_pointer_is_part_of_the_leaf_profile() {
+        // `FreshestCRL ::= CRLDistributionPoints`:
+        // SEQUENCE { SEQUENCE { [0] { [0] { [6] uri } } } }
+        let uri = b"http://crl.example.test/delta.crl";
+        let wrap = |tag: u8, body: Vec<u8>| -> Vec<u8> {
+            let mut out = vec![tag, body.len() as u8];
+            out.extend(body);
+            out
+        };
+        let mut general_name = vec![0x86, uri.len() as u8];
+        general_name.extend_from_slice(uri);
+        let freshest = wrap(0x30, wrap(0x30, wrap(0xa0, wrap(0xa0, general_name))));
+        let leaf = parse_issued_leaf(&leaf_pem(|p| {
+            p.custom_extensions
+                .push(rcgen::CustomExtension::from_oid_content(
+                    &[2, 5, 29, 46],
+                    freshest,
+                ));
+        }));
+        assert!(
+            leaf.is_ok(),
+            "a Freshest CRL pointer is part of the leaf profile"
+        );
     }
 
     #[test]

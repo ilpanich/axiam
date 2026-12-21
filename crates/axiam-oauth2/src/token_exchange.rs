@@ -454,6 +454,10 @@ fn parse_scopes(raw: Option<&str>) -> Option<Vec<String>> {
 /// this door as it refuses the others. Both absent for a caller that has none
 /// (the default), which is what the tests of the exchange's own arithmetic
 /// pass.
+///
+/// The caller of a token exchange is the **exchanging backend** (a server
+/// calling `/oauth2/token` with its client credentials), so `ip_address` and
+/// `user_agent` are that backend's, never the end user's.
 #[derive(Debug, Clone, Default)]
 pub struct ExchangeOrigin {
     pub ip_address: Option<String>,
@@ -468,6 +472,43 @@ fn pre_issue_subject_kind(kind: SubjectKind) -> &'static str {
         SubjectKind::OAuth2Client => "oauth2_client",
     }
 }
+
+/// Whether the user a same-domain subject or actor token names is still live
+/// (wave-5 review F2, the N3 rule the uma-ticket grant applies to its
+/// `claim_token`): the session the token names, then the account.
+///
+/// A seam rather than repositories in this crate: the session check is the
+/// one the REST extractor and introspection use
+/// (`axiam_api_rest::SessionValidator`), and the account read is the cached one
+/// every grant makes. The REST state implements it over both.
+pub trait SubjectLiveness: Send + Sync {
+    /// Whether a non-expired, non-revoked session `session_id` exists in
+    /// `tenant_id`.
+    fn session_is_live<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        session_id: Uuid,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
+
+    /// The account `user_id` names in `tenant_id`, as the user repository
+    /// reads it.
+    fn account<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = axiam_core::error::AxiamResult<axiam_core::models::user::User>>
+                + Send
+                + 'a,
+        >,
+    >;
+}
+
+/// The one `error_description` every liveness refusal answers: whether the
+/// session ended, names none, or the account may no longer act is the audit
+/// log's business, not the caller's.
+const SUBJECT_NOT_LIVE: &str = "subject token is not valid";
 
 /// Token-exchange service.
 #[derive(Clone)]
@@ -500,6 +541,11 @@ pub struct TokenExchangeService<TR> {
     /// `TokenService::reactor_gate` is: a deployment without reactors holds the
     /// no-op gate, so every exchange runs the same code.
     reactor_gate: axiam_core::models::reactor::SharedReactorGate,
+    /// Wave-5 review F2 — the session and account check a user subject or
+    /// actor token faces. `None` refuses every user subject (`server_error`),
+    /// as an unwired role source refuses `roles`: a deployment that forgot to
+    /// wire it fails closed rather than exchanging a logged-out user's token.
+    liveness: Option<std::sync::Arc<dyn SubjectLiveness>>,
 }
 
 impl<TR> TokenExchangeService<TR>
@@ -515,7 +561,89 @@ where
             scope_authority: None,
             role_source: crate::roles_claim::unwired(),
             reactor_gate: axiam_core::models::reactor::noop_reactor_gate(),
+            liveness: None,
         }
+    }
+
+    /// Install the subject liveness check (wave-5 review F2). Until one is
+    /// installed a user subject or actor token is refused with
+    /// `server_error`.
+    #[must_use]
+    pub fn with_subject_liveness(mut self, liveness: std::sync::Arc<dyn SubjectLiveness>) -> Self {
+        self.liveness = Some(liveness);
+        self
+    }
+
+    /// The N3 rule for a same-domain user token (wave-5 review F2): it names a
+    /// live session of an account that may still act. Answers the session id
+    /// the exchanged token is stamped with; `None` for a token that is not a
+    /// user's (a client's or a service account's names no session and is
+    /// unchanged).
+    ///
+    /// Every refusal is the same `invalid_grant`; the reason is logged for the
+    /// audit trail. A datastore failure is a generic `server_error`, its
+    /// detail logged and never sent.
+    async fn live_user_session(
+        &self,
+        tenant_id: Uuid,
+        client_id: &str,
+        role: &'static str,
+        claims: &axiam_auth::token::AccessTokenClaims,
+    ) -> Result<Option<Uuid>, OAuth2Error> {
+        if claims.sub_kind != SubjectKind::User {
+            return Ok(None);
+        }
+        let refuse = |reason: &str| {
+            tracing::info!(
+                target: "axiam::audit",
+                event = "oauth2.token_exchange.subject_refused",
+                tenant_id = %tenant_id,
+                client_id = %client_id,
+                token = role,
+                subject = %claims.sub,
+                reason = %reason,
+                "token exchange refused: the user token is not live"
+            );
+            OAuth2Error::InvalidGrant(SUBJECT_NOT_LIVE.into())
+        };
+        let Some(liveness) = self.liveness.as_ref() else {
+            tracing::error!(
+                "token exchange: no subject liveness check is wired; refusing a user token"
+            );
+            return Err(OAuth2Error::ServerError("server error".into()));
+        };
+        let Ok(user_id) = Uuid::parse_str(&claims.sub) else {
+            return Err(refuse("the subject is not a user id"));
+        };
+        // `sid`, else the `jti` of a console sign-in token; a user token of a
+        // grant that names no session (device grant, an exchanged token from
+        // before F2) has none and cannot show it is live.
+        let session_id = match claims.session_reference().map(Uuid::parse_str) {
+            Some(Ok(session_id)) => session_id,
+            _ => return Err(refuse("the token names no session")),
+        };
+        if !liveness.session_is_live(tenant_id, session_id).await {
+            return Err(refuse("the session is revoked or expired"));
+        }
+        match liveness.account(tenant_id, user_id).await {
+            Ok(account) => {
+                if let Err(reason) = axiam_auth::service::account_may_act(&account) {
+                    return Err(refuse(&format!("the account may not act: {reason}")));
+                }
+            }
+            Err(axiam_core::error::AxiamError::NotFound { .. }) => {
+                return Err(refuse("the account does not exist"));
+            }
+            Err(e) => {
+                tracing::error!(
+                    tenant_id = %tenant_id,
+                    error = %e,
+                    "token exchange: the subject's account could not be read"
+                );
+                return Err(OAuth2Error::ServerError("server error".into()));
+            }
+        }
+        Ok(Some(session_id))
     }
 
     /// Install the reactor gate (X1, SB-18). Until one is installed the no-op
@@ -779,6 +907,14 @@ where
             ));
         }
 
+        // Wave-5 review F2 (the N3 rule): the signature and `exp` alone would
+        // let a logged-out or locked user's unexpired token buy a new one. A
+        // user subject must name a live session of an account that may act,
+        // and the exchanged token names that session, so it ends with it.
+        let subject_session = self
+            .live_user_session(tenant_id, &client.client_id, "subject", &subject)
+            .await?;
+
         // No unbounded re-exchange. A token already carrying a full `act`
         // chain cannot be exchanged again — otherwise the chain, and the
         // token, grows one re-exchange at a time.
@@ -818,6 +954,10 @@ where
                         "actor_token was not issued to the exchanging client".into(),
                     ));
                 }
+                // F2: a user actor (a code-grant token of this client) is held
+                // to the same rule as a user subject.
+                self.live_user_session(tenant_id, &client.client_id, "actor", &actor)
+                    .await?;
                 (ExchangeKind::Delegation, Some(actor.sub))
             }
             None => {
@@ -969,6 +1109,10 @@ where
             // read as "issued to" by `actor_token_client`.
             &client.client_id,
         )
+        // F2: the subject's session, so the exchanged token ends with it
+        // (introspection and REST admission read `sid`). `None` for a
+        // client's or service account's subject, which names no session.
+        .session(subject_session)
         .roles(roles)
         .ext(ext)
         .issue(&self.minting_config(issuer))
@@ -1747,6 +1891,60 @@ mod tests {
                 900,
             )
             .with_external_subjects(resolver, authority)
+            .with_subject_liveness(Arc::new(LiveSubjects))
+        }
+
+        /// Every user session live and every account active (wave-5 review
+        /// F2): these tests are about the external path and the actor rule,
+        /// which a user subject reaches only past the liveness check.
+        struct LiveSubjects;
+
+        impl SubjectLiveness for LiveSubjects {
+            fn session_is_live<'a>(
+                &'a self,
+                _tenant_id: Uuid,
+                _session_id: Uuid,
+            ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+                Box::pin(async { true })
+            }
+
+            fn account<'a>(
+                &'a self,
+                tenant_id: Uuid,
+                user_id: Uuid,
+            ) -> Pin<
+                Box<dyn Future<Output = AxiamResult<axiam_core::models::user::User>> + Send + 'a>,
+            > {
+                let now = chrono::Utc::now();
+                let user = axiam_core::models::user::User {
+                    id: user_id,
+                    tenant_id,
+                    username: "u".into(),
+                    email: "u@example.test".into(),
+                    // Not a credential: an unusable placeholder generated per run.
+                    password_hash: Uuid::new_v4().to_string(),
+                    status: axiam_core::models::user::UserStatus::Active,
+                    mfa_enabled: false,
+                    mfa_secret: None,
+                    totp_last_used_step: None,
+                    failed_login_attempts: 0,
+                    last_failed_login_at: None,
+                    locked_until: None,
+                    email_verified_at: None,
+                    deletion_pending: false,
+                    scheduled_purge_at: None,
+                    phone_number: None,
+                    phone_number_verified_at: None,
+                    address: None,
+                    directory_external_id: None,
+                    credential_changed_at: None,
+                    credential_version: 0,
+                    metadata: serde_json::json!({}),
+                    created_at: now,
+                    updated_at: now,
+                };
+                Box::pin(async move { Ok(user) })
+            }
         }
 
         fn request(token: String, scope: Option<&str>) -> TokenExchangeRequest {

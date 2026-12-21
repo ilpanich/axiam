@@ -1648,6 +1648,140 @@ async fn an_rpt_ends_with_the_session_it_was_minted_from() {
     );
 }
 
+/// Present `token` as a bearer credential to `uri` with `method`, and answer
+/// the status.
+macro_rules! present {
+    ($app:expr, $req:expr, $token:expr) => {{
+        let req = $req
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .insert_header(("Authorization", format!("Bearer {}", $token)))
+            .to_request();
+        test::call_service(&$app, req).await.status().as_u16()
+    }};
+}
+
+/// Wave-5 review F1. Since N3 an RPT names its session as `sid` and, like a
+/// console sign-in's token, carries no `client_id`. It must still never be a
+/// user credential on the REST API: neither on an ordinary `/api/v1` route
+/// nor on an approval surface ([`ConsoleSignIn`]). Introspection keeps
+/// reading it, and still ends it with the session.
+#[actix_web::test]
+async fn an_rpt_is_never_a_user_credential_on_the_rest_api() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let ticket = mint_view_ticket!(app, f);
+    let (status, body) = redeem!(
+        app,
+        f,
+        f.rs_client_id,
+        f.rs_client_secret,
+        ticket,
+        user_token(&f)
+    );
+    assert_eq!(status, 200, "redemption failed: {body}");
+    let rpt = body["access_token"].as_str().unwrap().to_string();
+
+    // The requesting party's own token is admitted on both routes, so a
+    // refusal below is about the RPT and not about the route or the session.
+    let own = user_token(&f);
+    assert_eq!(
+        present!(
+            app,
+            test::TestRequest::get().uri("/api/v1/account/consents"),
+            own
+        ),
+        200,
+        "the user's own token must reach /api/v1/account/consents"
+    );
+
+    let api = present!(
+        app,
+        test::TestRequest::get().uri("/api/v1/account/consents"),
+        rpt
+    );
+    assert!(
+        api == 401 || api == 403,
+        "an RPT was admitted as a user credential on /api/v1: {api}"
+    );
+    let console = present!(
+        app,
+        test::TestRequest::post().uri("/api/v1/auth/mfa/enroll"),
+        rpt
+    );
+    assert!(
+        console == 401 || console == 403,
+        "an RPT was admitted on a console-sign-in-only route: {console}"
+    );
+
+    // Introspection still reads it, and still ends it with the session.
+    assert_eq!(introspect!(app, f, rpt)["active"], true);
+    SurrealSessionRepository::new(f.db.clone())
+        .invalidate(f.tenant_id, f.session_id)
+        .await
+        .unwrap();
+    assert_eq!(introspect!(app, f, rpt)["active"], false);
+}
+
+/// Wave-5 review F5. Every claim_token refusal answers the same
+/// `error_description`, so a client cannot tell a locked account from a
+/// revoked session or a machine token.
+#[actix_web::test]
+async fn every_claim_token_refusal_answers_one_description() {
+    let f = setup().await;
+    let app = test_app!(f);
+
+    let ticket = mint_view_ticket!(app, f);
+    let machine = client_token(&f, &f.user_id.to_string(), &[]);
+    let (_, not_user) = redeem!(app, f, f.rs_client_id, f.rs_client_secret, ticket, machine);
+
+    SurrealUserRepository::new(f.db.clone())
+        .update(
+            f.tenant_id,
+            f.user_id,
+            UpdateUser {
+                status: Some(UserStatus::Locked),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let ticket = mint_view_ticket!(app, f);
+    let (_, locked) = redeem!(
+        app,
+        f,
+        f.rs_client_id,
+        f.rs_client_secret,
+        ticket,
+        user_token(&f)
+    );
+
+    SurrealSessionRepository::new(f.db.clone())
+        .invalidate(f.tenant_id, f.session_id)
+        .await
+        .unwrap();
+    let ticket = mint_view_ticket!(app, f);
+    let (_, revoked) = redeem!(
+        app,
+        f,
+        f.rs_client_id,
+        f.rs_client_secret,
+        ticket,
+        user_token(&f)
+    );
+
+    for body in [&not_user, &locked, &revoked] {
+        assert_eq!(body["error"], "invalid_grant", "{body}");
+    }
+    assert_eq!(
+        not_user["error_description"], locked["error_description"],
+        "a machine token and a locked account must be indistinguishable"
+    );
+    assert_eq!(
+        locked["error_description"], revoked["error_description"],
+        "a locked account and a revoked session must be indistinguishable"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // SB-18 (N17) — `token.pre_issue` on the uma-ticket grant (audit D-3)
 // ---------------------------------------------------------------------------

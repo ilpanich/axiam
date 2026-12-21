@@ -1444,7 +1444,8 @@ pub(crate) struct CsrFacts {
     /// The names of the requested extensions AXIAM refuses to sign over, in
     /// the order they appear. Empty when the request asks for none of them.
     ///
-    /// Every requested extension except `basicConstraints` (an allow-list, SB-21):
+    /// Every requested extension except `basicConstraints` and a
+    /// `subjectKeyIdentifier` naming the CSR's own key (an allow-list, SB-21):
     /// `subjectAltName`, `keyUsage` and `extendedKeyUsage` are named, as are
     /// the CRL distribution point, AIA and certificate policies extensions;
     /// anything else is reported by OID. All are refused rather than dropped.
@@ -1600,10 +1601,20 @@ pub(crate) fn inspect_csr(pem: &str) -> AxiamResult<CsrFacts> {
     // An allow-list, not a deny-list. Under `vault_pki` custody `sign-verbatim`
     // copies the CSR's extensions into the leaf, so anything let through here
     // (CRL distribution points, AIA/OCSP, certificate policies, a private
-    // identity-bearing OID) is asserted by the caller under the tenant signing
-    // CA. The only extension a CSR may carry is basicConstraints, which both
-    // custodians already neutralise (the in-process signer overwrites it and
-    // Vault ignores it, so a CA-requesting CSR comes back a leaf).
+    // identity-bearing OID, a Microsoft certificate template) is asserted by
+    // the caller under the tenant signing CA. A CSR may carry two extensions:
+    //
+    // - basicConstraints, which both custodians already neutralise (the
+    //   in-process signer overwrites it and Vault ignores it, so a
+    //   CA-requesting CSR comes back a leaf);
+    // - subjectKeyIdentifier (wave-5 review F3, maintainer decision), which
+    //   OpenSSL, Windows `certreq` and most BYOK tools add by default — but
+    //   only when its value is the key's own identifier
+    //   ([`is_key_identifier_of`]). The in-process signer discards the CSR's
+    //   extensions and computes its own; `sign-verbatim` may copy the CSR's
+    //   into the leaf (unmeasured against a real Vault), and binding the value
+    //   to the key means a copied one is still the key's identifier rather
+    //   than one the caller chose.
     //
     // Every extensionRequest attribute is read, not only the first: PKCS#9
     // allows several and the Go X.509 parser Vault uses collects them all.
@@ -1616,6 +1627,14 @@ pub(crate) fn inspect_csr(pem: &str) -> AxiamResult<CsrFacts> {
                 let oid = ext.oid.to_id_string();
                 let name = match oid.as_str() {
                     OID_BASIC_CONSTRAINTS => continue,
+                    OID_SUBJECT_KEY_IDENTIFIER
+                        if is_key_identifier_of(ext.value, &spki.subject_public_key.data) =>
+                    {
+                        continue;
+                    }
+                    OID_SUBJECT_KEY_IDENTIFIER => {
+                        "subjectKeyIdentifier (its value is not this key's identifier)".to_owned()
+                    }
                     "2.5.29.17" => "subjectAltName".to_owned(),
                     "2.5.29.15" => "keyUsage".to_owned(),
                     "2.5.29.37" => "extendedKeyUsage".to_owned(),
@@ -1674,6 +1693,33 @@ fn csr_common_name(pem: &str) -> AxiamResult<String> {
 /// RFC 5480 `id-ecPublicKey`.
 const OID_EC_PUBLIC_KEY: &str = "1.2.840.10045.2.1";
 const OID_BASIC_CONSTRAINTS: &str = "2.5.29.19";
+/// RFC 5280 §4.2.1.2 `id-ce-subjectKeyIdentifier`.
+const OID_SUBJECT_KEY_IDENTIFIER: &str = "2.5.29.14";
+
+/// Whether `extension_value` (a subjectKeyIdentifier extension's DER value, an
+/// `OCTET STRING`) is the key identifier of `subject_public_key` (the
+/// SubjectPublicKeyInfo's `subjectPublicKey` bits) by a method the common
+/// tools and both signers use: RFC 5280 §4.2.1.2 method 1 (SHA-1 — OpenSSL's
+/// `hash`, Windows, Vault) or RFC 7093 method 1 (SHA-256 truncated to 160 bits
+/// — Go since 1.25, rcgen). Any other value is the caller choosing an
+/// identifier for a certificate AXIAM signs.
+fn is_key_identifier_of(extension_value: &[u8], subject_public_key: &[u8]) -> bool {
+    use aws_lc_rs::digest::{SHA1_FOR_LEGACY_USE_ONLY, SHA256, digest};
+    use x509_parser::der_parser::der::parse_der_octetstring;
+
+    let Ok((rest, octets)) = parse_der_octetstring(extension_value) else {
+        return false;
+    };
+    if !rest.is_empty() {
+        return false;
+    }
+    let Ok(identifier) = octets.as_slice() else {
+        return false;
+    };
+    let sha1 = digest(&SHA1_FOR_LEGACY_USE_ONLY, subject_public_key);
+    let sha256 = digest(&SHA256, subject_public_key);
+    identifier == sha1.as_ref() || identifier == &sha256.as_ref()[..20]
+}
 /// RFC 5480 `secp384r1`.
 const OID_SECP384R1: &str = "1.3.132.0.34";
 /// RFC 5480 `secp521r1`.

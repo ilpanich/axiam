@@ -4728,6 +4728,11 @@ async fn device_authorization_inner<C: Connection + Clone>(
     }
 }
 
+/// The one `error_description` every `claim_token` refusal answers (wave-5
+/// review F5): not a user token, no live session, or an account that may not
+/// act are indistinguishable to the client; the audit record has the reason.
+const UMA_CLAIM_TOKEN_REFUSED: &str = "the claim_token is not a live user access token";
+
 /// The `urn:ietf:params:oauth:grant-type:token-exchange` arm of the token
 /// endpoint (B3).
 ///
@@ -4891,30 +4896,39 @@ async fn handle_uma_ticket<C: Connection + Clone>(
     // requesting party), whose session has not been revoked or expired, and
     // whose account may still act. The signature and `exp` alone left a
     // logged-out user's token good for an RPT until its `exp`.
+    //
+    // Wave-5 review F5: every refusal answers ONE description — telling a
+    // client "locked" from "revoked" from "not a user token" is an account
+    // oracle — and every refusal is audited with its reason.
+    let refuse = |reason: &str| {
+        tracing::info!(
+            target: "axiam::audit",
+            event = "uma.rpt_refused",
+            tenant_id = %tenant_id,
+            client_id = %client.client_id,
+            subject = %claims.sub,
+            reason = %reason,
+            "uma-ticket grant refused: the claim_token is not a live user's"
+        );
+        build_oauth2_error_response(&OAuth2Error::InvalidGrant(UMA_CLAIM_TOKEN_REFUSED.into()))
+    };
     if claims.sub_kind != axiam_auth::token::SubjectKind::User {
-        return build_oauth2_error_response(&OAuth2Error::InvalidGrant(
-            "claim_token is not a user access token".into(),
-        ));
+        return refuse("not a user access token");
     }
     // The session the token names (`sid`, else `jti` for a first-party
-    // sign-in token). A user token that names none, or one that is not a
-    // session id, cannot be live.
+    // sign-in token). A user token that names none (a device-grant token, an
+    // exchanged token minted before exchanged tokens carried `sid`), or one
+    // that is not a session id, cannot be live.
     let session_id = match claims.session_reference().map(Uuid::parse_str) {
         Some(Ok(session_id)) => session_id,
-        _ => {
-            return build_oauth2_error_response(&OAuth2Error::InvalidGrant(
-                "claim_token does not name a live session".into(),
-            ));
-        }
+        _ => return refuse("names no session"),
     };
     if !state
         .session_validator
         .is_session_active(tenant_id, session_id)
         .await
     {
-        return build_oauth2_error_response(&OAuth2Error::InvalidGrant(
-            "claim_token's session is revoked or expired".into(),
-        ));
+        return refuse("session revoked or expired");
     }
     match state
         .user_repo
@@ -4923,26 +4937,19 @@ async fn handle_uma_ticket<C: Connection + Clone>(
     {
         Ok(account) => {
             if let Err(reason) = axiam_auth::service::account_may_act(&account) {
-                tracing::info!(
-                    target: "axiam::audit",
-                    event = "uma.rpt_refused",
-                    tenant_id = %tenant_id,
-                    client_id = %client.client_id,
-                    subject = %subject_id,
-                    reason = %reason,
-                    "uma-ticket grant refused: the claim_token's account may not act"
-                );
-                return build_oauth2_error_response(&OAuth2Error::InvalidGrant(
-                    "the claim_token's account may not act".into(),
-                ));
+                return refuse(&format!("account may not act: {reason}"));
             }
         }
-        Err(AxiamError::NotFound { .. }) => {
-            return build_oauth2_error_response(&OAuth2Error::InvalidGrant(
-                "the claim_token's account may not act".into(),
-            ));
+        Err(AxiamError::NotFound { .. }) => return refuse("account not found"),
+        Err(e) => {
+            // The detail is for the log, never for the client.
+            tracing::error!(
+                tenant_id = %tenant_id,
+                error = %e,
+                "uma-ticket grant: the claim_token's account could not be read"
+            );
+            return build_oauth2_error_response(&OAuth2Error::ServerError("server error".into()));
         }
-        Err(e) => return build_oauth2_error_response(&OAuth2Error::ServerError(e.to_string())),
     }
 
     let subject_remaining_secs = claims.exp - chrono::Utc::now().timestamp();

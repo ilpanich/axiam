@@ -22,10 +22,55 @@ use axiam_core::repository::{PermissionRepository, RoleRepository};
 use axiam_federation::oidc::OidcFederationService;
 use axiam_federation::token_exchange::ExternalSubjectError;
 use axiam_oauth2::token_exchange::{
-    ExternalSubjectRejection, ExternalSubjectResolver, ResolvedExternalSubject,
+    ExternalSubjectRejection, ExternalSubjectResolver, ResolvedExternalSubject, SubjectLiveness,
     SubjectScopeAuthority,
 };
 use uuid::Uuid;
+
+use crate::extractors::auth::SessionValidator;
+
+/// Wave-5 review F2 — the same-domain exchange's session and account check,
+/// over the [`SessionValidator`] the REST extractor and introspection use and
+/// the cached account read every grant makes. Pure delegation: the rule
+/// (user tokens only, `sid` else `jti`, then `account_may_act`) lives in
+/// `axiam_oauth2::token_exchange`, where its refusals are decided.
+pub struct SessionAndAccountLiveness<UR> {
+    sessions: Arc<dyn SessionValidator>,
+    users: UR,
+}
+
+impl<UR> SessionAndAccountLiveness<UR> {
+    pub fn new(sessions: Arc<dyn SessionValidator>, users: UR) -> Self {
+        Self { sessions, users }
+    }
+}
+
+impl<UR> SubjectLiveness for SessionAndAccountLiveness<UR>
+where
+    UR: axiam_core::repository::UserRepository + Send + Sync,
+{
+    fn session_is_live<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        session_id: Uuid,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+        self.sessions.is_session_active(tenant_id, session_id)
+    }
+
+    fn account<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = axiam_core::error::AxiamResult<axiam_core::models::user::User>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(self.users.get_by_id_cached(tenant_id, user_id))
+    }
+}
 
 /// Resolves an external IdP's subject token through `axiam-federation`.
 ///

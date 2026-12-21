@@ -10,7 +10,7 @@
       "name": "Apache-2.0"
     },
     "version": "1.6.0",
-    "x-axiam-spec-digest": "sha256:271bd3aef6efcf05aa7db7cd7be01f2c2927c5463f84d46a96ae89c302f36e2b"
+    "x-axiam-spec-digest": "sha256:95142398490d0225c84cfb11467fd503f48a277a49866f651458c9795412a785"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -3743,6 +3743,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "`validation_error`: an invalid field, or a non-SAML config's `metadata_url`, `token_endpoint` or `userinfo_endpoint` moved to a new value without `client_secret` in the same request"
           },
           "404": {
             "description": "Federation config not found"

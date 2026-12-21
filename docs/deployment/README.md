@@ -2178,7 +2178,9 @@ can differ from REST's (for example REST `optional` for browsers and gRPC
 trusts a set that its next boot would not read. A reload that finds that file
 unreadable or empty logs an error and **keeps the previous anchors**; it never
 falls back to asking for nothing. If the gRPC bundle is a separate file you
-curate yourself, a reload re-reads it and nothing else changes.
+curate yourself, a reload re-reads it and nothing else changes. The gRPC
+listener is reloaded even when the REST half of the same reload is refused; the
+response then reports both failures.
 
 ### Client certificates through a proxy
 

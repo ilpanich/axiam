@@ -1646,6 +1646,17 @@ fn user_session_of(
     validated: &ValidatedClaims,
     allow_missing_aud_as_user: bool,
 ) -> Result<Uuid, &'static str> {
+    // Wave-5 review F1: an RPT (a token carrying UMA `permissions`) is never a
+    // user credential here. Since N3 it names its session as `sid` and, like a
+    // console sign-in's token, carries no `client_id`, so without this it
+    // passed the session check and [`ConsoleSignIn`] and was admitted as its
+    // user for up to 300 s. It authorizes the resource-server permissions it
+    // lists and nothing else; introspection still reads it. Here, rather than
+    // in one extractor, so the extractor (both carriers, and the cached path)
+    // and the principal rate limiter ([`admissible_session`]) all refuse it.
+    if validated.0.permissions.is_some() {
+        return Err("an RPT is not a user credential");
+    }
     match validated.0.aud.as_deref() {
         // Expected audience — accept.
         Some(AUD_USER) => {}
@@ -2399,6 +2410,44 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=\n\
             session_id: Uuid::new_v4(),
             claims,
         }
+    }
+
+    /// Wave-5 review F1: an RPT names its session as `sid` (N3), so without a
+    /// guard the principal rate limiter keyed it as its user — the same rule
+    /// the extractor applies, through the shared `user_session_of`. The same
+    /// claims without `permissions` stay admissible, so the refusal is the
+    /// RPT's, not the session's.
+    #[test]
+    fn an_rpt_is_not_an_admissible_user_session() {
+        let (user, tenant, org) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let session = Uuid::new_v4();
+        let mut claims = claims_for(user, tenant, org);
+        claims.0.sid = Some(session.to_string());
+        let identity = |claims: ValidatedClaims| CachedUserIdentity {
+            user_id: user,
+            tenant_id: tenant,
+            org_id: org,
+            claims,
+            token: String::new(),
+        };
+        let config = test_auth_config();
+
+        assert_eq!(
+            admissible_session(&identity(claims.clone()), &config, None),
+            Some(session),
+            "a session-bearing user token is admissible"
+        );
+
+        claims.0.permissions = Some(vec![axiam_core::models::uma::RptPermission {
+            resource_id: Uuid::new_v4(),
+            resource_scopes: vec!["view".into()],
+            exp: claims.0.exp,
+        }]);
+        assert_eq!(
+            admissible_session(&identity(claims), &config, None),
+            None,
+            "an RPT is never a user session"
+        );
     }
 
     /// The whole point of the header: an organization-level principal names a

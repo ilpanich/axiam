@@ -1050,6 +1050,30 @@ async fn a_key_rotation_mid_flight_is_recovered_by_the_forced_refetch() {
 // Regression: the internal path is untouched
 // ===========================================================================
 
+/// A live session of the fixture's user, as the session id a same-domain
+/// subject token names: since wave-5 review F2 a user subject must name one
+/// (the N3 rule), so these tests mint their AXIAM tokens on a real sign-in.
+async fn live_session(f: &Fixture) -> String {
+    use axiam_core::repository::SessionRepository as _;
+    axiam_db::repository::SurrealSessionRepository::new(f.db.clone())
+        .create(axiam_core::models::session::CreateSession {
+            tenant_id: f.tenant_id,
+            user_id: f.user_id,
+            token_hash: Uuid::new_v4().to_string(),
+            ip_address: None,
+            user_agent: None,
+            expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+            authenticated_at: chrono::Utc::now(),
+            amr: vec![],
+            browser_token_hash: None,
+            lineage_id: None,
+        })
+        .await
+        .expect("session")
+        .id
+        .to_string()
+}
+
 /// X4 widens which subject tokens are admissible and nothing else. An ordinary
 /// AXIAM-issued token still exchanges exactly as B3 says it does.
 #[actix_web::test]
@@ -1063,7 +1087,7 @@ async fn an_ordinary_axiam_subject_token_still_exchanges_unchanged() {
         Uuid::new_v4(),
         &["read:orders".to_string()],
         &f.auth,
-        Uuid::new_v4().to_string(),
+        live_session(&f).await,
         axiam_auth::token::AUD_USER,
     )
     .unwrap();
@@ -1103,7 +1127,7 @@ async fn an_x4_token_names_its_client_and_is_never_that_clients_actor() {
         Uuid::new_v4(),
         &["read:orders".to_string()],
         &f.auth,
-        Uuid::new_v4().to_string(),
+        live_session(&f).await,
         axiam_auth::token::AUD_USER,
     )
     .unwrap();

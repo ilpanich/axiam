@@ -105,7 +105,8 @@ path, an unrecognized op — returns `400` with `scimType: invalidPath` or
 ### Request limits
 
 Every `/scim/v2` route refuses a JSON body larger than **64 KiB** with `413`
-(`scimType: tooLarge`), the same bound the `/api/v1` scopes apply. A Group
+in the SCIM error envelope (no `scimType`: RFC 7644 §3.12 defines none for
+`413`), the same bound the `/api/v1` scopes apply. A Group
 `PATCH` may carry at most **100 operations** and **1,000 member changes**
 (one per `members` value entry, plus one per value-less `remove` or
 `replace`); beyond either, the response is `400` with `scimType: tooMany` and

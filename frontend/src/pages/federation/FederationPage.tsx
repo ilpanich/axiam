@@ -1283,6 +1283,14 @@ export function FederationPage() {
         );
         return;
       }
+      // F6: the userinfo endpoint receives every signing-in user's upstream
+      // access token, so it is bound to the secret the same way.
+      if (moved(editForm.userinfoEndpoint, editConfig.userinfo_endpoint)) {
+        editForm.setError(
+          "Changing the userinfo endpoint requires re-entering the client secret.",
+        );
+        return;
+      }
     }
 
     // client_secret is write-only — only send when the admin entered a new one.

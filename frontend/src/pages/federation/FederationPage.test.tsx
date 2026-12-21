@@ -1182,6 +1182,41 @@ describe("FederationPage — edit refusals and dialog dismissal", () => {
     expect(apiMock.put).not.toHaveBeenCalled();
   });
 
+  it("refuses a moved userinfo endpoint unless the secret is re-entered (F6)", async () => {
+    mockFederationGets({
+      configs: [
+        {
+          id: "f3",
+          tenant_id: "t1",
+          provider: "GitHub",
+          provider_kind: "github",
+          protocol: "OAuth2",
+          metadata_url: null,
+          client_id: "gh-client-id",
+          authorization_endpoint: "https://github.com/login/oauth/authorize",
+          token_endpoint: "https://github.com/login/oauth/access_token",
+          userinfo_endpoint: "https://api.github.com/user",
+          attribute_map: {},
+          enabled: true,
+          created_at: "2026-01-03T00:00:00Z",
+          updated_at: "2026-01-03T00:00:00Z",
+        },
+      ],
+    });
+    renderWithProviders(<FederationPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Edit GitHub" }));
+    const dialog = screen.getByRole("dialog");
+    const url = within(dialog).getByLabelText("Userinfo endpoint *");
+    await userEvent.clear(url);
+    await userEvent.type(url, "https://elsewhere.example.net/user");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save Changes" }));
+
+    expect(
+      await screen.findByText(/Changing the userinfo endpoint requires re-entering the client secret/),
+    ).toBeInTheDocument();
+    expect(apiMock.put).not.toHaveBeenCalled();
+  });
+
   it("refuses an unparseable scope map rather than sending a partial one", async () => {
     // X4: the trust block is replaced wholesale by the server, so a half-parsed
     // scope map submitted by accident silently changes what a partner is

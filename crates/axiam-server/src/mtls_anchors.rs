@@ -75,6 +75,16 @@ pub enum AnchorPlan {
     /// `client_ca_bundle_path` nor `cert_path` is set, so no path can be
     /// derived. Reported to the operator rather than guessed at.
     NoBundlePath,
+    /// CAs are flagged, but the operator's own `client_ca_path` names the very
+    /// file the bundle would be written to (wave-5 review F4(a)). That file is
+    /// theirs: nothing is written and nothing changes. Reported, because the
+    /// flagged CAs do not reach the listener.
+    OperatorOwnsBundlePath {
+        /// The operator's file.
+        path: PathBuf,
+        /// How many CAs are flagged, for the warning.
+        anchor_count: usize,
+    },
     /// Write `pem` to `path`, and apply `client_auth` / `client_ca_path` as
     /// described by the two booleans.
     Write {
@@ -107,6 +117,23 @@ pub fn bundle_path(tls: &TlsConfig) -> Option<PathBuf> {
         .as_ref()
         .and_then(|p| p.parent())
         .map(|dir| dir.join(DEFAULT_BUNDLE_FILENAME))
+}
+
+/// Whether the operator's own `client_ca_path` names the file the flagged-CA
+/// bundle is written to (wave-5 review F4(a)) — typically
+/// `<dir of cert_path>/client-ca-bundle.pem`, named by an operator who curated
+/// that file themselves.
+///
+/// Read off the configuration **before** [`apply`]: afterwards a path boot set
+/// to the bundle looks the same. When it holds, boot ([`plan`]) and every
+/// reload ([`TrustAnchorReload`]) leave the file alone, and the REST listener
+/// re-reads it on a reload as any operator bundle
+/// ([`crate::tls::ClientCaOrigin::Operator`]).
+pub fn operator_owns_bundle_path(tls: &TlsConfig) -> bool {
+    match (tls.client_ca_path.as_deref(), bundle_path(tls)) {
+        (Some(configured), Some(bundle)) => crate::tls::same_file(configured, &bundle),
+        _ => false,
+    }
 }
 
 /// Concatenate the anchors' public certificates into one PEM bundle.
@@ -155,6 +182,12 @@ pub fn plan(tls: &TlsConfig, anchors: &[CaCertificate]) -> AnchorPlan {
     let Some(path) = bundle_path(tls) else {
         return AnchorPlan::NoBundlePath;
     };
+    if operator_owns_bundle_path(tls) {
+        return AnchorPlan::OperatorOwnsBundlePath {
+            path,
+            anchor_count: anchors.len(),
+        };
+    }
     AnchorPlan::Write {
         path,
         pem: bundle_pem(anchors),
@@ -234,9 +267,10 @@ fn write_bundle(path: &Path, pem: &str) -> std::io::Result<()> {
 /// and a restart converge on the same file.
 pub struct TrustAnchorReload<C: surrealdb::Connection> {
     ca_repo: axiam_db::SurrealCaCertificateRepository<C>,
-    /// Where the bundle is written. `None` when no path could be derived, in
-    /// which case there is nothing on disk for a restart to read and the reload
-    /// reports that a restart is required.
+    /// Where the bundle is written. `None` when no path could be derived, or
+    /// when the operator's own `client_ca_path` names that file
+    /// ([`operator_owns_bundle_path`]), which is never written: nothing on
+    /// disk changes, and the REST listener re-reads the operator's file.
     bundle_path: Option<PathBuf>,
 }
 
@@ -434,6 +468,34 @@ mod tests {
         // Optional, not Required — see `apply`.
         assert_eq!(tls.client_auth, ClientAuth::Optional);
         assert_eq!(tls.client_ca_path, Some(path));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Wave-5 review F4(a): an operator whose `client_ca_path` names the very
+    /// file the bundle defaults to (`<dir of cert_path>/client-ca-bundle.pem`)
+    /// curated that file. Boot must not overwrite it with database rows.
+    #[test]
+    fn an_operator_file_at_the_default_bundle_path_is_never_overwritten() {
+        let dir = std::env::temp_dir().join(format!("axiam-mtls-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let operator_file = dir.join(DEFAULT_BUNDLE_FILENAME);
+        std::fs::write(&operator_file, "-----OPERATOR-----\n").unwrap();
+        let mut tls = tls_with_cert(&dir);
+        tls.client_auth = ClientAuth::Required;
+        tls.client_ca_path = Some(operator_file.clone());
+
+        let p = plan(&tls, &[anchor("-----FLAGGED-----")]);
+        let written = apply(&mut tls, &p).expect("apply must not fail");
+
+        assert_eq!(written, None, "nothing is written: {p:?}");
+        assert_eq!(
+            std::fs::read_to_string(&operator_file).unwrap(),
+            "-----OPERATOR-----\n",
+            "the operator's own file must be left exactly as they wrote it"
+        );
+        assert_eq!(tls.client_ca_path, Some(operator_file));
+        assert_eq!(tls.client_auth, ClientAuth::Required);
 
         std::fs::remove_dir_all(&dir).ok();
     }

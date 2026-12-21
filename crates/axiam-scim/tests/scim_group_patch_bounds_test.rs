@@ -249,7 +249,11 @@ async fn a_body_over_64_kib_is_refused_with_413() {
     let (status, body) = patch(&w, group, remove_members(2000)).await;
     assert_eq!(status, 413, "body: {body}");
     assert_eq!(body["status"], "413");
-    assert_eq!(body["scimType"], "tooLarge");
+    // RFC 7644 §3.12 defines no `scimType` for 413, so none is sent.
+    assert!(
+        body.get("scimType").is_none(),
+        "a 413 carries no scimType (RFC 7644 defines none for it): {body}"
+    );
     assert_eq!(
         body["schemas"][0],
         "urn:ietf:params:scim:api:messages:2.0:Error"

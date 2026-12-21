@@ -1602,7 +1602,16 @@ where
     // X1 / SB-18 (N17) — the exchange runs `token.pre_issue` on both paths and
     // `login.post_auth` on the external one, through the same gate
     // `AuthService` and `TokenService` hold.
-    .with_reactor_gate(Arc::clone(&reactor_gate));
+    .with_reactor_gate(Arc::clone(&reactor_gate))
+    // Wave-5 review F2 — a user subject or actor token must name a live
+    // session (the validator every REST request uses) of an account that may
+    // still act.
+    .with_subject_liveness(Arc::new(
+        axiam_api_rest::token_exchange::SessionAndAccountLiveness::new(
+            Arc::clone(&session_validator),
+            user_repo.clone(),
+        ),
+    ));
 
     // B5 / RFC 9126. Composed here at the root, not lazily: an AppState field
     // that only the test builder populates is exactly the gap that left B2's
@@ -1897,6 +1906,11 @@ where
     // Read here rather than at the bind below because rustls builds its
     // `RootCertStore` once, from this config — and because a flagged CA has to
     // reach `tls_config` before it is moved into the App factory.
+    // Wave-5 review F4(a): who chose `client_ca_path`, read before `apply`
+    // can rewrite it — afterwards a path boot set to the bundle and an
+    // operator's own file at that same path look alike.
+    let client_ca_origin = crate::tls::ClientCaOrigin::of_configured(&tls_config);
+    let operator_owns_bundle = crate::mtls_anchors::operator_owns_bundle_path(&tls_config);
     let anchor_result = {
         use axiam_core::repository::CaCertificateRepository as _;
         // A fresh handle: `ca_cert_repo` was moved into the CA service above,
@@ -1918,6 +1932,18 @@ where
                          AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH (or \
                          AXIAM__SERVER__TLS__CERT_PATH, beside which it defaults). \
                          Client-certificate authentication is NOT enabled."
+                    );
+                }
+                crate::mtls_anchors::AnchorPlan::OperatorOwnsBundlePath { path, anchor_count } => {
+                    tracing::warn!(
+                        anchors = anchor_count,
+                        client_ca_path = %path.display(),
+                        "CA certificates are flagged as mTLS trust anchors, but \
+                         AXIAM__SERVER__TLS__CLIENT_CA_PATH names the file the flagged-CA \
+                         bundle would be written to. That file is the operator's and is left \
+                         exactly as it is; the flagged CAs are NOT trusted. Point \
+                         AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH elsewhere, or unset \
+                         CLIENT_CA_PATH, to use them."
                     );
                 }
                 crate::mtls_anchors::AnchorPlan::Write { anchor_count, .. } => {
@@ -1962,7 +1988,12 @@ where
     let trust_anchor_reloader: Option<Arc<dyn axiam_api_rest::TrustAnchorReloader>> =
         Some(Arc::new(crate::mtls_anchors::TrustAnchorReload::new(
             SurrealCaCertificateRepository::new(pool.handle_for_repo()),
-            crate::mtls_anchors::bundle_path(&tls_config),
+            // F4(a): never the operator's own file.
+            if operator_owns_bundle {
+                None
+            } else {
+                crate::mtls_anchors::bundle_path(&tls_config)
+            },
         )));
 
     let rate_limit_cfg = config.rate_limit.clone();
@@ -3581,7 +3612,8 @@ where
     let http_server = if tls_config.enabled {
         // Also fails fast on `http2=false`, which the actix rustls bind cannot
         // honour (it re-prepends h2 to ALPN) — see `crate::tls`.
-        let rustls_config = crate::tls::build_rustls_server_config(&tls_config)?;
+        let rustls_config =
+            crate::tls::build_rustls_server_config_with_origin(&tls_config, client_ca_origin)?;
         // The seam that lets an ACME renewal take effect without a restart.
         // Spawned only on the TLS path: with no listener there is no leaf to
         // reload, and a SIGHUP handler that logs "nothing to reload" on a

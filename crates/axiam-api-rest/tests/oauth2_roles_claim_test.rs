@@ -543,13 +543,33 @@ async fn n15_an_exchange_drops_the_claim_when_narrowing_drops_the_scope() {
     )
     .await;
 
+    // Wave-5 review F2: a same-domain user subject names a live session.
+    let session = {
+        use axiam_core::repository::SessionRepository as _;
+        axiam_db::repository::SurrealSessionRepository::new(f.db.clone())
+            .create(axiam_core::models::session::CreateSession {
+                tenant_id: f.tenant_id,
+                user_id: f.user_id,
+                token_hash: Uuid::new_v4().to_string(),
+                ip_address: None,
+                user_agent: None,
+                expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+                authenticated_at: chrono::Utc::now(),
+                amr: vec![],
+                browser_token_hash: None,
+                lineage_id: None,
+            })
+            .await
+            .expect("session")
+            .id
+    };
     let subject = issue_access_token(
         f.user_id,
         f.tenant_id,
         f.org_id,
         &["read".to_owned(), "roles".to_owned()],
         &f.auth,
-        Uuid::new_v4().to_string(),
+        session.to_string(),
         AUD_USER,
     )
     .unwrap();

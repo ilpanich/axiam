@@ -824,6 +824,118 @@ async fn a_csr_carrying_any_extension_outside_the_allow_list_is_refused() {
     }
 }
 
+/// A CSR for a fresh Ed25519 key whose only extension request is a
+/// subjectKeyIdentifier, its value computed from the key's raw public key
+/// bytes by `identifier`.
+fn csr_with_subject_key_identifier(identifier: impl FnOnce(&[u8]) -> Vec<u8>) -> String {
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("key");
+    let id = identifier(key.public_key_raw());
+    let mut content = vec![0x04, id.len() as u8];
+    content.extend(id);
+    let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "byok-device");
+    params
+        .custom_extensions
+        .push(rcgen::CustomExtension::from_oid_content(
+            &[2, 5, 29, 14],
+            content,
+        ));
+    params
+        .serialize_request(&key)
+        .expect("csr")
+        .pem()
+        .expect("pem")
+}
+
+/// Wave-5 review F3(a), maintainer decision: OpenSSL, Windows `certreq` and
+/// most BYOK tools add a subjectKeyIdentifier to a CSR by default. It is
+/// accepted when its value is the key's own identifier (RFC 5280 §4.2.1.2
+/// method 1, SHA-1, or RFC 7093 method 1, SHA-256 truncated to 160 bits) — the
+/// value either signer would compute, so a leaf never carries an identifier
+/// the caller chose.
+#[tokio::test]
+async fn a_csr_carrying_the_keys_own_subject_key_identifier_is_signed() {
+    let f = fixture().await;
+    let sha1 = |raw: &[u8]| {
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY, raw)
+            .as_ref()
+            .to_vec()
+    };
+    let sha256_160 = |raw: &[u8]| {
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, raw).as_ref()[..20].to_vec()
+    };
+    for (label, csr) in [
+        ("SHA-1", csr_with_subject_key_identifier(sha1)),
+        ("SHA-256/160", csr_with_subject_key_identifier(sha256_160)),
+    ] {
+        let signed = f
+            .certs
+            .sign_csr(
+                f.org_id,
+                IssuingScope::Organization,
+                f.request(csr),
+                None,
+                &[],
+            )
+            .await;
+        assert!(
+            signed.is_ok(),
+            "{label}: a CSR carrying the key's own SKI must be signed: {signed:?}"
+        );
+    }
+}
+
+/// An SKI whose value is not the key's identifier is the caller choosing an
+/// identifier for a certificate AXIAM signs; it is refused like any other
+/// extension. So are the Microsoft certificate template extensions
+/// `certreq` adds, which only an AD CS issuer interprets.
+#[tokio::test]
+async fn a_foreign_subject_key_identifier_and_template_extensions_are_refused() {
+    let f = fixture().await;
+    let cases: Vec<(&str, String)> = vec![
+        (
+            "an SKI that is not the key's",
+            csr_with_subject_key_identifier(|_| vec![0x42; 20]),
+        ),
+        (
+            "certificateTemplate (1.3.6.1.4.1.311.21.7)",
+            csr_with_custom_extension(
+                &[1, 3, 6, 1, 4, 1, 311, 21, 7],
+                vec![0x30, 0x03, 0x02, 0x01, 0x64],
+            ),
+        ),
+        (
+            "enrollCerttypeExtension (1.3.6.1.4.1.311.20.2)",
+            csr_with_custom_extension(
+                &[1, 3, 6, 1, 4, 1, 311, 20, 2],
+                vec![0x1e, 0x08, 0x00, 0x55, 0x00, 0x73, 0x00, 0x65, 0x00, 0x72],
+            ),
+        ),
+    ];
+    for (label, csr) in cases {
+        let result = f
+            .certs
+            .sign_csr(
+                f.org_id,
+                IssuingScope::Organization,
+                f.request(csr),
+                None,
+                &[],
+            )
+            .await;
+        let err = match result {
+            Ok(cert) => panic!("{label}: a CSR carrying it was signed: {}", cert.id),
+            Err(err) => err,
+        };
+        assert!(
+            validation_message(&err).contains("Remove the extension request"),
+            "{label}: {err:?}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Rule 4 — tenant and issuer scope (T-98)
 // ---------------------------------------------------------------------------

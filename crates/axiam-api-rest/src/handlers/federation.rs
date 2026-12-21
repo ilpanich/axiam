@@ -1250,6 +1250,7 @@ pub async fn get<C: Connection + Clone>(
     responses(
         (status = 200, description = "Federation config updated",
          body = FederationConfigResponse),
+        (status = 400, description = "`validation_error`: an invalid field, or a non-SAML config's `metadata_url`, `token_endpoint` or `userinfo_endpoint` moved to a new value without `client_secret` in the same request"),
         (status = 404, description = "Federation config not found"),
     ),
     security(("bearer" = []))
@@ -1311,7 +1312,8 @@ pub async fn update<C: Connection + Clone>(
 
     // N18: the stored upstream secret is bound to the endpoints it is sent to.
     // OIDC discovery (`metadata_url`) decides where the code is redeemed, and
-    // an OAuth2 provider redeems it at `token_endpoint`; moving either without
+    // an OAuth2 provider redeems it at `token_endpoint` (and sends the user's
+    // upstream token to `userinfo_endpoint`); moving any of them without
     // re-supplying the secret would send the kept secret to the new host on
     // the next sign-in. Same rule as the directory, e-mail, SCIM and SSF
     // siblings. Re-sending the unchanged value is not a move.
@@ -1325,6 +1327,14 @@ pub async fn update<C: Connection + Clone>(
         if moved(&req.token_endpoint, &existing.token_endpoint) {
             return Err(validation_err(
                 "changing token_endpoint requires client_secret in the same request",
+            ));
+        }
+        // Wave-5 review F6: an OAuth2 provider's userinfo endpoint receives
+        // every signing-in user's upstream access token, so it is bound the
+        // same way.
+        if moved(&req.userinfo_endpoint, &existing.userinfo_endpoint) {
+            return Err(validation_err(
+                "changing userinfo_endpoint requires client_secret in the same request",
             ));
         }
     }

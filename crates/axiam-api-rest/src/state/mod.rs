@@ -871,7 +871,15 @@ impl<C: Connection + Clone> AppState<C> {
             auth_config.clone(),
             auth_config.access_token_lifetime_secs as i64,
         )
-        .with_role_source(Arc::clone(&role_source));
+        .with_role_source(Arc::clone(&role_source))
+        // Wave-5 review F2: a user subject must name a live session of an
+        // account that may act — the session check every REST request makes.
+        .with_subject_liveness(Arc::new(
+            crate::token_exchange::SessionAndAccountLiveness::new(
+                Arc::new(SurrealSessionRepository::new(db.clone())),
+                user_repo.clone(),
+            ),
+        ));
         let password_reset_service = PasswordResetService::new(
             user_repo.clone(),
             password_reset_token_repo,

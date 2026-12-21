@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-21
+
 ### Security
 
 - **uma-ticket grant checks the `claim_token`'s session and account (N3).** `/oauth2/token` with
@@ -222,6 +224,136 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   repositories must re-sync `CONTRACT.md`, `openapi.json` and `management-registry.json`
   (`proto/` is unchanged).
 
+- Cover this round's lock-report, linking and override pages
+
+- Record the lock-report and account-linking surfaces in the frontend coverage matrix
+
+- Complete the round's changelog, SDK-lead threat entries and hardening triage
+
+- Wrap up the 2026-12-16 audit remediation round
+
+- Contract 1.74 — this round's SDK-facing security changes
+
+- Record the end-of-round gate in the fix plan
+
+- Record the wave-5 review gate in the fix plan
+
+- Record SB-22 in the fix plan (SB-22, N25)
+
+- Record SB-21 in the fix plan (SB-21, N7)
+
+- Record SB-20 in the fix plan (SB-20, N19)
+
+- Record SB-19 in the fix plan (SB-19, N18)
+
+- Record SB-18 in the fix plan (SB-18, N17)
+
+- Record SB-17 in the fix plan (SB-17, N16)
+
+- Record SB-16 in the fix plan (SB-16, N3)
+
+- Record the U-bundle review gate (U-1, U-2a, U-2b)
+
+- Record the U-bundle test tier (U-2b, U-5)
+
+- Record U-2b in the fix plan
+
+- Record U-2a in the fix plan
+
+- Record U-1 in the fix plan
+
+- Record U-4 in the fix plan
+
+- Record the wave 4 review gate in the fix plan
+
+- Record U-5 in the fix plan
+
+- Record SB-15 execution in the fix plan
+
+- Record SB-14 execution in the fix plan
+
+- Record O-7c in the fix plan
+
+- Record SB-13 execution in the fix plan
+
+- Record O-7b in the fix plan
+
+- Fold the duplicated network write prelude and audit wrappers
+
+- Extract the REST handlers' repeated guards and steps
+
+- Share the purge units' point-of-no-return tail
+
+- Write clean, fenced coverage tables to the run summary
+
+- Record the axiam-server test alignment in the fix plan
+
+- Record O-7 in the fix plan
+
+- Leave declarative content out of duplication detection
+
+- Record the wave-3 review gate in the fix plan
+
+- Record SB-12 execution in the fix plan
+
+- Record SB-11 execution in the fix plan
+
+- Record SB-10 execution in the fix plan
+
+- Record SB-09 execution in the fix plan
+
+- Record SB-08 execution in the fix plan
+
+- Pass coverage reports by absolute path
+
+- Import Rust and frontend coverage into the SonarQube analysis
+
+- Record the wave-1 review gate in the fix plan
+
+- Contract 1.73: renumber the TLS 1.3 minimum; adopt the downstream 1.72
+
+- Contract 1.72: TLS 1.3 minimum on every SDK transport (§6.3)
+
+- Record SB-02..SB-04 execution and session decisions in the fix plan
+
+- Add SonarQube Cloud analysis with secretless (OIDC) authentication
+
+- EXECUTED blocks for SB-01, SB-05 to SB-07, SB-23 to SB-31 and out-of-plan items
+
+- Scope the static-CRT flag to the Windows MSVC target variable (O-2)
+
+- §8b PHP row names the amqps-enforcing consumer and authz transport (SB-05, SB-30)
+
+- Record the maintainer's answers to D-1…D-5 in the 2026-12-16 fix plan
+
+- Add the 27 needs-validation leads to the 2026-12-16 fix plan
+
+- Fix plan for the confirmed findings of the 2026-12-16 audit
+
+- Second security audit of the server and eleven SDKs
+
+- Sign in to Docker Hub with the release account where secrets exist
+
+- Pull Docker Hub images through mirror.gcr.io
+
+- drive-browser no longer disables TLS checks process-wide
+
+- axiam-tech: ./run.sh upgrade <version>, refused until the images exist
+
+- axiam-tech: HSTS on every response, no Server banner, CAA forbids wildcards
+
+- axiam-tech: the Cloudflare WAF question, and a wrong claim about port 8443
+
+- axiam-tech-up: recognise a Vault it did not initialise, and offer a clean reset
+
+- axiam-tech-vm: the operator could not see the certificate after the key fix
+
+- axiam-tech-vm: Caddy could not read the TLS key, so the dry-run renewal failed
+
+- infra/axiam-tech-vm: OpenTofu stages, Cloudflare DNS and a one-command installer
+
+- Runbook for the axiam.tech VM (OIDF certification target and showcase)
+
 ### Added
 
 - `GET /api/v1/users/{user_id}/roles` says whether each assignment is direct or inherited through
@@ -233,6 +365,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A user can link a sign-in provider to their account from the profile page, and an administrator
   can invite a user to link one (U-2b); see the security entry above.
 
+- Link a federated identity to an existing account (U-2b)
+
+- Drive the hosted OIDF suite with an API token
+
+- prod-up takes a deployment override file (AXIAM_COMPOSE_OVERRIDE)
+
 ### Fixed
 
 - A first federated sign-in whose verified email belongs to an existing local account answers
@@ -241,6 +379,96 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answering `403` (U-3).
 - Editing a saved OIDC federation provider no longer fails with `500` when the token-exchange max
   lifetime is empty (U-4).
+
+- Mock the profile's linked-providers GET in the auth-contract e2e; cover new routes in the e2e nav matrix (#959 E2E)
+
+- end-of-round regression gate fixes
+
+- wave-5 review follow-ups (SB-16, SB-18, SB-19, SB-20, SB-21, SB-22)
+
+- Bound SCIM request bodies and Group PATCH member work (SB-22, N25)
+
+- allow-list CSR extensions and check the issued leaf's profile (SB-21, N7)
+
+- Keep the operator's curated client-CA bundle and required policy across a trust-anchor reload (SB-20, N19)
+
+- Refuse a moved metadata_url or token_endpoint unless client_secret is re-supplied (SB-19, N18)
+
+- Gate every access-token grant on token.pre_issue and the external exchange on login.post_auth (SB-18, N17)
+
+- Record the DPoP proof jti in the UMA PAT and SSF receiver extractors (SB-17, N16)
+
+- uma-ticket grant checks claim_token session and account; RPT carries sid (SB-16, N3)
+
+- U-bundle review follow-ups (U-1, U-2a, U-2b)
+
+- Complete the U-2b test tier and repoint the verification mail publisher (U-2b, U-5)
+
+- Show the provider callback URL and answer an unlinked existing account clearly (U-2a)
+
+- Show the user's direct and inherited roles on the user page (U-1)
+
+- Editing a saved federation provider no longer fails (U-4)
+
+- wave-4 review follow-ups for SB-13, SB-14, SB-15 and O-7c (N2, N12-N15)
+
+- One generic answer for every refused account status at sign-in (U-5)
+
+- Scrub the erased actor in every tenant of the organization (SB-15, N15)
+
+- Register the account-lock-reports cache root (O-7)
+
+- Tenant override panels act on the tenant they show (U-3)
+
+- End every credential of a removed account in one routine (SB-14, N12, N13, N14)
+
+- SCIM refuses to reactivate an account with an open lock report (O-7, N1)
+
+- Refuse an organization delete while tenants exist; end its scope and CAs (SB-13, N2)
+
+- O-7 review follow-ups for account-lock reports (O-7, N1)
+
+- Box the attributable-client refusal
+
+- Align axiam-server integration tests with the remediation (SB-03, SB-08)
+
+- Notify the old address of an email change and let its owner lock the account (O-7, N1)
+
+- wave-3 review follow-ups for SB-08, SB-10 and SB-11 (N1, N5, N23)
+
+- Run the dummy Argon2id verify on every initiate_reset outcome (SB-12, N24)
+
+- Honour a locked account's lock for case and edge-space spellings of its name on the JIT path (SB-11, N23)
+
+- Meter OPAQUE login/start per account; withhold the record from a locked account (SB-10, N5)
+
+- Hold a local sign-in of a federation-linked account at enforced MFA (SB-09, N4)
+
+- step-up for self-service recovery and MFA changes; no reset mail to an unverified address (SB-08, N1)
+
+- Resolve the remaining valid SonarQube findings outside shell scripts
+
+- wave-1 review follow-ups for SB-02 and SB-03 (C2, C3)
+
+- SonarQube shell findings (S7688, S6505, S6506)
+
+- Bound an RFC 7592 update by the registration's provenance (SB-04, C6)
+
+- Refuse credentials of a tenant that no longer exists (SB-03, C3)
+
+- Bind the organization CA list and get to the caller's tenant (SB-02, C2)
+
+- Static CRT for the Windows OPAQUE FFI DLL (O-2, N26/N27 follow-up)
+
+- wave-6 review follow-ups: split Docker Hub credential, environment scope, identity docs (SB-23/SB-24/SB-26, N8/N9/N11)
+
+- Bind release signing to a protected environment and exact identity (SB-24, N8)
+
+- Resolve origin/main unambiguously in the tag-on-main gate (SB-23, N9)
+
+- §12.8 binds the Go SDK's login glue; contract 1.72 (SB-05, C4/C5 prerequisite)
+
+- Check the org-scope permission in the tenant the act lands on (SB-01, C1)
 
 ## [1.6.0] - 2026-12-16
 

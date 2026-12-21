@@ -61,11 +61,11 @@ export interface ThreatModelSummary {
 }
 
 export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
- "version": "2.48.0",
+ "version": "2.49.0",
  "diagramCount": 10,
- "total": 555,
- "open": 21,
- "mitigated": 524,
+ "total": 562,
+ "open": 22,
+ "mitigated": 530,
  "notApplicable": 10,
  "areas": [
   {
@@ -120,14 +120,14 @@ export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
   {
    "id": 7,
    "title": "Deployment & platform (Kubernetes)",
-   "total": 36,
-   "open": 6,
+   "total": 37,
+   "open": 7,
    "notApplicable": 0
   },
   {
    "id": 8,
    "title": "Client SDKs & admin UI integration surface",
-   "total": 39,
+   "total": 45,
    "open": 3,
    "notApplicable": 0
   },
@@ -142,13 +142,13 @@ export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
  "categories": [
   {
    "name": "Spoofing",
-   "total": 128,
-   "open": 4,
+   "total": 130,
+   "open": 5,
    "notApplicable": 2
   },
   {
    "name": "Tampering",
-   "total": 101,
+   "total": 104,
    "open": 1,
    "notApplicable": 2
   },
@@ -160,7 +160,7 @@ export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
   },
   {
    "name": "Information disclosure",
-   "total": 125,
+   "total": 126,
    "open": 7,
    "notApplicable": 1
   },
@@ -172,7 +172,7 @@ export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
   },
   {
    "name": "Elevation of privilege",
-   "total": 119,
+   "total": 120,
    "open": 4,
    "notApplicable": 1
   }
@@ -186,13 +186,13 @@ export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
   },
   {
    "name": "High",
-   "total": 215,
-   "open": 9,
+   "total": 217,
+   "open": 10,
    "notApplicable": 6
   },
   {
    "name": "Medium",
-   "total": 238,
+   "total": 243,
    "open": 8,
    "notApplicable": 3
   },
@@ -212,7 +212,7 @@ export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
    "diagramId": 8,
    "area": "Client SDKs & admin UI integration surface",
    "element": "Public package registries",
-   "residualRisk": "Partially enacted, and narrowed at beta03. Nine of the eleven pipelines carry no long-lived registry credential: Rust, TypeScript, Python and C# and the shared axiam-opaque core publish via Trusted Publishing (OIDC); PHP through Packagist's webhook; Go, Swift, C and C++ from git tags. Every release workflow in the fleet now pins its actions by commit digest, and every published artifact — the server's binary tarballs and CycloneDX SBOMs, the container images, and each SDK's release artifacts — carries a GitHub build-provenance attestation, so an integrator can verify build origin with `gh attestation verify`. Maven Central (Java, Kotlin) still requires a stored Portal user token: Central has no trusted-publishing equivalent, and its OIDC surfaces are account sign-in and Sigstore signing, neither of which authorises an upload — see claude_dev/maven-central-publishing-decision.md. Those two are bounded by compensating controls instead: the credential is an environment secret behind a required-reviewer GitHub environment restricted to v* tags, every published file carries a Sigstore bundle (`.sigstore.json`) alongside its PGP signature — keyless, signed against the release workflow's GitHub OIDC identity and validated by the Central Publisher Portal, so the artifact set Central itself serves carries a statement of build origin the Portal token cannot forge — and the token rotates quarterly. Pull-request jobs in those two repositories do not sign keyless (a pull request carries no OIDC identity worth trusting and no environment secrets); only the tag-triggered publish jobs, running under the `maven-central` environment, mint the Sigstore signature, so a release-path misconfiguration is caught by the pull-request build and package checks and by reviewer approval at the tag. Open because a stored bearer credential still exists for two of eleven registries."
+   "residualRisk": "Partially enacted, and narrowed at beta03. Nine of the eleven pipelines carry no long-lived registry credential: Rust, TypeScript, Python and C# and the shared axiam-opaque core publish via Trusted Publishing (OIDC); PHP through Packagist's webhook; Go, Swift, C and C++ from git tags. Every release workflow in the fleet now pins its actions by commit digest, and every published artifact — the server's binary tarballs and CycloneDX SBOMs, the container images, and each SDK's release artifacts — carries a GitHub build-provenance attestation, so an integrator can verify build origin with `gh attestation verify`. Maven Central (Java, Kotlin) still requires a stored Portal user token: Central has no trusted-publishing equivalent, and its OIDC surfaces are account sign-in and Sigstore signing, neither of which authorises an upload — see claude_dev/maven-central-publishing-decision.md. Those two are bounded by compensating controls instead: the credential is an environment secret behind a required-reviewer GitHub environment restricted to v* tags, every published file carries a Sigstore bundle (`.sigstore.json`) alongside its PGP signature — keyless, signed against the release workflow's GitHub OIDC identity and validated by the Central Publisher Portal, so the artifact set Central itself serves carries a statement of build origin the Portal token cannot forge — and the token rotates quarterly. Pull-request jobs in those two repositories do not sign keyless (a pull request carries no OIDC identity worth trusting and no environment secrets); only the tag-triggered publish jobs, running under the `maven-central` environment, mint the Sigstore signature, so a release-path misconfiguration is caught by the pull-request build and package checks and by reviewer approval at the tag. Open because a stored bearer credential still exists for two of eleven registries. Amended 2026-12-21 (security audit of 2026-12-16; model 2.49.0) for two leads, without a status change. N11 (ilpanich/axiam#936; SB-26, java `663521d`, kotlin `d98a71a`): the documented provenance verification of the Java and Kotlin SDKs accepted a signature from any workflow and ref of the repository, while same-repository pull-request jobs signed pull-request-built jars keyless; RELEASING.md now verifies with the exact `--certificate-identity 'https://github.com/ilpanich/axiam-<lang>-sdk/.github/workflows/sdk-ci-<lang>.yml@refs/tags/v<version>'` and `gh attestation verify --signer-workflow … --source-ref refs/tags/v<version>`, and the pull-request jobs lost `id-token: write` (the sentence above, from `49e1d19`). N10 (ilpanich/axiam#935; SB-25, go `c37557e`, php `1318f73`, swift `607b1cc`): for Go, PHP and Swift the tag push is the publication (the Go module proxy and checksum database, Packagist's webhook, SwiftPM resolving the tag), so their `verify-tag-on-main` job runs after a version is public and cannot withdraw it; the workflow comments that presented it as a release control now describe it as a detective check. For those three registries, and for every SDK, the pre-publication control is a hosted `v*` tag-creation ruleset, which is the maintainer's to set; that is part of why this entry stays open. The python, rust, csharp, c and cplusplus RELEASING documents still verify with `gh attestation verify --repo` only."
   },
   {
    "number": 306,
@@ -313,6 +313,16 @@ export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
    "area": "RADIUS front end — native listener not built (G-11, declined 2026-10-06); FreeRADIUS recipe (1.0.1); decision route (1.1.0)",
    "element": "Access-Request / Accept / Reject / Challenge",
    "residualRisk": "**Corrected 2026-10-14 (R101W6-09, the W6 F4 review; model 2.41.0): Open for the operator-run recipe.** The entry was recorded Not applicable from model 2.36.0, and W6.2 (2026-10-13) kept it there while stating, below, that the recipe carries this residual. Not applicable is this model's status for “nothing is exposed”, which the recipe contradicts, so the status now follows the residual. The responsibility lands on whoever runs the recipe (`docs/pki/freeradius.md`, 1.0.1, #563). FreeRADIUS terminates RADIUS and EAP-TLS there, and on plain UDP — the only transport its end-to-end exercises, since `eapol_test` speaks UDP only — the EAP-TLS keys (`MS-MPPE-Send-Key` and `MS-MPPE-Recv-Key`, from which the access point derives the Wi-Fi session key) travel under the MD5 obfuscation this entry describes, keyed with the per-client shared secret; anyone who captures the traffic and learns or guesses the secret recovers them. FreeRADIUS enforces no minimum secret length, the recipe generates no secret and no test asserts a floor; the guide states one. The control is a choice the operator makes, not one AXIAM enforces: RadSec (RFC 6614) where the NAS supports it, where the obfuscation is keyed with a fixed public string and TLS carries the confidentiality. The guide documents the block and says to use it; the end-to-end does not exercise it. The weakness is inherent in the legacy transport and is accepted only by the operator who stays on it. The entry's own text for a native build already said it would stay Open for every legacy NAS. No test is claimed, and no status here rests on one. **Native front end (option A), unchanged and not built:** Not built (G-11 declined 2026-10-06; spike record §4.2, §4.3, §6.3, R3). The W5 F4 review's constraint (§15): **MD5-only attributes treated as the weakness they are**. Required of any build: PAP and `MS-MPPE-*` carried only over RadSec or, preferably, RADIUS/1.1 over TLS 1.3, where the obfuscation is removed and TLS carries the confidentiality; on plain UDP only for a NAS registered `legacy_udp`, with a generated secret of at least 128 bits, flagged in the API, the console and each decision's audit row — never PAP over UDP without that flag; CHAP, MS-CHAP, MS-CHAPv2 and EAP-MD5 not implemented (an Argon2id store cannot verify them, and should not be able to); RADIUS accounting not implemented. If built as specified this entry stays **Open** for every `legacy_udp` NAS: the weakness is inherent in the legacy profile and is accepted only per NAS, by an explicit flag. **1.0.1 (W6.2, #563; 2026-10-13): stayed Not applicable, superseded above.** On plain UDP the recipe carries the EAP-TLS keys under the MD5 obfuscation this entry describes; the guide says to use RadSec where the NAS allows, and the RadSec block is documented but not exercised (`eapol_test` speaks UDP only). The entry's residual is unchanged."
+  },
+  {
+   "number": 557,
+   "title": "The release signing identity is not bound to a protected ref, and the documented verification accepts `release.yml` at any ref",
+   "category": "Spoofing",
+   "severity": "High",
+   "diagramId": 7,
+   "area": "Deployment & platform (Kubernetes)",
+   "element": "AXIAM deployment (N replicas, HPA)",
+   "residualRisk": "Open 2026-12-21 for the hosted half (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.49.0, SB-24, lead N8, ilpanich/axiam#934; axiam `2c956b2` (cherry-pick of `12363b0`) and `49e1d19`). **Repository side, done.** `build-images`, `merge-images` (cosign keyless sign and attest), `publish-dockerhub`, `attest-artifacts` and `release` declare `environment: production`; the write-scope `DOCKERHUB_TOKEN` is meant to live in that environment, and CI pulls use a separate read-only `DOCKERHUB_PULL_TOKEN` that never falls back to the write token. The documented verification (`claude_dev/publishing-and-secrets.md` §4.1, the axiam.tech runbook, `docs/deployment/README.md`) uses the exact `--certificate-identity https://github.com/ilpanich/axiam/.github/workflows/release.yml@refs/tags/v<version>` (or a regexp anchored on `refs/tags/v<semver>`) and `gh attestation verify --signer-workflow … --source-ref refs/tags/vX.Y.Z`. Validation by inspection and actionlint; there is no executable test. **Why it stays open.** The binding is only as strong as hosted settings the repository cannot hold: the `production` environment needs required reviewers and a `v*` deployment-ref rule, `DOCKERHUB_TOKEN` must be moved into it, and a `v*` tag ruleset must restrict who creates release tags. Until the maintainer sets them, GitHub auto-creates the environment without protection, and anyone who can push a `v*` tag still runs the signing jobs. The entry closes when those settings are confirmed."
   },
   {
    "number": 9,

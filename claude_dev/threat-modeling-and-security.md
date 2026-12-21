@@ -755,6 +755,18 @@
 > coverage tables below still state an earlier model, and the website's generated
 > counts are the current ones.
 >
+> **The audit's release-pipeline and SDK leads (model 2.49.0, 2026-12-21).** The
+> model is **562 threats, 530 mitigated / 22 open / 10 not applicable** (Critical
+> 43, High 217, Medium 243, Low 59). Seven entries enter, **T-556 … T-562**: the
+> tag-on-main gate fooled by a tag named `origin/main` (N9), the server's release
+> signing identity (N8), the C and Swift guards' CSRF double-submit check (N20,
+> N21), the PHP DPoP verifier's algorithm choice (N6), the PHP AMQP consumer's
+> plaintext connection (N22) and the OPAQUE bindings' native-library loading in
+> eight SDKs (N26, N27). Six are Mitigated; **T-557 is Open** until the maintainer
+> confirms the hosted settings its binding depends on (a protected `production`
+> environment with the write token in it, and a `v*` tag ruleset). **T-148** is
+> amended for N10 and N11 and stays Open.
+>
 > **Website pass at `1.4.1` (2026-12-05; model 2.47.0).** The website's Security
 > section (`website/src/security.ts`) was brought up to `main` at `1.4.1` (version
 > prepared, untagged at the time of the pass) and its stamp moved. What the pass

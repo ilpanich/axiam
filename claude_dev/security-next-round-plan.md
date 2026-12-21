@@ -18,8 +18,8 @@ Inputs:
   section is the source of the H-numbers). Not re-read for this draft; the triage quotes it.
 - Fix plan: [`security-audit-2026-12-16-fix-plan.md`](security-audit-2026-12-16-fix-plan.md) (EXECUTED
   blocks, W5 gate, END GATE, the lead outcome table and the wrap-up record).
-- Triage: the session's `hardening-triage.md` (160 rows, H-001..H-160). Session scratchpad, not
-  committed; the rows this plan relies on are restated in section 4.
+- Triage: [`security-audit-2026-12-16-hardening-triage.md`](security-audit-2026-12-16-hardening-triage.md)
+  (160 rows, H-001..H-160), with a dated note recording the section 3 re-triage results.
 - Decision log: the session's `executed/notes.md`. Session scratchpad, not committed; the maintainer's
   entries are quoted in section 2.
 - Contract: `sdks/CONTRACT.md` (main is at 1.73; this branch is at 1.74 since `2d421b1`, which made this

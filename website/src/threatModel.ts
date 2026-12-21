@@ -15,11 +15,11 @@ export const THREAT_MODEL: ThreatModel = {
  "title": "Axiam",
  "owner": "ilpanich",
  "description": "Complete IAM SW written in Rust using SurrealDB to store data and relationships. STRIDE threat model covering the system context, authentication and session management, the OAuth2/OIDC provider, inbound federation, the RBAC authorization engine, PKI and IoT device identity, audit/webhooks/email, and the Kubernetes deployment, and a RADIUS front end whose native listener is not built — its native elements recorded Not applicable — with the operator-run FreeRADIUS recipe of 1.0.1 and, since 1.1.0, AXIAM's decision route and network management API (the Live profile, formerly RADIUS D4) on the same diagram.",
- "version": "2.48.0",
+ "version": "2.49.0",
  "diagramCount": 10,
- "total": 555,
- "open": 21,
- "mitigated": 524,
+ "total": 562,
+ "open": 22,
+ "mitigated": 530,
  "notApplicable": 10,
  "diagrams": [
   {
@@ -10297,9 +10297,18 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Mitigated",
        "description": "No pod in `k8s/` disabled the automounted ServiceAccount token, so a compromised container held a Kubernetes API credential it never needed; `allow-ingress-to-server` selected the ingress controller by namespace alone, admitting any pod there; and the dev and e2e Compose files published SurrealDB, RabbitMQ and the dev Vault on `0.0.0.0`.",
        "mitigation": "Mitigated 2026-11-25 (security audit of 2026-11-14, fix plan `claude_dev/security-audit-2026-11-14-fix-plan.md`; model 2.47.0, SA-45, hardening notes h15-supply-deploy, commit `2a950a0`). **Least privilege in the manifests.** `automountServiceAccountToken: false` on every pod (the `axiam-server` and `axiam-frontend` Deployments, the `vault`, `surrealdb` and `rabbitmq` StatefulSets) and the `vault` ServiceAccount; `allow-ingress-to-server` pairs its `namespaceSelector` with a controller `podSelector` (ingress-nginx chart labels) in one `from` entry, so both must match; the Compose files bind 8000, 5671, 15672 and 8200 to `127.0.0.1`; `TRUSTED_PROXIES` is documented next to `TRUSTED_HOPS` in the ConfigMap. Checks: `check-docker-context`, `check-config-key-coverage`, `docker compose config -q` and a YAML parse (no `kubeconform` or `kubectl` was available, and no repository check validates `k8s/`). Residuals: `allow-ingress-to-frontend.yml` keeps the namespace-only rule, and with a hostNetwork controller (the rpi5-k3s topology) the CNI may see node IPs so neither selector matches, unchanged from before; confirm on the cluster. The rpi5-k3s ServiceLB lead did not reproduce: k3s runs with `--disable servicelb` and every Service is ClusterIP."
+      },
+      {
+       "number": 557,
+       "title": "The release signing identity is not bound to a protected ref, and the documented verification accepts `release.yml` at any ref",
+       "type": "Spoofing",
+       "severity": "High",
+       "status": "Open",
+       "description": "`release.yml` signed and attested the server's images keyless with the workflow's GitHub OIDC identity and read the write-scope Docker Hub token as a repository secret, with no protected environment in front of either; the documented `cosign verify` regexp and `gh attestation verify` accepted `release.yml` at any ref. A writer who ran the workflow from a branch or an unreviewed tag produced images an integrator following the documentation would accept as releases, and could push them to Docker Hub.",
+       "mitigation": "Open 2026-12-21 for the hosted half (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.49.0, SB-24, lead N8, ilpanich/axiam#934; axiam `2c956b2` (cherry-pick of `12363b0`) and `49e1d19`). **Repository side, done.** `build-images`, `merge-images` (cosign keyless sign and attest), `publish-dockerhub`, `attest-artifacts` and `release` declare `environment: production`; the write-scope `DOCKERHUB_TOKEN` is meant to live in that environment, and CI pulls use a separate read-only `DOCKERHUB_PULL_TOKEN` that never falls back to the write token. The documented verification (`claude_dev/publishing-and-secrets.md` §4.1, the axiam.tech runbook, `docs/deployment/README.md`) uses the exact `--certificate-identity https://github.com/ilpanich/axiam/.github/workflows/release.yml@refs/tags/v<version>` (or a regexp anchored on `refs/tags/v<semver>`) and `gh attestation verify --signer-workflow … --source-ref refs/tags/vX.Y.Z`. Validation by inspection and actionlint; there is no executable test. **Why it stays open.** The binding is only as strong as hosted settings the repository cannot hold: the `production` environment needs required reviewers and a `v*` deployment-ref rule, `DOCKERHUB_TOKEN` must be moved into it, and a `v*` tag ruleset must restrict who creates release tags. Until the maintainer sets them, GitHub auto-creates the environment without protection, and anyone who can push a `v*` tag still runs the signing jobs. The entry closes when those settings are confirmed."
       }
      ],
-     "open": 1,
+     "open": 2,
      "notApplicable": 0
     },
     {
@@ -10782,11 +10791,11 @@ export const THREAT_MODEL: ThreatModel = {
      "notApplicable": 0
     }
    ],
-   "total": 36,
-   "open": 6,
+   "total": 37,
+   "open": 7,
    "notApplicable": 0,
    "bySeverity": {
-    "High": 17,
+    "High": 18,
     "Critical": 2,
     "Medium": 15,
     "Low": 2
@@ -11087,6 +11096,33 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Mitigated",
        "description": "The Go SDK stored the `return_to` of the login request verbatim and followed it with `http.Redirect` after a genuine sign-in, so a phishing link could land a freshly signed-in user on `https://evil.example/x`, `//evil.example/x` or `/\\evil.example` (open redirect). The handler's doc comment said the value was \"never validated here\".",
        "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, SB-07, finding C5, ilpanich/axiam-go-sdk#126, axiam-go-sdk commit `a45a0e8`). **Only a same-origin path is followed.** `safeReturnTo` accepts one leading `/`, not `//` or `/\\`, no `\\`, and no U+0000–U+001F or U+007F; it is applied when the state entry is built (a refused value is dropped) and again before the redirect. An optional `OidcLoginOptions.ReturnToAllowed` predicate is consulted only for values the default rule refuses, and a predicate that panics counts as a refusal. A refused value falls back to `SuccessRedirect` or the handler's default 200 JSON summary (CONTRACT §12.8 rule 3). Tests: `TestOidcLoginHandler_DropsUnsafeReturnTo`, `TestOidcCallbackHandler_DoesNotFollowUnsafeStoredReturnTo`, `TestOidcReturnToAllowed_WidensOnlyRefusedValues` (refused: absolute and scheme-relative URLs, backslashes, CR, LF, NUL, DEL, `relative/path`, `javascript:`; followed: `/dashboard?x=1`); on unfixed code every unsafe value was followed with a 302. Residual: an integrator's `ReturnToAllowed` predicate is trusted as written."
+      },
+      {
+       "number": 558,
+       "title": "The C SDK's guard admits cookie-sourced state-changing requests without the CSRF double-submit check",
+       "type": "Tampering",
+       "severity": "Medium",
+       "status": "Mitigated",
+       "description": "The C SDK's guard entry points (`axiam_require_auth`, `_role`, `_access`, `_access_uma`, `_auth_mcp`, `_access_mcp`) accepted a token from the `axiam_access` cookie on any request method and never asked for the `X-CSRF-Token` header that CONTRACT §3a requires for a cookie credential on a state-changing method. A cross-site form or fetch carrying the user's cookie therefore acted as the user on an integrator's C service. The guard API did not receive the request method, and cookie names were matched by substring.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.49.0, SB-27, lead N20, ilpanich/axiam-c-sdk#99, c `818f106`, wave-7 review follow-up `0f49cb6`). **Method-aware guards apply §3a.** New entry points `axiam_require_{auth,role,access,access_uma,auth_mcp,access_mcp}_ex(client, method, …)` record where the credential came from; for a cookie credential on a method other than GET, HEAD or OPTIONS they require `X-CSRF-Token` equal to the `axiam_csrf` cookie (constant-time) and answer 403 before verification and before any authz call. Bearer credentials are exempt. The original entry points pass no method and refuse every cookie credential with 403. Cookie names match exactly on a pair boundary. SDK 1.6.0. Tests: `tests/test_guard_csrf.c` (the §3a four-case vector on all six guards, old-entry-point, exact-name and empty-token cases); `test_guard.c::test_cookie_sourced_token` and two cookie tests in `test_guard_branches.c`, which pinned cookie-only success, were rewritten. On unfixed code a cookie-only POST was admitted (`Expected 200 to be not equal to 200`). Residual: an integrator still on the old entry points loses cookie authentication rather than CSRF protection (upgrade note)."
+      },
+      {
+       "number": 559,
+       "title": "The Swift SDK's guards admit cookie-sourced state-changing requests without the CSRF double-submit check",
+       "type": "Tampering",
+       "severity": "Medium",
+       "status": "Mitigated",
+       "description": "`AxiamRequestAuthenticator.authenticate`, which every Swift guard reaches, accepted a token from the `axiam_access` cookie on a state-changing request with no `X-CSRF-Token`, contrary to CONTRACT §3a; the SDK's own test asserted that cookie-only authentication succeeds. A cross-site request carrying the user's cookie acted as the user on an integrator's Swift service.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.49.0, SB-28, lead N21 (doc-backed, CONTRACT §3a), ilpanich/axiam-swift-sdk#99, swift `0a91214`, wave-7 review follow-up `f4fd819`). **The authenticator applies §3a.** `AxiamRequestContext` gains an additive `method: String?`; a cookie-sourced credential on a method other than GET, HEAD or OPTIONS needs `X-CSRF-Token` equal to `axiam_csrf` (constant-time), otherwise `AuthzError` (403), before verification and before any authz call. An unknown (nil) method is treated as state-changing and fails closed. Bearer credentials are exempt. Tests: five new §3a tests across all four guards (POST, PUT, PATCH, DELETE, lowercase and nil methods with 0 authz calls and 0 JWKS fetches; matching, mismatched and missing CSRF; the Bearer exemption; safe methods); `GuardTests.testAuthenticateFromCookie`, which pinned cookie-only success, was rewritten as `testAuthenticateFromCookieOnSafeMethod`. Swift 6.3 was installed locally, so the failure was observed here: a cookie-only state-changing request was admitted. Residual: an adapter that builds a context without the method gets 403 on cookie credentials (upgrade note)."
+      },
+      {
+       "number": 562,
+       "title": "SDK OPAQUE bindings load the native library by a bare or relative name",
+       "type": "Elevation of privilege",
+       "severity": "Medium",
+       "status": "Mitigated",
+       "description": "The eight SDKs that bind `libaxiam_opaque_ffi` (C, C++, Python, PHP, Swift, Java, Kotlin, C#) handed the platform loader a bare leaf name, which macOS dyld and Windows `LoadLibrary` (for PHP FFI and .NET, and the JVM's default `java.library.path`, which includes `.`) may resolve from the process's working directory, and accepted a relative `AXIAM_OPAQUE_LIBRARY`. A file planted in the working directory of a process that uses OPAQUE ran as that process, holding the user's password in memory. On Linux the relative override reproduced in six SDKs: a stub library was loaded from a relative `AXIAM_OPAQUE_LIBRARY` resolved against the working directory.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.49.0, SB-31, leads N26 and N27, decision D-4, ilpanich/axiam#937; c `467b39f`, cplusplus `f9c64cc`, python `89afa53`, php `17ffea0`, swift `05e8275`, java `0651554`, kotlin `a8871a2`, csharp `7c6556d`, and the wave-7 review follow-ups c `0f49cb6`, cpp `972dbdb`, python `266852b`, swift `f4fd819`, java `d9b9294`, kotlin `da480cb`, csharp `32b9103`). **Absolute paths only, from a location the SDK controls.** Resolution is a pure function with the platform injected in every SDK. `AXIAM_OPAQUE_LIBRARY` (Java and Kotlin: `-Daxiam.opaque.library`) must be absolute on every platform (on Windows drive-qualified or UNC) and is then the only candidate; a relative value is refused, and a failing override no longer falls back to default probing. When it is unset, macOS and Windows load only by absolute path: C, C++ and Swift beside the image that holds the SDK (dladdr and realpath; a non-absolute `dli_fname` is refused), C# from `AppContext.BaseDirectory` with `NativeLibrary.TryLoad(…, SafeDirectories | UseDllDirectoryForDependencies)` and a resolver that throws rather than letting the runtime probe, and Python, PHP, Java and Kotlin require the variable; otherwise OPAQUE reports itself unavailable, naming the variable. Linux keeps the loader's own search, which `LD_DEBUG=libs` showed never searches the working directory; since the wave-7 review an empty or relative `LD_LIBRARY_PATH` element makes the bare name refused. Tests: relative-override, per-platform candidate and absent-message tests in every SDK; tests that pinned bare names were rewritten (Python `test_candidate_names_are_platform_specific`, PHP and Swift `testThePlatformDefaultNamesTheLibrary`). Residuals: the macOS and Windows half is `blocked: no macOS or Windows runner` — the dyld and `LoadLibrary` working-directory resolution was not observed, here or in any repository's CI, and the change ships as hardening per D-4; Swift's Darwin directory lookup first compiles on a macOS build; PHPStan and C# net11.0 were left to CI."
       }
      ],
      "open": 0,
@@ -11172,6 +11208,15 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Mitigated",
        "description": "The server-side half of this (N10) let a ceremony token pass as an access token. The SDK guards had the same gap: with `expect_audience` unset the Rust guard accepted a purpose JWT, and the guards did not check the header `typ` or require a `kid`, so the key-agnostic fallback that SA-03 closed server-side stayed open in the applications the SDKs protect.",
        "mitigation": "Mitigated 2026-11-25 (security audit of 2026-11-14, fix plan `claude_dev/security-audit-2026-11-14-fix-plan.md`; model 2.47.0, all eleven SDKs, SA-20 to SA-30, lead N14, CONTRACT 1.68 section 10.1 rules 10 to 12). **Three rules on the access-token path:** reject a token whose claims contain `purpose`; reject a token whose header `typ` is present and is not `at+jwt` (SDK guards still admit a token with no `typ`, stricter at the server); require a `kid`, with no single-key fallback. Rules 10 and 11 reproduced in every SDK that was examined. Rule 12 reproduced in the TypeScript, Java, Rust, C++ and C SDKs (the C SDK gained `AXIAM_JWT_VERIFY_ACCESS_TOKEN`, part of `STRICT`); the Python, PHP, C#, Kotlin, Go and Swift SDKs already enforced it through their JWKS library, so it is pinned by a test with no production change. Tests: a `purpose` token, a token with `typ: axiam-webauthn-state+jwt` and a `kid`-less token are each refused and a normal token passes, in each repository (TypeScript 1969 passed; Python 2424; PHP 2293; C# 1634 + 112; Java 1639; Kotlin 1420; Go, Rust 1254, C++ 1682, C ctest 85/85, Swift 1538)."
+      },
+      {
+       "number": 560,
+       "title": "The PHP SDK's DPoP verifier lets the proof's own JWK choose HS256 with the public key as the HMAC secret",
+       "type": "Spoofing",
+       "severity": "High",
+       "status": "Mitigated",
+       "description": "`DpopVerifier::verifyProof` handed the proof's embedded JWK, `alg` member included, to firebase/php-jwt. With php-jwt v7.3.1 a proof whose JWK carried `\"alg\":\"HS256\"` and was MACed with that JWK's public key as the HMAC secret verified, and passed the `cnf.jkt` check: anyone holding a DPoP-bound access token and the public JWK it is bound to — which the token's own `cnf` and any earlier proof reveal — could forge proofs, and the sender constraint was void.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.49.0, SB-29, lead N6, ilpanich/axiam-php-sdk#101, php `d2e1315`). **The algorithm follows the key type.** The verifier pins the algorithm to the JWK's key type (EdDSA for OKP, ES256 for EC P-256, PS256 for RSA); a JWK `alg` that is present and contradicts the key type is refused; the header `alg` must equal the derived algorithm; `alg` is stripped before `JWK::parseKey` and the parsed key's algorithm is asserted. Tests (`tests/DpopProofTest.php`): `testCheck2JwkAlgHs256WithPublicKeyAsHmacSecretIsRefused` (three encodings), `testCheck2EcJwkAlgHs256WithPublicKeyAsHmacSecretIsRefused`, `testCheck2JwkAlgThatContradictsKeyTypeIsRefused`, `testCheck2HeaderAlgThatDiffersFromKeyTypeIsRefused`, `testCheck2JwkAlgMatchingKeyTypeIsAccepted`; on unfixed code two forged proofs (an OKP JWK with the padded base64 text of `x` as the secret, and an EC P-256 JWK) verified. Residual: PHPStan and php-cs-fixer ran only in CI for this change."
       }
      ],
      "open": 0,
@@ -11221,6 +11266,15 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Mitigated",
        "description": "Go's `Consume` verified the HMAC over a case-folded struct but gave the handler a case-sensitive parse of the raw body. A broker publisher without the HMAC key could send a body that verified (and was acked) while the handler saw different, unsigned `subject_id`, `action` or `tenant_id` values.",
        "mitigation": "Mitigated 2026-11-25 (security audit of 2026-11-14, fix plan `claude_dev/security-audit-2026-11-14-fix-plan.md`; model 2.47.0, SA-26 in `axiam-go-sdk`, commit `6dbe025`, finding C2; SA-24 parity in `axiam-java-sdk`, commit `7f64c56`). **Verify and deliver the same bytes.** `Event.Fields` and `Event.Raw` are built from the verified canonical bytes, and duplicate keys and top-level case-variant keys are nacked. The Java SDK did not have the Go case but the same root cause reproduced through a repeated key and trailing content and was fixed the same way (owner decision). Residual: issue #882 on this repository tracks consumers that verify over a re-serialization. Tests: the new Go tests for the re-keyed body, the duplicate key and the case-variant key (failed before), `go test ./...`, `go vet` and `gofmt` clean; Java `mvnw verify` (1639 tests)."
+      },
+      {
+       "number": 561,
+       "title": "The PHP SDK's AMQP event consumer opens a plaintext connection",
+       "type": "Information disclosure",
+       "severity": "Medium",
+       "status": "Mitigated",
+       "description": "`Consumer::consume()` opened php-amqplib's plain-TCP `AMQPStreamConnection` from a host, port, user, password and vhost, with no `amqps://` enforcement, contrary to CONTRACT §8b rules 1 and 7 (the PHP reactor transport already enforced it). The broker credential and every event, signed but not encrypted, crossed the network in clear: a loopback listener received the plaintext AMQP protocol header (`414d515000000901`).",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.49.0, SB-30, lead N22 (doc-backed, CONTRACT §8b), ilpanich/axiam-php-sdk#102, php `6e6d806`, wave-7 review follow-up `e383797`). **TLS-only, checked before any socket opens.** `Consumer::consume(string $url, string $queue, callable $handler, ?string $caFile = null)` connects through the new `Amqp\\AmqpsConnection::open()`, which validates the URL with `AmqpLibReactorTransport::parseAmqpsUrl` before any socket opens and always connects with `setIsSecure`, `setSslVerify` and `setSslVerifyName`, pinning the client crypto method after the wave-7 review; `AuthzRequester` and `AmqpLibAuthzTransport` gained an amqps constructor too. Tests: `tests/AmqpsEnforcementTest.php` (9) and a crypto-method config test; they failed against the old signature. Residual: the old `consume(host, port, …)` signature and the worker's `AMQP_HOST/PORT/USER/PASS/VHOST` variables are gone — a breaking change the maintainer chose on 2026-12-17, so the next PHP SDK release is a major version (upgrade note)."
       }
      ],
      "open": 0,
@@ -11362,7 +11416,7 @@ export const THREAT_MODEL: ThreatModel = {
        "severity": "Critical",
        "status": "Open",
        "description": "A stolen registry token or a compromised release workflow publishes an SDK version that exfiltrates credentials from every integrator who upgrades.",
-       "mitigation": "Partially enacted, and narrowed at beta03. Nine of the eleven pipelines carry no long-lived registry credential: Rust, TypeScript, Python and C# and the shared axiam-opaque core publish via Trusted Publishing (OIDC); PHP through Packagist's webhook; Go, Swift, C and C++ from git tags. Every release workflow in the fleet now pins its actions by commit digest, and every published artifact — the server's binary tarballs and CycloneDX SBOMs, the container images, and each SDK's release artifacts — carries a GitHub build-provenance attestation, so an integrator can verify build origin with `gh attestation verify`. Maven Central (Java, Kotlin) still requires a stored Portal user token: Central has no trusted-publishing equivalent, and its OIDC surfaces are account sign-in and Sigstore signing, neither of which authorises an upload — see claude_dev/maven-central-publishing-decision.md. Those two are bounded by compensating controls instead: the credential is an environment secret behind a required-reviewer GitHub environment restricted to v* tags, every published file carries a Sigstore bundle (`.sigstore.json`) alongside its PGP signature — keyless, signed against the release workflow's GitHub OIDC identity and validated by the Central Publisher Portal, so the artifact set Central itself serves carries a statement of build origin the Portal token cannot forge — and the token rotates quarterly. Pull-request jobs in those two repositories do not sign keyless (a pull request carries no OIDC identity worth trusting and no environment secrets); only the tag-triggered publish jobs, running under the `maven-central` environment, mint the Sigstore signature, so a release-path misconfiguration is caught by the pull-request build and package checks and by reviewer approval at the tag. Open because a stored bearer credential still exists for two of eleven registries."
+       "mitigation": "Partially enacted, and narrowed at beta03. Nine of the eleven pipelines carry no long-lived registry credential: Rust, TypeScript, Python and C# and the shared axiam-opaque core publish via Trusted Publishing (OIDC); PHP through Packagist's webhook; Go, Swift, C and C++ from git tags. Every release workflow in the fleet now pins its actions by commit digest, and every published artifact — the server's binary tarballs and CycloneDX SBOMs, the container images, and each SDK's release artifacts — carries a GitHub build-provenance attestation, so an integrator can verify build origin with `gh attestation verify`. Maven Central (Java, Kotlin) still requires a stored Portal user token: Central has no trusted-publishing equivalent, and its OIDC surfaces are account sign-in and Sigstore signing, neither of which authorises an upload — see claude_dev/maven-central-publishing-decision.md. Those two are bounded by compensating controls instead: the credential is an environment secret behind a required-reviewer GitHub environment restricted to v* tags, every published file carries a Sigstore bundle (`.sigstore.json`) alongside its PGP signature — keyless, signed against the release workflow's GitHub OIDC identity and validated by the Central Publisher Portal, so the artifact set Central itself serves carries a statement of build origin the Portal token cannot forge — and the token rotates quarterly. Pull-request jobs in those two repositories do not sign keyless (a pull request carries no OIDC identity worth trusting and no environment secrets); only the tag-triggered publish jobs, running under the `maven-central` environment, mint the Sigstore signature, so a release-path misconfiguration is caught by the pull-request build and package checks and by reviewer approval at the tag. Open because a stored bearer credential still exists for two of eleven registries. Amended 2026-12-21 (security audit of 2026-12-16; model 2.49.0) for two leads, without a status change. N11 (ilpanich/axiam#936; SB-26, java `663521d`, kotlin `d98a71a`): the documented provenance verification of the Java and Kotlin SDKs accepted a signature from any workflow and ref of the repository, while same-repository pull-request jobs signed pull-request-built jars keyless; RELEASING.md now verifies with the exact `--certificate-identity 'https://github.com/ilpanich/axiam-<lang>-sdk/.github/workflows/sdk-ci-<lang>.yml@refs/tags/v<version>'` and `gh attestation verify --signer-workflow … --source-ref refs/tags/v<version>`, and the pull-request jobs lost `id-token: write` (the sentence above, from `49e1d19`). N10 (ilpanich/axiam#935; SB-25, go `c37557e`, php `1318f73`, swift `607b1cc`): for Go, PHP and Swift the tag push is the publication (the Go module proxy and checksum database, Packagist's webhook, SwiftPM resolving the tag), so their `verify-tag-on-main` job runs after a version is public and cannot withdraw it; the workflow comments that presented it as a release control now describe it as a detective check. For those three registries, and for every SDK, the pre-publication control is a hosted `v*` tag-creation ruleset, which is the maintainer's to set; that is part of why this entry stays open. The python, rust, csharp, c and cplusplus RELEASING documents still verify with `gh attestation verify --repo` only."
       },
       {
        "number": 513,
@@ -11372,6 +11426,15 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Mitigated",
        "description": "`release-opaque.yml` referenced 22 actions by mutable tag (`actions/checkout@v7`, `dtolnay/rust-toolchain@stable`, `rust-lang/crates-io-auth-action@v1`, ...) and ran `npm install -g npm@latest` in jobs that publish with an OIDC identity. A compromised tag would run with the right to publish the OPAQUE core that every SDK loads.",
        "mitigation": "Mitigated 2026-11-25 (security audit of 2026-11-14, fix plan `claude_dev/security-audit-2026-11-14-fix-plan.md`; model 2.47.0, SA-16, lead N17). **All 22 `uses:` lines are pinned to 40-hex commit SHAs** with a version comment (every SHA reused from `release.yml` and `ci.yml` except `rust-lang/crates-io-auth-action` v1.0.6, resolved with `git ls-remote` and re-checked), and npm is pinned to 11.21.2 (the newest 11.x at least two weeks old, at or above 11.5.1). Check: the acceptance grep for a `uses:` line that is not a 40-hex SHA prints nothing. Residual: mutable base-image tags stay (digest pinning needs registry access and a renewal process; fix plan section 7)."
+      },
+      {
+       "number": 556,
+       "title": "A tag named `origin/main` lets an off-main release tag pass the tag-on-main gate",
+       "type": "Tampering",
+       "severity": "Medium",
+       "status": "Mitigated",
+       "description": "Every `verify-tag-on-main` gate — 18 sites in the server repository and the eleven SDK repositories, the server's `docs-publish.yml` and `release-opaque.yml` and the SDKs' docs-publish gates included — resolved the short ref `origin/main`. A writer who pushed a tag (or, for Swift's `git branch -r --contains` form, a branch ending in `/origin/main`) with that name made the ref ambiguous (`warning: refname 'origin/main' is ambiguous.`), and the gate then accepted a release tag on a commit that is not on `main`.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.49.0, SB-23, lead N9, ilpanich/axiam#933; axiam `4e59e19` (cherry-pick of `6ab5990`) and `49e1d19`; c `724eef4`, cplusplus `9806956`, csharp `5cb3c2c`, go `5739b65`, java `6b4139d`, kotlin `be0307a`, php `9c9c565`, python `f675055`, rust `ccc75c6`, swift `b4a3b8b`, typescript `4dd585c`). **The gate names the remote-tracking ref in full.** Every gate fetches `+refs/heads/main:refs/remotes/origin/main --no-tags` and runs `git merge-base --is-ancestor \"$GITHUB_SHA\" refs/remotes/origin/main`; Swift's gate is rewritten to the same form. Validation: the audit's local recipe (a bare origin, an off-main commit carrying the release tag and a tag named `origin/main`, checkout emulated with all heads and tags) — the old gate exited 0, the fixed gate exits 1; actionlint is clean on every touched workflow. There is no executable test in CI for a workflow gate. Residual: a hosted tag ruleset forbidding tags and branches named `origin/*` is the maintainer's to set (fix plan §5.4); for Go, PHP and Swift the gate runs after publication and is detective only (T-148)."
       }
      ],
      "open": 1,
@@ -11640,12 +11703,12 @@ export const THREAT_MODEL: ThreatModel = {
      "notApplicable": 0
     }
    ],
-   "total": 39,
+   "total": 45,
    "open": 3,
    "notApplicable": 0,
    "bySeverity": {
-    "High": 14,
-    "Medium": 16,
+    "High": 15,
+    "Medium": 21,
     "Low": 7,
     "Critical": 2
    }

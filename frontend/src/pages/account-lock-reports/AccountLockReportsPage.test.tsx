@@ -1,11 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { apiMock, res } from "@/test/apiMock";
 
 vi.mock("@/lib/api", () => ({ default: apiMock }));
 
 import { AccountLockReportsPage } from "./AccountLockReportsPage";
+import { setToastDispatch } from "@/hooks/useToast";
+import { RESOLUTION_NOTE_MAX } from "@/services/accountLockReports";
 import { renderWithProviders } from "@/test/renderWithProviders";
 
 const openReport = {
@@ -163,5 +165,72 @@ describe("AccountLockReportsPage", () => {
     expect(
       within(dialog).queryByRole("button", { name: "Unlock and reset password" }),
     ).not.toBeInTheDocument();
+  });
+
+  async function openFirst() {
+    await userEvent.click(
+      await screen.findByRole("button", { name: /Review the report for owner@example.test/ }),
+    );
+    return screen.getByRole("dialog");
+  }
+
+  it("refuses a resolution note over the limit before sending anything", async () => {
+    apiMock.get.mockResolvedValue(page([openReport]));
+    renderWithProviders(<AccountLockReportsPage />);
+    const dialog = await openFirst();
+    await userEvent.click(within(dialog).getByLabelText(/The previous address/));
+    fireEvent.change(within(dialog).getByLabelText("Resolution note *"), {
+      target: { value: "x".repeat(RESOLUTION_NOTE_MAX + 1) },
+    });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Unlock and reset password" }));
+    expect(await within(dialog).findByText(/limited to/)).toBeInTheDocument();
+    expect(apiMock.post).not.toHaveBeenCalled();
+  });
+
+  it("shows the server's refusal and keeps the dialog open when unlock fails", async () => {
+    apiMock.get.mockResolvedValue(page([openReport]));
+    apiMock.post.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 409, data: { error: "conflict", message: "Report already resolved" } },
+    });
+    renderWithProviders(<AccountLockReportsPage />);
+    const dialog = await openFirst();
+    await userEvent.click(within(dialog).getByLabelText(/The previous address/));
+    await userEvent.type(within(dialog).getByLabelText("Resolution note *"), "checked");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Unlock and reset password" }));
+    expect(await within(dialog).findByText(/Report already resolved/)).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("tells the reviewer when no reset mail could be sent", async () => {
+    apiMock.get.mockResolvedValue(page([openReport]));
+    apiMock.post.mockResolvedValue(
+      res({
+        report: { ...openReport, status: "resolved" },
+        account_status: "Active",
+        password_reset_sent: false,
+      }),
+    );
+    const toastSpy = vi.fn();
+    setToastDispatch(toastSpy);
+    renderWithProviders(<AccountLockReportsPage />);
+    const dialog = await openFirst();
+    await userEvent.click(within(dialog).getByLabelText(/The previous address/));
+    await userEvent.type(within(dialog).getByLabelText("Resolution note *"), "checked");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Unlock and reset password" }));
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith({
+        description: expect.stringMatching(/No reset mail could be sent/),
+      }),
+    );
+  });
+
+  it("closes the report dialog on Cancel without sending anything", async () => {
+    apiMock.get.mockResolvedValue(page([openReport]));
+    renderWithProviders(<AccountLockReportsPage />);
+    const dialog = await openFirst();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(apiMock.post).not.toHaveBeenCalled();
   });
 });

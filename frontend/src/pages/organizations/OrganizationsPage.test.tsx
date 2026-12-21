@@ -296,4 +296,39 @@ describe("OrganizationsPage", () => {
       screen.queryByRole("button", { name: /new organization/i }),
     ).not.toBeInTheDocument();
   });
+
+  it("refuses an edit with a blank name before sending anything", async () => {
+    apiMock.get.mockResolvedValue(res(orgs));
+    renderWithProviders(<OrganizationsPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Edit Acme Corp" }));
+    const dialog = screen.getByRole("dialog");
+    // Whitespace passes the native `required` check but trims to empty.
+    const name = within(dialog).getByLabelText("Name *");
+    await userEvent.clear(name);
+    await userEvent.type(name, "   ");
+    await userEvent.clear(within(dialog).getByLabelText("Slug *"));
+    await userEvent.type(within(dialog).getByLabelText("Slug *"), "   ");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save Changes" }));
+    expect(await within(dialog).findByText("Name and slug are required.")).toBeInTheDocument();
+    expect(apiMock.put).not.toHaveBeenCalled();
+  });
+
+  it("closes the create and edit dialogs on Cancel without sending", async () => {
+    apiMock.get.mockResolvedValue(res(orgs));
+    renderWithProviders(<OrganizationsPage />);
+    await userEvent.click(await screen.findByRole("button", { name: /New Organization/ }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    await userEvent.click(await screen.findByRole("button", { name: "Edit Acme Corp" }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    await userEvent.click(await screen.findByRole("button", { name: /Delete Acme Corp/ }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(apiMock.post).not.toHaveBeenCalled();
+    expect(apiMock.put).not.toHaveBeenCalled();
+    expect(apiMock.delete).not.toHaveBeenCalled();
+  });
 });

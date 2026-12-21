@@ -464,4 +464,71 @@ describe("SsoCallbackPage — the login hop", () => {
       "/profile",
     );
   });
+
+  it.each([
+    ["consent_required", /sign in there first/],
+    ["server_error", /Try again shortly/],
+    ["invalid_scope", /not configured correctly/],
+    ["weird_code", /refused the sign-in \(weird_code\)/],
+  ])("maps the provider error %s to an actionable message", async (code, expected) => {
+    rememberPendingSso({ protocol: "OidcConnect", displayName: "Okta" });
+    renderWithProviders(<SsoCallbackPage />, {
+      route: `/auth/sso/callback?error=${code}`,
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(expected);
+  });
+
+  it("says so when the sign-in succeeded but the account cannot be loaded", async () => {
+    fetchCurrentUserMock.mockResolvedValue(null);
+    renderWithProviders(<SsoCallbackPage />, {
+      route: "/auth/sso/callback?code=c&state=s",
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(/could not be loaded/);
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("reports a provider refusal on a profile link and offers the way back", async () => {
+    rememberPendingLink({ state: "link-state", providerName: "Okta" });
+    renderWithProviders(<SsoCallbackPage />, {
+      route: "/auth/sso/callback?error=access_denied&state=link-state",
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Okta was cancelled/);
+    expect(apiMock.post).not.toHaveBeenCalled();
+    expect(screen.getByRole("link", { name: /back to your profile/i })).toBeInTheDocument();
+  });
+
+  it("refuses a profile-link arrival with no code", async () => {
+    rememberPendingLink({ state: "link-state", providerName: "Okta" });
+    renderWithProviders(<SsoCallbackPage />, {
+      route: "/auth/sso/callback?state=link-state",
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(/link response is incomplete/);
+    expect(apiMock.post).not.toHaveBeenCalled();
+  });
+
+  it("explains an expired or foreign profile-link state", async () => {
+    rememberPendingLink({ state: "link-state", providerName: "Okta" });
+    apiMock.post.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 401, data: {} },
+    });
+    renderWithProviders(<SsoCallbackPage />, {
+      route: "/auth/sso/callback?code=c&state=link-state",
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /expired, was already used, or was started by another session/,
+    );
+  });
+
+  it("falls back to a generic message when linking fails otherwise", async () => {
+    rememberPendingLink({ state: "link-state", providerName: "Okta" });
+    apiMock.post.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 500, data: {} },
+    });
+    renderWithProviders(<SsoCallbackPage />, {
+      route: "/auth/sso/callback?code=c&state=link-state",
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Could not link Okta/);
+  });
 });

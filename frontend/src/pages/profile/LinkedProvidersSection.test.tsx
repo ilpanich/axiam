@@ -153,4 +153,57 @@ describe("LinkedProvidersSection", () => {
       "Okta account ada@okta.example is now linked to your account.",
     );
   });
+
+  async function startLink(password: string) {
+    await userEvent.click(await screen.findByRole("button", { name: "Link Okta" }));
+    await userEvent.type(screen.getByLabelText("Current password"), password);
+    await userEvent.click(screen.getByRole("button", { name: "Continue to Okta" }));
+  }
+
+  it("says the password was not accepted when starting a link returns 401", async () => {
+    apiMock.post.mockRejectedValue({ isAxiosError: true, response: { status: 401, data: {} } });
+    renderWithProviders(<LinkedProvidersSection />);
+    await startLink(`pw-${crypto.randomUUID()}`);
+    expect(await screen.findByText("Your current password was not accepted.")).toBeInTheDocument();
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("shows the server's sentence for any other start failure", async () => {
+    apiMock.post.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 503, data: { error: "unavailable", message: "Provider is down" } },
+    });
+    renderWithProviders(<LinkedProvidersSection />);
+    await startLink(`pw-${crypto.randomUUID()}`);
+    expect(await screen.findByText(/Provider is down/)).toBeInTheDocument();
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("drops an invitation the server refuses with 400, so the next attempt is self-service", async () => {
+    rememberInvitation({ federationConfigId: OKTA, token: TOKEN });
+    apiMock.post.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 400, data: { error: "bad_request", message: "Invitation expired" } },
+    });
+    renderWithProviders(<LinkedProvidersSection />);
+    await userEvent.click((await screen.findAllByRole("button", { name: "Link Okta" }))[0]);
+    await userEvent.type(screen.getByLabelText("Current password"), `pw-${crypto.randomUUID()}`);
+    await userEvent.click(screen.getByRole("button", { name: "Continue to Okta" }));
+    expect(await screen.findByText(/Invitation expired/)).toBeInTheDocument();
+    expect(peekInvitation()).toBeNull();
+  });
+
+  it("abandons a link or an unlink on Cancel without calling the server", async () => {
+    renderWithProviders(<LinkedProvidersSection />);
+    await userEvent.click(await screen.findByRole("button", { name: "Link Okta" }));
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByLabelText("Current password")).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Unlink GitHub" }));
+    await userEvent.type(screen.getByLabelText("Current password to unlink"), `pw-${crypto.randomUUID()}`);
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByLabelText("Current password to unlink")).toBeNull();
+    expect(apiMock.post).not.toHaveBeenCalled();
+    expect(apiMock.delete).not.toHaveBeenCalled();
+  });
 });

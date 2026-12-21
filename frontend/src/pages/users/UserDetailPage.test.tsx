@@ -651,4 +651,123 @@ describe("UserDetailPage", () => {
       expect(await screen.findByText("No roles assigned to this user.")).toBeInTheDocument();
     });
   });
+
+  describe("dialogs and refusals", () => {
+    const configs = [
+      { id: "fc1", provider: "Okta", protocol: "OidcConnect", enabled: true },
+      { id: "fc2", provider: "GitHub", protocol: "OAuth2", enabled: true },
+    ];
+    const direct = {
+      role: { id: "r1", name: "Admin", is_global: true, created_at: "t" },
+      resource_id: null,
+      source: "direct",
+    };
+
+    async function openInvite() {
+      asFederationAdmin(["federation:list", "users:update"]);
+      routeGet(defaults({ [URLS.federationLinks]: [], [URLS.federationConfigs]: configs }));
+      renderPage();
+      await userEvent.click(await screen.findByRole("button", { name: /Invite to link/ }));
+      return screen.findByRole("dialog");
+    }
+
+    it("sends the provider the operator switched the invitation to", async () => {
+      const dialog = await openInvite();
+      apiMock.post.mockResolvedValue(
+        res({ id: "i", user_id: "u1", federation_config_id: "fc2", expires_at: "2026-12-26T00:00:00Z", mail_sent: true }),
+      );
+      await userEvent.selectOptions(within(dialog).getByLabelText("Provider"), "fc2");
+      await userEvent.click(within(dialog).getByRole("button", { name: "Send invitation" }));
+      await waitFor(() =>
+        expect(apiMock.post).toHaveBeenCalledWith(
+          "/api/v1/users/u1/federation-link-invitations",
+          { federation_config_id: "fc2" },
+        ),
+      );
+    });
+
+    it("says the user already has the provider linked on a 409", async () => {
+      const dialog = await openInvite();
+      apiMock.post.mockRejectedValue({
+        isAxiosError: true,
+        response: { status: 409, data: { error: "conflict", message: "x" } },
+      });
+      await userEvent.click(within(dialog).getByRole("button", { name: "Send invitation" }));
+      expect(await within(dialog).findByText(/already has that provider linked/)).toBeInTheDocument();
+    });
+
+    it("uses the server's sentence for any other invitation failure", async () => {
+      const dialog = await openInvite();
+      apiMock.post.mockRejectedValue({
+        isAxiosError: true,
+        response: { status: 403, data: { error: "forbidden", message: "Not allowed here" } },
+      });
+      await userEvent.click(within(dialog).getByRole("button", { name: "Send invitation" }));
+      expect(await within(dialog).findByText(/Not allowed here/)).toBeInTheDocument();
+    });
+
+    it("warns when the invitation was created but no mail could be sent", async () => {
+      const dialog = await openInvite();
+      apiMock.post.mockResolvedValue(
+        res({ id: "i", user_id: "u1", federation_config_id: "fc1", expires_at: "2026-12-26T00:00:00Z", mail_sent: false }),
+      );
+      await userEvent.click(within(dialog).getByRole("button", { name: "Send invitation" }));
+      expect(await screen.findByText(/no mail could be sent/)).toBeInTheDocument();
+    });
+
+    it("closes the invitation dialog on Cancel without sending", async () => {
+      const dialog = await openInvite();
+      await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(apiMock.post).not.toHaveBeenCalled();
+    });
+
+    it("edits the display name and closes the edit dialog on Cancel", async () => {
+      routeGet(defaults());
+      renderPage();
+      await userEvent.click(await screen.findByRole("button", { name: "Edit" }));
+      const dialog = screen.getByRole("dialog");
+      const name = within(dialog).getByLabelText("Display Name");
+      await userEvent.clear(name);
+      await userEvent.type(name, "Alice B");
+      expect(name).toHaveValue("Alice B");
+      await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(apiMock.put).not.toHaveBeenCalled();
+    });
+
+    it("dismisses the MFA-method, reset-MFA and unlink confirmations without acting", async () => {
+      asFederationAdmin();
+      routeGet(
+        defaults({
+          [URLS.federationLinks]: federationLinks,
+          [URLS.federationConfigs]: federationConfigs,
+        }),
+      );
+      renderPage();
+      const targets: Array<[RegExp | string]> = [
+        ["Remove Authenticator"],
+        [/Reset MFA/],
+        [/Unlink federated identity okta\|00u123/],
+      ];
+      for (const [name] of targets) {
+        await userEvent.click(await screen.findByRole("button", { name }));
+        const dialog = await screen.findByRole("dialog");
+        await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+        await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      }
+      expect(apiMock.delete).not.toHaveBeenCalled();
+      expect(apiMock.post).not.toHaveBeenCalled();
+    });
+
+    it("dismisses the unassign confirmation without acting", async () => {
+      routeGet(defaults({ "/api/v1/users/u1/roles": [direct] }));
+      renderPage();
+      await userEvent.click(await screen.findByRole("button", { name: "Unassign Admin" }));
+      const dialog = await screen.findByRole("dialog");
+      await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(apiMock.delete).not.toHaveBeenCalled();
+    });
+  });
 });

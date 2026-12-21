@@ -3,7 +3,7 @@
 Three flows link a provider identity to an account that already exists. All of
 them act on the **caller's own** account (an administrator's invitation only
 starts the first flow for someone else). Contract: `sdks/CONTRACT.md` §38
-(pending 1.73). Operator view: [`docs/admin/federation-account-linking.md`](../admin/federation-account-linking.md).
+(pending 1.74). Operator view: [`docs/admin/federation-account-linking.md`](../admin/federation-account-linking.md).
 
 The `/users/me/federation-links` routes need a console sign-in (an access token
 minted for an OAuth2 client is refused) in the caller's own principal tenant.

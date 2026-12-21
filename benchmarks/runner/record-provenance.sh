@@ -23,7 +23,7 @@ F="$OUT/run${1:-}.txt"
   echo "describe:        $(git -C "$REPO" describe --tags --always 2>/dev/null || echo unknown)"
   echo "workspace ver:   $(grep -m1 '^version' "$REPO/Cargo.toml" | cut -d'"' -f2)"
   echo "on origin/main:  $(git -C "$REPO" merge-base --is-ancestor HEAD origin/main 2>/dev/null && echo yes || echo 'NO (or origin/main not fetched)')"
-  echo "tree clean:      $([ -z "$(git -C "$REPO" status --porcelain --untracked-files=no)" ] && echo yes || echo 'NO — uncommitted changes:')"
+  echo "tree clean:      $([[ -z "$(git -C "$REPO" status --porcelain --untracked-files=no)" ]] && echo yes || echo 'NO — uncommitted changes:')"
   git -C "$REPO" status --porcelain --untracked-files=no | sed 's/^/                 /'
   echo "kernel:          $(uname -sr)"
   echo "cpu:             $(grep -m1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2- | sed 's/^ //' || echo unknown)"
@@ -38,6 +38,6 @@ F="$OUT/run${1:-}.txt"
   echo "jq / openssl:    $(jq --version 2>/dev/null || echo '?') / $(openssl version 2>/dev/null | cut -d' ' -f1-2 || echo '?')"
   echo "python3:         $(python3 --version 2>/dev/null || echo unknown)"
   echo "variables set:   $(env | grep -E '^BENCH_[A-Z_]*=' | grep -vE 'PASSWORD|SECRET|TOKEN|MASTERKEY|BENCH_.*_IMAGE=' | sed 's/=.*//' | sort | tr '\n' ' ')"
-  if [ -s "$OUT/images.txt" ]; then echo; echo "pinned images:"; sed 's/^/  /' "$OUT/images.txt"; fi
+  if [[ -s "$OUT/images.txt" ]]; then echo; echo "pinned images:"; sed 's/^/  /' "$OUT/images.txt"; fi
 } > "$F"
 echo "[provenance] wrote ${F#"$BENCH"/}"

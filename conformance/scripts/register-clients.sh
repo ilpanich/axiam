@@ -40,7 +40,7 @@ SUITE="${SUITE_BASE_URL:-https://localhost.emobix.co.uk:8442}"
 # authorization request carrying tenant_id then cannot find it — which surfaces
 # as `invalid_client` on a client you just watched get created.
 TENANT_QS=""
-[ -n "${AXIAM_TENANT_ID:-}" ] && TENANT_QS="?tenant_id=${AXIAM_TENANT_ID}"
+[[ -n "${AXIAM_TENANT_ID:-}" ]] && TENANT_QS="?tenant_id=${AXIAM_TENANT_ID}"
 
 admin_login
 api() { axiam_api "$@"; }
@@ -52,7 +52,7 @@ write_env() { conf_write_local "$@"; }
 # ---------------------------------------------------------------------------
 # W9 — the Basic OP lane
 # ---------------------------------------------------------------------------
-if [ "$PROFILE" = "basic" ]; then
+if [[ "$PROFILE" = "basic" ]]; then
   # THREE clients, and which one goes in which config block is not
   # interchangeable — the suite reads all three by name and two of them must
   # use the SAME client authentication method.
@@ -173,15 +173,15 @@ if [ "$PROFILE" = "basic" ]; then
   echo "[register] enabling sensitive scopes at the organization level"
   ORG_ID=$(api GET "/api/v1/organizations" | jq -r --arg s "$AXIAM_ADMIN_ORG_SLUG" \
     '.items[] | select(.slug == $s) | .id')
-  [ -n "$ORG_ID" ] || { echo "[register] no organization with slug $AXIAM_ADMIN_ORG_SLUG" >&2; exit 1; }
+  [[ -n "$ORG_ID" ]] || { echo "[register] no organization with slug $AXIAM_ADMIN_ORG_SLUG" >&2; exit 1; }
   ORG_SETTINGS=$(api GET "/api/v1/organizations/$ORG_ID/settings")
   UPDATED=$(jq -c '([to_entries[] | select(.value | type == "object") | .value] | add)
                    | .sensitive_scopes_enabled = true' <<<"$ORG_SETTINGS")
-  [ -n "$UPDATED" ] && [ "$UPDATED" != "null" ] || {
+  [[ -n "$UPDATED" ]] && [[ "$UPDATED" != "null" ]] || {
     echo "[register] could not read the organization settings: $ORG_SETTINGS" >&2; exit 1; }
   api PUT "/api/v1/organizations/$ORG_ID/settings" "$UPDATED" >/dev/null
   CHECK=$(api GET "/api/v1/organizations/$ORG_ID/settings" | jq -r '.oidc.sensitive_scopes_enabled')
-  [ "$CHECK" = "true" ] || {
+  [[ "$CHECK" = "true" ]] || {
     echo "[register] sensitive_scopes_enabled did not stick (got '$CHECK') — address/phone will be withheld" >&2
     exit 1
   }
@@ -191,21 +191,21 @@ if [ "$PROFILE" = "basic" ]; then
   B_RESP=$(mk_basic_client "axiam-conformance-basic" "client_secret_basic" "axiam-oidcc-basic")
   CLIENT_BASIC_ID=$(jq -r '.client_id // empty' <<<"$B_RESP")
   CLIENT_BASIC_SECRET=$(jq -r '.client_secret // empty' <<<"$B_RESP")
-  [ -n "$CLIENT_BASIC_ID" ] || { echo "[register] failed: $B_RESP" >&2; exit 1; }
+  [[ -n "$CLIENT_BASIC_ID" ]] || { echo "[register] failed: $B_RESP" >&2; exit 1; }
   echo "[register]   client_id=$CLIENT_BASIC_ID"
 
   echo "[register] creating the second client_secret_basic client (the plan's client2)"
   B2_RESP=$(mk_basic_client "axiam-conformance-basic-2" "client_secret_basic" "axiam-oidcc-basic")
   CLIENT_BASIC_2_ID=$(jq -r '.client_id // empty' <<<"$B2_RESP")
   CLIENT_BASIC_2_SECRET=$(jq -r '.client_secret // empty' <<<"$B2_RESP")
-  [ -n "$CLIENT_BASIC_2_ID" ] || { echo "[register] failed: $B2_RESP" >&2; exit 1; }
+  [[ -n "$CLIENT_BASIC_2_ID" ]] || { echo "[register] failed: $B2_RESP" >&2; exit 1; }
   echo "[register]   client_id=$CLIENT_BASIC_2_ID"
 
   echo "[register] creating the client_secret_post client"
   P_RESP=$(mk_basic_client "axiam-conformance-basic-post" "client_secret_post" "axiam-oidcc-basic")
   CLIENT_BASIC_POST_ID=$(jq -r '.client_id // empty' <<<"$P_RESP")
   CLIENT_BASIC_POST_SECRET=$(jq -r '.client_secret // empty' <<<"$P_RESP")
-  [ -n "$CLIENT_BASIC_POST_ID" ] || { echo "[register] failed: $P_RESP" >&2; exit 1; }
+  [[ -n "$CLIENT_BASIC_POST_ID" ]] || { echo "[register] failed: $P_RESP" >&2; exit 1; }
   echo "[register]   client_id=$CLIENT_BASIC_POST_ID"
 
   write_env \
@@ -225,7 +225,7 @@ fi
 # X5.2 — the FAPI 2.0 lane
 # ---------------------------------------------------------------------------
 for f in client-mtls.crt client-self-signed.crt; do
-  [ -f "$CERTS/$f" ] || { echo "[register] missing $CERTS/$f — run 'just conformance-certs'" >&2; exit 1; }
+  [[ -f "$CERTS/$f" ]] || { echo "[register] missing $CERTS/$f — run 'just conformance-certs'" >&2; exit 1; }
 done
 
 SUBJECT_DN=$(openssl x509 -in "$CERTS/client-mtls.crt" -noout -subject -nameopt rfc2253 | sed 's/^subject=//')
@@ -276,18 +276,18 @@ REDIRECT_URIS=$(jq -n \
 # bundle, so record it in the admin's organization as a keyless import — it
 # needs no flag, since the bundle already carries it. Idempotent: an
 # organization that already holds it is left alone.
-[ -f "$CERTS/ca.crt" ] || { echo "[register] missing $CERTS/ca.crt — run 'just conformance-certs'" >&2; exit 1; }
+[[ -f "$CERTS/ca.crt" ]] || { echo "[register] missing $CERTS/ca.crt — run 'just conformance-certs'" >&2; exit 1; }
 CA_ORG_ID=$(api GET "/api/v1/organizations" | jq -r --arg s "$AXIAM_ADMIN_ORG_SLUG" \
   '.items[] | select(.slug == $s) | .id')
-[ -n "$CA_ORG_ID" ] || { echo "[register] no organization with slug $AXIAM_ADMIN_ORG_SLUG" >&2; exit 1; }
+[[ -n "$CA_ORG_ID" ]] || { echo "[register] no organization with slug $AXIAM_ADMIN_ORG_SLUG" >&2; exit 1; }
 CA_FINGERPRINT=$(openssl x509 -in "$CERTS/ca.crt" -outform der | openssl dgst -sha256 -r | cut -d' ' -f1)
 HELD=$(api GET "/api/v1/organizations/$CA_ORG_ID/ca-certificates?limit=100" \
   | jq -r --arg fp "$CA_FINGERPRINT" '[.items[] | select(.fingerprint == $fp)] | length')
-if [ "$HELD" = "0" ]; then
+if [[ "$HELD" = "0" ]]; then
   echo "[register] recording the conformance CA in organization $CA_ORG_ID (keyless import)"
   IMPORTED=$(api POST "/api/v1/organizations/$CA_ORG_ID/ca-certificates/import" "$(jq -n \
     --rawfile pem "$CERTS/ca.crt" '{public_cert_pem: $pem}')")
-  [ "$(jq -r '.fingerprint // empty' <<<"$IMPORTED")" = "$CA_FINGERPRINT" ] || {
+  [[ "$(jq -r '.fingerprint // empty' <<<"$IMPORTED")" = "$CA_FINGERPRINT" ]] || {
     echo "[register] importing the conformance CA failed: $IMPORTED" >&2; exit 1; }
 else
   echo "[register]   organization $CA_ORG_ID already holds the conformance CA"
@@ -314,7 +314,7 @@ MTLS_RESP=$(api POST "/api/v1/oauth2-clients$TENANT_QS" "$(jq -n \
     tls_client_certificate_bound_access_tokens: true
   }')")
 CLIENT_MTLS_ID=$(jq -r '.client_id // empty' <<<"$MTLS_RESP")
-[ -n "$CLIENT_MTLS_ID" ] || { echo "[register] failed: $MTLS_RESP" >&2; exit 1; }
+[[ -n "$CLIENT_MTLS_ID" ]] || { echo "[register] failed: $MTLS_RESP" >&2; exit 1; }
 echo "[register]   client_id=$CLIENT_MTLS_ID"
 
 echo "[register] creating the self_signed_tls_client_auth client"
@@ -338,7 +338,7 @@ SS_RESP=$(api POST "/api/v1/oauth2-clients$TENANT_QS" "$(jq -n \
     tls_client_certificate_bound_access_tokens: true
   }')")
 CLIENT_SELF_SIGNED_ID=$(jq -r '.client_id // empty' <<<"$SS_RESP")
-[ -n "$CLIENT_SELF_SIGNED_ID" ] || { echo "[register] failed: $SS_RESP" >&2; exit 1; }
+[[ -n "$CLIENT_SELF_SIGNED_ID" ]] || { echo "[register] failed: $SS_RESP" >&2; exit 1; }
 echo "[register]   client_id=$CLIENT_SELF_SIGNED_ID"
 
 # Signing keys for the mTLS lane's two clients.
@@ -416,10 +416,10 @@ for n in 1 2; do
       dpop_bound_access_tokens: true
     }')")
   ID=$(jq -r '.client_id // empty' <<<"$RESP")
-  [ -n "$ID" ] || { echo "[register] failed (pkjwt $n): $RESP" >&2; exit 1; }
+  [[ -n "$ID" ]] || { echo "[register] failed (pkjwt $n): $RESP" >&2; exit 1; }
   echo "[register]   client_id=$ID"
 
-  if [ "$n" = 1 ]; then
+  if [[ "$n" = 1 ]]; then
     PKJWT_1_ID="$ID"; PKJWT_1_JWKS="$PRIV"
   else
     PKJWT_2_ID="$ID"; PKJWT_2_JWKS="$PRIV"

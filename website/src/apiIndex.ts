@@ -24,8 +24,8 @@ export interface ApiGroup {
 
 /** The API version the document was exported from. */
 export const API_VERSION = "1.6.0";
-export const API_OPERATION_COUNT = 291;
-export const API_PATH_COUNT = 197;
+export const API_OPERATION_COUNT = 302;
+export const API_PATH_COUNT = 208;
 
 export const API_INDEX: ApiGroup[] = [
  {
@@ -37,6 +37,12 @@ export const API_INDEX: ApiGroup[] = [
     "method": "POST",
     "path": "/api/v1/auth/device",
     "summary": "Authenticate a device via its client certificate (mTLS).",
+    "public": true
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/auth/email-change/report",
+    "summary": "(the link's secret is the credential).",
     "public": true
    },
    {
@@ -486,9 +492,14 @@ export const API_INDEX: ApiGroup[] = [
     "summary": ""
    },
    {
+    "method": "GET",
+    "path": "/api/v1/federation-configs/callback-urls",
+    "summary": ""
+   },
+   {
     "method": "DELETE",
     "path": "/api/v1/federation-links/{id}",
-    "summary": ""
+    "summary": "An administrator's unlink."
    },
    {
     "method": "GET",
@@ -498,12 +509,12 @@ export const API_INDEX: ApiGroup[] = [
    {
     "method": "POST",
     "path": "/api/v1/federation/oidc/authorize",
-    "summary": "Builds the authorization URL for the external OIDC provider."
+    "summary": "Start linking an OIDC provider to the **caller's own** account (U-2b)."
    },
    {
     "method": "POST",
     "path": "/api/v1/federation/oidc/callback",
-    "summary": "Handles the callback from the external OIDC provider after user authentication."
+    "summary": "Finish linking a provider to the **caller's own** account (U-2b)."
    },
    {
     "method": "GET",
@@ -589,6 +600,31 @@ export const API_INDEX: ApiGroup[] = [
     "method": "DELETE",
     "path": "/api/v1/tenants/{tenant_id}/saml/service-providers/{sp_id}",
     "summary": "Removes the registration and what the datastore holds for it, in one transaction."
+   },
+   {
+    "method": "GET",
+    "path": "/api/v1/users/me/federation-links",
+    "summary": "The caller's own provider links, and the providers their tenant offers."
+   },
+   {
+    "method": "DELETE",
+    "path": "/api/v1/users/me/federation-links/{link_id}",
+    "summary": "Remove one of the caller's own provider links."
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/users/me/federation-links/complete",
+    "summary": "Finish a link the caller started: the `state` must name a link row started by the signed-in account, in this browser."
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/users/me/federation-links/native",
+    "summary": "Link the identity behind a provider ID token an app obtained from the provider's mobile SDK."
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/users/me/federation-links/start",
+    "summary": "Start linking a provider to the caller's own account."
    }
   ]
  },
@@ -597,6 +633,21 @@ export const API_INDEX: ApiGroup[] = [
   "label": "Identity",
   "blurb": "Users, the groups they belong to, and the service accounts that act without one.",
   "operations": [
+   {
+    "method": "GET",
+    "path": "/api/v1/account-lock-reports",
+    "summary": ""
+   },
+   {
+    "method": "GET",
+    "path": "/api/v1/account-lock-reports/{report_id}",
+    "summary": ""
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/account-lock-reports/{report_id}/unlock",
+    "summary": "Unlocks the account of an open report, sending the password reset to the address the reviewer chose (`outcome`, O-7b D-b): the report's `old_email` (`restore_previous`) or its `new_email` (`reject_report`), and no other."
+   },
    {
     "method": "GET",
     "path": "/api/v1/groups",
@@ -710,7 +761,12 @@ export const API_INDEX: ApiGroup[] = [
    {
     "method": "DELETE",
     "path": "/api/v1/users/{user_id}",
-    "summary": "Revokes the account's sessions and its still-active `User` certificates — those issued for it (`user_id`), and, for a certificate issued without that binding, those its `metadata.user_id` or subject common name ties to it — before the account is tombstoned."
+    "summary": "Ends every credential of the account before it is tombstoned (SB-14): sessions and refresh tokens, federation links, passkeys, password history, the OPAQUE record, SCIM provisioning tokens, group memberships and role assignments, and its still-active `User` certificates — those issued for it (`user_id`), and, for a certificate issued without that binding, those its `metadata.user_id` or subject common name ties to it."
+   },
+   {
+    "method": "POST",
+    "path": "/api/v1/users/{user_id}/federation-link-invitations",
+    "summary": "Mail a user a single-use, seven-day invitation to link one provider to their own account."
    },
    {
     "method": "GET",

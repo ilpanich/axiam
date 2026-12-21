@@ -330,13 +330,7 @@ pub async fn list<C: Connection + Clone>(
         .user_repo
         .list(user.tenant_id, query.into_inner())
         .await?;
-    let items: Vec<UserResponse> = result.items.into_iter().map(UserResponse::from).collect();
-    Ok(HttpResponse::Ok().json(PaginatedResult {
-        items,
-        total: result.total,
-        offset: result.offset,
-        limit: result.limit,
-    }))
+    Ok(HttpResponse::Ok().json(super::common::map_page(result, UserResponse::from)))
 }
 
 /// `GET /api/v1/users/{user_id}`

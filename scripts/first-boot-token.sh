@@ -20,7 +20,7 @@ set -euo pipefail
 
 SRC="${1:-${AXIAM_SERVER_CONTAINER:-axiam-e2e-server}}"
 
-if [ "${SRC}" = "-" ]; then
+if [[ "${SRC}" = "-" ]]; then
   LOG="$(cat)"
 else
   # docker logs writes the container's stderr to stderr; fold both together.
@@ -32,7 +32,7 @@ TOKEN="$(printf '%s\n' "${LOG}" \
   | sed -n 's/.*"setup_token":"\([^"]*\)".*/\1/p' \
   | head -n 1)"
 
-if [ -z "${TOKEN}" ]; then
+if [[ -z "${TOKEN}" ]]; then
   echo "first-boot-token: no setup token in the log of ${SRC}" >&2
   exit 1
 fi

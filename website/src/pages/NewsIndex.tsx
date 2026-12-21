@@ -1,4 +1,5 @@
 import { POSTS } from "../data";
+import { clickable } from "../lib/clickable";
 
 interface NewsIndexProps {
   openPost: (slug: string) => void;
@@ -42,7 +43,7 @@ export default function NewsIndex({ openPost }: NewsIndexProps) {
               gap: 24,
               alignItems: "flex-start",
             }}
-            onClick={() => openPost(p.slug)}
+            {...clickable(() => openPost(p.slug))}
           >
             <div
               style={{

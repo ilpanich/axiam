@@ -97,7 +97,7 @@ now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 # ---------------------------------------------------------------------------
 echo "== 0. Is the mail consumer alive? =========================================="
 BOOT_LOG=$(docker logs "$SERVICE" 2>&1 | grep -E 'Mail consumer' | tail -1)
-if [ -z "$BOOT_LOG" ]; then
+if [[ -z "$BOOT_LOG" ]]; then
   fail "no 'Mail consumer' line in the server log at all — cannot tell whether mail is wired up"
 elif printf '%s' "$BOOT_LOG" | grep -q 'NOT spawned'; then
   fail "Mail consumer NOT spawned. Every assertion below would pass vacuously."
@@ -131,10 +131,10 @@ QUIET_WINDOW_SECS=25
 
 wait_for_quiet() {
   local waited=0 marker
-  while [ "$waited" -lt 180 ]; do
+  while [[ "$waited" -lt 180 ]]; do
     marker=$(now)
     sleep "$QUIET_WINDOW_SECS"
-    if [ "$(logs_since "$marker" | grep -cE 'mail_consumer|sending email')" -eq 0 ]; then
+    if [[ "$(logs_since "$marker" | grep -cE 'mail_consumer|sending email')" -eq 0 ]]; then
       return 0
     fi
     waited=$((waited + QUIET_WINDOW_SECS))
@@ -155,7 +155,7 @@ probe() {
     http=$(curl -sk -o /tmp/mailprobe.json -w '%{http_code}' \
       -X POST "$AXIAM_URL/api/v1/auth/reset" \
       -H 'Content-Type: application/json' -d "$body")
-    [ "$http" != "429" ] && break
+    [[ "$http" != "429" ]] && break
     info "$label: rate-limited (password_reset_per_min); waiting out the window"
     sleep 21
   done
@@ -166,7 +166,7 @@ probe() {
   # Every outcome must answer 200 {"sent": true} — that is the enumeration-safe
   # contract, and it is asserted for the silent cases too, because a 404 there
   # would leak exactly what the design refuses to leak.
-  if [ "$http" = "200" ] && grep -q '"sent":true' /tmp/mailprobe.json; then
+  if [[ "$http" = "200" ]] && grep -q '"sent":true' /tmp/mailprobe.json; then
     pass "$label: answered 200 {\"sent\":true} (enumeration-safe)"
   else
     fail "$label: expected 200 {\"sent\":true}, got HTTP $http $(head -c 120 /tmp/mailprobe.json)"
@@ -183,18 +183,18 @@ probe() {
   local queued
   queued=$(logs_since "$since" | grep -c 'mail_consumer')
 
-  if [ "$expect_send" = "yes" ]; then
-    if [ "$out" -ge 1 ]; then
+  if [[ "$expect_send" = "yes" ]]; then
+    if [[ "$out" -ge 1 ]]; then
       pass "$label: $out 'sending email' line(s) — delivery was attempted"
       logs_since "$since" | grep 'sending email' | head -1 | sed 's/^/       /'
-    elif [ "$queued" -ge 1 ]; then
+    elif [[ "$queued" -ge 1 ]]; then
       fail "$label: mail WAS queued and consumed, but no delivery was attempted — no email provider is configured for this scope"
       logs_since "$since" | grep 'mail_consumer' | head -1 | sed 's/^/       /'
     else
       fail "$label: NOTHING was queued. The endpoint answered success and resolved no principal."
     fi
   else
-    if [ "$out" -eq 0 ] && [ "$queued" -eq 0 ]; then
+    if [[ "$out" -eq 0 ]] && [[ "$queued" -eq 0 ]]; then
       pass "$label: nothing queued and nothing sent, as required — the silence is the assertion"
     else
       fail "$label: $out send(s) / $queued consumer line(s) for a principal that does not exist"
@@ -203,7 +203,7 @@ probe() {
 
   local errs
   errs=$(logs_since "$since" | grep -c 'mail_consumer.*ERROR')
-  [ "$errs" -eq 0 ] || fail "$label: $errs mail-consumer ERROR line(s) accompanied the attempt"
+  [[ "$errs" -eq 0 ]] || fail "$label: $errs mail-consumer ERROR line(s) accompanied the attempt"
 }
 
 # ---------------------------------------------------------------------------
@@ -217,7 +217,7 @@ LOGIN_CODE=$(curl -sk -c "$JAR" -D "$HDRS" -o /dev/null -w '%{http_code}' \
   -H 'Content-Type: application/json' \
   -d "{\"org_slug\":\"$ORG_SLUG\",\"username_or_email\":\"$ADMIN_EMAIL\",\"password\":\"$ADMIN_PASSWORD\"}" \
   "$AXIAM_URL/api/v1/auth/login")
-if [ "$LOGIN_CODE" != "200" ]; then
+if [[ "$LOGIN_CODE" != "200" ]]; then
   fail "organization-level sign-in as $ADMIN_EMAIL returned $LOGIN_CODE — cannot mint probe users"
   exit 1
 fi
@@ -233,12 +233,12 @@ STAMP=$(date +%s)
 mint_probe_user() {
   local username="$1" acting="$2" code id
   local -a hdr=(-H 'Content-Type: application/json' -H "X-CSRF-Token: $CSRF")
-  [ -n "$acting" ] && hdr+=(-H "X-Axiam-Tenant: $acting")
+  [[ -n "$acting" ]] && hdr+=(-H "X-Axiam-Tenant: $acting")
   code=$(curl -sk -b "$JAR" -o /tmp/mailuser.json -w '%{http_code}' \
     "${hdr[@]}" \
     -d "{\"username\":\"$username\",\"email\":\"$username@axiam.dev\",\"password\":\"$ADMIN_PASSWORD\"}" \
     "$AXIAM_URL/api/v1/users")
-  [ "$code" = "201" ] || { echo ""; return 1; }
+  [[ "$code" = "201" ]] || { echo ""; return 1; }
   id=$(jq -r '.id' /tmp/mailuser.json)
   # REST-created users land PendingVerification; activate so the account is a
   # normal one and the reset path is not exercising a special case.
@@ -250,13 +250,13 @@ mint_probe_user() {
 ORG_PROBE_EMAIL=$(mint_probe_user "mx-mailprobe-org-$STAMP" "")
 TENANT_PROBE_EMAIL=$(mint_probe_user "mx-mailprobe-tenant-$STAMP" "$TENANT_ID")
 
-if [ -n "$ORG_PROBE_EMAIL" ]; then
+if [[ -n "$ORG_PROBE_EMAIL" ]]; then
   pass "organization-scope probe user: $ORG_PROBE_EMAIL"
 else
   fail "could not mint an organization-scope probe user; falling back to $ADMIN_EMAIL (may be over its daily reset cap)"
   ORG_PROBE_EMAIL="$ADMIN_EMAIL"
 fi
-if [ -n "$TENANT_PROBE_EMAIL" ]; then
+if [[ -n "$TENANT_PROBE_EMAIL" ]]; then
   pass "tenant-scope probe user: $TENANT_PROBE_EMAIL"
 else
   fail "could not mint a tenant-scope probe user; falling back to tenant-admin@axiam.dev (may be over its daily reset cap)"
@@ -287,4 +287,4 @@ probe "reset naming an organization that does not exist" no \
 echo
 echo "==========================================================================="
 printf 'mail checks: \033[32m%d passed\033[0m, \033[31m%d failed\033[0m\n' "$PASS" "$FAIL"
-[ "$FAIL" -eq 0 ]
+[[ "$FAIL" -eq 0 ]]

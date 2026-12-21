@@ -41,17 +41,16 @@
 //! key field, and never from the sealed type (T-365). The core type derives no
 //! `Serialize`, so a route cannot expose the row by accident.
 
-use actix_web::error::JsonPayloadError;
 use actix_web::{HttpRequest, HttpResponse, web};
 use axiam_core::error::AxiamError;
-use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
+use axiam_core::models::audit::AuditOutcome;
 use axiam_core::models::saml_idp_credential::{
     SamlIdpCredential as StoredCredential, SamlIdpCredentialStatus as StoredStatus,
 };
 use axiam_core::models::saml_sp::{SamlServiceProvider, SamlServiceProviderInput};
 use axiam_core::repository::{
-    AuditLogRepository, PaginatedResult, Pagination, SamlServiceProviderRepository,
-    SettingsRepository, TenantRepository,
+    PaginatedResult, Pagination, SamlServiceProviderRepository, SettingsRepository,
+    TenantRepository,
 };
 use axiam_federation::saml_idp_urls::{idp_entity_id, idp_slo_url, idp_sso_url};
 use axiam_federation::saml_sp::validate_saml_service_provider_write;
@@ -65,7 +64,6 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedUser;
-use crate::extractors::client_info::client_ip;
 use crate::state::AppState;
 
 /// Audit action: a service provider was registered.
@@ -270,41 +268,25 @@ const REGISTRY_BODY_LIMIT: usize = 131_072;
 /// The limit of the metadata-parse route: a 512 KiB document, JSON-escaped.
 const PARSE_BODY_LIMIT: usize = 1_048_576;
 
-fn json_error(err: &JsonPayloadError, what: &str, scrub: bool) -> AxiamApiError {
-    let message = match err {
-        JsonPayloadError::Deserialize(inner) if scrub => format!(
-            "the request body is not a valid {what}: {}",
-            super::directory::scrub_serde_message(&inner.to_string())
-        ),
-        JsonPayloadError::Deserialize(_) => format!("the request body is not a valid {what}"),
-        JsonPayloadError::ContentType => "the request body must be application/json".to_string(),
-        JsonPayloadError::Overflow { .. } | JsonPayloadError::OverflowKnownLength { .. } => {
-            "the request body is too large".to_string()
-        }
-        _ => "the request body could not be read".to_string(),
-    };
-    AxiamApiError(AxiamError::Validation { message })
-}
-
 /// The JSON configuration of the registry and credential routes: a body limit
 /// and a `400 validation_error` for a body that cannot be read, never serde's
 /// text with a quoted value.
 pub fn registry_json_config() -> web::JsonConfig {
-    web::JsonConfig::default()
-        .limit(REGISTRY_BODY_LIMIT)
-        .error_handler(|err: JsonPayloadError, _req: &HttpRequest| {
-            json_error(&err, "SAML registry request", true).into()
-        })
+    super::common::json_config(
+        REGISTRY_BODY_LIMIT,
+        "SAML registry request",
+        super::common::SerdeDetail::Scrubbed,
+    )
 }
 
 /// The JSON configuration of `parse_sp_metadata`: a 512 KiB document fits, and
 /// the answer to a body that cannot be read says nothing about it.
 pub fn parse_json_config() -> web::JsonConfig {
-    web::JsonConfig::default()
-        .limit(PARSE_BODY_LIMIT)
-        .error_handler(|err: JsonPayloadError, _req: &HttpRequest| {
-            json_error(&err, "metadata import request", false).into()
-        })
+    super::common::json_config(
+        PARSE_BODY_LIMIT,
+        "metadata import request",
+        super::common::SerdeDetail::Omitted,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -318,14 +300,11 @@ fn require_own_tenant(
     tenant_id: Uuid,
     what: &str,
 ) -> Result<(), AxiamApiError> {
-    if tenant_id != user.tenant_id {
-        return Err(AxiamApiError(AxiamError::AuthorizationDenied {
-            reason: format!("cannot {what} for a different tenant"),
-            action: None,
-            resource_id: None,
-        }));
-    }
-    Ok(())
+    super::common::require_own_tenant(
+        user,
+        tenant_id,
+        &format!("cannot {what} for a different tenant"),
+    )
 }
 
 fn conflict(reason: &str) -> AxiamApiError {
@@ -346,42 +325,16 @@ fn certificate_fingerprint(pem: &str) -> Option<String> {
     Some(hex::encode(Sha256::digest(der)))
 }
 
-/// One audit row, never failing the request: the write it describes has been
-/// done, or refused, already.
-#[allow(clippy::too_many_arguments)] // an audit row is this wide
-async fn audit<C: Connection + Clone>(
-    state: &AppState<C>,
-    http_req: &HttpRequest,
-    user: &AuthenticatedUser,
-    tenant_id: Uuid,
-    action: &str,
-    resource_id: Option<Uuid>,
-    outcome: AuditOutcome,
-    metadata: serde_json::Value,
-) {
-    if let Err(error) = state
-        .audit_repo
-        .append(CreateAuditLogEntry {
-            tenant_id,
-            actor_id: user.user_id,
-            actor_type: ActorType::User,
-            action: action.to_string(),
-            resource_id,
-            outcome,
-            ip_address: client_ip(http_req),
-            metadata: Some(metadata),
-            organization_id: None,
-        })
-        .await
-    {
-        tracing::error!(
-            target: "axiam::saml_admin",
-            %tenant_id,
-            action,
-            %error,
-            "a SAML registry audit row could not be written"
-        );
-    }
+/// Log an audit row that could not be written; the request goes on (see
+/// [`super::common::append_user_audit_or_log`]).
+fn log_audit_failure(tenant_id: Uuid, action: &str, error: &AxiamError) {
+    tracing::error!(
+        target: "axiam::saml_admin",
+        %tenant_id,
+        action,
+        %error,
+        "a SAML registry audit row could not be written"
+    );
 }
 
 /// What the registry's write-time rules that need the datastore say: every
@@ -635,7 +588,7 @@ pub async fn create_service_provider<C: Connection + Clone>(
             )
         })?;
 
-    audit(
+    super::common::append_user_audit_or_log(
         &state,
         &http_req,
         &user,
@@ -650,6 +603,7 @@ pub async fn create_service_provider<C: Connection + Clone>(
             "signing_certificate_fingerprint":
                 created.sp_signing_cert_pem.as_deref().and_then(certificate_fingerprint),
         }),
+        log_audit_failure,
     )
     .await;
     Ok(HttpResponse::Created().json(created))
@@ -748,7 +702,7 @@ pub async fn update_service_provider<C: Connection + Clone>(
             )
         })?;
 
-    audit(
+    super::common::append_user_audit_or_log(
         &state,
         &http_req,
         &user,
@@ -763,6 +717,7 @@ pub async fn update_service_provider<C: Connection + Clone>(
             "certificate_changed":
                 changed.contains(&"sp_signing_cert_pem") || changed.contains(&"sp_encryption_cert_pem"),
         }),
+        log_audit_failure,
     )
     .await;
     Ok(HttpResponse::Ok().json(updated))
@@ -804,7 +759,7 @@ pub async fn delete_service_provider<C: Connection + Clone>(
 
     let stored = state.saml_idp.sp_repo.get(tenant_id, sp_id).await?;
     state.saml_idp.sp_repo.delete(tenant_id, sp_id).await?;
-    audit(
+    super::common::append_user_audit_or_log(
         &state,
         &http_req,
         &user,
@@ -813,6 +768,7 @@ pub async fn delete_service_provider<C: Connection + Clone>(
         Some(stored.id),
         AuditOutcome::Success,
         serde_json::json!({ "entity_id": stored.entity_id }),
+        log_audit_failure,
     )
     .await;
     Ok(HttpResponse::NoContent().finish())
@@ -890,7 +846,7 @@ pub async fn parse_sp_metadata<C: Connection + Clone>(
 
     match import_metadata(metadata_xml, metadata_url).await {
         Ok(draft) => {
-            audit(
+            super::common::append_user_audit_or_log(
                 &state,
                 &http_req,
                 &user,
@@ -904,12 +860,13 @@ pub async fn parse_sp_metadata<C: Connection + Clone>(
                     "outcome": "parsed",
                     "warnings": draft.warnings.len(),
                 }),
+                log_audit_failure,
             )
             .await;
             Ok(HttpResponse::Ok().json(draft))
         }
         Err(failure) => {
-            audit(
+            super::common::append_user_audit_or_log(
                 &state,
                 &http_req,
                 &user,
@@ -922,6 +879,7 @@ pub async fn parse_sp_metadata<C: Connection + Clone>(
                     "url_host": url_host_for_audit,
                     "outcome": failure.category(),
                 }),
+                log_audit_failure,
             )
             .await;
             Err(failure.into_api_error())
@@ -1119,7 +1077,7 @@ pub async fn issue_idp_credential<C: Connection + Clone>(
             )
         })?;
 
-    audit(
+    super::common::append_user_audit_or_log(
         &state,
         &http_req,
         &user,
@@ -1134,6 +1092,7 @@ pub async fn issue_idp_credential<C: Connection + Clone>(
             "fingerprint": issued.fingerprint,
             "validity_days": validity_days,
         }),
+        log_audit_failure,
     )
     .await;
     Ok(HttpResponse::Created().json(SamlIdpCredential::from(issued)))
@@ -1180,7 +1139,7 @@ pub async fn promote_idp_credential<C: Connection + Clone>(
         .credential_service
         .promote(tenant_id, credential_id)
         .await?;
-    audit(
+    super::common::append_user_audit_or_log(
         &state,
         &http_req,
         &user,
@@ -1196,6 +1155,7 @@ pub async fn promote_idp_credential<C: Connection + Clone>(
             "retired_credential_id": promotion.retired.as_ref().map(|c| c.id),
             "retired_fingerprint": promotion.retired.as_ref().map(|c| c.fingerprint.clone()),
         }),
+        log_audit_failure,
     )
     .await;
     Ok(HttpResponse::Ok().json(SamlIdpCredentialPromotion {
@@ -1259,7 +1219,7 @@ pub async fn retire_idp_credential<C: Connection + Clone>(
 
     let retired = service.retire(tenant_id, credential_id).await?;
     let still_active = service.get_active(tenant_id).await?.is_some();
-    audit(
+    super::common::append_user_audit_or_log(
         &state,
         &http_req,
         &user,
@@ -1273,6 +1233,7 @@ pub async fn retire_idp_credential<C: Connection + Clone>(
             "fingerprint": retired.fingerprint,
             "tenant_has_active_credential": still_active,
         }),
+        log_audit_failure,
     )
     .await;
     Ok(HttpResponse::Ok().json(SamlIdpCredential::from(retired)))

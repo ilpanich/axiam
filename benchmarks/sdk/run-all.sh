@@ -22,22 +22,22 @@ mkdir -p "$RESULTS"
 # results/ location for a seed written before that move.
 SEED_ENV="${BENCH_SEED_DIR:-$HERE/../.seed}/${BENCH_TARGET:-axiam}.seed.env"
 LEGACY_SEED_ENV="${BENCH_RESULTS_DIR:-$HERE/../results}/${BENCH_TARGET:-axiam}.seed.env"
-if [ -f "$SEED_ENV" ]; then
+if [[ -f "$SEED_ENV" ]]; then
   source "$SEED_ENV"
-elif [ -f "$LEGACY_SEED_ENV" ]; then
+elif [[ -f "$LEGACY_SEED_ENV" ]]; then
   source "$LEGACY_SEED_ENV"
 fi
 
 # H8: fail fast (naming the exact missing var) rather than let a language
 # bench discover an empty/placeholder id later with a confusing error.
 for var in BENCH_RESOURCE_ID BENCH_SUBJECT_ID BENCH_TENANT_SLUG BENCH_CLIENT_ID BENCH_CLIENT_SECRET; do
-  if [ -z "${!var:-}" ]; then
+  if [[ -z "${!var:-}" ]]; then
     echo "[sdk] FATAL: $var is empty after sourcing $SEED_ENV — run 'just target=${BENCH_TARGET:-axiam} bench-seed' first (H8: seed env must reach the SDK bench)." >&2
     exit 1
   fi
 done
 
-if [ "$#" -gt 0 ]; then
+if [[ "$#" -gt 0 ]]; then
   SDKS=("$@")
 else
   mapfile -t SDKS < <(find "$HERE" -mindepth 2 -maxdepth 2 -name run.sh -printf '%h\n' | xargs -n1 basename | sort)
@@ -50,7 +50,7 @@ fi
 # so this costs nothing and removes the failure mode for all eleven languages at once.
 for sdk in "${SDKS[@]}"; do
   run="$HERE/$sdk/run.sh"
-  [ -f "$run" ] || { echo "[sdk] no run.sh for $sdk — skipping"; continue; }
+  [[ -f "$run" ]] || { echo "[sdk] no run.sh for $sdk — skipping"; continue; }
   echo "[sdk] running $sdk bench"
   out="$RESULTS/$sdk.json"
   if bash "$run" > "$out" 2>"$RESULTS/$sdk.log" </dev/null; then

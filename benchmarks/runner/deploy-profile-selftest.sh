@@ -76,14 +76,14 @@ log="$(run_cell false minimal)"
 grep -q "deploy profile OK — bench-axiam-server is the AXIAM 'minimal' profile" <<<"$log" \
   || say "a minimal stack under BENCH_EXPECT_DEPLOY=minimal was not accepted"
 meta="$(find "$T/out-false-minimal" -name '*.meta.json' | head -1)"
-if [ -z "$meta" ]; then say "no meta.json was written for the minimal cell (the runner died before recording it?)"
+if [[ -z "$meta" ]]; then say "no meta.json was written for the minimal cell (the runner died before recording it?)"
 elif ! grep -q '"axiam_deploy_profile": "minimal"' "$meta"; then say "meta.json does not record axiam_deploy_profile: minimal"; fi
 log="$(run_cell true full)"
 grep -q "deploy profile OK — bench-axiam-server is the AXIAM 'full' profile" <<<"$log" \
   || say "a full stack under BENCH_EXPECT_DEPLOY=full was not accepted"
 
 meta="$(find "$T/out-true-full" -name '*.meta.json' | head -1)"
-if [ -n "$meta" ] && ! grep -q '"axiam_deploy_profile": "full"' "$meta"; then say "meta.json does not record axiam_deploy_profile: full"; fi
+if [[ -n "$meta" ]] && ! grep -q '"axiam_deploy_profile": "full"' "$meta"; then say "meta.json does not record axiam_deploy_profile: full"; fi
 
 # 3. unset asserts nothing
 mkdir -p "$T/out-none"
@@ -99,5 +99,5 @@ for needle in 'AXIAM__AMQP__ENABLED: "false"' 'AXIAM__AMQP__URL: !reset null' 'A
 done
 if grep -E '^\s+rabbitmq:\s*\{' "$overlay" | grep -qv '#'; then say "the overlay makes the server depend on rabbitmq"; fi
 
-[ "$fail" -eq 0 ] || { echo "[deploy-profile-selftest] FAILED" >&2; exit 1; }
+[[ "$fail" -eq 0 ]] || { echo "[deploy-profile-selftest] FAILED" >&2; exit 1; }
 echo "[deploy-profile-selftest] OK — the runner reads the AXIAM deployment profile off the container, refuses a stack that is not the profile the pass says, and the minimal overlay still removes the broker."

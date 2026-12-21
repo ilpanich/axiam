@@ -34,7 +34,6 @@
 
 use actix_web::{HttpResponse, web};
 use axiam_auth::attestation::{ComplianceStatus, UNKNOWN_CREDENTIAL_REASON};
-use axiam_core::error::AxiamError;
 use axiam_core::models::webauthn_policy::{
     UnknownAaguidAction, WebauthnAttestationPolicy, validate_attestation_policy,
 };
@@ -106,15 +105,25 @@ pub struct ComplianceReportEntry {
 // Helpers
 // ---------------------------------------------------------------------------
 
+/// The tenant's attestation policy, or the defaults when it stores none (D5).
+async fn effective_policy<C: Connection + Clone>(
+    state: &AppState<C>,
+    tenant_id: Uuid,
+) -> Result<WebauthnAttestationPolicy, AxiamApiError> {
+    Ok(state
+        .webauthn
+        .webauthn_attestation_policy_repo
+        .get_by_tenant(tenant_id)
+        .await?
+        .unwrap_or_default())
+}
+
 fn tenant_scope_check(user: &AuthenticatedUser, tenant_id: Uuid) -> Result<(), AxiamApiError> {
-    if tenant_id != user.tenant_id {
-        return Err(AxiamApiError(AxiamError::AuthorizationDenied {
-            reason: "cannot access WebAuthn attestation policy for a different tenant".into(),
-            action: None,
-            resource_id: None,
-        }));
-    }
-    Ok(())
+    super::common::require_own_tenant(
+        user,
+        tenant_id,
+        "cannot access WebAuthn attestation policy for a different tenant",
+    )
 }
 
 /// `AttestationDenyReason` serializes `snake_case` (its own
@@ -159,12 +168,7 @@ pub async fn get_policy<C: Connection + Clone>(
     let tenant_id = path.into_inner();
     tenant_scope_check(&user, tenant_id)?;
 
-    let policy = state
-        .webauthn
-        .webauthn_attestation_policy_repo
-        .get_by_tenant(tenant_id)
-        .await?
-        .unwrap_or_default();
+    let policy = effective_policy(state.get_ref(), tenant_id).await?;
     Ok(HttpResponse::Ok().json(PolicyResponse::from(policy)))
 }
 
@@ -244,12 +248,7 @@ pub async fn compliance_report<C: Connection + Clone>(
     let tenant_id = path.into_inner();
     tenant_scope_check(&user, tenant_id)?;
 
-    let policy = state
-        .webauthn
-        .webauthn_attestation_policy_repo
-        .get_by_tenant(tenant_id)
-        .await?
-        .unwrap_or_default();
+    let policy = effective_policy(state.get_ref(), tenant_id).await?;
 
     let credentials = state
         .webauthn

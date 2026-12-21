@@ -121,6 +121,11 @@ rustls follows the *client's* group preference, so a connection is post-quantum 
 if the SDK asks. Re-sync `sdks/CONTRACT.md` downstream after changing §6.2, and keep
 its per-SDK posture table filled in.
 
+All eleven are also bound by **CONTRACT §6.3 (contract 1.73): TLS 1.3 minimum** — every TLS
+transport an SDK builds (REST, gRPC, AMQP, JWKS/discovery, mTLS) sets TLS 1.3 as its floor, per
+client and never process-globally, with no opt-out; platform- or caller-owned TLS (the browser,
+a caller-supplied reactor transport) is recorded in the SDK README.
+
 ## Public website & documentation site
 
 The public site lives in `website/` (React + Vite) and is published to

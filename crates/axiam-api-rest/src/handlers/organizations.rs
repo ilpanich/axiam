@@ -193,15 +193,7 @@ pub async fn get<C: Connection + Clone>(
     let org_id = path.into_inner();
 
     // Authorization: only allow access to the caller's own organization.
-    if org_id != user.org_id {
-        return Err(AxiamApiError(
-            axiam_core::error::AxiamError::AuthorizationDenied {
-                reason: "cannot access a different organization".into(),
-                action: None,
-                resource_id: None,
-            },
-        ));
-    }
+    super::common::require_own_organization(&user, org_id, super::common::OTHER_ORGANIZATION)?;
 
     let org = state.org_repo.get_by_id(org_id).await?;
     Ok(HttpResponse::Ok().json(org))
@@ -243,15 +235,7 @@ pub async fn update<C: Connection + Clone>(
     let org_id = path.into_inner();
 
     // Authorization: only allow updates on the caller's own organization.
-    if org_id != user.org_id {
-        return Err(AxiamApiError(
-            axiam_core::error::AxiamError::AuthorizationDenied {
-                reason: "cannot access a different organization".into(),
-                action: None,
-                resource_id: None,
-            },
-        ));
-    }
+    super::common::require_own_organization(&user, org_id, super::common::OTHER_ORGANIZATION)?;
 
     let req = body.into_inner();
     let input = UpdateOrganization {
@@ -302,15 +286,7 @@ pub async fn delete<C: Connection + Clone>(
     let org_id = path.into_inner();
 
     // Authorization: only allow deletion of the caller's own organization.
-    if org_id != user.org_id {
-        return Err(AxiamApiError(
-            axiam_core::error::AxiamError::AuthorizationDenied {
-                reason: "cannot access a different organization".into(),
-                action: None,
-                resource_id: None,
-            },
-        ));
-    }
+    super::common::require_own_organization(&user, org_id, super::common::OTHER_ORGANIZATION)?;
 
     // SB-13 (N2, D-2): refused while any tenant of the organization is live.
     // Checked here, before anything is revoked, so a refusal changes nothing;

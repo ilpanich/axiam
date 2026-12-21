@@ -66,7 +66,7 @@ if command -v k6 >/dev/null 2>&1 && k6 version 2>/dev/null | grep -q "v${K6_VERS
 else
     say "Installing k6 $K6_VERSION"
     tmp="$(mktemp -d)"
-    curl --fail --location --silent --show-error --retry 3 \
+    curl --fail --location --silent --show-error --retry 3 --proto '=https' --tlsv1.2 \
         "https://github.com/grafana/k6/releases/download/v${K6_VERSION}/k6-v${K6_VERSION}-linux-amd64.tar.gz" \
         | tar -xz -C "$tmp"
     $SUDO install -m 0755 "$tmp/k6-v${K6_VERSION}-linux-amd64/k6" /usr/local/bin/k6

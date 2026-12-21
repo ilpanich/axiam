@@ -312,14 +312,14 @@ impl<C: surrealdb::Connection> axiam_api_rest::TrustAnchorReloader for TrustAnch
             // restart could reproduce.
             if let Some(path) = self.bundle_path.as_ref() {
                 if let Some(dir) = path.parent() {
-                    std::fs::create_dir_all(dir).map_err(|e| {
+                    tokio::fs::create_dir_all(dir).await.map_err(|e| {
                         axiam_core::error::AxiamError::Internal(format!(
                             "failed to create the trust anchor bundle directory {}: {e}",
                             dir.display()
                         ))
                     })?;
                 }
-                write_bundle(path, &pem).map_err(|e| {
+                tokio::fs::write(path, &pem).await.map_err(|e| {
                     axiam_core::error::AxiamError::Internal(format!(
                         "failed to write the trust anchor bundle {}: {e}",
                         path.display()

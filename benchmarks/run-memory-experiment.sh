@@ -74,7 +74,7 @@ rss_mib() {
 # telemetry sampler in run-improvement-tasks.sh.
 SAMPLER_PID=""
 start_sampler() { # $1=csv $2=stopfile  -> sets SAMPLER_PID
-  ( while [ ! -e "$2" ]; do
+  ( while [[ ! -e "$2" ]]; do
       printf '%s,%s\n' "$(date +%s)" "$(rss_mib)" >> "$1"
       sleep "$SAMPLE_SECS"
     done ) >/dev/null 2>&1 &
@@ -87,8 +87,8 @@ STOPFILE=""
 cleanup() {
   local rc=$?
   trap - EXIT INT TERM
-  if [ -n "$STOPFILE" ]; then touch "$STOPFILE" 2>/dev/null || true; STOPFILE=""; fi
-  if [ -n "${SAMPLER_PID:-}" ]; then
+  if [[ -n "$STOPFILE" ]]; then touch "$STOPFILE" 2>/dev/null || true; STOPFILE=""; fi
+  if [[ -n "${SAMPLER_PID:-}" ]]; then
     kill "$SAMPLER_PID" 2>/dev/null || true
     pkill -P "$SAMPLER_PID" 2>/dev/null || true
     wait "$SAMPLER_PID" 2>/dev/null || true
@@ -113,7 +113,7 @@ mark_phase() { # $1=phases.csv $2=phase-name
 
 build_image() { # $1=variant(a|b) $2=tag
   local variant=$1 tag=$2
-  if [ "${D9_SKIP_BUILD:-0}" = 1 ] && docker image inspect "$tag" >/dev/null 2>&1; then
+  if [[ "${D9_SKIP_BUILD:-0}" = 1 ]] && docker image inspect "$tag" >/dev/null 2>&1; then
     echo "[d9] reusing image $tag (D9_SKIP_BUILD=1)"; return
   fi
   local tmpdir; tmpdir=$(mktemp -d)
@@ -126,14 +126,14 @@ build_image() { # $1=variant(a|b) $2=tag
   # jemalloc. Force the system allocator back for variant A specifically via
   # the same --build-arg the Dockerfile documents at its own top (line ~53).
   local build_args=()
-  if [ "$variant" = a ]; then
+  if [[ "$variant" = a ]]; then
     build_args+=(--build-arg "CARGO_FEATURES=")
-  elif [ "$variant" = b ]; then
+  elif [[ "$variant" = b ]]; then
     # Patch BOTH cargo build lines (dep pre-build + real build) so the feature
     # is consistent across layers. Temp copy only — the tracked file is untouched.
     sed -i 's/cargo build --release -p axiam-server/cargo build --release -p axiam-server --features jemalloc/g' \
       "$tmpdir/Dockerfile.server"
-    if [ -n "${D9_MALLOC_CONF:-}" ]; then
+    if [[ -n "${D9_MALLOC_CONF:-}" ]]; then
       printf '\nENV _RJEM_MALLOC_CONF=%s\n' "$D9_MALLOC_CONF" >> "$tmpdir/Dockerfile.server"
       echo "[d9] variant B will run with _RJEM_MALLOC_CONF=$D9_MALLOC_CONF"
     fi
@@ -196,11 +196,11 @@ TAG_B=axiam-server:d9-jemalloc
 DIR_A=$RESULTS_ROOT/d9-jemalloc-off
 DIR_B=$RESULTS_ROOT/d9-jemalloc-on
 
-if [ "$WHICH" = a ] || [ "$WHICH" = both ]; then
+if [[ "$WHICH" = a ]] || [[ "$WHICH" = both ]]; then
   build_image a "$TAG_A"
   run_variant a "$TAG_A" "$DIR_A"
 fi
-if [ "$WHICH" = b ] || [ "$WHICH" = both ]; then
+if [[ "$WHICH" = b ]] || [[ "$WHICH" = both ]]; then
   build_image b "$TAG_B"
   run_variant b "$TAG_B" "$DIR_B"
 fi

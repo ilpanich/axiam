@@ -678,7 +678,7 @@ jobs:
           exit 1
 
       - name: Build release binary
-        run: cargo build --release -p axiam-server
+        run: cargo build --locked --release -p axiam-server
 
       - name: Strip binary
         run: strip target/release/axiam-server
@@ -754,11 +754,11 @@ jobs:
 
       - name: Install frontend dependencies
         working-directory: frontend
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Generate frontend SBOM
         working-directory: frontend
-        run: npx --yes @cyclonedx/cyclonedx-npm@1.20.0 --output-format json --spec-version 1.5 --output-file ../sbom/frontend.cdx.json
+        run: npx --yes --ignore-scripts @cyclonedx/cyclonedx-npm@1.20.0 --output-format json --spec-version 1.5 --output-file ../sbom/frontend.cdx.json
 
       - name: Upload SBOM artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

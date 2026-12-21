@@ -148,17 +148,10 @@ pub async fn list<C: Connection + Clone>(
         .service_account_repo
         .list(principal.tenant_id, query.into_inner())
         .await?;
-    let items: Vec<ServiceAccountResponse> = result
-        .items
-        .into_iter()
-        .map(ServiceAccountResponse::from)
-        .collect();
-    Ok(HttpResponse::Ok().json(PaginatedResult {
-        items,
-        total: result.total,
-        offset: result.offset,
-        limit: result.limit,
-    }))
+    Ok(HttpResponse::Ok().json(super::common::map_page(
+        result,
+        ServiceAccountResponse::from,
+    )))
 }
 
 /// `GET /api/v1/service-accounts/{sa_id}`

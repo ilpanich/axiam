@@ -25,13 +25,13 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 0
 fi
 
-if [ ! -x "$VENV/bin/python" ]; then
+if [[ ! -x "$VENV/bin/python" ]]; then
   python3 -m venv "$VENV" >&2
 fi
 PY="$VENV/bin/python"
 
 if ! "$PY" -c 'import axiam_sdk' >/dev/null 2>&1; then
-  if [ -f "$SIBLING_SDK/pyproject.toml" ] || [ -f "$SIBLING_SDK/setup.py" ]; then
+  if [[ -f "$SIBLING_SDK/pyproject.toml" ]] || [[ -f "$SIBLING_SDK/setup.py" ]]; then
     echo "[python] axiam_sdk not importable in $VENV — installing from $SIBLING_SDK" >&2
     "$PY" -m pip install --quiet --upgrade pip >&2
     # D1/J5: install with the [speed] extra so the bench measures the SDK's

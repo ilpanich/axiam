@@ -23,7 +23,7 @@ fails=0
 checks=0
 fail() { fails=$((fails + 1)); printf 'FAIL: %s\n' "$*"; }
 ok()   { checks=$((checks + 1)); }
-has()  { local x; for x in "${SUITE_CURL[@]}"; do [ "$x" = "$1" ] && return 0; done; return 1; }
+has()  { local x; for x in "${SUITE_CURL[@]}"; do [[ "$x" = "$1" ]] && return 0; done; return 1; }
 
 HOSTED="https://www.certification.openid.net"
 LOCAL="https://localhost.emobix.co.uk:8442"
@@ -39,7 +39,7 @@ done
 unset SUITE_API_TOKEN
 suite_curl_init "$LOCAL" && has -k && ok || fail "local suite: expected -k"
 suite_curl_init "$HOSTED" && ! has -k && ok || fail "hosted suite: -k must not be used"
-[ -z "$SUITE_CURL_HEADER_FILE" ] && ok || fail "no token: no header file expected"
+[[ -z "$SUITE_CURL_HEADER_FILE" ]] && ok || fail "no token: no header file expected"
 
 # --- the token ------------------------------------------------------------
 export SUITE_API_TOKEN="abc.DEF-123_~+/="
@@ -50,10 +50,10 @@ if suite_curl_init "$HOSTED"; then
   for x in "${SUITE_CURL[@]}"; do
     case "$x" in *"$SUITE_API_TOKEN"*) fail "token on the command line: $x" ;; esac
   done
-  [ "$(stat -c %a "$f")" = 600 ] && ok || fail "header file mode is $(stat -c %a "$f"), not 600"
-  [ "$(cat "$f")" = "Authorization: Bearer $SUITE_API_TOKEN" ] && ok || fail "header file content"
+  [[ "$(stat -c %a "$f")" = 600 ]] && ok || fail "header file mode is $(stat -c %a "$f"), not 600"
+  [[ "$(cat "$f")" = "Authorization: Bearer $SUITE_API_TOKEN" ]] && ok || fail "header file content"
   suite_curl_cleanup
-  [ ! -e "$f" ] && ok || fail "suite_curl_cleanup left $f"
+  [[ ! -e "$f" ]] && ok || fail "suite_curl_cleanup left $f"
 else
   fail "hosted suite with a valid token was refused"
 fi
@@ -61,7 +61,7 @@ fi
 refused() { # refused <url> <description>
   local err rc
   err="$(suite_curl_init "$1" 2>&1 >/dev/null)"; rc=$?
-  [ "$rc" = 2 ] && [ "$(printf '%s\n' "$err" | wc -l)" = 1 ] && ok || fail "$2: expected one-line refusal and status 2, got $rc: $err"
+  [[ "$rc" = 2 ]] && [[ "$(printf '%s\n' "$err" | wc -l)" = 1 ]] && ok || fail "$2: expected one-line refusal and status 2, got $rc: $err"
 }
 refused "http://www.certification.openid.net" "token over http"
 refused "$LOCAL" "token to the unverified local suite"
@@ -78,4 +78,4 @@ for s in run-plan.sh run-some.sh; do
 done
 
 echo "suite_client_test: $checks passed, $fails failed"
-[ "$fails" = 0 ]
+[[ "$fails" = 0 ]]

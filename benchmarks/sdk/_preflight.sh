@@ -42,7 +42,7 @@ preflight_target() {
   local curl_args=(-s -o /dev/null --max-time 15 -k)
   # p3-mtls: the listener runs client_auth=required, so an anonymous probe is
   # refused at the handshake and would report a healthy stack as unreachable.
-  if [ -n "${BENCH_CLIENT_CERT:-}" ] && [ -n "${BENCH_CLIENT_KEY:-}" ]; then
+  if [[ -n "${BENCH_CLIENT_CERT:-}" ]] && [[ -n "${BENCH_CLIENT_KEY:-}" ]]; then
     curl_args+=(--cert "$BENCH_CLIENT_CERT" --key "$BENCH_CLIENT_KEY")
   fi
 
@@ -57,7 +57,7 @@ preflight_target() {
   # guess: probing the OTHER profile's port distinguishes "stack is up on the
   # wrong profile" (the common case) from "stack is down" (the obvious one).
   local other_port other_scheme
-  if [ "$scheme" = "https" ]; then
+  if [[ "$scheme" = "https" ]]; then
     other_port="${BENCH_APP_PORT:-8090}"; other_scheme="http"
   else
     other_port="${BENCH_TLS_PORT:-8443}"; other_scheme="https"

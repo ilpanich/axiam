@@ -175,8 +175,14 @@ jobs:
           # could be called directly, but going through the same entry points a
           # human uses is the point — a harness only CI knows how to run is a
           # harness that breaks silently for everyone else.
-          curl -fsSL https://just.systems/install.sh \
-            | sudo bash -s -- --to /usr/local/bin
+          # Pinned release tarball, verified against a SHA-256 (same pin as
+          # infra/bench-vm/scripts/versions.env), instead of a piped installer.
+          JUST_VERSION="1.59.0"
+          JUST_SHA256="409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e"
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$RUNNER_TEMP/just.tgz" \
+            "https://github.com/casey/just/releases/download/${JUST_VERSION}/just-${JUST_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          echo "${JUST_SHA256}  $RUNNER_TEMP/just.tgz" | sha256sum --check --quiet
+          sudo tar -xzf "$RUNNER_TEMP/just.tgz" -C /usr/local/bin just
           # The suite serves itself under localhost.emobix.co.uk, which public
           # DNS maps to 127.0.0.1. Pinning it here removes the one outbound DNS
           # dependency a run has, and the failure it would cause (the harness's

@@ -33,7 +33,7 @@ SCRIPTS="$(cd "$(dirname "$0")" && pwd)"
 PLAN_TEMPLATE="${1:?usage: run-some.sh <plan-template.json> <plan-name> <module>...}"
 PLAN_NAME="${2:?plan name, e.g. fapi2-security-profile-final-test-plan}"
 shift 2
-[ "$#" -gt 0 ] || { echo "[run-some] name at least one module" >&2; exit 1; }
+[[ "$#" -gt 0 ]] || { echo "[run-some] name at least one module" >&2; exit 1; }
 
 # shellcheck source=conformance/scripts/lib-env.sh
 # shellcheck disable=SC1091
@@ -64,7 +64,7 @@ PLAN_RESP=$("${CURL[@]}" -X POST \
   "$BASE/api/plan?planName=$PLAN_NAME&variant=$(python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "$VARIANT")" \
   -H "Content-Type: application/json" --data-binary "@$RENDERED")
 PLAN_ID=$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read()).get("id",""))' <<<"$PLAN_RESP" 2>/dev/null || true)
-if [ -z "$PLAN_ID" ]; then
+if [[ -z "$PLAN_ID" ]]; then
   echo "[run-some] the suite would not create the plan. Response:" >&2
   echo "$PLAN_RESP" >&2
   exit 1
@@ -78,7 +78,7 @@ for module in "$@"; do
   TEST_ID=$("${CURL[@]}" -X POST "$BASE/api/runner?test=$module&plan=$PLAN_ID" \
     -H 'Content-Type: application/json' \
     | python3 -c 'import json,sys; print(json.loads(sys.stdin.read()).get("id",""))' 2>/dev/null || true)
-  if [ -z "$TEST_ID" ]; then
+  if [[ -z "$TEST_ID" ]]; then
     echo "COULD NOT START"
     FAILED=1
     continue
@@ -89,7 +89,7 @@ for module in "$@"; do
   # several modules deliberately wait out the 60-second PAR window.
   deadline=$(( $(date +%s) + module_timeout ))
   status=""; result=""
-  while [ "$(date +%s)" -lt "$deadline" ]; do
+  while [[ "$(date +%s)" -lt "$deadline" ]]; do
     INFO=$("${CURL[@]}" "$BASE/api/info/$TEST_ID" 2>/dev/null || echo '{}')
     read -r status result <<<"$(python3 -c 'import json,sys
 d = json.loads(sys.stdin.read() or "{}")

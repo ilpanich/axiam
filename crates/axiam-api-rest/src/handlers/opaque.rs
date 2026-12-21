@@ -96,21 +96,8 @@ pub async fn opaque_register_start<C: Connection + Clone>(
     )
     .await?;
 
-    let settings = state
-        .settings_repo
-        .get_effective_settings(org_id, tenant_id)
-        .await?;
+    let (settings, opaque, setup) = enabled_opaque(&state, org_id, tenant_id).await?;
     let policy = &settings.opaque;
-
-    if policy.opaque_mode == OpaqueMode::Disabled {
-        return Err(AxiamApiError(AxiamError::NotFound {
-            entity: "opaque".into(),
-            id: "disabled".into(),
-        }));
-    }
-
-    let opaque = opaque_server(&state)?;
-    let setup = server_setup(&state, tenant_id, policy.opaque_suite).await?;
 
     let response = opaque
         .register_start(
@@ -150,21 +137,8 @@ pub async fn opaque_login_start<C: Connection + Clone>(
     )
     .await?;
 
-    let settings = state
-        .settings_repo
-        .get_effective_settings(org_id, tenant_id)
-        .await?;
+    let (settings, opaque, setup) = enabled_opaque(&state, org_id, tenant_id).await?;
     let policy = &settings.opaque;
-
-    if policy.opaque_mode == OpaqueMode::Disabled {
-        return Err(AxiamApiError(AxiamError::NotFound {
-            entity: "opaque".into(),
-            id: "disabled".into(),
-        }));
-    }
-
-    let opaque = opaque_server(&state)?;
-    let setup = server_setup(&state, tenant_id, policy.opaque_suite).await?;
 
     // Look up the user; a miss at any step falls through to the decoy branch
     // rather than returning an error, so all four outcomes — unknown name,
@@ -478,6 +452,44 @@ pub async fn opaque_login_finish<C: Connection + Clone>(
 // Helpers
 // -----------------------------------------------------------------------
 
+/// The first steps of both OPAQUE start endpoints, in their order: the
+/// tenant's effective settings, `404 opaque` when their OPAQUE policy is
+/// disabled, then the server ([`opaque_server`]) and the tenant's server setup
+/// ([`server_setup`]) to run the exchange with.
+///
+/// The whole effective settings are returned, not only the OPAQUE policy:
+/// `login/start` meters lockout (SB-10, N5) against the same read's
+/// `lockout` policy.
+async fn enabled_opaque<C: Connection + Clone>(
+    state: &AppState<C>,
+    org_id: Uuid,
+    tenant_id: Uuid,
+) -> Result<
+    (
+        axiam_core::models::settings::SecuritySettings,
+        &axiam_auth::OpaqueServer,
+        axiam_core::models::opaque::OpaqueServerSetup,
+    ),
+    AxiamApiError,
+> {
+    let settings = state
+        .settings_repo
+        .get_effective_settings(org_id, tenant_id)
+        .await?;
+    let policy = &settings.opaque;
+
+    if policy.opaque_mode == OpaqueMode::Disabled {
+        return Err(AxiamApiError(AxiamError::NotFound {
+            entity: "opaque".into(),
+            id: "disabled".into(),
+        }));
+    }
+
+    let opaque = opaque_server(state)?;
+    let setup = server_setup(state, tenant_id, policy.opaque_suite).await?;
+    Ok((settings, opaque, setup))
+}
+
 /// Fetch the configured OPAQUE server, or fail loudly.
 ///
 /// A configured policy with no keys is a misconfiguration, and it must look
@@ -582,47 +594,11 @@ async fn resolve_workspace<C: Connection + Clone>(
         }
     };
 
-    let tenant_id = match (tenant_id, tenant_slug) {
-        (Some(id), _) => id,
-        (None, Some(slug)) => {
-            state
-                .tenant_repo
-                .get_by_slug(org_id, slug)
-                .await
-                .map_err(|_| AxiamError::AuthenticationFailed {
-                    reason: "invalid credentials".into(),
-                })?
-                .id
-        }
-        // No tenant named: the organization's own scope, which is where
-        // organization-level principals live. Same rule, same helper and the
-        // same enumeration-safe failure as `POST /auth/login` — the two login
-        // paths must resolve a workspace identically or a client that can
-        // reach one cannot reach the other.
-        (None, None) => {
-            state
-                .tenant_repo
-                .get_organization_tenant(org_id)
-                .await
-                .map_err(|_| AxiamError::AuthenticationFailed {
-                    reason: "invalid credentials".into(),
-                })?
-                .id
-        }
-    };
+    // No tenant named: the organization's own scope. Same rule, same helper
+    // and the same enumeration-safe failure as `POST /auth/login`.
+    let tenant = super::auth::resolve_login_tenant(state, org_id, tenant_id, tenant_slug).await?;
 
-    let tenant = state.tenant_repo.get_by_id(tenant_id).await.map_err(|_| {
-        AxiamError::AuthenticationFailed {
-            reason: "invalid credentials".into(),
-        }
-    })?;
-    if tenant.organization_id != org_id {
-        return Err(AxiamApiError(AxiamError::AuthenticationFailed {
-            reason: "invalid credentials".into(),
-        }));
-    }
-
-    Ok((tenant.organization_id, tenant_id))
+    Ok((tenant.organization_id, tenant.id))
 }
 
 /// Resolve a username-or-email to a user, or `None`.

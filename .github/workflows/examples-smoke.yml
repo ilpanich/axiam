@@ -108,7 +108,7 @@ jobs:
           node-version: "22"
           cache: "npm"
           cache-dependency-path: examples/b5-rp-logout-app/package-lock.json
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - run: npm run typecheck
       - run: npm run build
 
@@ -125,7 +125,7 @@ jobs:
           node-version: "22"
           cache: "npm"
           cache-dependency-path: examples/b7-mcp-server/package-lock.json
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - run: npm run typecheck
       - run: npm run build
 
@@ -134,7 +134,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - run: pip install --quiet pyyaml
+      - run: "pip install --quiet --only-binary :all: pyyaml==6.0.5"
       - run: |
           python3 -c "import yaml; yaml.safe_load(open('.github/workflows/examples-smoke.yml')); print('examples-smoke.yml OK')"
           python3 -c "import yaml; yaml.safe_load(open('examples/b3-mesh-delegation-grpc/docker-compose.grpc-port.override.yml')); print('docker-compose.grpc-port.override.yml OK')"
@@ -259,7 +259,7 @@ jobs:
       - name: b5-rp-logout-app (build)
         working-directory: examples/b5-rp-logout-app
         run: |
-          npm ci
+          npm ci --ignore-scripts
           npm run build
 
       - name: b5-rp-logout-app (runtime smoke — login, RP-initiated logout, back-channel logout)

@@ -209,7 +209,7 @@ jobs:
       # (→ samael → libxmlsec1), which is on by default. Without them the
       # samael build script fails ("xmlsec1-config not found").
       - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libxmlsec1-dev libxml2-dev
-      - run: cargo build --workspace
+      - run: cargo build --locked --workspace
 
   build-no-saml:
     name: Build (SAML off / --no-default-features)
@@ -784,7 +784,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Install frontend dependencies
         working-directory: frontend
-        run: npm ci
+        run: npm ci --ignore-scripts
       - name: Frontend lint and type-check
         working-directory: frontend
         # `tsc -b` builds only tsconfig.app.json and tsconfig.node.json, so the
@@ -824,7 +824,7 @@ jobs:
           cache-dependency-path: website/package-lock.json
       - name: Install website dependencies
         working-directory: website
-        run: npm ci
+        run: npm ci --ignore-scripts
       - name: Website lint and type-check
         working-directory: website
         run: npm run lint && npx tsc -b
@@ -865,14 +865,14 @@ jobs:
       - name: Frontend install, lint, type-check, unit tests, build
         working-directory: frontend
         run: |
-          npm ci
+          npm ci --ignore-scripts
           npm run lint && npx tsc -b && npm run typecheck:e2e
           npm test
           npm run build
       - name: Website install, lint, type-check, build
         working-directory: website
         run: |
-          npm ci
+          npm ci --ignore-scripts
           npm run lint && npx tsc -b
           npm run build
 
@@ -1155,7 +1155,7 @@ jobs:
 
       - name: Install frontend dependencies
         working-directory: frontend
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       # The admin UI resolves `@axiam/opaque-wasm` to this build output (see
       # frontend/vite.config.ts), falling back to a stub when it is absent. This

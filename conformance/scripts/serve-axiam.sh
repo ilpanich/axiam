@@ -44,11 +44,11 @@ KEY="$(resolve "${AXIAM_SERVER_KEY:-certs/server.key}")"
 CA="$(resolve "${AXIAM_CA:-certs/ca.crt}")"
 
 for f in "$CERT" "$KEY" "$CA"; do
-  [ -f "$f" ] || { echo "[serve] missing $f — run 'just conformance-certs'" >&2; exit 1; }
+  [[ -f "$f" ]] || { echo "[serve] missing $f — run 'just conformance-certs'" >&2; exit 1; }
 done
 
 BIN="${AXIAM_BIN:-$ROOT/target/debug/axiam-server}"
-[ -x "$BIN" ] || {
+[[ -x "$BIN" ]] || {
   echo "[serve] no binary at $BIN" >&2
   echo "[serve] build it once: cargo build -p axiam-server --no-default-features" >&2
   exit 1
@@ -59,7 +59,7 @@ SECRETS_DIR="$ROOT/docker/.secrets"
 PRIV="$SECRETS_DIR/jwt_ed25519.pem"
 PUB="$SECRETS_DIR/jwt_ed25519.pub.pem"
 mkdir -p "$SECRETS_DIR"
-if [ ! -f "$PRIV" ] || [ ! -f "$PUB" ]; then
+if [[ ! -f "$PRIV" ]] || [[ ! -f "$PUB" ]]; then
   openssl genpkey -algorithm ed25519 -out "$PRIV"
   openssl pkey -in "$PRIV" -pubout -out "$PUB"
   chmod 600 "$PRIV"
@@ -70,7 +70,7 @@ export AXIAM__AUTH__JWT_PRIVATE_KEY_PEM AXIAM__AUTH__JWT_PUBLIC_KEY_PEM
 
 gen_hex_key() {
   local f="$SECRETS_DIR/$1"
-  if [ ! -f "$f" ]; then openssl rand -hex 32 > "$f"; chmod 600 "$f"; fi
+  if [[ ! -f "$f" ]]; then openssl rand -hex 32 > "$f"; chmod 600 "$f"; fi
   cat "$f"
 }
 AXIAM__AUTH__MFA_ENCRYPTION_KEY="$(gen_hex_key mfa_enc.hex)"
@@ -106,7 +106,7 @@ export AXIAM__DB__DATABASE="${AXIAM__DB__DATABASE:-conformance}"
 # already chosen a credential, so an explicit AXIAM__DB__USERNAME still wins.
 STACK_CREDS="$SECRETS_DIR/stack-credentials.env"
 STACK_CREDS_USED=0
-if [ -z "${AXIAM__DB__USERNAME:-}" ] && [ -f "$STACK_CREDS" ]; then
+if [[ -z "${AXIAM__DB__USERNAME:-}" ]] && [[ -f "$STACK_CREDS" ]]; then
   echo "[serve] reading datastore credentials from docker/.secrets/stack-credentials.env"
   set -a
   # shellcheck disable=SC1090
@@ -136,7 +136,7 @@ db_probe_status=$(
     -H "surreal-ns: $AXIAM__DB__NAMESPACE" -H "surreal-db: $AXIAM__DB__DATABASE" \
     --data 'INFO FOR DB;' "http://$AXIAM__DB__URL/sql" 2>/dev/null
 ) || db_probe_status=000
-[ -n "$db_probe_status" ] || db_probe_status=000
+[[ -n "$db_probe_status" ]] || db_probe_status=000
 case "$db_probe_status" in
   200) : ;;  # reachable and the credential is accepted
   000)
@@ -147,9 +147,9 @@ case "$db_probe_status" in
     echo "[serve] SurrealDB at $AXIAM__DB__URL REFUSED the credential '$AXIAM__DB__USERNAME' (HTTP $db_probe_status)." >&2
     echo "[serve] SurrealDB binds root credentials into the datastore at FIRST BOOT and ignores --user/--pass afterwards," >&2
     echo "[serve] so docker-compose.dev.yml's root/root does NOT apply to a volume that 'just prod-up' has already minted against." >&2
-    if [ "$STACK_CREDS_USED" = 1 ]; then
+    if [[ "$STACK_CREDS_USED" = 1 ]]; then
       echo "[serve] this was the pair from $STACK_CREDS — if that file is stale, the datastore predates it." >&2
-    elif [ -f "$STACK_CREDS" ]; then
+    elif [[ -f "$STACK_CREDS" ]]; then
       echo "[serve] AXIAM__DB__USERNAME was already set, so $STACK_CREDS was NOT read — unset it to use the minted pair." >&2
     else
       echo "[serve] no $STACK_CREDS on disk; if this volume was minted by 'just prod-up', that file is where its credentials belong." >&2
@@ -243,7 +243,7 @@ export AXIAM__AUTH__OAUTH2_MTLS_BASE_URL="${AXIAM_MTLS_BASE_URL:-}"
 # server. The warning below is what tells you which of the two situations you
 # are in, rather than leaving you to infer it from a 401 twenty minutes later.
 export AXIAM__AUTH__OAUTH2_DEFAULT_TENANT_ID="${AXIAM_TENANT_ID:-}"
-if [ -z "${AXIAM_TENANT_ID:-}" ]; then
+if [[ -z "${AXIAM_TENANT_ID:-}" ]]; then
   echo "[serve] WARNING: no AXIAM_TENANT_ID — discovery will publish endpoints" >&2
   echo "[serve]          with no tenant, and every authorization will be refused." >&2
   echo "[serve]          Run 'just conformance-register' and restart this." >&2

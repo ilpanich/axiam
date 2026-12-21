@@ -46,7 +46,7 @@ if ! php -m | grep -qix sockets && php -d extension=sockets -m 2>/dev/null | gre
   PHP_ARGS+=(-d extension=sockets)
 fi
 
-if [ ! -f "$HERE/vendor/autoload.php" ] && command -v composer >/dev/null 2>&1; then
+if [[ ! -f "$HERE/vendor/autoload.php" ]] && command -v composer >/dev/null 2>&1; then
   echo "[php] vendor/ missing — running 'composer install' (path-repo to the sibling axiam-php-sdk checkout)" >&2
   ( cd "$HERE" && php "${PHP_ARGS[@]}" "$(command -v composer)" install --no-interaction --quiet ) >&2 || \
     echo "[php] composer install failed — bench.php will emit a 'pending' record" >&2

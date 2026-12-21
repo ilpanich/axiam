@@ -7,6 +7,7 @@ pub mod ca_certificates;
 pub mod certificates;
 pub mod ciba;
 pub mod ciba_approval;
+pub mod common;
 pub mod crl;
 pub mod dcr;
 pub mod device;

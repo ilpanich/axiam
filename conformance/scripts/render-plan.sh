@@ -16,7 +16,7 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"
 PLAN="${1:?usage: render-plan.sh <plan.json> [output.json]}"
 OUT="${2:-$HERE/.run/$(basename "$PLAN")}"
 
-[ -f "$PLAN" ] || { echo "[render-plan] no such plan: $PLAN" >&2; exit 1; }
+[[ -f "$PLAN" ]] || { echo "[render-plan] no such plan: $PLAN" >&2; exit 1; }
 
 # shellcheck disable=SC1091
 SCRIPTS_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -36,7 +36,7 @@ read_pem() {
   # Relative paths resolve against conformance/, so suite.env can say
   # `certs/client-mtls.crt` without knowing where the repo lives.
   case "$path" in /*) : ;; *) path="$HERE/$path" ;; esac
-  if [ ! -f "$path" ]; then
+  if [[ ! -f "$path" ]]; then
     echo "[render-plan] $label: no such file: $path" >&2
     echo "[render-plan] run 'just conformance-certs' first, or point suite.env at real ones" >&2
     exit 1
@@ -89,8 +89,8 @@ for v in $NEEDED; do
       src_var="${v%_PEM}"
       # AXIAM_CA_PEM comes from AXIAM_CA, whose default is the harness CA.
       path="${!src_var:-}"
-      if [ -z "$path" ] && [ "$src_var" = "AXIAM_CA" ]; then path="certs/ca.crt"; fi
-      if [ -z "$path" ]; then
+      if [[ -z "$path" ]] && [[ "$src_var" = "AXIAM_CA" ]]; then path="certs/ca.crt"; fi
+      if [[ -z "$path" ]]; then
         echo "[render-plan] $PLAN wants \${$v}, but $src_var is empty in suite.env" >&2
         exit 1
       fi
@@ -103,7 +103,7 @@ done
 
 for required in $NEEDED; do
   case "$required" in *_PEM) continue ;; esac
-  if [ -z "${!required:-}" ]; then
+  if [[ -z "${!required:-}" ]]; then
     echo "[render-plan] $required is empty in suite.env / suite.local.env (needed by $(basename "$PLAN"))." >&2
     echo "[render-plan] run the matching registrar — 'just conformance-register' for the" >&2
     echo "[render-plan] FAPI plans, 'just conformance-register-basic' for the Basic OP plan —" >&2

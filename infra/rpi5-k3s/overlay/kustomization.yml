@@ -77,8 +77,7 @@ images:
 patches:
   # D7 / K8S-F6 — one replica each, and no HPA.
   - path: replicas-and-hpa.yml
-  # K8S-F7 / K8S-F10 — the six mandatory settings, the Vault CA path, and the
-  # switch from the `file` secret provider to `vault`.
+  # K8S-F7 / K8S-F10 — the six mandatory settings and the Vault CA path.
   - path: configmap-env.yml
   # Same concern, but a JSON 6902 patch — it needs an explicit target, and the
   # file itself says why the format is not strategic merge.

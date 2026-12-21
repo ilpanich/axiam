@@ -832,21 +832,16 @@ where
             return Ok(PurgeOutcome::Abandoned);
         }
     };
-    // Once the process is stopping, no new crossing of the point of no return
-    // starts (a crossing already being sent completes).
-    if work.stopping() {
-        claim.release().await;
-        return Ok(PurgeOutcome::Abandoned);
-    }
-    let Some(record) = cross_point_of_no_return(&tenants, tenant_id, &report, claim).await? else {
-        return Ok(PurgeOutcome::Skipped);
-    };
-    work.step(UnitStep::TenantRowRemoved(tenant_id)).await;
-    let organization_id = tenants.deleted_tenant_organization(tenant_id).await;
-    record_tenant_purged(audit.as_ref(), tenant_id, organization_id, false, &report).await;
-    work.step(UnitStep::Recorded(tenant_id)).await;
-    record.settle().await;
-    Ok(PurgeOutcome::Purged)
+    finish_purge_unit(
+        &tenants,
+        audit.as_ref(),
+        tenant_id,
+        &report,
+        claim,
+        &work,
+        false,
+    )
+    .await
 }
 
 /// A purge unit's point of no return (#655): remove the tenant row (or the
@@ -1064,20 +1059,51 @@ where
             return Ok(PurgeOutcome::Abandoned);
         }
     };
-    // Once the process is stopping, no new crossing of the point of no return
-    // starts (a crossing already being sent completes).
+    // `None` from the crossing: the marker was taken over and removed by
+    // another purge, which records it.
+    finish_purge_unit(
+        &tenants,
+        audit.as_ref(),
+        tenant_id,
+        &report,
+        claim,
+        &work,
+        true,
+    )
+    .await
+}
+
+/// The common tail of [`purge_tombstoned_unit`] and [`purge_orphan_unit`]:
+/// once the rows are purged, cross the point of no return and write the
+/// `tenants.purged` record (`orphan` is what the record says).
+///
+/// Once the process is stopping, no new crossing of the point of no return
+/// starts (a crossing already being sent completes): the claim is released and
+/// the unit is abandoned. A crossing that finds the row (or marker) already
+/// taken over by another purge is skipped; that purge records it.
+async fn finish_purge_unit<C, S>(
+    tenants: &Arc<SurrealTenantRepository<C>>,
+    audit: &S,
+    tenant_id: Uuid,
+    report: &axiam_db::repository::tenant_purge::TenantPurgeReport,
+    claim: PurgeClaim<C>,
+    work: &AuditedWork,
+    orphan: bool,
+) -> Result<PurgeOutcome, AxiamError>
+where
+    C: Connection,
+    S: AuditWriteSink,
+{
     if work.stopping() {
         claim.release().await;
         return Ok(PurgeOutcome::Abandoned);
     }
-    // `None`: the marker was taken over and removed by another purge, which
-    // records it.
-    let Some(record) = cross_point_of_no_return(&tenants, tenant_id, &report, claim).await? else {
+    let Some(record) = cross_point_of_no_return(tenants, tenant_id, report, claim).await? else {
         return Ok(PurgeOutcome::Skipped);
     };
     work.step(UnitStep::TenantRowRemoved(tenant_id)).await;
     let organization_id = tenants.deleted_tenant_organization(tenant_id).await;
-    record_tenant_purged(audit.as_ref(), tenant_id, organization_id, true, &report).await;
+    record_tenant_purged(audit, tenant_id, organization_id, orphan, report).await;
     work.step(UnitStep::Recorded(tenant_id)).await;
     record.settle().await;
     Ok(PurgeOutcome::Purged)

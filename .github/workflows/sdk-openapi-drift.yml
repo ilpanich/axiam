@@ -52,12 +52,12 @@ jobs:
       # generated without SAML paths (deterministic on any host).
       - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
       - name: Build axiam-server (SAML off / --no-default-features)
-        run: cargo build -p axiam-server --no-default-features
+        run: cargo build --locked -p axiam-server --no-default-features
       - name: Export fresh OpenAPI spec
         run: ./target/debug/axiam-server --dump-openapi > /tmp/openapi-fresh.json
       - name: Check drift against committed sdks/openapi.json
         # Fails with non-zero exit if there is any difference.
         # Update sdks/openapi.json by running:
-        #   cargo build -p axiam-server --no-default-features
+        #   cargo build --locked -p axiam-server --no-default-features
         #   ./target/debug/axiam-server --dump-openapi > sdks/openapi.json
         run: diff sdks/openapi.json /tmp/openapi-fresh.json

@@ -79,10 +79,10 @@ note() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$TSV"; }
 # an empty id later with a confusing language-specific error.
 SEED_ENV="${BENCH_SEED_DIR:-$BENCH/.seed}/$TARGET.seed.env"
 LEGACY_SEED_ENV="${BENCH_RESULTS_DIR:-$BENCH/results}/$TARGET.seed.env"
-if [ -f "$SEED_ENV" ]; then
+if [[ -f "$SEED_ENV" ]]; then
   # shellcheck disable=SC1090
   set -a; . "$SEED_ENV"; set +a
-elif [ -f "$LEGACY_SEED_ENV" ]; then
+elif [[ -f "$LEGACY_SEED_ENV" ]]; then
   # shellcheck disable=SC1090
   set -a; . "$LEGACY_SEED_ENV"; set +a
 else
@@ -91,7 +91,7 @@ else
   exit 1
 fi
 for var in BENCH_RESOURCE_ID BENCH_SUBJECT_ID BENCH_TENANT_SLUG BENCH_ORG_SLUG BENCH_CLIENT_ID BENCH_CLIENT_SECRET BENCH_USERNAME BENCH_PASSWORD; do
-  if [ -z "${!var:-}" ]; then
+  if [[ -z "${!var:-}" ]]; then
     echo "[sdk-dry-run] FATAL: $var is empty after sourcing $SEED_ENV" >&2
     echo "               re-run: just target=$TARGET profile=$PROFILE bench-seed" >&2
     exit 1
@@ -116,19 +116,19 @@ preflight_target || exit 1
 # AXIAM-only: it is the only target whose fixture shape this probe knows, and
 # the competitors' SDK arms do not exist. Anything else is left to the benches.
 fixture_probe() {
-  [ "$TARGET" = "axiam" ] || return 0
+  [[ "$TARGET" = "axiam" ]] || return 0
   local base="${BENCH_SCHEME:-http}://${BENCH_HOST:-localhost}:${BENCH_PORT:-8090}"
   local args=(-sk -o /dev/null -w '%{http_code}' --max-time 20)
   # p3-mtls terminates client-cert auth in-process: an anonymous probe is
   # refused at the handshake and would report a healthy fixture as broken.
-  if [ -n "${BENCH_CLIENT_CERT:-}" ] && [ -n "${BENCH_CLIENT_KEY:-}" ]; then
+  if [[ -n "${BENCH_CLIENT_CERT:-}" ]] && [[ -n "${BENCH_CLIENT_KEY:-}" ]]; then
     args+=(--cert "$BENCH_CLIENT_CERT" --key "$BENCH_CLIENT_KEY")
   fi
   local code
   code=$(curl "${args[@]}" -X POST "$base/api/v1/auth/login" \
     -H 'Content-Type: application/json' \
     -d "{\"org_slug\":\"$BENCH_ORG_SLUG\",\"tenant_slug\":\"$BENCH_TENANT_SLUG\",\"username_or_email\":\"$BENCH_USERNAME\",\"password\":\"$BENCH_PASSWORD\"}")
-  [ "$code" = "200" ] && return 0
+  [[ "$code" = "200" ]] && return 0
 
   echo "[sdk-dry-run] FATAL: the stack is up but the seeded fixture is not usable." >&2
   echo "               POST $base/api/v1/auth/login as '$BENCH_USERNAME' answered HTTP $code" >&2
@@ -152,7 +152,7 @@ fixture_probe || exit 1
 # ---------------------------------------------------------------------------
 # The sweep
 # ---------------------------------------------------------------------------
-if [ "$#" -gt 0 ]; then
+if [[ "$#" -gt 0 ]]; then
   SDKS=("$@")
 else
   mapfile -t SDKS < <(find "$HERE" -mindepth 2 -maxdepth 2 -name run.sh -printf '%h\n' | xargs -n1 basename | sort)
@@ -172,7 +172,7 @@ echo
 started=$(date +%s)
 for sdk in "${SDKS[@]}"; do
   run="$HERE/$sdk/run.sh"
-  if [ ! -f "$run" ]; then
+  if [[ ! -f "$run" ]]; then
     note "$sdk" SKIP "no run.sh — not a wired language"
     continue
   fi
@@ -191,7 +191,7 @@ for sdk in "${SDKS[@]}"; do
 
   # `timeout` reports 124 on TERM; a bench that ignored TERM and was KILLed
   # surfaces as 137. Both mean the same thing to the operator.
-  if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
+  if [[ "$rc" = 124 ]] || [[ "$rc" = 137 ]]; then
     note "$sdk" FAIL "timed out after ${PER_SDK_TIMEOUT}s (build + run) — raise SDK_DRY_TIMEOUT or see $sdk.dryrun.log"
     echo "FAIL (timeout)"
     continue

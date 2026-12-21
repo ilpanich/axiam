@@ -6,7 +6,7 @@
 const BLOB = "https://github.com/ilpanich/axiam/blob/main/sdks/CONTRACT.md";
 
 /** The contract version these anchors were derived from. */
-export const CONTRACT_VERSION = "1.72";
+export const CONTRACT_VERSION = "1.73";
 
 /** Section number (without the `§`) to its GitHub heading anchor. */
 export const CONTRACT_ANCHORS: Record<string, string> = {
@@ -47,6 +47,7 @@ export const CONTRACT_ANCHORS: Record<string, string> = {
  "35": "#§35-certificate-revocation-lists-informative",
  "36": "#§36-network-segments-reply-profiles-and-the-radius-decision-contract-162",
  "37": "#§37-native-sign-in-with-a-provider-id-token-contract-165",
+ "38": "#§38-linking-a-sign-in-provider-to-an-existing-account-pending-174",
  "1.1": "#§11-grpc-only-operations",
  "1.1.1": "#§111-validate_token-and-introspect_token-contract-151",
  "3a": "#§3a-resource-server-middleware-csrf-inbound",
@@ -57,6 +58,7 @@ export const CONTRACT_ANCHORS: Record<string, string> = {
  "5.2.3": "#§523-tenant-scoped-role-assignments-contract-135",
  "6.1": "#§61-client-certificate-authentication-mtls",
  "6.2": "#§62-post-quantum-key-exchange",
+ "6.3": "#§63-tls-13-minimum",
  "8b": "#§8b-amqp-transport-security-a6",
  "10.1": "#§101-minimum-local-verification-set-normative",
  "10.2": "#§102-revocation-posture-differs-per-transport-informative-must-be-documented",
@@ -282,6 +284,7 @@ export const CONTRACT_ANCHORS: Record<string, string> = {
  "34.14": "#§3414-contract-170--post-quantum-key-exchange",
  "34.15": "#§3415-contract-171--ecdsa-p-384-and-p-521-keys",
  "34.16": "#§3416-contract-172--login-glue-binds-the-go-sdk",
+ "34.17": "#§3417-contract-173--tls-13-minimum",
  "36.1": "#§361-canonical-operation-set",
  "36.2": "#§362-shapes-normative",
  "36.3": "#§363-server-rules-every-sdk-can-observe-normative",
@@ -301,7 +304,10 @@ export const CONTRACT_ANCHORS: Record<string, string> = {
  "37.6": "#§376-sensitivet-applicability",
  "37.7": "#§377-who-uses-it",
  "37.8": "#§378-what-an-sdk-does-not-do",
- "37.9": "#§379-required-tests"
+ "37.9": "#§379-required-tests",
+ "38.1": "#§381-semantics-normative-for-the-server-informative-for-sdks",
+ "38.2": "#§382-error-mapping",
+ "38.3": "#§383-sensitivet-applicability"
 };
 
 /**

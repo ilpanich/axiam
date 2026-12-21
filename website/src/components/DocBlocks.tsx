@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { Page } from "../types";
 import type { DocBlock } from "../docs";
 import { renderInline, highlightCode } from "../lib/render";
+import { clickable } from "../lib/clickable";
 
 /**
  * Renderer for the shared `DocBlock` content model.
@@ -470,12 +471,12 @@ export default function Block({
               key={i}
               className="glass-card ax-lift"
               style={{ padding: 18, cursor: "pointer" }}
-              onClick={() => {
+              {...clickable(() => {
                 // Set the hash first: the docs section is hash-routed, so this
                 // is what selects the page once the section is on screen.
                 if (c.doc) window.location.hash = `#/docs/${c.doc}`;
                 go(c.to);
-              }}
+              })}
             >
               <div style={{ fontWeight: 700, marginBottom: 4 }}>{renderInline(c.title)}</div>
               <div style={{ fontSize: 13, color: "#94a3b8" }}>{renderInline(c.body)}</div>

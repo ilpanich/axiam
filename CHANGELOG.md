@@ -74,7 +74,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`429`). A first federated sign-in whose mapped username (not email) is taken is provisioned
   under a unique variant instead of being told to sign in with a password. A user's role list
   keeps direct and group-inherited assignments apart at the source, and names the group only to a
-  caller holding `groups:get`. SDK contract §38 (pending 1.73) updated; no version bump.
+  caller holding `groups:get`. SDK contract §38 (pending 1.74) updated; no version bump.
 
 - **One generic answer for every refused account status at sign-in (U-5).** A correct
   credential for a locked, inactive, deleted, anonymised or pending-verification account

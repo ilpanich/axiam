@@ -19,7 +19,7 @@ DURATION="${4:-120}"
 echo "epoch_ms,container,cpu_cores,mem_mib" > "$OUT"
 
 end=$(( $(date +%s) + DURATION ))
-while [ "$(date +%s)" -lt "$end" ]; do
+while [[ "$(date +%s)" -lt "$end" ]]; do
   ts=$(($(date +%s%N)/1000000))
   # --no-stream gives one snapshot; format CPU% and MemUsage for matching containers.
   # NOTE: `grep … || true` MUST be grouped with braces. Written as
@@ -30,7 +30,7 @@ while [ "$(date +%s)" -lt "$end" ]; do
   docker stats --no-stream --format '{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}' 2>/dev/null \
     | { grep -E "$FILTER" || true; } \
     | while IFS=$'\t' read -r name cpu mem; do
-        [ -z "${name:-}" ] && continue
+        [[ -z "${name:-}" ]] && continue
         # "12.34%" -> cores (12.34/100)
         cpu_cores=$(printf '%s' "$cpu" | sed 's/%//' | awk '{printf "%.4f", $1/100}')
         # "123.4MiB / 1GiB" -> take the used side, normalise to MiB

@@ -32,7 +32,7 @@ ok()   { printf '\033[32m[bootstrap] ✓\033[0m %s\n' "$*"; }
 # 1. GSD (get-shit-done / gsd-core)
 # ---------------------------------------------------------------------------
 install_gsd() {
-  if [ -f "$CLAUDE_HOME/gsd-core/VERSION" ]; then
+  if [[ -f "$CLAUDE_HOME/gsd-core/VERSION" ]]; then
     ok "GSD already installed ($(cat "$CLAUDE_HOME/gsd-core/VERSION" 2>/dev/null))"
     return 0
   fi
@@ -41,7 +41,7 @@ install_gsd() {
     return 1
   fi
   log "Installing GSD (gsd-core) for Claude Code (global)…"
-  if npx -y @opengsd/gsd-core@latest --claude --global; then
+  if npx -y --ignore-scripts @opengsd/gsd-core@latest --claude --global; then
     ok "GSD installed"
   else
     warn "GSD install failed"
@@ -53,7 +53,7 @@ install_gsd() {
 #    ruflo init --force overwrites the project CLAUDE.md, so preserve ours.
 # ---------------------------------------------------------------------------
 install_ruflo() {
-  if [ -d "$REPO_ROOT/.claude-flow" ] && [ -d "$REPO_ROOT/.claude/agents" ]; then
+  if [[ -d "$REPO_ROOT/.claude-flow" ]] && [[ -d "$REPO_ROOT/.claude/agents" ]]; then
     ok "ruflo already initialized (.claude-flow present)"
     return 0
   fi
@@ -63,13 +63,13 @@ install_ruflo() {
   fi
   log "Initializing ruflo (Claude integration)…"
   local saved=""
-  if [ -f "$REPO_ROOT/CLAUDE.md" ]; then
+  if [[ -f "$REPO_ROOT/CLAUDE.md" ]]; then
     saved="$(mktemp)"
     cp "$REPO_ROOT/CLAUDE.md" "$saved"
   fi
-  npx -y ruflo@latest init --only-claude --no-global --force || warn "ruflo init reported errors"
+  npx -y --ignore-scripts ruflo@latest init --only-claude --no-global --force || warn "ruflo init reported errors"
   # Restore the project's own CLAUDE.md (ruflo overwrites it).
-  if [ -n "$saved" ]; then
+  if [[ -n "$saved" ]]; then
     cp "$saved" "$REPO_ROOT/CLAUDE.md"
     rm -f "$saved" "$REPO_ROOT/CLAUDE.md.pre-ruflo"
     log "Restored project CLAUDE.md (ruflo had overwritten it)"
@@ -85,7 +85,7 @@ install_rtk() {
     warn "rtk not on PATH — install from https://github.com/rtk-ai/rtk, then re-run"
     return 1
   fi
-  if [ -f "$CLAUDE_HOME/RTK.md" ] && grep -q "rtk hook" "$CLAUDE_HOME/settings.json" 2>/dev/null; then
+  if [[ -f "$CLAUDE_HOME/RTK.md" ]] && grep -q "rtk hook" "$CLAUDE_HOME/settings.json" 2>/dev/null; then
     ok "RTK hook already wired ($(rtk --version 2>/dev/null))"
     return 0
   fi

@@ -35,7 +35,7 @@ PORT=8090
 SECS=20
 INTERVAL=2
 
-while [ $# -gt 0 ]; do
+while [[ $# -gt 0 ]]; do
   case "$1" in
     --container) CONTAINER="$2"; shift 2 ;;
     --port)      PORT="$2"; shift 2 ;;
@@ -46,7 +46,7 @@ while [ $# -gt 0 ]; do
 done
 
 PID="$(docker inspect -f '{{.State.Pid}}' "$CONTAINER" 2>/dev/null || true)"
-[ -n "$PID" ] && [ "$PID" != "0" ] || { echo "[h6-conn] container '$CONTAINER' is not running" >&2; exit 1; }
+[[ -n "$PID" ]] && [[ "$PID" != "0" ]] || { echo "[h6-conn] container '$CONTAINER' is not running" >&2; exit 1; }
 
 # ---- connection census (server-side netns) ---------------------------------
 census() {
@@ -120,10 +120,10 @@ printf '%-8s %-14s %s\n' "t(s)" "established" "distinct peer IPs"
 THREADS_A="$(threads)"
 t=0
 max_est=0; min_est=999999
-while [ "$t" -lt "$SECS" ]; do
+while [[ "$t" -lt "$SECS" ]]; do
   read -r est peers <<<"$(census)"
   printf '%-8s %-14s %s\n' "$t" "${est:-?}" "${peers:-?}"
-  [ -n "${est:-}" ] && { [ "$est" -gt "$max_est" ] && max_est=$est; [ "$est" -lt "$min_est" ] && min_est=$est; } || true
+  [[ -n "${est:-}" ]] && { [[ "$est" -gt "$max_est" ]] && max_est=$est; [[ "$est" -lt "$min_est" ]] && min_est=$est; } || true
   sleep "$INTERVAL"
   t=$((t + INTERVAL))
 done

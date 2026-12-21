@@ -1,4 +1,5 @@
 import { SDKS } from "../data";
+import { clickable } from "../lib/clickable";
 
 interface SdksOverviewProps {
   openSdk: (id: string) => void;
@@ -48,7 +49,7 @@ export default function SdksOverview({ openSdk }: SdksOverviewProps) {
               gap: 14,
               cursor: "pointer",
             }}
-            onClick={() => openSdk(s.id)}
+            {...clickable(() => openSdk(s.id))}
           >
             <div
               style={{

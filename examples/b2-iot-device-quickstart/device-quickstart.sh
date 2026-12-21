@@ -46,12 +46,12 @@ api_expect() {
   tmp="$(mktemp)"
   local args=(-sS -o "${tmp}" -w '%{http_code}' -X "${method}" -c "${jar}" -b "${jar}"
     -H "Content-Type: application/json")
-  [ -n "${csrf}" ] && args+=(-H "X-CSRF-Token: ${csrf}")
-  [ -n "${body}" ] && args+=(-d "${body}")
+  [[ -n "${csrf}" ]] && args+=(-H "X-CSRF-Token: ${csrf}")
+  [[ -n "${body}" ]] && args+=(-d "${body}")
   status=$(curl "${args[@]}" "${AXIAM_URL}${path}")
   resp="$(cat "${tmp}")"
   rm -f "${tmp}"
-  if [ "${status}" != "${want_status}" ]; then
+  if [[ "${status}" != "${want_status}" ]]; then
     fail "${method} ${path} -> ${status} (wanted ${want_status}): ${resp}"
   fi
   printf '%s' "${resp}"
@@ -60,9 +60,9 @@ api_expect() {
 log "waiting for ${AXIAM_URL}/health ..."
 for i in $(seq 1 30); do
   status=$(curl -s -o /dev/null -w '%{http_code}' "${AXIAM_URL}/health" 2>/dev/null || true)
-  [ "${status}" = "200" ] && break
+  [[ "${status}" = "200" ]] && break
   sleep 2
-  [ "${i}" = "30" ] && fail "server never became healthy"
+  [[ "${i}" = "30" ]] && fail "server never became healthy"
 done
 
 # ---------------------------------------------------------------------------
@@ -78,7 +78,7 @@ curl -sS -D "${ADMIN_LOGIN_HEADERS}" -c "${ADMIN_JAR}" \
   "${AXIAM_URL}/api/v1/auth/login" >/dev/null
 ADMIN_CSRF=$(grep -i '^x-csrf-token:' "${ADMIN_LOGIN_HEADERS}" | tail -1 | tr -d '\r' | cut -d' ' -f2-)
 rm -f "${ADMIN_LOGIN_HEADERS}"
-[ -n "${ADMIN_CSRF}" ] || fail "no X-CSRF-Token on the admin login response"
+[[ -n "${ADMIN_CSRF}" ]] || fail "no X-CSRF-Token on the admin login response"
 
 # ---------------------------------------------------------------------------
 # 1. Register the device as an OAuth2 client. Real deployments do this once,
@@ -93,7 +93,7 @@ CLIENT_JSON=$(api_expect POST "${ADMIN_JAR}" "${ADMIN_CSRF}" /api/v1/oauth2-clie
   "{\"name\":\"${CLIENT_NAME}\",\"redirect_uris\":[],\"grant_types\":[\"urn:ietf:params:oauth:grant-type:device_code\"],\"scopes\":[\"openid\"],\"token_endpoint_auth_method\":\"none\"}" \
   201)
 CLIENT_ID=$(printf '%s' "${CLIENT_JSON}" | jq -r '.client_id')
-if [ "${CLIENT_ID}" = "null" ] || [ -z "${CLIENT_ID}" ]; then
+if [[ "${CLIENT_ID}" = "null" ]] || [[ -z "${CLIENT_ID}" ]]; then
   fail "no client_id in response: ${CLIENT_JSON}"
 fi
 log "client_id=${CLIENT_ID}"
@@ -114,7 +114,7 @@ log "client_id=${CLIENT_ID}"
 # tenant lives at `.user.tenant_id` — not at the top level. b1's walkthrough
 # reads the same shape out of the login response.
 TENANT_ID=$(curl -sS -b "${ADMIN_JAR}" "${AXIAM_URL}/api/v1/auth/me" | jq -r '.user.tenant_id')
-if [ "${TENANT_ID}" = "null" ] || [ -z "${TENANT_ID}" ]; then
+if [[ "${TENANT_ID}" = "null" ]] || [[ -z "${TENANT_ID}" ]]; then
   fail "could not resolve tenant_id from /api/v1/auth/me"
 fi
 log "device: tenant_id=${TENANT_ID}"
@@ -128,7 +128,7 @@ DEVICE_AUTH_STATUS=$(curl -sS -o "${DEVICE_AUTH_TMP}" -w '%{http_code}' \
   --data-urlencode "scope=openid")
 DEVICE_AUTH_BODY="$(cat "${DEVICE_AUTH_TMP}")"
 rm -f "${DEVICE_AUTH_TMP}"
-[ "${DEVICE_AUTH_STATUS}" = "200" ] || fail "device_authorization -> ${DEVICE_AUTH_STATUS}: ${DEVICE_AUTH_BODY}"
+[[ "${DEVICE_AUTH_STATUS}" = "200" ]] || fail "device_authorization -> ${DEVICE_AUTH_STATUS}: ${DEVICE_AUTH_BODY}"
 
 DEVICE_CODE=$(printf '%s' "${DEVICE_AUTH_BODY}" | jq -r '.device_code')
 USER_CODE=$(printf '%s' "${DEVICE_AUTH_BODY}" | jq -r '.user_code')
@@ -144,7 +144,7 @@ log "human: GET /api/v1/device/verify?user_code=${USER_CODE}"
 VERIFY_JSON=$(curl -sS -b "${ADMIN_JAR}" \
   "${AXIAM_URL}/api/v1/device/verify?user_code=${USER_CODE}")
 FOUND=$(printf '%s' "${VERIFY_JSON}" | jq -r '.found')
-[ "${FOUND}" = "true" ] || fail "verify did not find the code: ${VERIFY_JSON}"
+[[ "${FOUND}" = "true" ]] || fail "verify did not find the code: ${VERIFY_JSON}"
 log "human sees: client=$(printf '%s' "${VERIFY_JSON}" | jq -r '.client_id // .client_name // "?"') scopes=$(printf '%s' "${VERIFY_JSON}" | jq -c '.scopes // empty')"
 
 log "human: POST /api/v1/device/decide {approved: true}"
@@ -173,7 +173,7 @@ for attempt in $(seq 1 15); do
   BODY="$(cat "${TMP}")"
   rm -f "${TMP}"
 
-  if [ "${STATUS}" = "200" ]; then
+  if [[ "${STATUS}" = "200" ]]; then
     TOKEN_JSON="${BODY}"
     break
   fi
@@ -197,10 +197,10 @@ for attempt in $(seq 1 15); do
   sleep "${INTERVAL}"
 done
 
-[ -n "${TOKEN_JSON}" ] || fail "gave up waiting for approval after 15 polls"
+[[ -n "${TOKEN_JSON}" ]] || fail "gave up waiting for approval after 15 polls"
 
 ACCESS_TOKEN=$(printf '%s' "${TOKEN_JSON}" | jq -r '.access_token')
-if [ "${ACCESS_TOKEN}" = "null" ] || [ -z "${ACCESS_TOKEN}" ]; then
+if [[ "${ACCESS_TOKEN}" = "null" ]] || [[ -z "${ACCESS_TOKEN}" ]]; then
   fail "no access_token in final response: ${TOKEN_JSON}"
 fi
 

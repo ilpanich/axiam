@@ -164,16 +164,7 @@ pub async fn list<C: Connection + Clone>(
         .notification_rule_repo
         .list(user.tenant_id, pagination.into_inner())
         .await?;
-    let response = PaginatedResult {
-        items: result
-            .items
-            .into_iter()
-            .map(NotificationRuleResponse::from)
-            .collect(),
-        total: result.total,
-        offset: result.offset,
-        limit: result.limit,
-    };
+    let response = super::common::map_page(result, NotificationRuleResponse::from);
     Ok(HttpResponse::Ok().json(response))
 }
 

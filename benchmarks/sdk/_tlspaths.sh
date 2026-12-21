@@ -31,7 +31,7 @@ absolutize_tls_paths() {
     # profile") and leave non-existent paths alone too: the bench itself
     # reports an unreadable path with a message naming the env var, which is
     # a better error than one silently rewritten here.
-    [ -n "$val" ] && [ -f "$val" ] || continue
+    [[ -n "$val" ]] && [[ -f "$val" ]] || continue
     export "$var=$(cd "$(dirname "$val")" && pwd)/$(basename "$val")"
   done
 }

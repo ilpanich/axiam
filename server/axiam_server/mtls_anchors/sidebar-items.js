@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["AnchorPlan"],"fn":["apply","bundle_path","plan"],"struct":["TrustAnchorReload"]};
+window.SIDEBAR_ITEMS = {"enum":["AnchorPlan"],"fn":["apply","bundle_path","operator_owns_bundle_path","plan"],"struct":["TrustAnchorReload"]};

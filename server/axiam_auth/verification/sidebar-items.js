@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"struct":["EmailVerificationService"]};
+window.SIDEBAR_ITEMS = {"fn":["verification_mail"],"struct":["EmailVerificationService"]};

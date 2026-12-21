@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"struct":["IdpMetadata","SamlAssertionClaims","SamlAuthnRequestResult","SamlFederationService"]};
+window.SIDEBAR_ITEMS = {"fn":["peek_in_response_to"],"struct":["IdpMetadata","SamlAssertionClaims","SamlAuthnRequestResult","SamlFederationService","VerifiedSamlAssertion"]};

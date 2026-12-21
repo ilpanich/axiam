@@ -275,205 +275,199 @@
 <a href=#275 id=275 data-nosnippet>275</a>        .group_repo
 <a href=#276 id=276 data-nosnippet>276</a>        .get_members(principal.tenant_id, path.into_inner(), query.into_inner())
 <a href=#277 id=277 data-nosnippet>277</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#278 id=278 data-nosnippet>278</a>    <span class="kw">let </span>items: Vec&lt;UserResponse&gt; = result.items.into_iter().map(UserResponse::from).collect();
-<a href=#279 id=279 data-nosnippet>279</a>    <span class="prelude-val">Ok</span>(HttpResponse::Ok().json(PaginatedResult {
-<a href=#280 id=280 data-nosnippet>280</a>        items,
-<a href=#281 id=281 data-nosnippet>281</a>        total: result.total,
-<a href=#282 id=282 data-nosnippet>282</a>        offset: result.offset,
-<a href=#283 id=283 data-nosnippet>283</a>        limit: result.limit,
-<a href=#284 id=284 data-nosnippet>284</a>    }))
-<a href=#285 id=285 data-nosnippet>285</a>}
-<a href=#286 id=286 data-nosnippet>286</a>
-<a href=#287 id=287 data-nosnippet>287</a><span class="doccomment">/// `DELETE /api/v1/groups/{group_id}/members/{user_id}`
-<a href=#288 id=288 data-nosnippet>288</a></span><span class="attr">#[utoipa::path(
-<a href=#289 id=289 data-nosnippet>289</a>    delete,
-<a href=#290 id=290 data-nosnippet>290</a>    path = <span class="string">"/api/v1/groups/{group_id}/members/{user_id}"</span>,
-<a href=#291 id=291 data-nosnippet>291</a>    tag = <span class="string">"groups"</span>,
-<a href=#292 id=292 data-nosnippet>292</a>    params(
-<a href=#293 id=293 data-nosnippet>293</a>        (<span class="string">"group_id" </span>= Uuid, Path, description = <span class="string">"Group ID"</span>),
-<a href=#294 id=294 data-nosnippet>294</a>        (<span class="string">"user_id" </span>= Uuid, Path, description = <span class="string">"User ID"</span>),
-<a href=#295 id=295 data-nosnippet>295</a>    ),
-<a href=#296 id=296 data-nosnippet>296</a>    responses(
-<a href=#297 id=297 data-nosnippet>297</a>        (status = <span class="number">204</span>, description = <span class="string">"Member removed"</span>),
-<a href=#298 id=298 data-nosnippet>298</a>    ),
-<a href=#299 id=299 data-nosnippet>299</a>    security((<span class="string">"bearer" </span>= []</span>), (<span class="string">"service_account" </span>= []))
-<a href=#300 id=300 data-nosnippet>300</a>)]
-<a href=#301 id=301 data-nosnippet>301</a><span class="kw">pub async fn </span>remove_member&lt;C: Connection + Clone&gt;(
-<a href=#302 id=302 data-nosnippet>302</a>    principal: AuthenticatedPrincipal,
-<a href=#303 id=303 data-nosnippet>303</a>    authz: AuthzData,
-<a href=#304 id=304 data-nosnippet>304</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
-<a href=#305 id=305 data-nosnippet>305</a>    path: web::Path&lt;MemberPath&gt;,
-<a href=#306 id=306 data-nosnippet>306</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
-<a href=#307 id=307 data-nosnippet>307</a>    RequirePermission::new(<span class="string">"groups:remove_member"</span>, Uuid::nil())
-<a href=#308 id=308 data-nosnippet>308</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
-<a href=#309 id=309 data-nosnippet>309</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#310 id=310 data-nosnippet>310</a>    <span class="kw">let </span>p = path.into_inner();
-<a href=#311 id=311 data-nosnippet>311</a>    state
-<a href=#312 id=312 data-nosnippet>312</a>        .group_repo
-<a href=#313 id=313 data-nosnippet>313</a>        .remove_member(principal.tenant_id, p.user_id, p.group_id)
-<a href=#314 id=314 data-nosnippet>314</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#315 id=315 data-nosnippet>315</a>    <span class="comment">// D7 (REVOCATION — security critical): removing a member drops the group's
-<a href=#316 id=316 data-nosnippet>316</a>    // inherited roles for exactly this subject — targeted flush, immediate.
-<a href=#317 id=317 data-nosnippet>317</a>    </span>authz
-<a href=#318 id=318 data-nosnippet>318</a>        .get_ref()
-<a href=#319 id=319 data-nosnippet>319</a>        .as_ref()
-<a href=#320 id=320 data-nosnippet>320</a>        .invalidate_subject(principal.tenant_id, p.user_id)
-<a href=#321 id=321 data-nosnippet>321</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#322 id=322 data-nosnippet>322</a>    <span class="prelude-val">Ok</span>(HttpResponse::NoContent().finish())
-<a href=#323 id=323 data-nosnippet>323</a>}
-<a href=#324 id=324 data-nosnippet>324</a>
-<a href=#325 id=325 data-nosnippet>325</a><span class="comment">// -----------------------------------------------------------------------
-<a href=#326 id=326 data-nosnippet>326</a>// Handlers — Service-account membership
-<a href=#327 id=327 data-nosnippet>327</a>//
-<a href=#328 id=328 data-nosnippet>328</a>// A group is a named collection of principals whose roles its members inherit.
-<a href=#329 id=329 data-nosnippet>329</a>// A machine identity needs that inheritance for the same reason a person does:
-<a href=#330 id=330 data-nosnippet>330</a>// so a fleet of devices is granted and revoked as one thing rather than one edge
-<a href=#331 id=331 data-nosnippet>331</a>// per device. The `member_of` edge has always been untyped at its `in` end —
-<a href=#332 id=332 data-nosnippet>332</a>// only the write path was user-only.
-<a href=#333 id=333 data-nosnippet>333</a>// -----------------------------------------------------------------------
-<a href=#334 id=334 data-nosnippet>334</a>
-<a href=#335 id=335 data-nosnippet>335</a></span><span class="doccomment">/// `POST /api/v1/groups/{group_id}/service-accounts`
-<a href=#336 id=336 data-nosnippet>336</a></span><span class="attr">#[utoipa::path(
-<a href=#337 id=337 data-nosnippet>337</a>    post,
-<a href=#338 id=338 data-nosnippet>338</a>    path = <span class="string">"/api/v1/groups/{group_id}/service-accounts"</span>,
-<a href=#339 id=339 data-nosnippet>339</a>    tag = <span class="string">"groups"</span>,
-<a href=#340 id=340 data-nosnippet>340</a>    params((<span class="string">"group_id" </span>= Uuid, Path, description = <span class="string">"Group ID"</span>)),
-<a href=#341 id=341 data-nosnippet>341</a>    request_body = AddServiceAccountMemberRequest,
-<a href=#342 id=342 data-nosnippet>342</a>    responses(
-<a href=#343 id=343 data-nosnippet>343</a>        (status = <span class="number">204</span>, description = <span class="string">"Service account added to the group"</span>),
-<a href=#344 id=344 data-nosnippet>344</a>        (status = <span class="number">404</span>, description = <span class="string">"Group or service account not found in this tenant"</span>),
-<a href=#345 id=345 data-nosnippet>345</a>        (status = <span class="number">409</span>, description = <span class="string">"Already a member"</span>),
-<a href=#346 id=346 data-nosnippet>346</a>    ),
-<a href=#347 id=347 data-nosnippet>347</a>    security((<span class="string">"bearer" </span>= []</span>), (<span class="string">"service_account" </span>= []))
-<a href=#348 id=348 data-nosnippet>348</a>)]
-<a href=#349 id=349 data-nosnippet>349</a><span class="kw">pub async fn </span>add_service_account_member&lt;C: Connection + Clone&gt;(
-<a href=#350 id=350 data-nosnippet>350</a>    principal: AuthenticatedPrincipal,
-<a href=#351 id=351 data-nosnippet>351</a>    authz: AuthzData,
-<a href=#352 id=352 data-nosnippet>352</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
-<a href=#353 id=353 data-nosnippet>353</a>    path: web::Path&lt;Uuid&gt;,
-<a href=#354 id=354 data-nosnippet>354</a>    body: web::Json&lt;AddServiceAccountMemberRequest&gt;,
-<a href=#355 id=355 data-nosnippet>355</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
-<a href=#356 id=356 data-nosnippet>356</a>    RequirePermission::new(<span class="string">"groups:add_member"</span>, Uuid::nil())
-<a href=#357 id=357 data-nosnippet>357</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
-<a href=#358 id=358 data-nosnippet>358</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#359 id=359 data-nosnippet>359</a>    <span class="kw">let </span>new_member = body.service_account_id;
-<a href=#360 id=360 data-nosnippet>360</a>    state
-<a href=#361 id=361 data-nosnippet>361</a>        .group_repo
-<a href=#362 id=362 data-nosnippet>362</a>        .add_service_account_member(principal.tenant_id, new_member, path.into_inner())
-<a href=#363 id=363 data-nosnippet>363</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#364 id=364 data-nosnippet>364</a>    <span class="comment">// D7: adding a member widens that one subject's inherited access (the safe
-<a href=#365 id=365 data-nosnippet>365</a>    // direction) — targeted flush so it takes effect immediately.
-<a href=#366 id=366 data-nosnippet>366</a>    </span>authz
-<a href=#367 id=367 data-nosnippet>367</a>        .get_ref()
-<a href=#368 id=368 data-nosnippet>368</a>        .as_ref()
-<a href=#369 id=369 data-nosnippet>369</a>        .invalidate_subject(principal.tenant_id, new_member)
-<a href=#370 id=370 data-nosnippet>370</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#371 id=371 data-nosnippet>371</a>    <span class="prelude-val">Ok</span>(HttpResponse::NoContent().finish())
-<a href=#372 id=372 data-nosnippet>372</a>}
-<a href=#373 id=373 data-nosnippet>373</a>
-<a href=#374 id=374 data-nosnippet>374</a><span class="doccomment">/// `DELETE /api/v1/groups/{group_id}/service-accounts/{service_account_id}`
-<a href=#375 id=375 data-nosnippet>375</a></span><span class="attr">#[utoipa::path(
-<a href=#376 id=376 data-nosnippet>376</a>    delete,
-<a href=#377 id=377 data-nosnippet>377</a>    path = <span class="string">"/api/v1/groups/{group_id}/service-accounts/{service_account_id}"</span>,
-<a href=#378 id=378 data-nosnippet>378</a>    tag = <span class="string">"groups"</span>,
-<a href=#379 id=379 data-nosnippet>379</a>    params(
-<a href=#380 id=380 data-nosnippet>380</a>        (<span class="string">"group_id" </span>= Uuid, Path, description = <span class="string">"Group ID"</span>),
-<a href=#381 id=381 data-nosnippet>381</a>        (<span class="string">"service_account_id" </span>= Uuid, Path, description = <span class="string">"Service account ID"</span>),
-<a href=#382 id=382 data-nosnippet>382</a>    ),
-<a href=#383 id=383 data-nosnippet>383</a>    responses(
-<a href=#384 id=384 data-nosnippet>384</a>        (status = <span class="number">204</span>, description = <span class="string">"Service account removed from the group"</span>),
-<a href=#385 id=385 data-nosnippet>385</a>    ),
-<a href=#386 id=386 data-nosnippet>386</a>    security((<span class="string">"bearer" </span>= []</span>), (<span class="string">"service_account" </span>= []))
-<a href=#387 id=387 data-nosnippet>387</a>)]
-<a href=#388 id=388 data-nosnippet>388</a><span class="kw">pub async fn </span>remove_service_account_member&lt;C: Connection + Clone&gt;(
-<a href=#389 id=389 data-nosnippet>389</a>    principal: AuthenticatedPrincipal,
-<a href=#390 id=390 data-nosnippet>390</a>    authz: AuthzData,
-<a href=#391 id=391 data-nosnippet>391</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
-<a href=#392 id=392 data-nosnippet>392</a>    path: web::Path&lt;ServiceAccountMemberPath&gt;,
-<a href=#393 id=393 data-nosnippet>393</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
-<a href=#394 id=394 data-nosnippet>394</a>    RequirePermission::new(<span class="string">"groups:remove_member"</span>, Uuid::nil())
-<a href=#395 id=395 data-nosnippet>395</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
-<a href=#396 id=396 data-nosnippet>396</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#397 id=397 data-nosnippet>397</a>    <span class="kw">let </span>p = path.into_inner();
-<a href=#398 id=398 data-nosnippet>398</a>    state
-<a href=#399 id=399 data-nosnippet>399</a>        .group_repo
-<a href=#400 id=400 data-nosnippet>400</a>        .remove_service_account_member(principal.tenant_id, p.service_account_id, p.group_id)
-<a href=#401 id=401 data-nosnippet>401</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#402 id=402 data-nosnippet>402</a>    <span class="comment">// D7 (REVOCATION): removing a member narrows access, so a cached allow must
-<a href=#403 id=403 data-nosnippet>403</a>    // not outlive it.
-<a href=#404 id=404 data-nosnippet>404</a>    </span>authz
-<a href=#405 id=405 data-nosnippet>405</a>        .get_ref()
-<a href=#406 id=406 data-nosnippet>406</a>        .as_ref()
-<a href=#407 id=407 data-nosnippet>407</a>        .invalidate_subject(principal.tenant_id, p.service_account_id)
-<a href=#408 id=408 data-nosnippet>408</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#409 id=409 data-nosnippet>409</a>    <span class="prelude-val">Ok</span>(HttpResponse::NoContent().finish())
-<a href=#410 id=410 data-nosnippet>410</a>}
-<a href=#411 id=411 data-nosnippet>411</a>
-<a href=#412 id=412 data-nosnippet>412</a><span class="doccomment">/// `GET /api/v1/groups/{group_id}/service-accounts`
-<a href=#413 id=413 data-nosnippet>413</a></span><span class="attr">#[utoipa::path(
-<a href=#414 id=414 data-nosnippet>414</a>    get,
-<a href=#415 id=415 data-nosnippet>415</a>    path = <span class="string">"/api/v1/groups/{group_id}/service-accounts"</span>,
-<a href=#416 id=416 data-nosnippet>416</a>    tag = <span class="string">"groups"</span>,
-<a href=#417 id=417 data-nosnippet>417</a>    params(
-<a href=#418 id=418 data-nosnippet>418</a>        (<span class="string">"group_id" </span>= Uuid, Path, description = <span class="string">"Group ID"</span>),
-<a href=#419 id=419 data-nosnippet>419</a>        Pagination,
-<a href=#420 id=420 data-nosnippet>420</a>    ),
-<a href=#421 id=421 data-nosnippet>421</a>    responses(
-<a href=#422 id=422 data-nosnippet>422</a>        (status = <span class="number">200</span>, description = <span class="string">"Service accounts in this group"</span>,
-<a href=#423 id=423 data-nosnippet>423</a>         body = inline(PaginatedResult&lt;ServiceAccountResponse&gt;)),
-<a href=#424 id=424 data-nosnippet>424</a>    ),
-<a href=#425 id=425 data-nosnippet>425</a>    security((<span class="string">"bearer" </span>= []</span>), (<span class="string">"service_account" </span>= []))
-<a href=#426 id=426 data-nosnippet>426</a>)]
-<a href=#427 id=427 data-nosnippet>427</a><span class="kw">pub async fn </span>list_service_account_members&lt;C: Connection + Clone&gt;(
-<a href=#428 id=428 data-nosnippet>428</a>    principal: AuthenticatedPrincipal,
-<a href=#429 id=429 data-nosnippet>429</a>    authz: AuthzData,
-<a href=#430 id=430 data-nosnippet>430</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
-<a href=#431 id=431 data-nosnippet>431</a>    path: web::Path&lt;Uuid&gt;,
-<a href=#432 id=432 data-nosnippet>432</a>    query: web::Query&lt;Pagination&gt;,
-<a href=#433 id=433 data-nosnippet>433</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
-<a href=#434 id=434 data-nosnippet>434</a>    RequirePermission::new(<span class="string">"groups:list_members"</span>, Uuid::nil())
-<a href=#435 id=435 data-nosnippet>435</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
-<a href=#436 id=436 data-nosnippet>436</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#437 id=437 data-nosnippet>437</a>    <span class="kw">let </span>page = state
-<a href=#438 id=438 data-nosnippet>438</a>        .group_repo
-<a href=#439 id=439 data-nosnippet>439</a>        .get_service_account_members(principal.tenant_id, path.into_inner(), query.into_inner())
-<a href=#440 id=440 data-nosnippet>440</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#441 id=441 data-nosnippet>441</a>    <span class="prelude-val">Ok</span>(HttpResponse::Ok().json(PaginatedResult {
-<a href=#442 id=442 data-nosnippet>442</a>        items: page
-<a href=#443 id=443 data-nosnippet>443</a>            .items
-<a href=#444 id=444 data-nosnippet>444</a>            .into_iter()
-<a href=#445 id=445 data-nosnippet>445</a>            .map(ServiceAccountResponse::from)
-<a href=#446 id=446 data-nosnippet>446</a>            .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;(),
-<a href=#447 id=447 data-nosnippet>447</a>        total: page.total,
-<a href=#448 id=448 data-nosnippet>448</a>        offset: page.offset,
-<a href=#449 id=449 data-nosnippet>449</a>        limit: page.limit,
-<a href=#450 id=450 data-nosnippet>450</a>    }))
-<a href=#451 id=451 data-nosnippet>451</a>}
-<a href=#452 id=452 data-nosnippet>452</a>
-<a href=#453 id=453 data-nosnippet>453</a><span class="doccomment">/// `GET /api/v1/service-accounts/{service_account_id}/groups`
-<a href=#454 id=454 data-nosnippet>454</a></span><span class="attr">#[utoipa::path(
-<a href=#455 id=455 data-nosnippet>455</a>    get,
-<a href=#456 id=456 data-nosnippet>456</a>    path = <span class="string">"/api/v1/service-accounts/{service_account_id}/groups"</span>,
-<a href=#457 id=457 data-nosnippet>457</a>    tag = <span class="string">"groups"</span>,
-<a href=#458 id=458 data-nosnippet>458</a>    params((<span class="string">"service_account_id" </span>= Uuid, Path, description = <span class="string">"Service account ID"</span>)),
-<a href=#459 id=459 data-nosnippet>459</a>    responses(
-<a href=#460 id=460 data-nosnippet>460</a>        (status = <span class="number">200</span>, description = <span class="string">"Groups this service account belongs to"</span>, body = [Group]</span>),
-<a href=#461 id=461 data-nosnippet>461</a>    ),
-<a href=#462 id=462 data-nosnippet>462</a>    security((<span class="string">"bearer" </span>= []), (<span class="string">"service_account" </span>= []))
-<a href=#463 id=463 data-nosnippet>463</a>)]
-<a href=#464 id=464 data-nosnippet>464</a><span class="kw">pub async fn </span>list_service_account_groups&lt;C: Connection + Clone&gt;(
-<a href=#465 id=465 data-nosnippet>465</a>    principal: AuthenticatedPrincipal,
-<a href=#466 id=466 data-nosnippet>466</a>    authz: AuthzData,
-<a href=#467 id=467 data-nosnippet>467</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
-<a href=#468 id=468 data-nosnippet>468</a>    path: web::Path&lt;Uuid&gt;,
-<a href=#469 id=469 data-nosnippet>469</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
-<a href=#470 id=470 data-nosnippet>470</a>    RequirePermission::new(<span class="string">"groups:list_members"</span>, Uuid::nil())
-<a href=#471 id=471 data-nosnippet>471</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
-<a href=#472 id=472 data-nosnippet>472</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#473 id=473 data-nosnippet>473</a>    <span class="kw">let </span>groups = state
-<a href=#474 id=474 data-nosnippet>474</a>        .group_repo
-<a href=#475 id=475 data-nosnippet>475</a>        .get_service_account_groups(principal.tenant_id, path.into_inner())
-<a href=#476 id=476 data-nosnippet>476</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#477 id=477 data-nosnippet>477</a>    <span class="prelude-val">Ok</span>(HttpResponse::Ok().json(groups))
-<a href=#478 id=478 data-nosnippet>478</a>}
+<a href=#278 id=278 data-nosnippet>278</a>    <span class="prelude-val">Ok</span>(HttpResponse::Ok().json(<span class="kw">super</span>::common::map_page(result, UserResponse::from)))
+<a href=#279 id=279 data-nosnippet>279</a>}
+<a href=#280 id=280 data-nosnippet>280</a>
+<a href=#281 id=281 data-nosnippet>281</a><span class="doccomment">/// `DELETE /api/v1/groups/{group_id}/members/{user_id}`
+<a href=#282 id=282 data-nosnippet>282</a></span><span class="attr">#[utoipa::path(
+<a href=#283 id=283 data-nosnippet>283</a>    delete,
+<a href=#284 id=284 data-nosnippet>284</a>    path = <span class="string">"/api/v1/groups/{group_id}/members/{user_id}"</span>,
+<a href=#285 id=285 data-nosnippet>285</a>    tag = <span class="string">"groups"</span>,
+<a href=#286 id=286 data-nosnippet>286</a>    params(
+<a href=#287 id=287 data-nosnippet>287</a>        (<span class="string">"group_id" </span>= Uuid, Path, description = <span class="string">"Group ID"</span>),
+<a href=#288 id=288 data-nosnippet>288</a>        (<span class="string">"user_id" </span>= Uuid, Path, description = <span class="string">"User ID"</span>),
+<a href=#289 id=289 data-nosnippet>289</a>    ),
+<a href=#290 id=290 data-nosnippet>290</a>    responses(
+<a href=#291 id=291 data-nosnippet>291</a>        (status = <span class="number">204</span>, description = <span class="string">"Member removed"</span>),
+<a href=#292 id=292 data-nosnippet>292</a>    ),
+<a href=#293 id=293 data-nosnippet>293</a>    security((<span class="string">"bearer" </span>= []</span>), (<span class="string">"service_account" </span>= []))
+<a href=#294 id=294 data-nosnippet>294</a>)]
+<a href=#295 id=295 data-nosnippet>295</a><span class="kw">pub async fn </span>remove_member&lt;C: Connection + Clone&gt;(
+<a href=#296 id=296 data-nosnippet>296</a>    principal: AuthenticatedPrincipal,
+<a href=#297 id=297 data-nosnippet>297</a>    authz: AuthzData,
+<a href=#298 id=298 data-nosnippet>298</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
+<a href=#299 id=299 data-nosnippet>299</a>    path: web::Path&lt;MemberPath&gt;,
+<a href=#300 id=300 data-nosnippet>300</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
+<a href=#301 id=301 data-nosnippet>301</a>    RequirePermission::new(<span class="string">"groups:remove_member"</span>, Uuid::nil())
+<a href=#302 id=302 data-nosnippet>302</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
+<a href=#303 id=303 data-nosnippet>303</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#304 id=304 data-nosnippet>304</a>    <span class="kw">let </span>p = path.into_inner();
+<a href=#305 id=305 data-nosnippet>305</a>    state
+<a href=#306 id=306 data-nosnippet>306</a>        .group_repo
+<a href=#307 id=307 data-nosnippet>307</a>        .remove_member(principal.tenant_id, p.user_id, p.group_id)
+<a href=#308 id=308 data-nosnippet>308</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#309 id=309 data-nosnippet>309</a>    <span class="comment">// D7 (REVOCATION — security critical): removing a member drops the group's
+<a href=#310 id=310 data-nosnippet>310</a>    // inherited roles for exactly this subject — targeted flush, immediate.
+<a href=#311 id=311 data-nosnippet>311</a>    </span>authz
+<a href=#312 id=312 data-nosnippet>312</a>        .get_ref()
+<a href=#313 id=313 data-nosnippet>313</a>        .as_ref()
+<a href=#314 id=314 data-nosnippet>314</a>        .invalidate_subject(principal.tenant_id, p.user_id)
+<a href=#315 id=315 data-nosnippet>315</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#316 id=316 data-nosnippet>316</a>    <span class="prelude-val">Ok</span>(HttpResponse::NoContent().finish())
+<a href=#317 id=317 data-nosnippet>317</a>}
+<a href=#318 id=318 data-nosnippet>318</a>
+<a href=#319 id=319 data-nosnippet>319</a><span class="comment">// -----------------------------------------------------------------------
+<a href=#320 id=320 data-nosnippet>320</a>// Handlers — Service-account membership
+<a href=#321 id=321 data-nosnippet>321</a>//
+<a href=#322 id=322 data-nosnippet>322</a>// A group is a named collection of principals whose roles its members inherit.
+<a href=#323 id=323 data-nosnippet>323</a>// A machine identity needs that inheritance for the same reason a person does:
+<a href=#324 id=324 data-nosnippet>324</a>// so a fleet of devices is granted and revoked as one thing rather than one edge
+<a href=#325 id=325 data-nosnippet>325</a>// per device. The `member_of` edge has always been untyped at its `in` end —
+<a href=#326 id=326 data-nosnippet>326</a>// only the write path was user-only.
+<a href=#327 id=327 data-nosnippet>327</a>// -----------------------------------------------------------------------
+<a href=#328 id=328 data-nosnippet>328</a>
+<a href=#329 id=329 data-nosnippet>329</a></span><span class="doccomment">/// `POST /api/v1/groups/{group_id}/service-accounts`
+<a href=#330 id=330 data-nosnippet>330</a></span><span class="attr">#[utoipa::path(
+<a href=#331 id=331 data-nosnippet>331</a>    post,
+<a href=#332 id=332 data-nosnippet>332</a>    path = <span class="string">"/api/v1/groups/{group_id}/service-accounts"</span>,
+<a href=#333 id=333 data-nosnippet>333</a>    tag = <span class="string">"groups"</span>,
+<a href=#334 id=334 data-nosnippet>334</a>    params((<span class="string">"group_id" </span>= Uuid, Path, description = <span class="string">"Group ID"</span>)),
+<a href=#335 id=335 data-nosnippet>335</a>    request_body = AddServiceAccountMemberRequest,
+<a href=#336 id=336 data-nosnippet>336</a>    responses(
+<a href=#337 id=337 data-nosnippet>337</a>        (status = <span class="number">204</span>, description = <span class="string">"Service account added to the group"</span>),
+<a href=#338 id=338 data-nosnippet>338</a>        (status = <span class="number">404</span>, description = <span class="string">"Group or service account not found in this tenant"</span>),
+<a href=#339 id=339 data-nosnippet>339</a>        (status = <span class="number">409</span>, description = <span class="string">"Already a member"</span>),
+<a href=#340 id=340 data-nosnippet>340</a>    ),
+<a href=#341 id=341 data-nosnippet>341</a>    security((<span class="string">"bearer" </span>= []</span>), (<span class="string">"service_account" </span>= []))
+<a href=#342 id=342 data-nosnippet>342</a>)]
+<a href=#343 id=343 data-nosnippet>343</a><span class="kw">pub async fn </span>add_service_account_member&lt;C: Connection + Clone&gt;(
+<a href=#344 id=344 data-nosnippet>344</a>    principal: AuthenticatedPrincipal,
+<a href=#345 id=345 data-nosnippet>345</a>    authz: AuthzData,
+<a href=#346 id=346 data-nosnippet>346</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
+<a href=#347 id=347 data-nosnippet>347</a>    path: web::Path&lt;Uuid&gt;,
+<a href=#348 id=348 data-nosnippet>348</a>    body: web::Json&lt;AddServiceAccountMemberRequest&gt;,
+<a href=#349 id=349 data-nosnippet>349</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
+<a href=#350 id=350 data-nosnippet>350</a>    RequirePermission::new(<span class="string">"groups:add_member"</span>, Uuid::nil())
+<a href=#351 id=351 data-nosnippet>351</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
+<a href=#352 id=352 data-nosnippet>352</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#353 id=353 data-nosnippet>353</a>    <span class="kw">let </span>new_member = body.service_account_id;
+<a href=#354 id=354 data-nosnippet>354</a>    state
+<a href=#355 id=355 data-nosnippet>355</a>        .group_repo
+<a href=#356 id=356 data-nosnippet>356</a>        .add_service_account_member(principal.tenant_id, new_member, path.into_inner())
+<a href=#357 id=357 data-nosnippet>357</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#358 id=358 data-nosnippet>358</a>    <span class="comment">// D7: adding a member widens that one subject's inherited access (the safe
+<a href=#359 id=359 data-nosnippet>359</a>    // direction) — targeted flush so it takes effect immediately.
+<a href=#360 id=360 data-nosnippet>360</a>    </span>authz
+<a href=#361 id=361 data-nosnippet>361</a>        .get_ref()
+<a href=#362 id=362 data-nosnippet>362</a>        .as_ref()
+<a href=#363 id=363 data-nosnippet>363</a>        .invalidate_subject(principal.tenant_id, new_member)
+<a href=#364 id=364 data-nosnippet>364</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#365 id=365 data-nosnippet>365</a>    <span class="prelude-val">Ok</span>(HttpResponse::NoContent().finish())
+<a href=#366 id=366 data-nosnippet>366</a>}
+<a href=#367 id=367 data-nosnippet>367</a>
+<a href=#368 id=368 data-nosnippet>368</a><span class="doccomment">/// `DELETE /api/v1/groups/{group_id}/service-accounts/{service_account_id}`
+<a href=#369 id=369 data-nosnippet>369</a></span><span class="attr">#[utoipa::path(
+<a href=#370 id=370 data-nosnippet>370</a>    delete,
+<a href=#371 id=371 data-nosnippet>371</a>    path = <span class="string">"/api/v1/groups/{group_id}/service-accounts/{service_account_id}"</span>,
+<a href=#372 id=372 data-nosnippet>372</a>    tag = <span class="string">"groups"</span>,
+<a href=#373 id=373 data-nosnippet>373</a>    params(
+<a href=#374 id=374 data-nosnippet>374</a>        (<span class="string">"group_id" </span>= Uuid, Path, description = <span class="string">"Group ID"</span>),
+<a href=#375 id=375 data-nosnippet>375</a>        (<span class="string">"service_account_id" </span>= Uuid, Path, description = <span class="string">"Service account ID"</span>),
+<a href=#376 id=376 data-nosnippet>376</a>    ),
+<a href=#377 id=377 data-nosnippet>377</a>    responses(
+<a href=#378 id=378 data-nosnippet>378</a>        (status = <span class="number">204</span>, description = <span class="string">"Service account removed from the group"</span>),
+<a href=#379 id=379 data-nosnippet>379</a>    ),
+<a href=#380 id=380 data-nosnippet>380</a>    security((<span class="string">"bearer" </span>= []</span>), (<span class="string">"service_account" </span>= []))
+<a href=#381 id=381 data-nosnippet>381</a>)]
+<a href=#382 id=382 data-nosnippet>382</a><span class="kw">pub async fn </span>remove_service_account_member&lt;C: Connection + Clone&gt;(
+<a href=#383 id=383 data-nosnippet>383</a>    principal: AuthenticatedPrincipal,
+<a href=#384 id=384 data-nosnippet>384</a>    authz: AuthzData,
+<a href=#385 id=385 data-nosnippet>385</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
+<a href=#386 id=386 data-nosnippet>386</a>    path: web::Path&lt;ServiceAccountMemberPath&gt;,
+<a href=#387 id=387 data-nosnippet>387</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
+<a href=#388 id=388 data-nosnippet>388</a>    RequirePermission::new(<span class="string">"groups:remove_member"</span>, Uuid::nil())
+<a href=#389 id=389 data-nosnippet>389</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
+<a href=#390 id=390 data-nosnippet>390</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#391 id=391 data-nosnippet>391</a>    <span class="kw">let </span>p = path.into_inner();
+<a href=#392 id=392 data-nosnippet>392</a>    state
+<a href=#393 id=393 data-nosnippet>393</a>        .group_repo
+<a href=#394 id=394 data-nosnippet>394</a>        .remove_service_account_member(principal.tenant_id, p.service_account_id, p.group_id)
+<a href=#395 id=395 data-nosnippet>395</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#396 id=396 data-nosnippet>396</a>    <span class="comment">// D7 (REVOCATION): removing a member narrows access, so a cached allow must
+<a href=#397 id=397 data-nosnippet>397</a>    // not outlive it.
+<a href=#398 id=398 data-nosnippet>398</a>    </span>authz
+<a href=#399 id=399 data-nosnippet>399</a>        .get_ref()
+<a href=#400 id=400 data-nosnippet>400</a>        .as_ref()
+<a href=#401 id=401 data-nosnippet>401</a>        .invalidate_subject(principal.tenant_id, p.service_account_id)
+<a href=#402 id=402 data-nosnippet>402</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#403 id=403 data-nosnippet>403</a>    <span class="prelude-val">Ok</span>(HttpResponse::NoContent().finish())
+<a href=#404 id=404 data-nosnippet>404</a>}
+<a href=#405 id=405 data-nosnippet>405</a>
+<a href=#406 id=406 data-nosnippet>406</a><span class="doccomment">/// `GET /api/v1/groups/{group_id}/service-accounts`
+<a href=#407 id=407 data-nosnippet>407</a></span><span class="attr">#[utoipa::path(
+<a href=#408 id=408 data-nosnippet>408</a>    get,
+<a href=#409 id=409 data-nosnippet>409</a>    path = <span class="string">"/api/v1/groups/{group_id}/service-accounts"</span>,
+<a href=#410 id=410 data-nosnippet>410</a>    tag = <span class="string">"groups"</span>,
+<a href=#411 id=411 data-nosnippet>411</a>    params(
+<a href=#412 id=412 data-nosnippet>412</a>        (<span class="string">"group_id" </span>= Uuid, Path, description = <span class="string">"Group ID"</span>),
+<a href=#413 id=413 data-nosnippet>413</a>        Pagination,
+<a href=#414 id=414 data-nosnippet>414</a>    ),
+<a href=#415 id=415 data-nosnippet>415</a>    responses(
+<a href=#416 id=416 data-nosnippet>416</a>        (status = <span class="number">200</span>, description = <span class="string">"Service accounts in this group"</span>,
+<a href=#417 id=417 data-nosnippet>417</a>         body = inline(PaginatedResult&lt;ServiceAccountResponse&gt;)),
+<a href=#418 id=418 data-nosnippet>418</a>    ),
+<a href=#419 id=419 data-nosnippet>419</a>    security((<span class="string">"bearer" </span>= []</span>), (<span class="string">"service_account" </span>= []))
+<a href=#420 id=420 data-nosnippet>420</a>)]
+<a href=#421 id=421 data-nosnippet>421</a><span class="kw">pub async fn </span>list_service_account_members&lt;C: Connection + Clone&gt;(
+<a href=#422 id=422 data-nosnippet>422</a>    principal: AuthenticatedPrincipal,
+<a href=#423 id=423 data-nosnippet>423</a>    authz: AuthzData,
+<a href=#424 id=424 data-nosnippet>424</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
+<a href=#425 id=425 data-nosnippet>425</a>    path: web::Path&lt;Uuid&gt;,
+<a href=#426 id=426 data-nosnippet>426</a>    query: web::Query&lt;Pagination&gt;,
+<a href=#427 id=427 data-nosnippet>427</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
+<a href=#428 id=428 data-nosnippet>428</a>    RequirePermission::new(<span class="string">"groups:list_members"</span>, Uuid::nil())
+<a href=#429 id=429 data-nosnippet>429</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
+<a href=#430 id=430 data-nosnippet>430</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#431 id=431 data-nosnippet>431</a>    <span class="kw">let </span>page = state
+<a href=#432 id=432 data-nosnippet>432</a>        .group_repo
+<a href=#433 id=433 data-nosnippet>433</a>        .get_service_account_members(principal.tenant_id, path.into_inner(), query.into_inner())
+<a href=#434 id=434 data-nosnippet>434</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#435 id=435 data-nosnippet>435</a>    <span class="prelude-val">Ok</span>(HttpResponse::Ok().json(PaginatedResult {
+<a href=#436 id=436 data-nosnippet>436</a>        items: page
+<a href=#437 id=437 data-nosnippet>437</a>            .items
+<a href=#438 id=438 data-nosnippet>438</a>            .into_iter()
+<a href=#439 id=439 data-nosnippet>439</a>            .map(ServiceAccountResponse::from)
+<a href=#440 id=440 data-nosnippet>440</a>            .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;(),
+<a href=#441 id=441 data-nosnippet>441</a>        total: page.total,
+<a href=#442 id=442 data-nosnippet>442</a>        offset: page.offset,
+<a href=#443 id=443 data-nosnippet>443</a>        limit: page.limit,
+<a href=#444 id=444 data-nosnippet>444</a>    }))
+<a href=#445 id=445 data-nosnippet>445</a>}
+<a href=#446 id=446 data-nosnippet>446</a>
+<a href=#447 id=447 data-nosnippet>447</a><span class="doccomment">/// `GET /api/v1/service-accounts/{service_account_id}/groups`
+<a href=#448 id=448 data-nosnippet>448</a></span><span class="attr">#[utoipa::path(
+<a href=#449 id=449 data-nosnippet>449</a>    get,
+<a href=#450 id=450 data-nosnippet>450</a>    path = <span class="string">"/api/v1/service-accounts/{service_account_id}/groups"</span>,
+<a href=#451 id=451 data-nosnippet>451</a>    tag = <span class="string">"groups"</span>,
+<a href=#452 id=452 data-nosnippet>452</a>    params((<span class="string">"service_account_id" </span>= Uuid, Path, description = <span class="string">"Service account ID"</span>)),
+<a href=#453 id=453 data-nosnippet>453</a>    responses(
+<a href=#454 id=454 data-nosnippet>454</a>        (status = <span class="number">200</span>, description = <span class="string">"Groups this service account belongs to"</span>, body = [Group]</span>),
+<a href=#455 id=455 data-nosnippet>455</a>    ),
+<a href=#456 id=456 data-nosnippet>456</a>    security((<span class="string">"bearer" </span>= []), (<span class="string">"service_account" </span>= []))
+<a href=#457 id=457 data-nosnippet>457</a>)]
+<a href=#458 id=458 data-nosnippet>458</a><span class="kw">pub async fn </span>list_service_account_groups&lt;C: Connection + Clone&gt;(
+<a href=#459 id=459 data-nosnippet>459</a>    principal: AuthenticatedPrincipal,
+<a href=#460 id=460 data-nosnippet>460</a>    authz: AuthzData,
+<a href=#461 id=461 data-nosnippet>461</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
+<a href=#462 id=462 data-nosnippet>462</a>    path: web::Path&lt;Uuid&gt;,
+<a href=#463 id=463 data-nosnippet>463</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
+<a href=#464 id=464 data-nosnippet>464</a>    RequirePermission::new(<span class="string">"groups:list_members"</span>, Uuid::nil())
+<a href=#465 id=465 data-nosnippet>465</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
+<a href=#466 id=466 data-nosnippet>466</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#467 id=467 data-nosnippet>467</a>    <span class="kw">let </span>groups = state
+<a href=#468 id=468 data-nosnippet>468</a>        .group_repo
+<a href=#469 id=469 data-nosnippet>469</a>        .get_service_account_groups(principal.tenant_id, path.into_inner())
+<a href=#470 id=470 data-nosnippet>470</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#471 id=471 data-nosnippet>471</a>    <span class="prelude-val">Ok</span>(HttpResponse::Ok().json(groups))
+<a href=#472 id=472 data-nosnippet>472</a>}
 </code></pre></div></section></main></body></html>

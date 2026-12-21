@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["PENDING_MAIL_COOLDOWN"],"struct":["RepositorySignInRefusalSink","VerificationMailer"],"trait":["PendingVerificationMailer"]};

@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["scim_routes","scim_routes_with_rate_limits"]};
+window.SIDEBAR_ITEMS = {"constant":["SCIM_MAX_BODY_BYTES"],"fn":["scim_routes","scim_routes_with_rate_limits"]};

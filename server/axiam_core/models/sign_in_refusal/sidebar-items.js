@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["AUDIT_LOGIN_REFUSED_ACCOUNT_STATUS"],"struct":["SignInRefusal"],"trait":["SignInRefusalSink"],"type":["SharedSignInRefusalSink"]};

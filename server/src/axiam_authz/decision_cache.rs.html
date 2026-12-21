@@ -1593,126 +1593,166 @@
 <a href=#1593 id=1593 data-nosnippet>1593</a>        }
 <a href=#1594 id=1594 data-nosnippet>1594</a>    }
 <a href=#1595 id=1595 data-nosnippet>1595</a>
-<a href=#1596 id=1596 data-nosnippet>1596</a>    <span class="doccomment">/// The probe of R112-04: an organization principal's allow about member
-<a href=#1597 id=1597 data-nosnippet>1597</a>    /// tenant X, whose grants live in the organization tenant O (another
-<a href=#1598 id=1598 data-nosnippet>1598</a>    /// stripe), is dropped by a flush of O, and an insert read before it is
-<a href=#1599 id=1599 data-nosnippet>1599</a>    /// refused.
-<a href=#1600 id=1600 data-nosnippet>1600</a>    </span><span class="attr">#[test]
-<a href=#1601 id=1601 data-nosnippet>1601</a>    </span><span class="kw">fn </span>a_flush_of_the_organization_tenant_drops_its_principals_decisions_elsewhere() {
-<a href=#1602 id=1602 data-nosnippet>1602</a>        <span class="kw">let </span>cache = DecisionCache::new(cfg(Duration::from_secs(<span class="number">60</span>), <span class="number">100</span>));
-<a href=#1603 id=1603 data-nosnippet>1603</a>        <span class="kw">let </span>(x, o) = tenants_in_different_stripes(<span class="kw-2">&amp;</span>cache);
-<a href=#1604 id=1604 data-nosnippet>1604</a>        <span class="kw">let </span>admin = Uuid::new_v4();
-<a href=#1605 id=1605 data-nosnippet>1605</a>        <span class="kw">let </span>r = org_req(x, o, admin, <span class="string">"read"</span>);
-<a href=#1606 id=1606 data-nosnippet>1606</a>
-<a href=#1607 id=1607 data-nosnippet>1607</a>        cache.insert(<span class="kw-2">&amp;</span>r, AccessDecision::Allow);
-<a href=#1608 id=1608 data-nosnippet>1608</a>        cache.invalidate_tenant(o);
-<a href=#1609 id=1609 data-nosnippet>1609</a>        <span class="macro">assert!</span>(
-<a href=#1610 id=1610 data-nosnippet>1610</a>            cache.get(<span class="kw-2">&amp;</span>r).is_none(),
-<a href=#1611 id=1611 data-nosnippet>1611</a>            <span class="string">"the cached allow survived the flush"
-<a href=#1612 id=1612 data-nosnippet>1612</a>        </span>);
-<a href=#1613 id=1613 data-nosnippet>1613</a>        <span class="macro">assert_eq!</span>(cache.tenant_len(x), <span class="number">0</span>);
-<a href=#1614 id=1614 data-nosnippet>1614</a>
-<a href=#1615 id=1615 data-nosnippet>1615</a>        <span class="kw">let </span>generation = cache.generation(x); <span class="comment">// evaluation about X starts
-<a href=#1616 id=1616 data-nosnippet>1616</a>        </span>cache.invalidate_tenant(o); <span class="comment">// a revocation in O lands
-<a href=#1617 id=1617 data-nosnippet>1617</a>        </span><span class="macro">assert!</span>(
-<a href=#1618 id=1618 data-nosnippet>1618</a>            !cache.insert_if_unchanged(<span class="kw-2">&amp;</span>r, AccessDecision::Allow, generation),
-<a href=#1619 id=1619 data-nosnippet>1619</a>            <span class="string">"a decision read before the O flush must not be inserted after it"
-<a href=#1620 id=1620 data-nosnippet>1620</a>        </span>);
-<a href=#1621 id=1621 data-nosnippet>1621</a>        <span class="macro">assert!</span>(cache.get(<span class="kw-2">&amp;</span>r).is_none());
-<a href=#1622 id=1622 data-nosnippet>1622</a>    }
-<a href=#1623 id=1623 data-nosnippet>1623</a>
-<a href=#1624 id=1624 data-nosnippet>1624</a>    <span class="doccomment">/// The sweep is precise: it drops only the decisions of principals whose
-<a href=#1625 id=1625 data-nosnippet>1625</a>    /// grants live in the flushed tenant, and keeps the indexes consistent so
-<a href=#1626 id=1626 data-nosnippet>1626</a>    /// a later subject flush and a re-insert behave.
-<a href=#1627 id=1627 data-nosnippet>1627</a>    </span><span class="attr">#[test]
-<a href=#1628 id=1628 data-nosnippet>1628</a>    </span><span class="kw">fn </span>the_organization_sweep_drops_only_that_organizations_principals() {
-<a href=#1629 id=1629 data-nosnippet>1629</a>        <span class="kw">let </span>cache = DecisionCache::new(cfg(Duration::from_secs(<span class="number">60</span>), <span class="number">100</span>));
-<a href=#1630 id=1630 data-nosnippet>1630</a>        <span class="kw">let </span>(x, o) = tenants_in_different_stripes(<span class="kw-2">&amp;</span>cache);
-<a href=#1631 id=1631 data-nosnippet>1631</a>        <span class="kw">let </span>other_org = Uuid::new_v4();
-<a href=#1632 id=1632 data-nosnippet>1632</a>        <span class="kw">let </span>(admin, stranger, local) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-<a href=#1633 id=1633 data-nosnippet>1633</a>        <span class="kw">let </span>mine = org_req(x, o, admin, <span class="string">"read"</span>);
-<a href=#1634 id=1634 data-nosnippet>1634</a>        <span class="kw">let </span>mine_too = org_req(x, o, admin, <span class="string">"write"</span>);
-<a href=#1635 id=1635 data-nosnippet>1635</a>        <span class="kw">let </span>theirs = org_req(x, other_org, stranger, <span class="string">"read"</span>);
-<a href=#1636 id=1636 data-nosnippet>1636</a>        <span class="kw">let </span>tenant_scoped = req(x, local, Uuid::new_v4(), <span class="string">"read"</span>);
-<a href=#1637 id=1637 data-nosnippet>1637</a>        <span class="kw">for </span>r <span class="kw">in </span>[<span class="kw-2">&amp;</span>mine, <span class="kw-2">&amp;</span>mine_too, <span class="kw-2">&amp;</span>theirs, <span class="kw-2">&amp;</span>tenant_scoped] {
-<a href=#1638 id=1638 data-nosnippet>1638</a>            cache.insert(r, AccessDecision::Allow);
-<a href=#1639 id=1639 data-nosnippet>1639</a>        }
-<a href=#1640 id=1640 data-nosnippet>1640</a>
-<a href=#1641 id=1641 data-nosnippet>1641</a>        cache.invalidate_tenant(o);
-<a href=#1642 id=1642 data-nosnippet>1642</a>        <span class="macro">assert!</span>(cache.get(<span class="kw-2">&amp;</span>mine).is_none());
-<a href=#1643 id=1643 data-nosnippet>1643</a>        <span class="macro">assert!</span>(cache.get(<span class="kw-2">&amp;</span>mine_too).is_none());
-<a href=#1644 id=1644 data-nosnippet>1644</a>        <span class="macro">assert_eq!</span>(cache.get(<span class="kw-2">&amp;</span>theirs), <span class="prelude-val">Some</span>(AccessDecision::Allow));
-<a href=#1645 id=1645 data-nosnippet>1645</a>        <span class="macro">assert_eq!</span>(cache.get(<span class="kw-2">&amp;</span>tenant_scoped), <span class="prelude-val">Some</span>(AccessDecision::Allow));
-<a href=#1646 id=1646 data-nosnippet>1646</a>        <span class="macro">assert_eq!</span>(cache.tenant_len(x), <span class="number">2</span>);
-<a href=#1647 id=1647 data-nosnippet>1647</a>
-<a href=#1648 id=1648 data-nosnippet>1648</a>        <span class="comment">// A subject flush of the surviving organization principal still
-<a href=#1649 id=1649 data-nosnippet>1649</a>        // finds its entry, and a fresh insert of the swept one is served.
-<a href=#1650 id=1650 data-nosnippet>1650</a>        </span>cache.invalidate_subject(x, stranger);
-<a href=#1651 id=1651 data-nosnippet>1651</a>        <span class="macro">assert!</span>(cache.get(<span class="kw-2">&amp;</span>theirs).is_none());
-<a href=#1652 id=1652 data-nosnippet>1652</a>        cache.insert(<span class="kw-2">&amp;</span>mine, AccessDecision::Allow);
-<a href=#1653 id=1653 data-nosnippet>1653</a>        <span class="macro">assert_eq!</span>(cache.get(<span class="kw-2">&amp;</span>mine), <span class="prelude-val">Some</span>(AccessDecision::Allow));
-<a href=#1654 id=1654 data-nosnippet>1654</a>        cache.invalidate_tenant(o);
-<a href=#1655 id=1655 data-nosnippet>1655</a>        <span class="macro">assert!</span>(cache.get(<span class="kw-2">&amp;</span>mine).is_none());
-<a href=#1656 id=1656 data-nosnippet>1656</a>        <span class="macro">assert_eq!</span>(cache.tenant_len(x), <span class="number">1</span>);
-<a href=#1657 id=1657 data-nosnippet>1657</a>    }
-<a href=#1658 id=1658 data-nosnippet>1658</a>
-<a href=#1659 id=1659 data-nosnippet>1659</a>    <span class="doccomment">/// A key dropped by the subject flush leaves the organization index too,
-<a href=#1660 id=1660 data-nosnippet>1660</a>    /// so a later organization sweep finds nothing stale to trip over, and an
-<a href=#1661 id=1661 data-nosnippet>1661</a>    /// evicted key (the size cap) is unindexed the same way.
-<a href=#1662 id=1662 data-nosnippet>1662</a>    </span><span class="attr">#[test]
-<a href=#1663 id=1663 data-nosnippet>1663</a>    </span><span class="kw">fn </span>the_organization_index_follows_subject_flushes_and_eviction() {
-<a href=#1664 id=1664 data-nosnippet>1664</a>        <span class="kw">let </span>cache = DecisionCache::new(cfg(Duration::from_secs(<span class="number">60</span>), <span class="number">1</span>));
-<a href=#1665 id=1665 data-nosnippet>1665</a>        <span class="kw">let </span>(x, o) = tenants_in_different_stripes(<span class="kw-2">&amp;</span>cache);
-<a href=#1666 id=1666 data-nosnippet>1666</a>        <span class="kw">let </span>admin = Uuid::new_v4();
-<a href=#1667 id=1667 data-nosnippet>1667</a>        <span class="kw">let </span>first = org_req(x, o, admin, <span class="string">"read"</span>);
-<a href=#1668 id=1668 data-nosnippet>1668</a>        cache.insert(<span class="kw-2">&amp;</span>first, AccessDecision::Allow);
-<a href=#1669 id=1669 data-nosnippet>1669</a>        cache.invalidate_subject(x, admin);
-<a href=#1670 id=1670 data-nosnippet>1670</a>        cache.invalidate_tenant(o);
-<a href=#1671 id=1671 data-nosnippet>1671</a>        <span class="macro">assert!</span>(cache.is_empty());
-<a href=#1672 id=1672 data-nosnippet>1672</a>
-<a href=#1673 id=1673 data-nosnippet>1673</a>        <span class="comment">// The cap is one entry: the second insert evicts the first.
-<a href=#1674 id=1674 data-nosnippet>1674</a>        </span><span class="kw">let </span>second = org_req(x, o, admin, <span class="string">"write"</span>);
-<a href=#1675 id=1675 data-nosnippet>1675</a>        cache.insert(<span class="kw-2">&amp;</span>first, AccessDecision::Allow);
-<a href=#1676 id=1676 data-nosnippet>1676</a>        cache.insert(<span class="kw-2">&amp;</span>second, AccessDecision::Allow);
-<a href=#1677 id=1677 data-nosnippet>1677</a>        <span class="macro">assert_eq!</span>(cache.tenant_len(x), <span class="number">1</span>);
-<a href=#1678 id=1678 data-nosnippet>1678</a>        cache.invalidate_tenant(o);
-<a href=#1679 id=1679 data-nosnippet>1679</a>        <span class="macro">assert!</span>(cache.is_empty());
-<a href=#1680 id=1680 data-nosnippet>1680</a>        <span class="kw">let </span>stripe = cache.stripe(x);
-<a href=#1681 id=1681 data-nosnippet>1681</a>        <span class="kw">let </span>shard = stripe.get(<span class="kw-2">&amp;</span>x).expect(<span class="string">"the shard outlives its entries"</span>);
-<a href=#1682 id=1682 data-nosnippet>1682</a>        <span class="macro">assert!</span>(shard.by_org.is_empty() &amp;&amp; shard.by_subject.is_empty());
-<a href=#1683 id=1683 data-nosnippet>1683</a>    }
-<a href=#1684 id=1684 data-nosnippet>1684</a>
-<a href=#1685 id=1685 data-nosnippet>1685</a>    <span class="attr">#[test]
-<a href=#1686 id=1686 data-nosnippet>1686</a>    </span><span class="kw">fn </span>an_unrelated_insert_after_the_flush_is_not_refused() {
-<a href=#1687 id=1687 data-nosnippet>1687</a>        <span class="comment">// The generation only refuses inserts whose read preceded the bump.
-<a href=#1688 id=1688 data-nosnippet>1688</a>        </span><span class="kw">let </span>cache = DecisionCache::new(cfg(Duration::from_secs(<span class="number">60</span>), <span class="number">100</span>));
-<a href=#1689 id=1689 data-nosnippet>1689</a>        <span class="kw">let </span>t = Uuid::new_v4();
-<a href=#1690 id=1690 data-nosnippet>1690</a>        cache.invalidate_tenant(t);
-<a href=#1691 id=1691 data-nosnippet>1691</a>        <span class="kw">let </span>r = req(t, Uuid::new_v4(), Uuid::new_v4(), <span class="string">"read"</span>);
-<a href=#1692 id=1692 data-nosnippet>1692</a>        <span class="kw">let </span>generation = cache.generation(t);
-<a href=#1693 id=1693 data-nosnippet>1693</a>        <span class="macro">assert!</span>(cache.insert_if_unchanged(<span class="kw-2">&amp;</span>r, AccessDecision::Allow, generation));
-<a href=#1694 id=1694 data-nosnippet>1694</a>        <span class="macro">assert_eq!</span>(cache.snapshot().overtaken, <span class="number">0</span>);
-<a href=#1695 id=1695 data-nosnippet>1695</a>    }
-<a href=#1696 id=1696 data-nosnippet>1696</a>
-<a href=#1697 id=1697 data-nosnippet>1697</a>    <span class="attr">#[test]
-<a href=#1698 id=1698 data-nosnippet>1698</a>    </span><span class="kw">fn </span>a_generation_read_for_another_tenant_is_refused() {
-<a href=#1699 id=1699 data-nosnippet>1699</a>        <span class="kw">let </span>cache = DecisionCache::new(cfg(Duration::from_secs(<span class="number">60</span>), <span class="number">100</span>));
-<a href=#1700 id=1700 data-nosnippet>1700</a>        <span class="kw">let </span>r = req(Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), <span class="string">"read"</span>);
-<a href=#1701 id=1701 data-nosnippet>1701</a>        <span class="kw">let </span>other = cache.generation(Uuid::new_v4());
-<a href=#1702 id=1702 data-nosnippet>1702</a>        <span class="macro">assert!</span>(!cache.insert_if_unchanged(<span class="kw-2">&amp;</span>r, AccessDecision::Allow, other));
-<a href=#1703 id=1703 data-nosnippet>1703</a>        <span class="macro">assert!</span>(cache.get(<span class="kw-2">&amp;</span>r).is_none());
-<a href=#1704 id=1704 data-nosnippet>1704</a>    }
-<a href=#1705 id=1705 data-nosnippet>1705</a>
-<a href=#1706 id=1706 data-nosnippet>1706</a>    <span class="attr">#[test]
-<a href=#1707 id=1707 data-nosnippet>1707</a>    </span><span class="kw">fn </span>an_evaluation_begun_while_untrusted_is_not_inserted_once_trusted() {
-<a href=#1708 id=1708 data-nosnippet>1708</a>        <span class="comment">// It may have read the store while a broadcast went unheard.
-<a href=#1709 id=1709 data-nosnippet>1709</a>        </span><span class="kw">let </span>cache = DecisionCache::new(cfg(Duration::from_secs(<span class="number">60</span>), <span class="number">100</span>));
-<a href=#1710 id=1710 data-nosnippet>1710</a>        cache.set_trusted(<span class="bool-val">false</span>);
-<a href=#1711 id=1711 data-nosnippet>1711</a>        <span class="kw">let </span>r = req(Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), <span class="string">"read"</span>);
-<a href=#1712 id=1712 data-nosnippet>1712</a>        <span class="kw">let </span>generation = cache.generation(r.tenant_id);
-<a href=#1713 id=1713 data-nosnippet>1713</a>        cache.set_trusted(<span class="bool-val">true</span>);
-<a href=#1714 id=1714 data-nosnippet>1714</a>        <span class="macro">assert!</span>(!cache.insert_if_unchanged(<span class="kw-2">&amp;</span>r, AccessDecision::Allow, generation));
-<a href=#1715 id=1715 data-nosnippet>1715</a>        <span class="macro">assert!</span>(cache.get(<span class="kw-2">&amp;</span>r).is_none());
-<a href=#1716 id=1716 data-nosnippet>1716</a>    }
-<a href=#1717 id=1717 data-nosnippet>1717</a>}
+<a href=#1596 id=1596 data-nosnippet>1596</a>    <span class="doccomment">/// C1 (#929): the organization scope guards re-ask a handler's action
+<a href=#1597 id=1597 data-nosnippet>1597</a>    /// where the act lands — in the tenant a path names, or in the
+<a href=#1598 id=1598 data-nosnippet>1598</a>    /// organization's own scope — after the handler asked it in the
+<a href=#1599 id=1599 data-nosnippet>1599</a>    /// `X-Axiam-Tenant` tenant. Each of those is a different question about
+<a href=#1600 id=1600 data-nosnippet>1600</a>    /// the same subject and action, and the cache must keep them apart: an
+<a href=#1601 id=1601 data-nosnippet>1601</a>    /// allow answered in tenant A must never be served for tenant B, nor for
+<a href=#1602 id=1602 data-nosnippet>1602</a>    /// the organization scope.
+<a href=#1603 id=1603 data-nosnippet>1603</a>    </span><span class="attr">#[test]
+<a href=#1604 id=1604 data-nosnippet>1604</a>    </span><span class="kw">fn </span>the_acting_tenant_and_the_subject_scope_are_part_of_the_key() {
+<a href=#1605 id=1605 data-nosnippet>1605</a>        <span class="kw">let </span>cache = DecisionCache::new(cfg(Duration::from_secs(<span class="number">60</span>), <span class="number">100</span>));
+<a href=#1606 id=1606 data-nosnippet>1606</a>        <span class="kw">let </span>(a, b, o) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+<a href=#1607 id=1607 data-nosnippet>1607</a>        <span class="kw">let </span>admin = Uuid::new_v4();
+<a href=#1608 id=1608 data-nosnippet>1608</a>        <span class="kw">let </span><span class="kw-2">mut </span>in_a = org_req(a, o, admin, <span class="string">"tenants:export_audit"</span>);
+<a href=#1609 id=1609 data-nosnippet>1609</a>        in_a.resource_id = Uuid::nil();
+<a href=#1610 id=1610 data-nosnippet>1610</a>        cache.insert(<span class="kw-2">&amp;</span>in_a, AccessDecision::Allow);
+<a href=#1611 id=1611 data-nosnippet>1611</a>
+<a href=#1612 id=1612 data-nosnippet>1612</a>        <span class="kw">let </span>in_b = AccessRequest {
+<a href=#1613 id=1613 data-nosnippet>1613</a>            tenant_id: b,
+<a href=#1614 id=1614 data-nosnippet>1614</a>            ..in_a.clone()
+<a href=#1615 id=1615 data-nosnippet>1615</a>        };
+<a href=#1616 id=1616 data-nosnippet>1616</a>        <span class="macro">assert!</span>(cache.get(<span class="kw-2">&amp;</span>in_b).is_none(), <span class="string">"A's allow served for B"</span>);
+<a href=#1617 id=1617 data-nosnippet>1617</a>
+<a href=#1618 id=1618 data-nosnippet>1618</a>        <span class="comment">// The organization-scope re-check: acting tenant O, grants read as
+<a href=#1619 id=1619 data-nosnippet>1619</a>        // an ordinary subject of O.
+<a href=#1620 id=1620 data-nosnippet>1620</a>        </span><span class="kw">let </span>in_org = AccessRequest {
+<a href=#1621 id=1621 data-nosnippet>1621</a>            tenant_id: o,
+<a href=#1622 id=1622 data-nosnippet>1622</a>            subject_scope: SubjectScope::Tenant,
+<a href=#1623 id=1623 data-nosnippet>1623</a>            ..in_a.clone()
+<a href=#1624 id=1624 data-nosnippet>1624</a>        };
+<a href=#1625 id=1625 data-nosnippet>1625</a>        <span class="macro">assert!</span>(cache.get(<span class="kw-2">&amp;</span>in_org).is_none(), <span class="string">"A's allow served for O"</span>);
+<a href=#1626 id=1626 data-nosnippet>1626</a>        <span class="comment">// Same acting tenant, different subject scope: still distinct.
+<a href=#1627 id=1627 data-nosnippet>1627</a>        </span><span class="kw">let </span>in_org_as_org = AccessRequest {
+<a href=#1628 id=1628 data-nosnippet>1628</a>            tenant_id: o,
+<a href=#1629 id=1629 data-nosnippet>1629</a>            ..in_a.clone()
+<a href=#1630 id=1630 data-nosnippet>1630</a>        };
+<a href=#1631 id=1631 data-nosnippet>1631</a>        cache.insert(<span class="kw-2">&amp;</span>in_org_as_org, AccessDecision::Allow);
+<a href=#1632 id=1632 data-nosnippet>1632</a>        <span class="macro">assert!</span>(cache.get(<span class="kw-2">&amp;</span>in_org).is_none(), <span class="string">"scope ignored by the key"</span>);
+<a href=#1633 id=1633 data-nosnippet>1633</a>        <span class="macro">assert_eq!</span>(cache.get(<span class="kw-2">&amp;</span>in_a), <span class="prelude-val">Some</span>(AccessDecision::Allow));
+<a href=#1634 id=1634 data-nosnippet>1634</a>    }
+<a href=#1635 id=1635 data-nosnippet>1635</a>
+<a href=#1636 id=1636 data-nosnippet>1636</a>    <span class="doccomment">/// The probe of R112-04: an organization principal's allow about member
+<a href=#1637 id=1637 data-nosnippet>1637</a>    /// tenant X, whose grants live in the organization tenant O (another
+<a href=#1638 id=1638 data-nosnippet>1638</a>    /// stripe), is dropped by a flush of O, and an insert read before it is
+<a href=#1639 id=1639 data-nosnippet>1639</a>    /// refused.
+<a href=#1640 id=1640 data-nosnippet>1640</a>    </span><span class="attr">#[test]
+<a href=#1641 id=1641 data-nosnippet>1641</a>    </span><span class="kw">fn </span>a_flush_of_the_organization_tenant_drops_its_principals_decisions_elsewhere() {
+<a href=#1642 id=1642 data-nosnippet>1642</a>        <span class="kw">let </span>cache = DecisionCache::new(cfg(Duration::from_secs(<span class="number">60</span>), <span class="number">100</span>));
+<a href=#1643 id=1643 data-nosnippet>1643</a>        <span class="kw">let </span>(x, o) = tenants_in_different_stripes(<span class="kw-2">&amp;</span>cache);
+<a href=#1644 id=1644 data-nosnippet>1644</a>        <span class="kw">let </span>admin = Uuid::new_v4();
+<a href=#1645 id=1645 data-nosnippet>1645</a>        <span class="kw">let </span>r = org_req(x, o, admin, <span class="string">"read"</span>);
+<a href=#1646 id=1646 data-nosnippet>1646</a>
+<a href=#1647 id=1647 data-nosnippet>1647</a>        cache.insert(<span class="kw-2">&amp;</span>r, AccessDecision::Allow);
+<a href=#1648 id=1648 data-nosnippet>1648</a>        cache.invalidate_tenant(o);
+<a href=#1649 id=1649 data-nosnippet>1649</a>        <span class="macro">assert!</span>(
+<a href=#1650 id=1650 data-nosnippet>1650</a>            cache.get(<span class="kw-2">&amp;</span>r).is_none(),
+<a href=#1651 id=1651 data-nosnippet>1651</a>            <span class="string">"the cached allow survived the flush"
+<a href=#1652 id=1652 data-nosnippet>1652</a>        </span>);
+<a href=#1653 id=1653 data-nosnippet>1653</a>        <span class="macro">assert_eq!</span>(cache.tenant_len(x), <span class="number">0</span>);
+<a href=#1654 id=1654 data-nosnippet>1654</a>
+<a href=#1655 id=1655 data-nosnippet>1655</a>        <span class="kw">let </span>generation = cache.generation(x); <span class="comment">// evaluation about X starts
+<a href=#1656 id=1656 data-nosnippet>1656</a>        </span>cache.invalidate_tenant(o); <span class="comment">// a revocation in O lands
+<a href=#1657 id=1657 data-nosnippet>1657</a>        </span><span class="macro">assert!</span>(
+<a href=#1658 id=1658 data-nosnippet>1658</a>            !cache.insert_if_unchanged(<span class="kw-2">&amp;</span>r, AccessDecision::Allow, generation),
+<a href=#1659 id=1659 data-nosnippet>1659</a>            <span class="string">"a decision read before the O flush must not be inserted after it"
+<a href=#1660 id=1660 data-nosnippet>1660</a>        </span>);
+<a href=#1661 id=1661 data-nosnippet>1661</a>        <span class="macro">assert!</span>(cache.get(<span class="kw-2">&amp;</span>r).is_none());
+<a href=#1662 id=1662 data-nosnippet>1662</a>    }
+<a href=#1663 id=1663 data-nosnippet>1663</a>
+<a href=#1664 id=1664 data-nosnippet>1664</a>    <span class="doccomment">/// The sweep is precise: it drops only the decisions of principals whose
+<a href=#1665 id=1665 data-nosnippet>1665</a>    /// grants live in the flushed tenant, and keeps the indexes consistent so
+<a href=#1666 id=1666 data-nosnippet>1666</a>    /// a later subject flush and a re-insert behave.
+<a href=#1667 id=1667 data-nosnippet>1667</a>    </span><span class="attr">#[test]
+<a href=#1668 id=1668 data-nosnippet>1668</a>    </span><span class="kw">fn </span>the_organization_sweep_drops_only_that_organizations_principals() {
+<a href=#1669 id=1669 data-nosnippet>1669</a>        <span class="kw">let </span>cache = DecisionCache::new(cfg(Duration::from_secs(<span class="number">60</span>), <span class="number">100</span>));
+<a href=#1670 id=1670 data-nosnippet>1670</a>        <span class="kw">let </span>(x, o) = tenants_in_different_stripes(<span class="kw-2">&amp;</span>cache);
+<a href=#1671 id=1671 data-nosnippet>1671</a>        <span class="kw">let </span>other_org = Uuid::new_v4();
+<a href=#1672 id=1672 data-nosnippet>1672</a>        <span class="kw">let </span>(admin, stranger, local) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+<a href=#1673 id=1673 data-nosnippet>1673</a>        <span class="kw">let </span>mine = org_req(x, o, admin, <span class="string">"read"</span>);
+<a href=#1674 id=1674 data-nosnippet>1674</a>        <span class="kw">let </span>mine_too = org_req(x, o, admin, <span class="string">"write"</span>);
+<a href=#1675 id=1675 data-nosnippet>1675</a>        <span class="kw">let </span>theirs = org_req(x, other_org, stranger, <span class="string">"read"</span>);
+<a href=#1676 id=1676 data-nosnippet>1676</a>        <span class="kw">let </span>tenant_scoped = req(x, local, Uuid::new_v4(), <span class="string">"read"</span>);
+<a href=#1677 id=1677 data-nosnippet>1677</a>        <span class="kw">for </span>r <span class="kw">in </span>[<span class="kw-2">&amp;</span>mine, <span class="kw-2">&amp;</span>mine_too, <span class="kw-2">&amp;</span>theirs, <span class="kw-2">&amp;</span>tenant_scoped] {
+<a href=#1678 id=1678 data-nosnippet>1678</a>            cache.insert(r, AccessDecision::Allow);
+<a href=#1679 id=1679 data-nosnippet>1679</a>        }
+<a href=#1680 id=1680 data-nosnippet>1680</a>
+<a href=#1681 id=1681 data-nosnippet>1681</a>        cache.invalidate_tenant(o);
+<a href=#1682 id=1682 data-nosnippet>1682</a>        <span class="macro">assert!</span>(cache.get(<span class="kw-2">&amp;</span>mine).is_none());
+<a href=#1683 id=1683 data-nosnippet>1683</a>        <span class="macro">assert!</span>(cache.get(<span class="kw-2">&amp;</span>mine_too).is_none());
+<a href=#1684 id=1684 data-nosnippet>1684</a>        <span class="macro">assert_eq!</span>(cache.get(<span class="kw-2">&amp;</span>theirs), <span class="prelude-val">Some</span>(AccessDecision::Allow));
+<a href=#1685 id=1685 data-nosnippet>1685</a>        <span class="macro">assert_eq!</span>(cache.get(<span class="kw-2">&amp;</span>tenant_scoped), <span class="prelude-val">Some</span>(AccessDecision::Allow));
+<a href=#1686 id=1686 data-nosnippet>1686</a>        <span class="macro">assert_eq!</span>(cache.tenant_len(x), <span class="number">2</span>);
+<a href=#1687 id=1687 data-nosnippet>1687</a>
+<a href=#1688 id=1688 data-nosnippet>1688</a>        <span class="comment">// A subject flush of the surviving organization principal still
+<a href=#1689 id=1689 data-nosnippet>1689</a>        // finds its entry, and a fresh insert of the swept one is served.
+<a href=#1690 id=1690 data-nosnippet>1690</a>        </span>cache.invalidate_subject(x, stranger);
+<a href=#1691 id=1691 data-nosnippet>1691</a>        <span class="macro">assert!</span>(cache.get(<span class="kw-2">&amp;</span>theirs).is_none());
+<a href=#1692 id=1692 data-nosnippet>1692</a>        cache.insert(<span class="kw-2">&amp;</span>mine, AccessDecision::Allow);
+<a href=#1693 id=1693 data-nosnippet>1693</a>        <span class="macro">assert_eq!</span>(cache.get(<span class="kw-2">&amp;</span>mine), <span class="prelude-val">Some</span>(AccessDecision::Allow));
+<a href=#1694 id=1694 data-nosnippet>1694</a>        cache.invalidate_tenant(o);
+<a href=#1695 id=1695 data-nosnippet>1695</a>        <span class="macro">assert!</span>(cache.get(<span class="kw-2">&amp;</span>mine).is_none());
+<a href=#1696 id=1696 data-nosnippet>1696</a>        <span class="macro">assert_eq!</span>(cache.tenant_len(x), <span class="number">1</span>);
+<a href=#1697 id=1697 data-nosnippet>1697</a>    }
+<a href=#1698 id=1698 data-nosnippet>1698</a>
+<a href=#1699 id=1699 data-nosnippet>1699</a>    <span class="doccomment">/// A key dropped by the subject flush leaves the organization index too,
+<a href=#1700 id=1700 data-nosnippet>1700</a>    /// so a later organization sweep finds nothing stale to trip over, and an
+<a href=#1701 id=1701 data-nosnippet>1701</a>    /// evicted key (the size cap) is unindexed the same way.
+<a href=#1702 id=1702 data-nosnippet>1702</a>    </span><span class="attr">#[test]
+<a href=#1703 id=1703 data-nosnippet>1703</a>    </span><span class="kw">fn </span>the_organization_index_follows_subject_flushes_and_eviction() {
+<a href=#1704 id=1704 data-nosnippet>1704</a>        <span class="kw">let </span>cache = DecisionCache::new(cfg(Duration::from_secs(<span class="number">60</span>), <span class="number">1</span>));
+<a href=#1705 id=1705 data-nosnippet>1705</a>        <span class="kw">let </span>(x, o) = tenants_in_different_stripes(<span class="kw-2">&amp;</span>cache);
+<a href=#1706 id=1706 data-nosnippet>1706</a>        <span class="kw">let </span>admin = Uuid::new_v4();
+<a href=#1707 id=1707 data-nosnippet>1707</a>        <span class="kw">let </span>first = org_req(x, o, admin, <span class="string">"read"</span>);
+<a href=#1708 id=1708 data-nosnippet>1708</a>        cache.insert(<span class="kw-2">&amp;</span>first, AccessDecision::Allow);
+<a href=#1709 id=1709 data-nosnippet>1709</a>        cache.invalidate_subject(x, admin);
+<a href=#1710 id=1710 data-nosnippet>1710</a>        cache.invalidate_tenant(o);
+<a href=#1711 id=1711 data-nosnippet>1711</a>        <span class="macro">assert!</span>(cache.is_empty());
+<a href=#1712 id=1712 data-nosnippet>1712</a>
+<a href=#1713 id=1713 data-nosnippet>1713</a>        <span class="comment">// The cap is one entry: the second insert evicts the first.
+<a href=#1714 id=1714 data-nosnippet>1714</a>        </span><span class="kw">let </span>second = org_req(x, o, admin, <span class="string">"write"</span>);
+<a href=#1715 id=1715 data-nosnippet>1715</a>        cache.insert(<span class="kw-2">&amp;</span>first, AccessDecision::Allow);
+<a href=#1716 id=1716 data-nosnippet>1716</a>        cache.insert(<span class="kw-2">&amp;</span>second, AccessDecision::Allow);
+<a href=#1717 id=1717 data-nosnippet>1717</a>        <span class="macro">assert_eq!</span>(cache.tenant_len(x), <span class="number">1</span>);
+<a href=#1718 id=1718 data-nosnippet>1718</a>        cache.invalidate_tenant(o);
+<a href=#1719 id=1719 data-nosnippet>1719</a>        <span class="macro">assert!</span>(cache.is_empty());
+<a href=#1720 id=1720 data-nosnippet>1720</a>        <span class="kw">let </span>stripe = cache.stripe(x);
+<a href=#1721 id=1721 data-nosnippet>1721</a>        <span class="kw">let </span>shard = stripe.get(<span class="kw-2">&amp;</span>x).expect(<span class="string">"the shard outlives its entries"</span>);
+<a href=#1722 id=1722 data-nosnippet>1722</a>        <span class="macro">assert!</span>(shard.by_org.is_empty() &amp;&amp; shard.by_subject.is_empty());
+<a href=#1723 id=1723 data-nosnippet>1723</a>    }
+<a href=#1724 id=1724 data-nosnippet>1724</a>
+<a href=#1725 id=1725 data-nosnippet>1725</a>    <span class="attr">#[test]
+<a href=#1726 id=1726 data-nosnippet>1726</a>    </span><span class="kw">fn </span>an_unrelated_insert_after_the_flush_is_not_refused() {
+<a href=#1727 id=1727 data-nosnippet>1727</a>        <span class="comment">// The generation only refuses inserts whose read preceded the bump.
+<a href=#1728 id=1728 data-nosnippet>1728</a>        </span><span class="kw">let </span>cache = DecisionCache::new(cfg(Duration::from_secs(<span class="number">60</span>), <span class="number">100</span>));
+<a href=#1729 id=1729 data-nosnippet>1729</a>        <span class="kw">let </span>t = Uuid::new_v4();
+<a href=#1730 id=1730 data-nosnippet>1730</a>        cache.invalidate_tenant(t);
+<a href=#1731 id=1731 data-nosnippet>1731</a>        <span class="kw">let </span>r = req(t, Uuid::new_v4(), Uuid::new_v4(), <span class="string">"read"</span>);
+<a href=#1732 id=1732 data-nosnippet>1732</a>        <span class="kw">let </span>generation = cache.generation(t);
+<a href=#1733 id=1733 data-nosnippet>1733</a>        <span class="macro">assert!</span>(cache.insert_if_unchanged(<span class="kw-2">&amp;</span>r, AccessDecision::Allow, generation));
+<a href=#1734 id=1734 data-nosnippet>1734</a>        <span class="macro">assert_eq!</span>(cache.snapshot().overtaken, <span class="number">0</span>);
+<a href=#1735 id=1735 data-nosnippet>1735</a>    }
+<a href=#1736 id=1736 data-nosnippet>1736</a>
+<a href=#1737 id=1737 data-nosnippet>1737</a>    <span class="attr">#[test]
+<a href=#1738 id=1738 data-nosnippet>1738</a>    </span><span class="kw">fn </span>a_generation_read_for_another_tenant_is_refused() {
+<a href=#1739 id=1739 data-nosnippet>1739</a>        <span class="kw">let </span>cache = DecisionCache::new(cfg(Duration::from_secs(<span class="number">60</span>), <span class="number">100</span>));
+<a href=#1740 id=1740 data-nosnippet>1740</a>        <span class="kw">let </span>r = req(Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), <span class="string">"read"</span>);
+<a href=#1741 id=1741 data-nosnippet>1741</a>        <span class="kw">let </span>other = cache.generation(Uuid::new_v4());
+<a href=#1742 id=1742 data-nosnippet>1742</a>        <span class="macro">assert!</span>(!cache.insert_if_unchanged(<span class="kw-2">&amp;</span>r, AccessDecision::Allow, other));
+<a href=#1743 id=1743 data-nosnippet>1743</a>        <span class="macro">assert!</span>(cache.get(<span class="kw-2">&amp;</span>r).is_none());
+<a href=#1744 id=1744 data-nosnippet>1744</a>    }
+<a href=#1745 id=1745 data-nosnippet>1745</a>
+<a href=#1746 id=1746 data-nosnippet>1746</a>    <span class="attr">#[test]
+<a href=#1747 id=1747 data-nosnippet>1747</a>    </span><span class="kw">fn </span>an_evaluation_begun_while_untrusted_is_not_inserted_once_trusted() {
+<a href=#1748 id=1748 data-nosnippet>1748</a>        <span class="comment">// It may have read the store while a broadcast went unheard.
+<a href=#1749 id=1749 data-nosnippet>1749</a>        </span><span class="kw">let </span>cache = DecisionCache::new(cfg(Duration::from_secs(<span class="number">60</span>), <span class="number">100</span>));
+<a href=#1750 id=1750 data-nosnippet>1750</a>        cache.set_trusted(<span class="bool-val">false</span>);
+<a href=#1751 id=1751 data-nosnippet>1751</a>        <span class="kw">let </span>r = req(Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), <span class="string">"read"</span>);
+<a href=#1752 id=1752 data-nosnippet>1752</a>        <span class="kw">let </span>generation = cache.generation(r.tenant_id);
+<a href=#1753 id=1753 data-nosnippet>1753</a>        cache.set_trusted(<span class="bool-val">true</span>);
+<a href=#1754 id=1754 data-nosnippet>1754</a>        <span class="macro">assert!</span>(!cache.insert_if_unchanged(<span class="kw-2">&amp;</span>r, AccessDecision::Allow, generation));
+<a href=#1755 id=1755 data-nosnippet>1755</a>        <span class="macro">assert!</span>(cache.get(<span class="kw-2">&amp;</span>r).is_none());
+<a href=#1756 id=1756 data-nosnippet>1756</a>    }
+<a href=#1757 id=1757 data-nosnippet>1757</a>}
 </code></pre></div></section></main></body></html>

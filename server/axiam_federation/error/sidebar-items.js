@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["FederationError"]};
+window.SIDEBAR_ITEMS = {"constant":["UNLINKED_ACCOUNT_MESSAGE"],"enum":["FederationError"]};

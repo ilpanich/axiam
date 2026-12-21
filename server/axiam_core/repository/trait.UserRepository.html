@@ -1,5 +1,5 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="API documentation for the Rust `UserRepository` trait in crate `axiam_core`."><title>UserRepository in axiam_core::repository - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../" data-static-root-path="../../static.files/" data-current-crate="axiam_core" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../static.files/storage-41dd4d93.js"></script><script defer src="sidebar-items.js"></script><script defer src="../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../static.files/favicon-044be391.svg"></head><body class="rustdoc trait"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">UserRepository</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../axiam_core/index.html">axiam_<wbr>core</a><span class="version">1.6.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">User<wbr>Repository</a></h2><h3><a href="#required-methods">Required Methods</a></h3><ul class="block"><li><a href="#tymethod.anonymize_user" title="anonymize_user">anonymize_user</a></li><li><a href="#tymethod.create" title="create">create</a></li><li><a href="#tymethod.delete" title="delete">delete</a></li><li><a href="#tymethod.get_by_email" title="get_by_email">get_by_email</a></li><li><a href="#tymethod.get_by_id" title="get_by_id">get_by_id</a></li><li><a href="#tymethod.get_by_username" title="get_by_username">get_by_username</a></li><li><a href="#tymethod.increment_failed_logins" title="increment_failed_logins">increment_failed_logins</a></li><li><a href="#tymethod.list" title="list">list</a></li><li><a href="#tymethod.update" title="update">update</a></li><li><a href="#tymethod.update_totp_step" title="update_totp_step">update_totp_step</a></li></ul><h3><a href="#provided-methods">Provided Methods</a></h3><ul class="block"><li><a href="#method.admit_unless_locked" title="admit_unless_locked">admit_unless_locked</a></li><li><a href="#method.anonymize_user_marked" title="anonymize_user_marked">anonymize_user_marked</a></li><li><a href="#method.clear_pending_mfa_secret" title="clear_pending_mfa_secret">clear_pending_mfa_secret</a></li><li><a href="#method.consume_mfa_setup_token" title="consume_mfa_setup_token">consume_mfa_setup_token</a></li><li><a href="#method.count_live_directory_accounts" title="count_live_directory_accounts">count_live_directory_accounts</a></li><li><a href="#method.create_directory_account" title="create_directory_account">create_directory_account</a></li><li><a href="#method.deactivate_directory_account" title="deactivate_directory_account">deactivate_directory_account</a></li><li><a href="#method.find_identity_collision" title="find_identity_collision">find_identity_collision</a></li><li><a href="#method.find_identity_collision_excluding" title="find_identity_collision_excluding">find_identity_collision_excluding</a></li><li><a href="#method.get_by_directory_external_id" title="get_by_directory_external_id">get_by_directory_external_id</a></li><li><a href="#method.get_by_id_cached" title="get_by_id_cached">get_by_id_cached</a></li><li><a href="#method.list_directory_accounts" title="list_directory_accounts">list_directory_accounts</a></li><li><a href="#method.mark_directory_account" title="mark_directory_account">mark_directory_account</a></li><li><a href="#method.mfa_setup_token_spent" title="mfa_setup_token_spent">mfa_setup_token_spent</a></li><li><a href="#method.pending_mfa_secret" title="pending_mfa_secret">pending_mfa_secret</a></li><li><a href="#method.promote_pending_mfa_secret" title="promote_pending_mfa_secret">promote_pending_mfa_secret</a></li><li><a href="#method.redeem_email_verification" title="redeem_email_verification">redeem_email_verification</a></li><li><a href="#method.stage_pending_mfa_secret" title="stage_pending_mfa_secret">stage_pending_mfa_secret</a></li></ul><h3><a href="#dyn-compatibility">Dyn Compatibility</a></h3><h3><a href="#implementors">Implementors</a></h3></section><div id="rustdoc-modnav"><h2><a href="index.html">In axiam_<wbr>core::<wbr>repository</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../index.html">axiam_core</a>::<wbr><a href="index.html">repository</a></div><h1>Trait <span class="trait">User<wbr>Repository</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../src/axiam_core/repository.rs.html#257-832">Source</a> </span></div><pre class="rust item-decl"><code>pub trait UserRepository: <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Sync.html" title="trait core::marker::Sync">Sync</a> {
-<details class="toggle type-contents-toggle"><summary class="hideme"><span>Show 28 methods</span></summary>    // Required methods
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="API documentation for the Rust `UserRepository` trait in crate `axiam_core`."><title>UserRepository in axiam_core::repository - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../" data-static-root-path="../../static.files/" data-current-crate="axiam_core" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../static.files/storage-41dd4d93.js"></script><script defer src="sidebar-items.js"></script><script defer src="../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../static.files/favicon-044be391.svg"></head><body class="rustdoc trait"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">UserRepository</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../axiam_core/index.html">axiam_<wbr>core</a><span class="version">1.7.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">User<wbr>Repository</a></h2><h3><a href="#required-methods">Required Methods</a></h3><ul class="block"><li><a href="#tymethod.anonymize_user" title="anonymize_user">anonymize_user</a></li><li><a href="#tymethod.create" title="create">create</a></li><li><a href="#tymethod.delete" title="delete">delete</a></li><li><a href="#tymethod.get_by_email" title="get_by_email">get_by_email</a></li><li><a href="#tymethod.get_by_id" title="get_by_id">get_by_id</a></li><li><a href="#tymethod.get_by_username" title="get_by_username">get_by_username</a></li><li><a href="#tymethod.increment_failed_logins" title="increment_failed_logins">increment_failed_logins</a></li><li><a href="#tymethod.list" title="list">list</a></li><li><a href="#tymethod.update" title="update">update</a></li><li><a href="#tymethod.update_totp_step" title="update_totp_step">update_totp_step</a></li></ul><h3><a href="#provided-methods">Provided Methods</a></h3><ul class="block"><li><a href="#method.admit_unless_locked" title="admit_unless_locked">admit_unless_locked</a></li><li><a href="#method.anonymize_user_marked" title="anonymize_user_marked">anonymize_user_marked</a></li><li><a href="#method.clear_pending_mfa_secret" title="clear_pending_mfa_secret">clear_pending_mfa_secret</a></li><li><a href="#method.consume_mfa_setup_token" title="consume_mfa_setup_token">consume_mfa_setup_token</a></li><li><a href="#method.count_live_directory_accounts" title="count_live_directory_accounts">count_live_directory_accounts</a></li><li><a href="#method.create_directory_account" title="create_directory_account">create_directory_account</a></li><li><a href="#method.deactivate_directory_account" title="deactivate_directory_account">deactivate_directory_account</a></li><li><a href="#method.find_identity_collision" title="find_identity_collision">find_identity_collision</a></li><li><a href="#method.find_identity_collision_excluding" title="find_identity_collision_excluding">find_identity_collision_excluding</a></li><li><a href="#method.get_by_directory_external_id" title="get_by_directory_external_id">get_by_directory_external_id</a></li><li><a href="#method.get_by_id_cached" title="get_by_id_cached">get_by_id_cached</a></li><li><a href="#method.list_directory_accounts" title="list_directory_accounts">list_directory_accounts</a></li><li><a href="#method.mark_directory_account" title="mark_directory_account">mark_directory_account</a></li><li><a href="#method.mark_federation_provisioned" title="mark_federation_provisioned">mark_federation_provisioned</a></li><li><a href="#method.mfa_setup_token_spent" title="mfa_setup_token_spent">mfa_setup_token_spent</a></li><li><a href="#method.pending_mfa_secret" title="pending_mfa_secret">pending_mfa_secret</a></li><li><a href="#method.promote_pending_mfa_secret" title="promote_pending_mfa_secret">promote_pending_mfa_secret</a></li><li><a href="#method.redeem_email_verification" title="redeem_email_verification">redeem_email_verification</a></li><li><a href="#method.refund_failed_login" title="refund_failed_login">refund_failed_login</a></li><li><a href="#method.stage_pending_mfa_secret" title="stage_pending_mfa_secret">stage_pending_mfa_secret</a></li></ul><h3><a href="#dyn-compatibility">Dyn Compatibility</a></h3><h3><a href="#implementors">Implementors</a></h3></section><div id="rustdoc-modnav"><h2><a href="index.html">In axiam_<wbr>core::<wbr>repository</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../index.html">axiam_core</a>::<wbr><a href="index.html">repository</a></div><h1>Trait <span class="trait">User<wbr>Repository</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../src/axiam_core/repository.rs.html#265-913">Source</a> </span></div><pre class="rust item-decl"><code>pub trait UserRepository: <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Sync.html" title="trait core::marker::Sync">Sync</a> {
+<details class="toggle type-contents-toggle"><summary class="hideme"><span>Show 30 methods</span></summary>    // Required methods
     fn <a href="#tymethod.create" class="fn">create</a>(
         &amp;self,
         input: <a class="struct" href="../models/user/struct.CreateUser.html" title="struct axiam_core::models::user::CreateUser">CreateUser</a>,
@@ -75,6 +75,12 @@
         user_id: Uuid,
         clear_failures: <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.bool.html">bool</a>,
     ) -&gt; impl <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.AxiamResult.html" title="type axiam_core::error::AxiamResult">AxiamResult</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.bool.html">bool</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> { ... }
+<span class="item-spacer"></span>    fn <a href="#method.refund_failed_login" class="fn">refund_failed_login</a>(
+        &amp;self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        charged: <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.u32.html">u32</a>,
+    ) -&gt; impl <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.AxiamResult.html" title="type axiam_core::error::AxiamResult">AxiamResult</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.bool.html">bool</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> { ... }
 <span class="item-spacer"></span>    fn <a href="#method.stage_pending_mfa_secret" class="fn">stage_pending_mfa_secret</a>(
         &amp;self,
         _tenant_id: Uuid,
@@ -122,6 +128,11 @@
         _user_id: Uuid,
         _external_id: &amp;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.str.html">str</a>,
     ) -&gt; impl <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.AxiamResult.html" title="type axiam_core::error::AxiamResult">AxiamResult</a>&lt;<a class="struct" href="../models/user/struct.User.html" title="struct axiam_core::models::user::User">User</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> { ... }
+<span class="item-spacer"></span>    fn <a href="#method.mark_federation_provisioned" class="fn">mark_federation_provisioned</a>(
+        &amp;self,
+        _tenant_id: Uuid,
+        _user_id: Uuid,
+    ) -&gt; impl <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.AxiamResult.html" title="type axiam_core::error::AxiamResult">AxiamResult</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.unit.html">()</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> { ... }
 <span class="item-spacer"></span>    fn <a href="#method.create_directory_account" class="fn">create_directory_account</a>(
         &amp;self,
         _input: <a class="struct" href="../models/user/struct.CreateDirectoryAccount.html" title="struct axiam_core::models::user::CreateDirectoryAccount">CreateDirectoryAccount</a>,
@@ -157,22 +168,22 @@
         &amp;self,
         _tenant_id: Uuid,
     ) -&gt; impl <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.AxiamResult.html" title="type axiam_core::error::AxiamResult">AxiamResult</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.u64.html">u64</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> { ... }
-</details>}</code></pre><h2 id="required-methods" class="section-header">Required Methods<a href="#required-methods" class="anchor">§</a></h2><div class="methods"><section id="tymethod.create" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#258">Source</a><h4 class="code-header">fn <a href="#tymethod.create" class="fn">create</a>(
+</details>}</code></pre><h2 id="required-methods" class="section-header">Required Methods<a href="#required-methods" class="anchor">§</a></h2><div class="methods"><section id="tymethod.create" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#266">Source</a><h4 class="code-header">fn <a href="#tymethod.create" class="fn">create</a>(
     &amp;self,
     input: <a class="struct" href="../models/user/struct.CreateUser.html" title="struct axiam_core::models::user::CreateUser">CreateUser</a>,
-) -&gt; impl <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.AxiamResult.html" title="type axiam_core::error::AxiamResult">AxiamResult</a>&lt;<a class="struct" href="../models/user/struct.User.html" title="struct axiam_core::models::user::User">User</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a></h4></section><section id="tymethod.get_by_id" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#259-263">Source</a><h4 class="code-header">fn <a href="#tymethod.get_by_id" class="fn">get_by_id</a>(
+) -&gt; impl <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.AxiamResult.html" title="type axiam_core::error::AxiamResult">AxiamResult</a>&lt;<a class="struct" href="../models/user/struct.User.html" title="struct axiam_core::models::user::User">User</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a></h4></section><section id="tymethod.get_by_id" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#267-271">Source</a><h4 class="code-header">fn <a href="#tymethod.get_by_id" class="fn">get_by_id</a>(
     &amp;self,
     tenant_id: Uuid,
     id: Uuid,
-) -&gt; impl <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.AxiamResult.html" title="type axiam_core::error::AxiamResult">AxiamResult</a>&lt;<a class="struct" href="../models/user/struct.User.html" title="struct axiam_core::models::user::User">User</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a></h4></section><section id="tymethod.get_by_username" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#284-288">Source</a><h4 class="code-header">fn <a href="#tymethod.get_by_username" class="fn">get_by_username</a>(
+) -&gt; impl <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.AxiamResult.html" title="type axiam_core::error::AxiamResult">AxiamResult</a>&lt;<a class="struct" href="../models/user/struct.User.html" title="struct axiam_core::models::user::User">User</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a></h4></section><section id="tymethod.get_by_username" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#292-296">Source</a><h4 class="code-header">fn <a href="#tymethod.get_by_username" class="fn">get_by_username</a>(
     &amp;self,
     tenant_id: Uuid,
     username: &amp;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.str.html">str</a>,
-) -&gt; impl <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.AxiamResult.html" title="type axiam_core::error::AxiamResult">AxiamResult</a>&lt;<a class="struct" href="../models/user/struct.User.html" title="struct axiam_core::models::user::User">User</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a></h4></section><section id="tymethod.get_by_email" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#289-293">Source</a><h4 class="code-header">fn <a href="#tymethod.get_by_email" class="fn">get_by_email</a>(
+) -&gt; impl <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.AxiamResult.html" title="type axiam_core::error::AxiamResult">AxiamResult</a>&lt;<a class="struct" href="../models/user/struct.User.html" title="struct axiam_core::models::user::User">User</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a></h4></section><section id="tymethod.get_by_email" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#297-301">Source</a><h4 class="code-header">fn <a href="#tymethod.get_by_email" class="fn">get_by_email</a>(
     &amp;self,
     tenant_id: Uuid,
     email: &amp;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.str.html">str</a>,
-) -&gt; impl <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.AxiamResult.html" title="type axiam_core::error::AxiamResult">AxiamResult</a>&lt;<a class="struct" href="../models/user/struct.User.html" title="struct axiam_core::models::user::User">User</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a></h4></section><details class="toggle method-toggle" open><summary><section id="tymethod.update" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#337-342">Source</a><h4 class="code-header">fn <a href="#tymethod.update" class="fn">update</a>(
+) -&gt; impl <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.AxiamResult.html" title="type axiam_core::error::AxiamResult">AxiamResult</a>&lt;<a class="struct" href="../models/user/struct.User.html" title="struct axiam_core::models::user::User">User</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a></h4></section><details class="toggle method-toggle" open><summary><section id="tymethod.update" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#345-350">Source</a><h4 class="code-header">fn <a href="#tymethod.update" class="fn">update</a>(
     &amp;self,
     tenant_id: Uuid,
     id: Uuid,
@@ -216,12 +227,12 @@ nothing is written (SA-06, QR6-1). Callers that refuse a directory
 account first keep doing so; this holds the rule for any that forgets.</p>
 <p>A credential write for a user that does not exist in <code>tenant_id</code> is
 <code>NotFound</code> and writes nothing — in particular no OPAQUE record (QR6-4).</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="tymethod.delete" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#370">Source</a><h4 class="code-header">fn <a href="#tymethod.delete" class="fn">delete</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="tymethod.delete" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#378">Source</a><h4 class="code-header">fn <a href="#tymethod.delete" class="fn">delete</a>(
     &amp;self,
     tenant_id: Uuid,
     id: Uuid,
 ) -&gt; impl <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.AxiamResult.html" title="type axiam_core::error::AxiamResult">AxiamResult</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.unit.html">()</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a></h4></section></summary><div class="docblock"><p>Soft-delete: sets status to Inactive.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="tymethod.update_totp_step" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#385-390">Source</a><h4 class="code-header">fn <a href="#tymethod.update_totp_step" class="fn">update_totp_step</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="tymethod.update_totp_step" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#393-398">Source</a><h4 class="code-header">fn <a href="#tymethod.update_totp_step" class="fn">update_totp_step</a>(
     &amp;self,
     tenant_id: Uuid,
     id: Uuid,
@@ -236,11 +247,11 @@ CAS (the step advanced), <code>Ok(false)</code> if the guard did not match
 (replay, or a concurrent caller already won). Callers MUST treat
 <code>Ok(false)</code> as a rejected verification (e.g. <code>MfaInvalidCode</code>), not a
 silent no-op.</p>
-</div></details><section id="tymethod.list" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#391-395">Source</a><h4 class="code-header">fn <a href="#tymethod.list" class="fn">list</a>(
+</div></details><section id="tymethod.list" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#399-403">Source</a><h4 class="code-header">fn <a href="#tymethod.list" class="fn">list</a>(
     &amp;self,
     tenant_id: Uuid,
     pagination: <a class="struct" href="struct.Pagination.html" title="struct axiam_core::repository::Pagination">Pagination</a>,
-) -&gt; impl <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.AxiamResult.html" title="type axiam_core::error::AxiamResult">AxiamResult</a>&lt;<a class="struct" href="struct.PaginatedResult.html" title="struct axiam_core::repository::PaginatedResult">PaginatedResult</a>&lt;<a class="struct" href="../models/user/struct.User.html" title="struct axiam_core::models::user::User">User</a>&gt;&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a></h4></section><details class="toggle method-toggle" open><summary><section id="tymethod.increment_failed_logins" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#413-421">Source</a><h4 class="code-header">fn <a href="#tymethod.increment_failed_logins" class="fn">increment_failed_logins</a>(
+) -&gt; impl <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.AxiamResult.html" title="type axiam_core::error::AxiamResult">AxiamResult</a>&lt;<a class="struct" href="struct.PaginatedResult.html" title="struct axiam_core::repository::PaginatedResult">PaginatedResult</a>&lt;<a class="struct" href="../models/user/struct.User.html" title="struct axiam_core::models::user::User">User</a>&gt;&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a></h4></section><details class="toggle method-toggle" open><summary><section id="tymethod.increment_failed_logins" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#421-429">Source</a><h4 class="code-header">fn <a href="#tymethod.increment_failed_logins" class="fn">increment_failed_logins</a>(
     &amp;self,
     tenant_id: Uuid,
     user_id: Uuid,
@@ -258,7 +269,7 @@ beyond the threshold (brute-force protection, design-document §Security):</p>
         max_lockout_secs)</code></pre></div>
 <p>so the first lockout lasts <code>base_lockout_secs</code>, the next
 <code>base * multiplier</code>, and so on, capped at <code>max_lockout_secs</code>.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="tymethod.anonymize_user" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#601-607">Source</a><h4 class="code-header">fn <a href="#tymethod.anonymize_user" class="fn">anonymize_user</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="tymethod.anonymize_user" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#659-665">Source</a><h4 class="code-header">fn <a href="#tymethod.anonymize_user" class="fn">anonymize_user</a>(
     &amp;self,
     tenant_id: Uuid,
     user_id: Uuid,
@@ -271,7 +282,7 @@ password_hash, mfa_secret, metadata, lockout state) and clear
 clears the re-selection anchor <code>find_due_for_purge</code> keys on, so a
 purge pipeline that fails before reaching this call leaves the user
 due for a retry (SECHRD-06 / D-03a).</p>
-</div></details></div><h2 id="provided-methods" class="section-header">Provided Methods<a href="#provided-methods" class="anchor">§</a></h2><div class="methods"><details class="toggle method-toggle" open><summary><section id="method.get_by_id_cached" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#277-283">Source</a><h4 class="code-header">fn <a href="#method.get_by_id_cached" class="fn">get_by_id_cached</a>(
+</div></details></div><h2 id="provided-methods" class="section-header">Provided Methods<a href="#provided-methods" class="anchor">§</a></h2><div class="methods"><details class="toggle method-toggle" open><summary><section id="method.get_by_id_cached" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#285-291">Source</a><h4 class="code-header">fn <a href="#method.get_by_id_cached" class="fn">get_by_id_cached</a>(
     &amp;self,
     tenant_id: Uuid,
     id: Uuid,
@@ -286,7 +297,7 @@ feed a credential check or a read-modify-write. An account changed
 through this process’s repository is dropped from the cache at once;
 one changed elsewhere is seen within the TTL. The default is the
 uncached read.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.redeem_email_verification" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#357-367">Source</a><h4 class="code-header">fn <a href="#method.redeem_email_verification" class="fn">redeem_email_verification</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.redeem_email_verification" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#365-375">Source</a><h4 class="code-header">fn <a href="#method.redeem_email_verification" class="fn">redeem_email_verification</a>(
     &amp;self,
     _tenant_id: Uuid,
     _token_hash: &amp;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.str.html">str</a>,
@@ -301,7 +312,7 @@ token is unknown, expired, already consumed, or carries no address (a
 token minted before schema v102).</p>
 <p>The default implementation refuses, so a test double that never redeems
 a token needs nothing new.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.admit_unless_locked" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#444-470">Source</a><h4 class="code-header">fn <a href="#method.admit_unless_locked" class="fn">admit_unless_locked</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.admit_unless_locked" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#452-478">Source</a><h4 class="code-header">fn <a href="#method.admit_unless_locked" class="fn">admit_unless_locked</a>(
     &amp;self,
     tenant_id: Uuid,
     user_id: Uuid,
@@ -324,7 +335,31 @@ conflicts with it on the user row, so the loser is retried and sees it.</p>
 <p>The default implementation reads and then writes — not atomic, which is
 acceptable only for test doubles; the SurrealDB repository overrides it
 with the one conditional statement.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.stage_pending_mfa_secret" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#484-495">Source</a><h4 class="code-header">fn <a href="#method.stage_pending_mfa_secret" class="fn">stage_pending_mfa_secret</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.refund_failed_login" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#502-528">Source</a><h4 class="code-header">fn <a href="#method.refund_failed_login" class="fn">refund_failed_login</a>(
+    &amp;self,
+    tenant_id: Uuid,
+    user_id: Uuid,
+    charged: <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.u32.html">u32</a>,
+) -&gt; impl <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.AxiamResult.html" title="type axiam_core::error::AxiamResult">AxiamResult</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.bool.html">bool</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a></h4></section></summary><div class="docblock"><p>Take back the one failed attempt an OPAQUE <code>login/start</code> charged,
+because the exchange it started has just proved the password (N5,
+SB-10).</p>
+<p><code>login/start</code> is where an OPAQUE guess is decided — the client learns
+from <code>KE2</code> alone whether its password is right — so it charges every
+exchange against a real record as one failed attempt <em>before</em> the
+outcome is known, and seals the resulting count (<code>charged</code>) into the
+exchange. A valid <code>KE3</code> shows the exchange was not a wrong guess; this
+call cancels its charge, so a right password costs nothing, exactly as
+on <code>/auth/login</code>.</p>
+<p>The refund applies only while the counter still reads <code>charged</code> — no
+failure, reset or other refund has landed since — and then sets it to
+<code>charged − 1</code> and lifts the lock. Under that condition a lock in force
+can only be the one this exchange’s own charge set: <code>login/start</code>
+serves a real record only to an account that was not locked before it
+charged. Returns whether the refund applied.</p>
+<p>The default implementation reads and then writes — not atomic, which is
+acceptable only for test doubles; the SurrealDB repository overrides it
+with one conditional statement.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.stage_pending_mfa_secret" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#542-553">Source</a><h4 class="code-header">fn <a href="#method.stage_pending_mfa_secret" class="fn">stage_pending_mfa_secret</a>(
     &amp;self,
     _tenant_id: Uuid,
     _user_id: Uuid,
@@ -339,7 +374,7 @@ a live TOTP factor on an account whose <code>mfa_enabled</code> flag a passkey
 already turned on. A second enrolment replaces the pending secret.</p>
 <p>The default implementation refuses, so a test double that never enrols
 TOTP needs nothing new.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.pending_mfa_secret" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#502-508">Source</a><h4 class="code-header">fn <a href="#method.pending_mfa_secret" class="fn">pending_mfa_secret</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.pending_mfa_secret" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#560-566">Source</a><h4 class="code-header">fn <a href="#method.pending_mfa_secret" class="fn">pending_mfa_secret</a>(
     &amp;self,
     _tenant_id: Uuid,
     _user_id: Uuid,
@@ -347,7 +382,7 @@ TOTP needs nothing new.</p>
 <code>None</code> when no enrolment is in progress. <code>NotFound</code> for no such user.</p>
 <p>The default implementation answers <code>None</code>: a test double has no
 enrolment in progress.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.promote_pending_mfa_secret" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#521-532">Source</a><h4 class="code-header">fn <a href="#method.promote_pending_mfa_secret" class="fn">promote_pending_mfa_secret</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.promote_pending_mfa_secret" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#579-590">Source</a><h4 class="code-header">fn <a href="#method.promote_pending_mfa_secret" class="fn">promote_pending_mfa_secret</a>(
     &amp;self,
     _tenant_id: Uuid,
     _user_id: Uuid,
@@ -361,7 +396,7 @@ changed (a concurrent re-enrolment) or is gone, and the caller refuses
 the confirmation.</p>
 <p>The default implementation refuses, as for
 <a href="trait.UserRepository.html#method.stage_pending_mfa_secret" title="method axiam_core::repository::UserRepository::stage_pending_mfa_secret"><code>Self::stage_pending_mfa_secret</code></a>.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.clear_pending_mfa_secret" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#539-545">Source</a><h4 class="code-header">fn <a href="#method.clear_pending_mfa_secret" class="fn">clear_pending_mfa_secret</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.clear_pending_mfa_secret" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#597-603">Source</a><h4 class="code-header">fn <a href="#method.clear_pending_mfa_secret" class="fn">clear_pending_mfa_secret</a>(
     &amp;self,
     _tenant_id: Uuid,
     _user_id: Uuid,
@@ -369,7 +404,7 @@ the confirmation.</p>
 MFA reset leaves no enrolment behind to be confirmed later.</p>
 <p>The default implementation does nothing, consistent with
 <a href="trait.UserRepository.html#method.pending_mfa_secret" title="method axiam_core::repository::UserRepository::pending_mfa_secret"><code>Self::pending_mfa_secret</code></a>’s default of no enrolment in progress.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.consume_mfa_setup_token" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#558-569">Source</a><h4 class="code-header">fn <a href="#method.consume_mfa_setup_token" class="fn">consume_mfa_setup_token</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.consume_mfa_setup_token" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#616-627">Source</a><h4 class="code-header">fn <a href="#method.consume_mfa_setup_token" class="fn">consume_mfa_setup_token</a>(
     &amp;self,
     _tenant_id: Uuid,
     _jti: &amp;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.str.html">str</a>,
@@ -383,7 +418,7 @@ later attempt, decided by a UNIQUE index rather than a read, so of two
 completions sent together exactly one passes.</p>
 <p>The default implementation refuses, so a test double that never
 completes a forced enrolment needs nothing new.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.mfa_setup_token_spent" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#581-591">Source</a><h4 class="code-header">fn <a href="#method.mfa_setup_token_spent" class="fn">mfa_setup_token_spent</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.mfa_setup_token_spent" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#639-649">Source</a><h4 class="code-header">fn <a href="#method.mfa_setup_token_spent" class="fn">mfa_setup_token_spent</a>(
     &amp;self,
     _tenant_id: Uuid,
     _jti: &amp;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.str.html">str</a>,
@@ -395,7 +430,7 @@ spent token before it stages anything (SR1-2), as the spend already
 refuses it at confirmation.</p>
 <p>The default implementation refuses, as for
 <a href="trait.UserRepository.html#method.consume_mfa_setup_token" title="method axiam_core::repository::UserRepository::consume_mfa_setup_token"><code>Self::consume_mfa_setup_token</code></a>.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.anonymize_user_marked" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#629-640">Source</a><h4 class="code-header">fn <a href="#method.anonymize_user_marked" class="fn">anonymize_user_marked</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.anonymize_user_marked" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#687-698">Source</a><h4 class="code-header">fn <a href="#method.anonymize_user_marked" class="fn">anonymize_user_marked</a>(
     &amp;self,
     tenant_id: Uuid,
     user_id: Uuid,
@@ -419,7 +454,7 @@ and nothing was written.</p>
 test double). One that keeps a marker overrides it — without that, a
 guard armed from the stamp would never match its marker, which would
 then wait out the record lease.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.mark_directory_account" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#661-672">Source</a><h4 class="code-header">fn <a href="#method.mark_directory_account" class="fn">mark_directory_account</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.mark_directory_account" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#719-730">Source</a><h4 class="code-header">fn <a href="#method.mark_directory_account" class="fn">mark_directory_account</a>(
     &amp;self,
     _tenant_id: Uuid,
     _user_id: Uuid,
@@ -440,7 +475,21 @@ user does not exist in <code>tenant_id</code>.</p>
 is its first production caller. No REST, SCIM or gRPC handler reaches
 it. The default implementation refuses, so a test double that never
 exercises directories needs nothing new.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.create_directory_account" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#690-699">Source</a><h4 class="code-header">fn <a href="#method.create_directory_account" class="fn">create_directory_account</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.mark_federation_provisioned" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#743-753">Source</a><h4 class="code-header">fn <a href="#method.mark_federation_provisioned" class="fn">mark_federation_provisioned</a>(
+    &amp;self,
+    _tenant_id: Uuid,
+    _user_id: Uuid,
+) -&gt; impl <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.AxiamResult.html" title="type axiam_core::error::AxiamResult">AxiamResult</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.unit.html">()</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a></h4></section></summary><div class="docblock"><p>Record that <code>user_id</code> was provisioned by a federated sign-in (OIDC,
+OAuth2 or SAML just-in-time provisioning) and so holds no password of
+its own (U-bundle review L3).</p>
+<p>The marker (<code>user.federation_provisioned_at</code>, schema v128) is written
+only here, by the provisioning path, and no REST, SCIM or gRPC write
+reaches it — unlike <code>metadata.provisioned_by</code>, which the account’s owner
+can rewrite. “Federated-only” is the marker with no credential change
+since (<code>credential_changed_at</code> unset). The default implementation
+refuses, so a test double that never provisions needs nothing new; the
+provisioning path logs a refusal and continues.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.create_directory_account" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#771-780">Source</a><h4 class="code-header">fn <a href="#method.create_directory_account" class="fn">create_directory_account</a>(
     &amp;self,
     _input: <a class="struct" href="../models/user/struct.CreateDirectoryAccount.html" title="struct axiam_core::models::user::CreateDirectoryAccount">CreateDirectoryAccount</a>,
 ) -&gt; impl <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.AxiamResult.html" title="type axiam_core::error::AxiamResult">AxiamResult</a>&lt;<a class="struct" href="../models/user/struct.User.html" title="struct axiam_core::models::user::User">User</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a></h4></section></summary><div class="docblock"><p>Create a directory account in <strong>one write</strong> (G-3, T23.3.3): <code>Active</code>,
@@ -457,7 +506,7 @@ marker is taken in the tenant — which of them is not said, and the
 caller does not need it: it re-reads by username to tell a lost race
 for the same entry from a real collision.</p>
 <p>The default implementation refuses.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.find_identity_collision" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#718-728">Source</a><h4 class="code-header">fn <a href="#method.find_identity_collision" class="fn">find_identity_collision</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.find_identity_collision" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#799-809">Source</a><h4 class="code-header">fn <a href="#method.find_identity_collision" class="fn">find_identity_collision</a>(
     &amp;self,
     _tenant_id: Uuid,
     _names: &amp;[<a class="struct" href="https://doc.rust-lang.org/1.100.1/alloc/string/struct.String.html" title="struct alloc::string::String">String</a>],
@@ -475,7 +524,7 @@ is the one place case is folded, and it is deliberately wider than the
 unique indexes so that <code>Admin</code> cannot be provisioned beside <code>admin</code>.</p>
 <p>The default implementation refuses, so a double that cannot answer
 never reads as “no collision”.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.find_identity_collision_excluding" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#738-749">Source</a><h4 class="code-header">fn <a href="#method.find_identity_collision_excluding" class="fn">find_identity_collision_excluding</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.find_identity_collision_excluding" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#819-830">Source</a><h4 class="code-header">fn <a href="#method.find_identity_collision_excluding" class="fn">find_identity_collision_excluding</a>(
     &amp;self,
     _tenant_id: Uuid,
     _names: &amp;[<a class="struct" href="https://doc.rust-lang.org/1.100.1/alloc/string/struct.String.html" title="struct alloc::string::String">String</a>],
@@ -487,7 +536,7 @@ holding the name — in another case, or in its other column — is not a
 collision. A name held by several other accounts is reported once, for
 any one of them.</p>
 <p>The default implementation refuses, as for the method above.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.get_by_directory_external_id" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#757-767">Source</a><h4 class="code-header">fn <a href="#method.get_by_directory_external_id" class="fn">get_by_directory_external_id</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.get_by_directory_external_id" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#838-848">Source</a><h4 class="code-header">fn <a href="#method.get_by_directory_external_id" class="fn">get_by_directory_external_id</a>(
     &amp;self,
     _tenant_id: Uuid,
     _external_id: &amp;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.str.html">str</a>,
@@ -496,7 +545,7 @@ or <code>None</code> (T23.3.5): the sync job’s incremental run, which learns o
 changed entry by its identifier and must find the one account it could
 belong to without listing them all. The marker is unique per tenant.</p>
 <p>The default implementation refuses.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.list_directory_accounts" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#776-787">Source</a><h4 class="code-header">fn <a href="#method.list_directory_accounts" class="fn">list_directory_accounts</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.list_directory_accounts" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#857-868">Source</a><h4 class="code-header">fn <a href="#method.list_directory_accounts" class="fn">list_directory_accounts</a>(
     &amp;self,
     _tenant_id: Uuid,
     _after: <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;Uuid&gt;,
@@ -507,7 +556,7 @@ belong to without listing them all. The marker is unique per tenant.</p>
 for the sync job (T23.3.5). At most <code>limit</code> rows. Credential columns are
 never hydrated.</p>
 <p>The default implementation refuses.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.deactivate_directory_account" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#801-811">Source</a><h4 class="code-header">fn <a href="#method.deactivate_directory_account" class="fn">deactivate_directory_account</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.deactivate_directory_account" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#882-892">Source</a><h4 class="code-header">fn <a href="#method.deactivate_directory_account" class="fn">deactivate_directory_account</a>(
     &amp;self,
     _tenant_id: Uuid,
     _user_id: Uuid,
@@ -521,7 +570,7 @@ never overwrites a state an administrator chose.</p>
 <p>This is the only status the directory path can write: there is no
 directory-driven way to <code>Deleted</code>, and none to re-enable.</p>
 <p>The default implementation refuses.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.count_live_directory_accounts" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#822-831">Source</a><h4 class="code-header">fn <a href="#method.count_live_directory_accounts" class="fn">count_live_directory_accounts</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.count_live_directory_accounts" class="method"><a class="src rightside" href="../../src/axiam_core/repository.rs.html#903-912">Source</a><h4 class="code-header">fn <a href="#method.count_live_directory_accounts" class="fn">count_live_directory_accounts</a>(
     &amp;self,
     _tenant_id: Uuid,
 ) -&gt; impl <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.AxiamResult.html" title="type axiam_core::error::AxiamResult">AxiamResult</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.u64.html">u64</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a></h4></section></summary><div class="docblock"><p>How many of the tenant’s directory accounts are <strong>live</strong> — carry a

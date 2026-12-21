@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["OTHER_ORGANIZATION"],"enum":["SerdeDetail"],"fn":["append_user_audit","append_user_audit_or_log","json_body_error","json_config","map_page","require_own_organization","require_own_tenant"],"type":["AuditFailureLog"]};

@@ -60,54 +60,79 @@
 <a href=#60 id=60 data-nosnippet>60</a>    <span class="kw">let </span>scim_per_min = rate_limit_cfg.scim_per_min;
 <a href=#61 id=61 data-nosnippet>61</a>    cfg.service(
 <a href=#62 id=62 data-nosnippet>62</a>        web::scope(<span class="string">"/scim/v2"</span>)
-<a href=#63 id=63 data-nosnippet>63</a>            .wrap(AuthzMiddleware)
-<a href=#64 id=64 data-nosnippet>64</a>            .wrap(build_governor(scim_per_min))
-<a href=#65 id=65 data-nosnippet>65</a>            .wrap(RateLimitShared::&lt;C&gt;::new(SCIM_BUCKET, scim_per_min))
-<a href=#66 id=66 data-nosnippet>66</a>            <span class="comment">// Service-discovery endpoints (RFC 7643 §5-7). Same auth
-<a href=#67 id=67 data-nosnippet>67</a>            // requirement as every other SCIM route — nothing here is
-<a href=#68 id=68 data-nosnippet>68</a>            // registered as an `AuthzMiddleware` public path, since even
-<a href=#69 id=69 data-nosnippet>69</a>            // these mostly-static bodies still describe an AXIAM-tenant-
-<a href=#70 id=70 data-nosnippet>70</a>            // specific deployment surface.
-<a href=#71 id=71 data-nosnippet>71</a>            </span>.route(
-<a href=#72 id=72 data-nosnippet>72</a>                <span class="string">"/ServiceProviderConfig"</span>,
-<a href=#73 id=73 data-nosnippet>73</a>                web::get().to(schema::service_provider_config),
-<a href=#74 id=74 data-nosnippet>74</a>            )
-<a href=#75 id=75 data-nosnippet>75</a>            .route(<span class="string">"/ResourceTypes"</span>, web::get().to(schema::resource_types))
-<a href=#76 id=76 data-nosnippet>76</a>            .route(<span class="string">"/ResourceTypes/{name}"</span>, web::get().to(schema::resource_type))
-<a href=#77 id=77 data-nosnippet>77</a>            .route(<span class="string">"/Schemas"</span>, web::get().to(schema::schemas))
-<a href=#78 id=78 data-nosnippet>78</a>            .route(<span class="string">"/Schemas/{id}"</span>, web::get().to(schema::schema_by_id))
-<a href=#79 id=79 data-nosnippet>79</a>            <span class="comment">// B4: bulk operations are explicitly out of scope — return the
-<a href=#80 id=80 data-nosnippet>80</a>            // correct SCIM error (501) rather than a generic 404.
-<a href=#81 id=81 data-nosnippet>81</a>            </span>.route(<span class="string">"/Bulk"</span>, web::post().to(bulk_not_supported))
-<a href=#82 id=82 data-nosnippet>82</a>            .service(
-<a href=#83 id=83 data-nosnippet>83</a>                web::resource(<span class="string">"/Users"</span>)
-<a href=#84 id=84 data-nosnippet>84</a>                    .route(web::get().to(users::list::&lt;C&gt;))
-<a href=#85 id=85 data-nosnippet>85</a>                    .route(web::post().to(users::create::&lt;C&gt;)),
-<a href=#86 id=86 data-nosnippet>86</a>            )
-<a href=#87 id=87 data-nosnippet>87</a>            .service(
-<a href=#88 id=88 data-nosnippet>88</a>                web::resource(<span class="string">"/Users/{id}"</span>)
-<a href=#89 id=89 data-nosnippet>89</a>                    .route(web::get().to(users::get::&lt;C&gt;))
-<a href=#90 id=90 data-nosnippet>90</a>                    .route(web::put().to(users::replace::&lt;C&gt;))
-<a href=#91 id=91 data-nosnippet>91</a>                    .route(web::patch().to(users::patch::&lt;C&gt;))
-<a href=#92 id=92 data-nosnippet>92</a>                    .route(web::delete().to(users::delete::&lt;C&gt;)),
-<a href=#93 id=93 data-nosnippet>93</a>            )
-<a href=#94 id=94 data-nosnippet>94</a>            .service(
-<a href=#95 id=95 data-nosnippet>95</a>                web::resource(<span class="string">"/Groups"</span>)
-<a href=#96 id=96 data-nosnippet>96</a>                    .route(web::get().to(groups::list::&lt;C&gt;))
-<a href=#97 id=97 data-nosnippet>97</a>                    .route(web::post().to(groups::create::&lt;C&gt;)),
-<a href=#98 id=98 data-nosnippet>98</a>            )
-<a href=#99 id=99 data-nosnippet>99</a>            .service(
-<a href=#100 id=100 data-nosnippet>100</a>                web::resource(<span class="string">"/Groups/{id}"</span>)
-<a href=#101 id=101 data-nosnippet>101</a>                    .route(web::get().to(groups::get::&lt;C&gt;))
-<a href=#102 id=102 data-nosnippet>102</a>                    .route(web::put().to(groups::replace::&lt;C&gt;))
-<a href=#103 id=103 data-nosnippet>103</a>                    .route(web::patch().to(groups::patch::&lt;C&gt;))
-<a href=#104 id=104 data-nosnippet>104</a>                    .route(web::delete().to(groups::delete::&lt;C&gt;)),
-<a href=#105 id=105 data-nosnippet>105</a>            ),
-<a href=#106 id=106 data-nosnippet>106</a>    );
-<a href=#107 id=107 data-nosnippet>107</a>}
-<a href=#108 id=108 data-nosnippet>108</a>
-<a href=#109 id=109 data-nosnippet>109</a><span class="kw">async fn </span>bulk_not_supported() -&gt; HttpResponse {
-<a href=#110 id=110 data-nosnippet>110</a>    ScimError::not_implemented(<span class="string">"Bulk operations are not supported (B4: explicitly out of scope)"</span>)
-<a href=#111 id=111 data-nosnippet>111</a>        .error_response()
-<a href=#112 id=112 data-nosnippet>112</a>}
+<a href=#63 id=63 data-nosnippet>63</a>            <span class="comment">// N25: the same 64 KiB JSON bound every `/api/v1` scope sets;
+<a href=#64 id=64 data-nosnippet>64</a>            // without it the scope inherited actix's 2 MiB default. A refusal
+<a href=#65 id=65 data-nosnippet>65</a>            // is a SCIM-shaped 413, not actix's plain-text one.
+<a href=#66 id=66 data-nosnippet>66</a>            </span>.app_data(scim_json_config())
+<a href=#67 id=67 data-nosnippet>67</a>            .wrap(AuthzMiddleware)
+<a href=#68 id=68 data-nosnippet>68</a>            .wrap(build_governor(scim_per_min))
+<a href=#69 id=69 data-nosnippet>69</a>            .wrap(RateLimitShared::&lt;C&gt;::new(SCIM_BUCKET, scim_per_min))
+<a href=#70 id=70 data-nosnippet>70</a>            <span class="comment">// Service-discovery endpoints (RFC 7643 §5-7). Same auth
+<a href=#71 id=71 data-nosnippet>71</a>            // requirement as every other SCIM route — nothing here is
+<a href=#72 id=72 data-nosnippet>72</a>            // registered as an `AuthzMiddleware` public path, since even
+<a href=#73 id=73 data-nosnippet>73</a>            // these mostly-static bodies still describe an AXIAM-tenant-
+<a href=#74 id=74 data-nosnippet>74</a>            // specific deployment surface.
+<a href=#75 id=75 data-nosnippet>75</a>            </span>.route(
+<a href=#76 id=76 data-nosnippet>76</a>                <span class="string">"/ServiceProviderConfig"</span>,
+<a href=#77 id=77 data-nosnippet>77</a>                web::get().to(schema::service_provider_config),
+<a href=#78 id=78 data-nosnippet>78</a>            )
+<a href=#79 id=79 data-nosnippet>79</a>            .route(<span class="string">"/ResourceTypes"</span>, web::get().to(schema::resource_types))
+<a href=#80 id=80 data-nosnippet>80</a>            .route(<span class="string">"/ResourceTypes/{name}"</span>, web::get().to(schema::resource_type))
+<a href=#81 id=81 data-nosnippet>81</a>            .route(<span class="string">"/Schemas"</span>, web::get().to(schema::schemas))
+<a href=#82 id=82 data-nosnippet>82</a>            .route(<span class="string">"/Schemas/{id}"</span>, web::get().to(schema::schema_by_id))
+<a href=#83 id=83 data-nosnippet>83</a>            <span class="comment">// B4: bulk operations are explicitly out of scope — return the
+<a href=#84 id=84 data-nosnippet>84</a>            // correct SCIM error (501) rather than a generic 404.
+<a href=#85 id=85 data-nosnippet>85</a>            </span>.route(<span class="string">"/Bulk"</span>, web::post().to(bulk_not_supported))
+<a href=#86 id=86 data-nosnippet>86</a>            .service(
+<a href=#87 id=87 data-nosnippet>87</a>                web::resource(<span class="string">"/Users"</span>)
+<a href=#88 id=88 data-nosnippet>88</a>                    .route(web::get().to(users::list::&lt;C&gt;))
+<a href=#89 id=89 data-nosnippet>89</a>                    .route(web::post().to(users::create::&lt;C&gt;)),
+<a href=#90 id=90 data-nosnippet>90</a>            )
+<a href=#91 id=91 data-nosnippet>91</a>            .service(
+<a href=#92 id=92 data-nosnippet>92</a>                web::resource(<span class="string">"/Users/{id}"</span>)
+<a href=#93 id=93 data-nosnippet>93</a>                    .route(web::get().to(users::get::&lt;C&gt;))
+<a href=#94 id=94 data-nosnippet>94</a>                    .route(web::put().to(users::replace::&lt;C&gt;))
+<a href=#95 id=95 data-nosnippet>95</a>                    .route(web::patch().to(users::patch::&lt;C&gt;))
+<a href=#96 id=96 data-nosnippet>96</a>                    .route(web::delete().to(users::delete::&lt;C&gt;)),
+<a href=#97 id=97 data-nosnippet>97</a>            )
+<a href=#98 id=98 data-nosnippet>98</a>            .service(
+<a href=#99 id=99 data-nosnippet>99</a>                web::resource(<span class="string">"/Groups"</span>)
+<a href=#100 id=100 data-nosnippet>100</a>                    .route(web::get().to(groups::list::&lt;C&gt;))
+<a href=#101 id=101 data-nosnippet>101</a>                    .route(web::post().to(groups::create::&lt;C&gt;)),
+<a href=#102 id=102 data-nosnippet>102</a>            )
+<a href=#103 id=103 data-nosnippet>103</a>            .service(
+<a href=#104 id=104 data-nosnippet>104</a>                web::resource(<span class="string">"/Groups/{id}"</span>)
+<a href=#105 id=105 data-nosnippet>105</a>                    .route(web::get().to(groups::get::&lt;C&gt;))
+<a href=#106 id=106 data-nosnippet>106</a>                    .route(web::put().to(groups::replace::&lt;C&gt;))
+<a href=#107 id=107 data-nosnippet>107</a>                    .route(web::patch().to(groups::patch::&lt;C&gt;))
+<a href=#108 id=108 data-nosnippet>108</a>                    .route(web::delete().to(groups::delete::&lt;C&gt;)),
+<a href=#109 id=109 data-nosnippet>109</a>            ),
+<a href=#110 id=110 data-nosnippet>110</a>    );
+<a href=#111 id=111 data-nosnippet>111</a>}
+<a href=#112 id=112 data-nosnippet>112</a>
+<a href=#113 id=113 data-nosnippet>113</a><span class="doccomment">/// Largest JSON body any `/scim/v2` route accepts (N25). Matches the
+<a href=#114 id=114 data-nosnippet>114</a>/// `/api/v1` scopes' limit (CQ-B21).
+<a href=#115 id=115 data-nosnippet>115</a></span><span class="kw">pub const </span>SCIM_MAX_BODY_BYTES: usize = <span class="number">65_536</span>;
+<a href=#116 id=116 data-nosnippet>116</a>
+<a href=#117 id=117 data-nosnippet>117</a><span class="kw">fn </span>scim_json_config() -&gt; web::JsonConfig {
+<a href=#118 id=118 data-nosnippet>118</a>    web::JsonConfig::default()
+<a href=#119 id=119 data-nosnippet>119</a>        .limit(SCIM_MAX_BODY_BYTES)
+<a href=#120 id=120 data-nosnippet>120</a>        .error_handler(|err, _req| {
+<a href=#121 id=121 data-nosnippet>121</a>            <span class="kw">let </span>scim = <span class="kw">match </span><span class="kw-2">&amp;</span>err {
+<a href=#122 id=122 data-nosnippet>122</a>                actix_web::error::JsonPayloadError::OverflowKnownLength { .. }
+<a href=#123 id=123 data-nosnippet>123</a>                | actix_web::error::JsonPayloadError::Overflow { .. } =&gt; {
+<a href=#124 id=124 data-nosnippet>124</a>                    ScimError::payload_too_large(<span class="macro">format!</span>(
+<a href=#125 id=125 data-nosnippet>125</a>                        <span class="string">"request body exceeds the {SCIM_MAX_BODY_BYTES}-byte limit"
+<a href=#126 id=126 data-nosnippet>126</a>                    </span>))
+<a href=#127 id=127 data-nosnippet>127</a>                }
+<a href=#128 id=128 data-nosnippet>128</a>                <span class="kw">_ </span>=&gt; ScimError::invalid_value(<span class="string">"request body is not valid JSON"</span>),
+<a href=#129 id=129 data-nosnippet>129</a>            };
+<a href=#130 id=130 data-nosnippet>130</a>            scim.into()
+<a href=#131 id=131 data-nosnippet>131</a>        })
+<a href=#132 id=132 data-nosnippet>132</a>}
+<a href=#133 id=133 data-nosnippet>133</a>
+<a href=#134 id=134 data-nosnippet>134</a><span class="kw">async fn </span>bulk_not_supported() -&gt; HttpResponse {
+<a href=#135 id=135 data-nosnippet>135</a>    ScimError::not_implemented(<span class="string">"Bulk operations are not supported (B4: explicitly out of scope)"</span>)
+<a href=#136 id=136 data-nosnippet>136</a>        .error_response()
+<a href=#137 id=137 data-nosnippet>137</a>}
 </code></pre></div></section></main></body></html>

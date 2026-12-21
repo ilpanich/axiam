@@ -348,167 +348,181 @@
 <a href=#348 id=348 data-nosnippet>348</a>               zero would let an artefact of an earlier credential match \
 <a href=#349 id=349 data-nosnippet>349</a>               again. Not exported."</span>,
 <a href=#350 id=350 data-nosnippet>350</a>    },
-<a href=#351 id=351 data-nosnippet>351</a>];
-<a href=#352 id=352 data-nosnippet>352</a>
-<a href=#353 id=353 data-nosnippet>353</a><span class="doccomment">/// The `SET` clause fragment both erasure statements share, derived from
-<a href=#354 id=354 data-nosnippet>354</a>/// [`USER_COLUMNS`].
-<a href=#355 id=355 data-nosnippet>355</a>///
-<a href=#356 id=356 data-nosnippet>356</a>/// Rendered without a trailing comma and without surrounding whitespace, so a
-<a href=#357 id=357 data-nosnippet>357</a>/// caller composes it with its own path-specific clauses. The clause **set** is
-<a href=#358 id=358 data-nosnippet>358</a>/// what this guarantees; clause order is the inventory's order, which neither
-<a href=#359 id=359 data-nosnippet>359</a>/// erasure statement depended on (the two already disagreed about it) and
-<a href=#360 id=360 data-nosnippet>360</a>/// SurrealDB does not observe.
-<a href=#361 id=361 data-nosnippet>361</a></span><span class="attr">#[must_use]
-<a href=#362 id=362 data-nosnippet>362</a></span><span class="kw">pub fn </span>shared_erasure_fragment() -&gt; String {
-<a href=#363 id=363 data-nosnippet>363</a>    USER_COLUMNS
-<a href=#364 id=364 data-nosnippet>364</a>        .iter()
-<a href=#365 id=365 data-nosnippet>365</a>        .filter_map(|column| {
-<a href=#366 id=366 data-nosnippet>366</a>            column
-<a href=#367 id=367 data-nosnippet>367</a>                .erasure
-<a href=#368 id=368 data-nosnippet>368</a>                .map(|erasure| <span class="macro">format!</span>(<span class="string">"{} = {}"</span>, column.name, erasure.render()))
-<a href=#369 id=369 data-nosnippet>369</a>        })
-<a href=#370 id=370 data-nosnippet>370</a>        .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;()
-<a href=#371 id=371 data-nosnippet>371</a>        .join(<span class="string">", "</span>)
-<a href=#372 id=372 data-nosnippet>372</a>}
-<a href=#373 id=373 data-nosnippet>373</a>
-<a href=#374 id=374 data-nosnippet>374</a><span class="doccomment">/// Every parameter name [`shared_erasure_fragment`] expects a caller to bind.
-<a href=#375 id=375 data-nosnippet>375</a>///
-<a href=#376 id=376 data-nosnippet>376</a>/// A path that renders the fragment and forgets one of these produces a query
-<a href=#377 id=377 data-nosnippet>377</a>/// SurrealDB refuses at parse time rather than one that silently writes
-<a href=#378 id=378 data-nosnippet>378</a>/// nothing, but the list is here so a caller can be checked against it in a
-<a href=#379 id=379 data-nosnippet>379</a>/// test rather than at runtime.
-<a href=#380 id=380 data-nosnippet>380</a></span><span class="attr">#[must_use]
-<a href=#381 id=381 data-nosnippet>381</a></span><span class="kw">pub fn </span>shared_erasure_params() -&gt; Vec&lt;<span class="kw-2">&amp;</span><span class="lifetime">'static </span>str&gt; {
-<a href=#382 id=382 data-nosnippet>382</a>    USER_COLUMNS
-<a href=#383 id=383 data-nosnippet>383</a>        .iter()
-<a href=#384 id=384 data-nosnippet>384</a>        .filter_map(|column| <span class="kw">match </span>column.erasure {
-<a href=#385 id=385 data-nosnippet>385</a>            <span class="prelude-val">Some</span>(Erasure::ToParam(param)) =&gt; <span class="prelude-val">Some</span>(param),
-<a href=#386 id=386 data-nosnippet>386</a>            <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
-<a href=#387 id=387 data-nosnippet>387</a>        })
-<a href=#388 id=388 data-nosnippet>388</a>        .collect()
-<a href=#389 id=389 data-nosnippet>389</a>}
-<a href=#390 id=390 data-nosnippet>390</a>
-<a href=#391 id=391 data-nosnippet>391</a><span class="doccomment">/// Every export key the `profile` section must carry: the columns' keys plus
-<a href=#392 id=392 data-nosnippet>392</a>/// [`EXPORT_KEYS_NOT_FROM_COLUMNS`].
+<a href=#351 id=351 data-nosnippet>351</a>    UserColumn {
+<a href=#352 id=352 data-nosnippet>352</a>        name: <span class="string">"federation_provisioned_at"</span>,
+<a href=#353 id=353 data-nosnippet>353</a>        erasure: <span class="prelude-val">Some</span>(Erasure::ToNone),
+<a href=#354 id=354 data-nosnippet>354</a>        export: <span class="prelude-val">None</span>,
+<a href=#355 id=355 data-nosnippet>355</a>        note: <span class="string">"U-bundle L3 (schema v128): when federated first sign-in created \
+<a href=#356 id=356 data-nosnippet>356</a>               the account, written only by the server. It marks an account \
+<a href=#357 id=357 data-nosnippet>357</a>               with no password of its own, so the last-way-in rule and the \
+<a href=#358 id=358 data-nosnippet>358</a>               link step-up treat it as federated-only; unlike the legacy \
+<a href=#359 id=359 data-nosnippet>359</a>               `metadata.provisioned_by` it is not user-writable. Both erasure \
+<a href=#360 id=360 data-nosnippet>360</a>               paths clear it. Not exported: it describes how AXIAM created \
+<a href=#361 id=361 data-nosnippet>361</a>               the account rather than the subject (like \
+<a href=#362 id=362 data-nosnippet>362</a>               `credential_changed_at`)."</span>,
+<a href=#363 id=363 data-nosnippet>363</a>    },
+<a href=#364 id=364 data-nosnippet>364</a>];
+<a href=#365 id=365 data-nosnippet>365</a>
+<a href=#366 id=366 data-nosnippet>366</a><span class="doccomment">/// The `SET` clause fragment both erasure statements share, derived from
+<a href=#367 id=367 data-nosnippet>367</a>/// [`USER_COLUMNS`].
+<a href=#368 id=368 data-nosnippet>368</a>///
+<a href=#369 id=369 data-nosnippet>369</a>/// Rendered without a trailing comma and without surrounding whitespace, so a
+<a href=#370 id=370 data-nosnippet>370</a>/// caller composes it with its own path-specific clauses. The clause **set** is
+<a href=#371 id=371 data-nosnippet>371</a>/// what this guarantees; clause order is the inventory's order, which neither
+<a href=#372 id=372 data-nosnippet>372</a>/// erasure statement depended on (the two already disagreed about it) and
+<a href=#373 id=373 data-nosnippet>373</a>/// SurrealDB does not observe.
+<a href=#374 id=374 data-nosnippet>374</a></span><span class="attr">#[must_use]
+<a href=#375 id=375 data-nosnippet>375</a></span><span class="kw">pub fn </span>shared_erasure_fragment() -&gt; String {
+<a href=#376 id=376 data-nosnippet>376</a>    USER_COLUMNS
+<a href=#377 id=377 data-nosnippet>377</a>        .iter()
+<a href=#378 id=378 data-nosnippet>378</a>        .filter_map(|column| {
+<a href=#379 id=379 data-nosnippet>379</a>            column
+<a href=#380 id=380 data-nosnippet>380</a>                .erasure
+<a href=#381 id=381 data-nosnippet>381</a>                .map(|erasure| <span class="macro">format!</span>(<span class="string">"{} = {}"</span>, column.name, erasure.render()))
+<a href=#382 id=382 data-nosnippet>382</a>        })
+<a href=#383 id=383 data-nosnippet>383</a>        .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;()
+<a href=#384 id=384 data-nosnippet>384</a>        .join(<span class="string">", "</span>)
+<a href=#385 id=385 data-nosnippet>385</a>}
+<a href=#386 id=386 data-nosnippet>386</a>
+<a href=#387 id=387 data-nosnippet>387</a><span class="doccomment">/// Every parameter name [`shared_erasure_fragment`] expects a caller to bind.
+<a href=#388 id=388 data-nosnippet>388</a>///
+<a href=#389 id=389 data-nosnippet>389</a>/// A path that renders the fragment and forgets one of these produces a query
+<a href=#390 id=390 data-nosnippet>390</a>/// SurrealDB refuses at parse time rather than one that silently writes
+<a href=#391 id=391 data-nosnippet>391</a>/// nothing, but the list is here so a caller can be checked against it in a
+<a href=#392 id=392 data-nosnippet>392</a>/// test rather than at runtime.
 <a href=#393 id=393 data-nosnippet>393</a></span><span class="attr">#[must_use]
-<a href=#394 id=394 data-nosnippet>394</a></span><span class="kw">pub fn </span>export_keys() -&gt; Vec&lt;<span class="kw-2">&amp;</span><span class="lifetime">'static </span>str&gt; {
-<a href=#395 id=395 data-nosnippet>395</a>    EXPORT_KEYS_NOT_FROM_COLUMNS
+<a href=#394 id=394 data-nosnippet>394</a></span><span class="kw">pub fn </span>shared_erasure_params() -&gt; Vec&lt;<span class="kw-2">&amp;</span><span class="lifetime">'static </span>str&gt; {
+<a href=#395 id=395 data-nosnippet>395</a>    USER_COLUMNS
 <a href=#396 id=396 data-nosnippet>396</a>        .iter()
-<a href=#397 id=397 data-nosnippet>397</a>        .copied()
-<a href=#398 id=398 data-nosnippet>398</a>        .chain(USER_COLUMNS.iter().filter_map(|column| column.export))
-<a href=#399 id=399 data-nosnippet>399</a>        .collect()
-<a href=#400 id=400 data-nosnippet>400</a>}
-<a href=#401 id=401 data-nosnippet>401</a>
-<a href=#402 id=402 data-nosnippet>402</a><span class="doccomment">/// The declaration gate: every column classified as neither erased nor
-<a href=#403 id=403 data-nosnippet>403</a>/// exported must say why, and no column may be declared twice.
-<a href=#404 id=404 data-nosnippet>404</a>///
-<a href=#405 id=405 data-nosnippet>405</a>/// Returns the offending column names rather than panicking, so the test that
-<a href=#406 id=406 data-nosnippet>406</a>/// calls it can report all of them at once.
-<a href=#407 id=407 data-nosnippet>407</a></span><span class="attr">#[must_use]
-<a href=#408 id=408 data-nosnippet>408</a></span><span class="kw">pub fn </span>audit_declarations() -&gt; Vec&lt;<span class="kw-2">&amp;</span><span class="lifetime">'static </span>str&gt; {
-<a href=#409 id=409 data-nosnippet>409</a>    <span class="kw">let </span><span class="kw-2">mut </span>problems = Vec::new();
-<a href=#410 id=410 data-nosnippet>410</a>    <span class="kw">for </span>(index, column) <span class="kw">in </span>USER_COLUMNS.iter().enumerate() {
-<a href=#411 id=411 data-nosnippet>411</a>        <span class="kw">if </span>(column.erasure.is_none() || column.export.is_none()) &amp;&amp; column.note.is_empty() {
-<a href=#412 id=412 data-nosnippet>412</a>            problems.push(column.name);
-<a href=#413 id=413 data-nosnippet>413</a>        }
-<a href=#414 id=414 data-nosnippet>414</a>        <span class="kw">if </span>USER_COLUMNS[..index].iter().any(|c| c.name == column.name) {
-<a href=#415 id=415 data-nosnippet>415</a>            problems.push(column.name);
-<a href=#416 id=416 data-nosnippet>416</a>        }
-<a href=#417 id=417 data-nosnippet>417</a>    }
-<a href=#418 id=418 data-nosnippet>418</a>    problems
-<a href=#419 id=419 data-nosnippet>419</a>}
-<a href=#420 id=420 data-nosnippet>420</a>
-<a href=#421 id=421 data-nosnippet>421</a><span class="attr">#[cfg(test)]
-<a href=#422 id=422 data-nosnippet>422</a></span><span class="kw">mod </span>tests {
-<a href=#423 id=423 data-nosnippet>423</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
-<a href=#424 id=424 data-nosnippet>424</a>
-<a href=#425 id=425 data-nosnippet>425</a>    <span class="doccomment">/// Gate 2. A column classified as neither erased nor exported is a
-<a href=#426 id=426 data-nosnippet>426</a>    /// decision, and a decision with no reason recorded is how the next author
-<a href=#427 id=427 data-nosnippet>427</a>    /// concludes it was an oversight and "fixes" it.
-<a href=#428 id=428 data-nosnippet>428</a>    </span><span class="attr">#[test]
-<a href=#429 id=429 data-nosnippet>429</a>    </span><span class="kw">fn </span>every_unerased_or_unexported_column_says_why() {
-<a href=#430 id=430 data-nosnippet>430</a>        <span class="macro">assert!</span>(
-<a href=#431 id=431 data-nosnippet>431</a>            audit_declarations().is_empty(),
-<a href=#432 id=432 data-nosnippet>432</a>            <span class="string">"these columns are not erased and/or not exported and carry no \
-<a href=#433 id=433 data-nosnippet>433</a>             `note` saying why: {:?}"</span>,
-<a href=#434 id=434 data-nosnippet>434</a>            audit_declarations()
-<a href=#435 id=435 data-nosnippet>435</a>        );
-<a href=#436 id=436 data-nosnippet>436</a>    }
+<a href=#397 id=397 data-nosnippet>397</a>        .filter_map(|column| <span class="kw">match </span>column.erasure {
+<a href=#398 id=398 data-nosnippet>398</a>            <span class="prelude-val">Some</span>(Erasure::ToParam(param)) =&gt; <span class="prelude-val">Some</span>(param),
+<a href=#399 id=399 data-nosnippet>399</a>            <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
+<a href=#400 id=400 data-nosnippet>400</a>        })
+<a href=#401 id=401 data-nosnippet>401</a>        .collect()
+<a href=#402 id=402 data-nosnippet>402</a>}
+<a href=#403 id=403 data-nosnippet>403</a>
+<a href=#404 id=404 data-nosnippet>404</a><span class="doccomment">/// Every export key the `profile` section must carry: the columns' keys plus
+<a href=#405 id=405 data-nosnippet>405</a>/// [`EXPORT_KEYS_NOT_FROM_COLUMNS`].
+<a href=#406 id=406 data-nosnippet>406</a></span><span class="attr">#[must_use]
+<a href=#407 id=407 data-nosnippet>407</a></span><span class="kw">pub fn </span>export_keys() -&gt; Vec&lt;<span class="kw-2">&amp;</span><span class="lifetime">'static </span>str&gt; {
+<a href=#408 id=408 data-nosnippet>408</a>    EXPORT_KEYS_NOT_FROM_COLUMNS
+<a href=#409 id=409 data-nosnippet>409</a>        .iter()
+<a href=#410 id=410 data-nosnippet>410</a>        .copied()
+<a href=#411 id=411 data-nosnippet>411</a>        .chain(USER_COLUMNS.iter().filter_map(|column| column.export))
+<a href=#412 id=412 data-nosnippet>412</a>        .collect()
+<a href=#413 id=413 data-nosnippet>413</a>}
+<a href=#414 id=414 data-nosnippet>414</a>
+<a href=#415 id=415 data-nosnippet>415</a><span class="doccomment">/// The declaration gate: every column classified as neither erased nor
+<a href=#416 id=416 data-nosnippet>416</a>/// exported must say why, and no column may be declared twice.
+<a href=#417 id=417 data-nosnippet>417</a>///
+<a href=#418 id=418 data-nosnippet>418</a>/// Returns the offending column names rather than panicking, so the test that
+<a href=#419 id=419 data-nosnippet>419</a>/// calls it can report all of them at once.
+<a href=#420 id=420 data-nosnippet>420</a></span><span class="attr">#[must_use]
+<a href=#421 id=421 data-nosnippet>421</a></span><span class="kw">pub fn </span>audit_declarations() -&gt; Vec&lt;<span class="kw-2">&amp;</span><span class="lifetime">'static </span>str&gt; {
+<a href=#422 id=422 data-nosnippet>422</a>    <span class="kw">let </span><span class="kw-2">mut </span>problems = Vec::new();
+<a href=#423 id=423 data-nosnippet>423</a>    <span class="kw">for </span>(index, column) <span class="kw">in </span>USER_COLUMNS.iter().enumerate() {
+<a href=#424 id=424 data-nosnippet>424</a>        <span class="kw">if </span>(column.erasure.is_none() || column.export.is_none()) &amp;&amp; column.note.is_empty() {
+<a href=#425 id=425 data-nosnippet>425</a>            problems.push(column.name);
+<a href=#426 id=426 data-nosnippet>426</a>        }
+<a href=#427 id=427 data-nosnippet>427</a>        <span class="kw">if </span>USER_COLUMNS[..index].iter().any(|c| c.name == column.name) {
+<a href=#428 id=428 data-nosnippet>428</a>            problems.push(column.name);
+<a href=#429 id=429 data-nosnippet>429</a>        }
+<a href=#430 id=430 data-nosnippet>430</a>    }
+<a href=#431 id=431 data-nosnippet>431</a>    problems
+<a href=#432 id=432 data-nosnippet>432</a>}
+<a href=#433 id=433 data-nosnippet>433</a>
+<a href=#434 id=434 data-nosnippet>434</a><span class="attr">#[cfg(test)]
+<a href=#435 id=435 data-nosnippet>435</a></span><span class="kw">mod </span>tests {
+<a href=#436 id=436 data-nosnippet>436</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
 <a href=#437 id=437 data-nosnippet>437</a>
-<a href=#438 id=438 data-nosnippet>438</a>    <span class="attr">#[test]
-<a href=#439 id=439 data-nosnippet>439</a>    </span><span class="kw">fn </span>the_shared_fragment_names_every_column_that_declares_an_erasure() {
-<a href=#440 id=440 data-nosnippet>440</a>        <span class="kw">let </span>fragment = shared_erasure_fragment();
-<a href=#441 id=441 data-nosnippet>441</a>        <span class="kw">for </span>column <span class="kw">in </span>USER_COLUMNS.iter().filter(|c| c.erasure.is_some()) {
-<a href=#442 id=442 data-nosnippet>442</a>            <span class="macro">assert!</span>(
-<a href=#443 id=443 data-nosnippet>443</a>                fragment.contains(<span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"{} = "</span>, column.name)),
-<a href=#444 id=444 data-nosnippet>444</a>                <span class="string">"`{}` declares an erasure but is missing from the fragment"</span>,
-<a href=#445 id=445 data-nosnippet>445</a>                column.name
-<a href=#446 id=446 data-nosnippet>446</a>            );
-<a href=#447 id=447 data-nosnippet>447</a>        }
-<a href=#448 id=448 data-nosnippet>448</a>        <span class="comment">// And nothing else: a column with `erasure: None` in the fragment
-<a href=#449 id=449 data-nosnippet>449</a>        // would be an erasure nobody declared.
-<a href=#450 id=450 data-nosnippet>450</a>        </span><span class="kw">let </span>clauses = fragment.split(<span class="string">", "</span>).count();
-<a href=#451 id=451 data-nosnippet>451</a>        <span class="kw">let </span>declared = USER_COLUMNS.iter().filter(|c| c.erasure.is_some()).count();
-<a href=#452 id=452 data-nosnippet>452</a>        <span class="macro">assert_eq!</span>(clauses, declared);
-<a href=#453 id=453 data-nosnippet>453</a>    }
-<a href=#454 id=454 data-nosnippet>454</a>
-<a href=#455 id=455 data-nosnippet>455</a>    <span class="doccomment">/// The fragment is pinned verbatim. Not because the text matters to
-<a href=#456 id=456 data-nosnippet>456</a>    /// SurrealDB — it does not — but because this is the one place a change to
-<a href=#457 id=457 data-nosnippet>457</a>    /// what erasure writes becomes visible in a diff, and a derived statement
-<a href=#458 id=458 data-nosnippet>458</a>    /// that nobody can see is worse than the hand-written one it replaced.
-<a href=#459 id=459 data-nosnippet>459</a>    </span><span class="attr">#[test]
-<a href=#460 id=460 data-nosnippet>460</a>    </span><span class="kw">fn </span>the_shared_fragment_is_exactly_this() {
-<a href=#461 id=461 data-nosnippet>461</a>        <span class="macro">assert_eq!</span>(
-<a href=#462 id=462 data-nosnippet>462</a>            shared_erasure_fragment(),
-<a href=#463 id=463 data-nosnippet>463</a>            <span class="string">"username = $pseudonym, \
-<a href=#464 id=464 data-nosnippet>464</a>             email = $email_replacement, \
-<a href=#465 id=465 data-nosnippet>465</a>             password_hash = '', \
-<a href=#466 id=466 data-nosnippet>466</a>             mfa_enabled = false, \
-<a href=#467 id=467 data-nosnippet>467</a>             mfa_secret = NONE, \
-<a href=#468 id=468 data-nosnippet>468</a>             mfa_pending_secret = NONE, \
-<a href=#469 id=469 data-nosnippet>469</a>             last_failed_login_at = NONE, \
-<a href=#470 id=470 data-nosnippet>470</a>             locked_until = NONE, \
-<a href=#471 id=471 data-nosnippet>471</a>             metadata = {}, \
-<a href=#472 id=472 data-nosnippet>472</a>             phone_number = NONE, \
-<a href=#473 id=473 data-nosnippet>473</a>             phone_number_verified_at = NONE, \
-<a href=#474 id=474 data-nosnippet>474</a>             address = NONE, \
-<a href=#475 id=475 data-nosnippet>475</a>             directory_external_id = NONE"
-<a href=#476 id=476 data-nosnippet>476</a>        </span>);
-<a href=#477 id=477 data-nosnippet>477</a>    }
-<a href=#478 id=478 data-nosnippet>478</a>
-<a href=#479 id=479 data-nosnippet>479</a>    <span class="attr">#[test]
-<a href=#480 id=480 data-nosnippet>480</a>    </span><span class="kw">fn </span>the_fragment_expects_exactly_two_bound_parameters() {
-<a href=#481 id=481 data-nosnippet>481</a>        <span class="macro">assert_eq!</span>(
-<a href=#482 id=482 data-nosnippet>482</a>            shared_erasure_params(),
-<a href=#483 id=483 data-nosnippet>483</a>            <span class="macro">vec!</span>[<span class="string">"pseudonym"</span>, <span class="string">"email_replacement"</span>]
-<a href=#484 id=484 data-nosnippet>484</a>        );
-<a href=#485 id=485 data-nosnippet>485</a>    }
-<a href=#486 id=486 data-nosnippet>486</a>
-<a href=#487 id=487 data-nosnippet>487</a>    <span class="attr">#[test]
-<a href=#488 id=488 data-nosnippet>488</a>    </span><span class="kw">fn </span>export_keys_are_unique_and_include_the_record_id() {
-<a href=#489 id=489 data-nosnippet>489</a>        <span class="kw">let </span>keys = export_keys();
-<a href=#490 id=490 data-nosnippet>490</a>        <span class="kw">let </span><span class="kw-2">mut </span>sorted = keys.clone();
-<a href=#491 id=491 data-nosnippet>491</a>        sorted.sort_unstable();
-<a href=#492 id=492 data-nosnippet>492</a>        sorted.dedup();
-<a href=#493 id=493 data-nosnippet>493</a>        <span class="macro">assert_eq!</span>(sorted.len(), keys.len(), <span class="string">"duplicate export key"</span>);
-<a href=#494 id=494 data-nosnippet>494</a>        <span class="macro">assert!</span>(keys.contains(<span class="kw-2">&amp;</span><span class="string">"id"</span>));
-<a href=#495 id=495 data-nosnippet>495</a>    }
-<a href=#496 id=496 data-nosnippet>496</a>
-<a href=#497 id=497 data-nosnippet>497</a>    <span class="doccomment">/// I4 twin for the gate above: an inventory that *does* carry the defect
-<a href=#498 id=498 data-nosnippet>498</a>    /// is reported, so a green `audit_declarations` means the check runs rather
-<a href=#499 id=499 data-nosnippet>499</a>    /// than that it cannot fail.
-<a href=#500 id=500 data-nosnippet>500</a>    </span><span class="attr">#[test]
-<a href=#501 id=501 data-nosnippet>501</a>    </span><span class="kw">fn </span>a_column_with_no_note_and_no_classification_would_be_reported() {
-<a href=#502 id=502 data-nosnippet>502</a>        <span class="kw">let </span>offender = UserColumn {
-<a href=#503 id=503 data-nosnippet>503</a>            name: <span class="string">"a_column_somebody_added"</span>,
-<a href=#504 id=504 data-nosnippet>504</a>            erasure: <span class="prelude-val">None</span>,
-<a href=#505 id=505 data-nosnippet>505</a>            export: <span class="prelude-val">None</span>,
-<a href=#506 id=506 data-nosnippet>506</a>            note: <span class="string">""</span>,
-<a href=#507 id=507 data-nosnippet>507</a>        };
-<a href=#508 id=508 data-nosnippet>508</a>        <span class="macro">assert!</span>(
-<a href=#509 id=509 data-nosnippet>509</a>            (offender.erasure.is_none() || offender.export.is_none()) &amp;&amp; offender.note.is_empty(),
-<a href=#510 id=510 data-nosnippet>510</a>            <span class="string">"the condition `audit_declarations` applies must hold for this shape"
-<a href=#511 id=511 data-nosnippet>511</a>        </span>);
-<a href=#512 id=512 data-nosnippet>512</a>    }
-<a href=#513 id=513 data-nosnippet>513</a>}
+<a href=#438 id=438 data-nosnippet>438</a>    <span class="doccomment">/// Gate 2. A column classified as neither erased nor exported is a
+<a href=#439 id=439 data-nosnippet>439</a>    /// decision, and a decision with no reason recorded is how the next author
+<a href=#440 id=440 data-nosnippet>440</a>    /// concludes it was an oversight and "fixes" it.
+<a href=#441 id=441 data-nosnippet>441</a>    </span><span class="attr">#[test]
+<a href=#442 id=442 data-nosnippet>442</a>    </span><span class="kw">fn </span>every_unerased_or_unexported_column_says_why() {
+<a href=#443 id=443 data-nosnippet>443</a>        <span class="macro">assert!</span>(
+<a href=#444 id=444 data-nosnippet>444</a>            audit_declarations().is_empty(),
+<a href=#445 id=445 data-nosnippet>445</a>            <span class="string">"these columns are not erased and/or not exported and carry no \
+<a href=#446 id=446 data-nosnippet>446</a>             `note` saying why: {:?}"</span>,
+<a href=#447 id=447 data-nosnippet>447</a>            audit_declarations()
+<a href=#448 id=448 data-nosnippet>448</a>        );
+<a href=#449 id=449 data-nosnippet>449</a>    }
+<a href=#450 id=450 data-nosnippet>450</a>
+<a href=#451 id=451 data-nosnippet>451</a>    <span class="attr">#[test]
+<a href=#452 id=452 data-nosnippet>452</a>    </span><span class="kw">fn </span>the_shared_fragment_names_every_column_that_declares_an_erasure() {
+<a href=#453 id=453 data-nosnippet>453</a>        <span class="kw">let </span>fragment = shared_erasure_fragment();
+<a href=#454 id=454 data-nosnippet>454</a>        <span class="kw">for </span>column <span class="kw">in </span>USER_COLUMNS.iter().filter(|c| c.erasure.is_some()) {
+<a href=#455 id=455 data-nosnippet>455</a>            <span class="macro">assert!</span>(
+<a href=#456 id=456 data-nosnippet>456</a>                fragment.contains(<span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"{} = "</span>, column.name)),
+<a href=#457 id=457 data-nosnippet>457</a>                <span class="string">"`{}` declares an erasure but is missing from the fragment"</span>,
+<a href=#458 id=458 data-nosnippet>458</a>                column.name
+<a href=#459 id=459 data-nosnippet>459</a>            );
+<a href=#460 id=460 data-nosnippet>460</a>        }
+<a href=#461 id=461 data-nosnippet>461</a>        <span class="comment">// And nothing else: a column with `erasure: None` in the fragment
+<a href=#462 id=462 data-nosnippet>462</a>        // would be an erasure nobody declared.
+<a href=#463 id=463 data-nosnippet>463</a>        </span><span class="kw">let </span>clauses = fragment.split(<span class="string">", "</span>).count();
+<a href=#464 id=464 data-nosnippet>464</a>        <span class="kw">let </span>declared = USER_COLUMNS.iter().filter(|c| c.erasure.is_some()).count();
+<a href=#465 id=465 data-nosnippet>465</a>        <span class="macro">assert_eq!</span>(clauses, declared);
+<a href=#466 id=466 data-nosnippet>466</a>    }
+<a href=#467 id=467 data-nosnippet>467</a>
+<a href=#468 id=468 data-nosnippet>468</a>    <span class="doccomment">/// The fragment is pinned verbatim. Not because the text matters to
+<a href=#469 id=469 data-nosnippet>469</a>    /// SurrealDB — it does not — but because this is the one place a change to
+<a href=#470 id=470 data-nosnippet>470</a>    /// what erasure writes becomes visible in a diff, and a derived statement
+<a href=#471 id=471 data-nosnippet>471</a>    /// that nobody can see is worse than the hand-written one it replaced.
+<a href=#472 id=472 data-nosnippet>472</a>    </span><span class="attr">#[test]
+<a href=#473 id=473 data-nosnippet>473</a>    </span><span class="kw">fn </span>the_shared_fragment_is_exactly_this() {
+<a href=#474 id=474 data-nosnippet>474</a>        <span class="macro">assert_eq!</span>(
+<a href=#475 id=475 data-nosnippet>475</a>            shared_erasure_fragment(),
+<a href=#476 id=476 data-nosnippet>476</a>            <span class="string">"username = $pseudonym, \
+<a href=#477 id=477 data-nosnippet>477</a>             email = $email_replacement, \
+<a href=#478 id=478 data-nosnippet>478</a>             password_hash = '', \
+<a href=#479 id=479 data-nosnippet>479</a>             mfa_enabled = false, \
+<a href=#480 id=480 data-nosnippet>480</a>             mfa_secret = NONE, \
+<a href=#481 id=481 data-nosnippet>481</a>             mfa_pending_secret = NONE, \
+<a href=#482 id=482 data-nosnippet>482</a>             last_failed_login_at = NONE, \
+<a href=#483 id=483 data-nosnippet>483</a>             locked_until = NONE, \
+<a href=#484 id=484 data-nosnippet>484</a>             metadata = {}, \
+<a href=#485 id=485 data-nosnippet>485</a>             phone_number = NONE, \
+<a href=#486 id=486 data-nosnippet>486</a>             phone_number_verified_at = NONE, \
+<a href=#487 id=487 data-nosnippet>487</a>             address = NONE, \
+<a href=#488 id=488 data-nosnippet>488</a>             directory_external_id = NONE, \
+<a href=#489 id=489 data-nosnippet>489</a>             federation_provisioned_at = NONE"
+<a href=#490 id=490 data-nosnippet>490</a>        </span>);
+<a href=#491 id=491 data-nosnippet>491</a>    }
+<a href=#492 id=492 data-nosnippet>492</a>
+<a href=#493 id=493 data-nosnippet>493</a>    <span class="attr">#[test]
+<a href=#494 id=494 data-nosnippet>494</a>    </span><span class="kw">fn </span>the_fragment_expects_exactly_two_bound_parameters() {
+<a href=#495 id=495 data-nosnippet>495</a>        <span class="macro">assert_eq!</span>(
+<a href=#496 id=496 data-nosnippet>496</a>            shared_erasure_params(),
+<a href=#497 id=497 data-nosnippet>497</a>            <span class="macro">vec!</span>[<span class="string">"pseudonym"</span>, <span class="string">"email_replacement"</span>]
+<a href=#498 id=498 data-nosnippet>498</a>        );
+<a href=#499 id=499 data-nosnippet>499</a>    }
+<a href=#500 id=500 data-nosnippet>500</a>
+<a href=#501 id=501 data-nosnippet>501</a>    <span class="attr">#[test]
+<a href=#502 id=502 data-nosnippet>502</a>    </span><span class="kw">fn </span>export_keys_are_unique_and_include_the_record_id() {
+<a href=#503 id=503 data-nosnippet>503</a>        <span class="kw">let </span>keys = export_keys();
+<a href=#504 id=504 data-nosnippet>504</a>        <span class="kw">let </span><span class="kw-2">mut </span>sorted = keys.clone();
+<a href=#505 id=505 data-nosnippet>505</a>        sorted.sort_unstable();
+<a href=#506 id=506 data-nosnippet>506</a>        sorted.dedup();
+<a href=#507 id=507 data-nosnippet>507</a>        <span class="macro">assert_eq!</span>(sorted.len(), keys.len(), <span class="string">"duplicate export key"</span>);
+<a href=#508 id=508 data-nosnippet>508</a>        <span class="macro">assert!</span>(keys.contains(<span class="kw-2">&amp;</span><span class="string">"id"</span>));
+<a href=#509 id=509 data-nosnippet>509</a>    }
+<a href=#510 id=510 data-nosnippet>510</a>
+<a href=#511 id=511 data-nosnippet>511</a>    <span class="doccomment">/// I4 twin for the gate above: an inventory that *does* carry the defect
+<a href=#512 id=512 data-nosnippet>512</a>    /// is reported, so a green `audit_declarations` means the check runs rather
+<a href=#513 id=513 data-nosnippet>513</a>    /// than that it cannot fail.
+<a href=#514 id=514 data-nosnippet>514</a>    </span><span class="attr">#[test]
+<a href=#515 id=515 data-nosnippet>515</a>    </span><span class="kw">fn </span>a_column_with_no_note_and_no_classification_would_be_reported() {
+<a href=#516 id=516 data-nosnippet>516</a>        <span class="kw">let </span>offender = UserColumn {
+<a href=#517 id=517 data-nosnippet>517</a>            name: <span class="string">"a_column_somebody_added"</span>,
+<a href=#518 id=518 data-nosnippet>518</a>            erasure: <span class="prelude-val">None</span>,
+<a href=#519 id=519 data-nosnippet>519</a>            export: <span class="prelude-val">None</span>,
+<a href=#520 id=520 data-nosnippet>520</a>            note: <span class="string">""</span>,
+<a href=#521 id=521 data-nosnippet>521</a>        };
+<a href=#522 id=522 data-nosnippet>522</a>        <span class="macro">assert!</span>(
+<a href=#523 id=523 data-nosnippet>523</a>            (offender.erasure.is_none() || offender.export.is_none()) &amp;&amp; offender.note.is_empty(),
+<a href=#524 id=524 data-nosnippet>524</a>            <span class="string">"the condition `audit_declarations` applies must hold for this shape"
+<a href=#525 id=525 data-nosnippet>525</a>        </span>);
+<a href=#526 id=526 data-nosnippet>526</a>    }
+<a href=#527 id=527 data-nosnippet>527</a>}
 </code></pre></div></section></main></body></html>

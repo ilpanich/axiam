@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["AUDIT_ACCOUNT_LOCKED","AUDIT_ACCOUNT_UNLOCKED","AUDIT_CHANGE_REPORTED","AUDIT_LOCK_INCOMPLETE","AUDIT_NOTICE_SENT","AUDIT_REPORT_RESOLVED","REVIEW_PERMISSION"],"fn":["get","list","report_email_change","unlock"],"struct":["ListReportsQuery","ReportEmailChangeRequest","ReportEmailChangeResponse","UnlockRequest","UnlockResponse"]};

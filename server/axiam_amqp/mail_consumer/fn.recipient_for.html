@@ -1,0 +1,28 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="The address a message is delivered to (SEC-055, SA-14, O-7)."><title>recipient_for in axiam_amqp::mail_consumer - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../" data-static-root-path="../../static.files/" data-current-crate="axiam_amqp" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../static.files/storage-41dd4d93.js"></script><script defer src="sidebar-items.js"></script><script defer src="../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../static.files/favicon-044be391.svg"></head><body class="rustdoc fn"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">recipient_for</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../axiam_amqp/index.html">axiam_<wbr>amqp</a><span class="version">1.7.0</span></h2></div><div class="sidebar-elems"><div id="rustdoc-modnav"><h2><a href="index.html">In axiam_<wbr>amqp::<wbr>mail_<wbr>consumer</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../index.html">axiam_amqp</a>::<wbr><a href="index.html">mail_consumer</a></div><h1>Function <span class="fn">recipient_<wbr>for</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../src/axiam_amqp/mail_consumer.rs.html#435-517">Source</a> </span></div><pre class="rust item-decl"><code>pub async fn recipient_for&lt;U: UserRepository, L: AccountLockReportRepository&gt;(
+    msg: &amp;<a class="struct" href="../struct.OutboundMailMessage.html" title="struct axiam_amqp::OutboundMailMessage">OutboundMailMessage</a>,
+    user_repo: <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.reference.html">&amp;U</a>,
+    notice_repo: <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.reference.html">&amp;L</a>,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.1/alloc/string/struct.String.html" title="struct alloc::string::String">String</a>, <a class="struct" href="struct.SendError.html" title="struct axiam_amqp::mail_consumer::SendError">SendError</a>&gt;</code></pre><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>The address a message is delivered to (SEC-055, SA-14, O-7).</p>
+<ul>
+<li><code>Notification</code>: <code>to_address</code>, an address an administrator typed into a
+notification rule; see step 5 of <a href="fn.send_with_retry_and_audit.html" title="fn axiam_amqp::mail_consumer::send_with_retry_and_audit"><code>send_with_retry_and_audit</code></a>.</li>
+<li><code>EmailChangeNotice</code> (O-7): <code>to_address</code> too, and only for this type. The
+notice exists to reach the address an account had BEFORE its email was
+changed, and by the time it is delivered the user record holds the NEW
+address: resolving the recipient from the record, as SEC-055 does for
+every other type, would hand the “this wasn’t me” link to whoever just
+changed the address. The publisher (<code>axiam-api-rest</code>’s
+<code>account_lock_reports</code> module, the type’s only producer) writes the
+previous address that it read from the user row and recorded in the
+change’s <code>email_change_notice</code> row. The user must still resolve in the
+message’s tenant (SA-14’s fail-closed rule, so a message naming no
+account sends nothing), and the exception is bound to the notice record
+(O-7b, L4): the message’s <code>change_id</code> must name a notice of the
+message’s tenant, for the same account, still unused, whose <code>old_email</code>
+is exactly <code>to_address</code>. Anything else is dropped and logged: a message
+cannot pick its own recipient, even one that passed the internal
+queue’s signature (SA-14).</li>
+<li>Every other type: the user record’s current address, whatever
+<code>to_address</code> says. A failed lookup is a send error and nothing is sent.</li>
+</ul>
+</div></details></section></div></main></body></html>

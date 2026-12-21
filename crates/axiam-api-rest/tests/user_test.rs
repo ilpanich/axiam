@@ -756,7 +756,11 @@ async fn a_self_email_change_spends_the_old_address_verification_and_reset_links
         .insert_header(("Authorization", format!("Bearer {token}")))
         .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
-        .set_json(serde_json::json!({ "email": "victim@b.example" }))
+        // A self email change carries the step-up (SB-08).
+        .set_json(serde_json::json!({
+            "email": "victim@b.example",
+            "current_password": "password12345",
+        }))
         .to_request();
     assert_eq!(test::call_service(&app, req).await.status().as_u16(), 200);
 

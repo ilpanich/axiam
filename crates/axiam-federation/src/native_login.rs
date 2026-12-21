@@ -188,6 +188,27 @@ pub struct NativeSubject {
     pub id_token_exp: i64,
 }
 
+/// What a verified native presentation established before any AXIAM user is
+/// looked up (U-2b): the provider, the mapped identity and the facts the
+/// audit record needs. Carries no token.
+#[derive(Debug, Clone)]
+pub struct NativeLinkIdentity {
+    /// The effective provider, read in full from the tenant that owns it.
+    pub config: FederationConfig,
+    /// Whether the provider is inherited from the organization.
+    pub inherited: bool,
+    /// The identity after the provider's `attribute_map`.
+    pub identity: axiam_core::models::federation_claims::MappedIdentity,
+    /// The verified issuer, exactly as the token spelled it.
+    pub issuer: String,
+    /// The listed client ID the token was issued to.
+    pub audience: String,
+    /// When the provider says the user authenticated, if it did.
+    pub upstream_auth_time: Option<chrono::DateTime<chrono::Utc>>,
+    /// The ID token's `exp`.
+    pub id_token_exp: i64,
+}
+
 /// What the token endpoint answers for a [`NativeLoginError`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativeLoginRefusal {
@@ -617,6 +638,40 @@ where
         result
     }
 
+    /// Steps 2–6 and the subject mapping of a native presentation, for the
+    /// account-linking path (U-2b): the same provider resolution, signature,
+    /// issuer, audience (`azp`-first, listed client IDs only), age, nonce,
+    /// shape and single-use replay guard as a native sign-in, then the
+    /// provider's `attribute_map` — and **nothing after it**. No user is
+    /// looked up or provisioned; the caller binds the identity to the account
+    /// that is already signed in. A token spent here is spent for sign-in too
+    /// (one replay store), and vice versa.
+    pub async fn verify_native_id_token_for_link<TR, RR>(
+        &self,
+        tenants: &TR,
+        replay: &RR,
+        tenant_id: Uuid,
+        request: &NativeIdTokenRequest<'_>,
+        now: i64,
+    ) -> Result<NativeLinkIdentity, NativeLoginError>
+    where
+        TR: TenantRepository,
+        RR: ProviderIdTokenReplayRepository,
+    {
+        let result = self
+            .verify_native_identity(tenants, replay, tenant_id, request, now)
+            .await;
+        if let Err(ref e) = result {
+            debug!(
+                tenant_id = %tenant_id,
+                reason = e.reason_code(),
+                detail = %e,
+                "native ID-token link refused"
+            );
+        }
+        result
+    }
+
     async fn verify_native_id_token_inner<TR, RR>(
         &self,
         tenants: &TR,
@@ -625,6 +680,68 @@ where
         request: &NativeIdTokenRequest<'_>,
         now: i64,
     ) -> Result<NativeSubject, NativeLoginError>
+    where
+        TR: TenantRepository,
+        RR: ProviderIdTokenReplayRepository,
+    {
+        let NativeLinkIdentity {
+            config,
+            inherited,
+            identity,
+            issuer,
+            audience,
+            upstream_auth_time,
+            id_token_exp,
+        } = self
+            .verify_native_identity(tenants, replay, tenant_id, request, now)
+            .await?;
+        let resolved = self
+            .provision_or_link_identity(tenant_id, config.id, &identity)
+            .await
+            .map_err(|e| match e {
+                FederationError::ProvisioningConflict(_) => NativeLoginError::ProvisioningConflict,
+                other => NativeLoginError::Server(other.to_string()),
+            })?;
+        axiam_auth::service::account_may_act(&resolved.user)
+            .map_err(|e| NativeLoginError::AccountRefused(e.to_string()))?;
+
+        if resolved.newly_provisioned {
+            info!(
+                target: "axiam::audit",
+                event = "federation.jit_provision",
+                tenant_id = %tenant_id,
+                provider = %config.provider,
+                user_id = %resolved.user.id,
+                source = "native_login",
+                "JIT-provisioned an AXIAM user from a native sign-in"
+            );
+        }
+
+        Ok(NativeSubject {
+            user_id: resolved.user.id,
+            tenant_id,
+            provider_id: config.id,
+            provider_tenant_id: config.tenant_id,
+            inherited,
+            provider_name: config.provider.clone(),
+            provider_kind: config.provider_kind,
+            issuer,
+            external_subject: identity.external_subject,
+            audience,
+            newly_provisioned: resolved.newly_provisioned,
+            upstream_auth_time,
+            id_token_exp,
+        })
+    }
+
+    async fn verify_native_identity<TR, RR>(
+        &self,
+        tenants: &TR,
+        replay: &RR,
+        tenant_id: Uuid,
+        request: &NativeIdTokenRequest<'_>,
+        now: i64,
+    ) -> Result<NativeLinkIdentity, NativeLoginError>
     where
         TR: TenantRepository,
         RR: ProviderIdTokenReplayRepository,
@@ -727,41 +844,15 @@ where
         // same claims are the same user.
         let identity = map_identity(config.provider_kind, &config.attribute_map, raw)
             .ok_or(NativeLoginError::SubjectUnmapped)?;
-        let resolved = self
-            .provision_or_link_identity(tenant_id, config.id, &identity)
-            .await
-            .map_err(|e| match e {
-                FederationError::ProvisioningConflict(_) => NativeLoginError::ProvisioningConflict,
-                other => NativeLoginError::Server(other.to_string()),
-            })?;
-        axiam_auth::service::account_may_act(&resolved.user)
-            .map_err(|e| NativeLoginError::AccountRefused(e.to_string()))?;
+        let upstream_auth_time = upstream_instant(claims.auth_time);
 
-        if resolved.newly_provisioned {
-            info!(
-                target: "axiam::audit",
-                event = "federation.jit_provision",
-                tenant_id = %tenant_id,
-                provider = %config.provider,
-                user_id = %resolved.user.id,
-                source = "native_login",
-                "JIT-provisioned an AXIAM user from a native sign-in"
-            );
-        }
-
-        Ok(NativeSubject {
-            user_id: resolved.user.id,
-            tenant_id,
-            provider_id: config.id,
-            provider_tenant_id: config.tenant_id,
+        Ok(NativeLinkIdentity {
+            config,
             inherited,
-            provider_name: config.provider.clone(),
-            provider_kind: config.provider_kind,
+            identity,
             issuer,
-            external_subject: identity.external_subject,
             audience,
-            newly_provisioned: resolved.newly_provisioned,
-            upstream_auth_time: upstream_instant(claims.auth_time),
+            upstream_auth_time,
             id_token_exp,
         })
     }

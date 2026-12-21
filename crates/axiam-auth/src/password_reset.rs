@@ -79,6 +79,10 @@ where
     /// B1: Seconds to wait for a `crypto_semaphore` permit before returning a
     /// 503 backpressure error. Threaded from `AuthConfig::hash_acquire_timeout_secs`.
     hash_acquire_timeout_secs: u64,
+    /// Test-only: how many times `dummy_hash_wait` ran, so a test can assert
+    /// every `initiate_reset` outcome pays the same Argon2id cost (N24).
+    #[cfg(test)]
+    dummy_verify_count: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl<U, R, F, H, S, T> PasswordResetService<U, R, F, H, S, T>
@@ -109,6 +113,8 @@ where
             refresh_token_repo,
             crypto_semaphore,
             hash_acquire_timeout_secs,
+            #[cfg(test)]
+            dummy_verify_count: Arc::default(),
         }
     }
 
@@ -117,25 +123,25 @@ where
     /// Mirrors the SEC-026 pattern already live in `AuthService::login`
     /// exactly: acquire the shared `crypto_semaphore`, run a dummy
     /// Argon2id verify against the process-wide dummy hash (`password::equalising_dummy_verify`) inside
-    /// `spawn_blocking`, and discard the result. Called from BOTH of
-    /// `initiate_reset`'s `Ok(None)` branches (unknown email, federated
-    /// user) so those responses are time-indistinguishable from the
-    /// valid-account branch — no hand-tuned fixed-duration sleep.
+    /// `spawn_blocking`, and discard the result. Called once, up front, on EVERY
+    /// `initiate_reset` outcome (N24) — including the one that mints a token —
+    /// so no outcome is distinguishable by the presence of the Argon2id cost.
+    /// No hand-tuned fixed-duration sleep.
     async fn dummy_hash_wait(&self, pepper: Option<&str>) {
+        #[cfg(test)]
+        self.dummy_verify_count
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // B1: bound this enumeration-defence dummy hash by the crypto
         // semaphore (and its timeout) so it counts against the same
         // concurrency budget as real verifies and cannot itself become an
         // un-throttled arena allocator.
         //
         // Unlike the login not-found branch, we deliberately do NOT surface a
-        // backpressure error here: `initiate_reset`'s *valid-account* branch
-        // does no Argon2 work and never touches the semaphore, so if this path
-        // returned 503 under saturation while the valid path returned
-        // `Ok(None)`, that difference would itself be a user-enumeration oracle
-        // (D-15). Instead we bound the wait by the same timeout and, if it
+        // backpressure error here: if saturation answered 503 for some
+        // outcomes and `Ok(None)` or a minted token for others, that
+        // difference would itself be a user-enumeration oracle (D-15). Instead we bound the wait by the same timeout and, if it
         // elapses, simply skip the dummy hash and return normally — the
-        // observable result (`Ok(None)`) is identical to the valid branch
-        // regardless of load. Memory stays bounded because the permit *count*
+        // observable result is unaffected by load. Memory stays bounded because the permit *count*
         // still caps concurrent arenas even when this path skips hashing.
         let acquired = tokio::time::timeout(
             std::time::Duration::from_secs(self.hash_acquire_timeout_secs),
@@ -154,14 +160,15 @@ where
     /// Initiate a password reset for the given email.
     ///
     /// Returns `Ok(Some((raw_token, user_id, expires_at)))` on success,
-    /// `Ok(None)` if the email doesn't exist or user is federated
-    /// (to prevent user enumeration).
+    /// `Ok(None)` if the email doesn't exist, the user is federated or a
+    /// directory account, or the address is not verified (SB-08) — all
+    /// answered alike to prevent user enumeration.
     ///
     /// Returns `Err(RateLimited)` if the daily limit is exceeded.
     ///
-    /// `pepper` is threaded through so the unknown-email and federated-user
-    /// branches can run the T-24-91 constant-time dummy Argon2 verify with
-    /// the same pepper the real hashing/verification call sites use.
+    /// `pepper` is threaded through so the T-24-91 dummy Argon2 verify, which
+    /// every outcome pays (N24), uses the same pepper as the real
+    /// hashing/verification call sites.
     pub async fn initiate_reset(
         &self,
         tenant_id: Uuid,
@@ -169,13 +176,20 @@ where
         expiry_hours: u32,
         pepper: Option<&str>,
     ) -> AxiamResult<Option<(String, Uuid, chrono::DateTime<chrono::Utc>)>> {
+        // N24 / T-24-91: every outcome pays exactly one Argon2id verify, taken
+        // here before the branches diverge. The dummy used to run only on the
+        // refusal branches while the branch that mints a token did no
+        // Argon2 work, so an unknown address answered one verify slower than a
+        // registered one: the equaliser was the oracle. Running it on all of
+        // them (unknown, federated, directory, unverified, and the one that
+        // mints) makes the dominant cost identical; what remains is DB work
+        // that is small beside an Argon2id verify.
+        self.dummy_hash_wait(pepper).await;
+
         // Look up user — silently return None if not found.
         let user = match self.user_repo.get_by_email(tenant_id, email).await {
             Ok(u) => u,
             Err(AxiamError::NotFound { .. }) => {
-                // T-24-91: constant-time dummy Argon2 verify so an unknown
-                // email is time-indistinguishable from a valid one.
-                self.dummy_hash_wait(pepper).await;
                 return Ok(None);
             }
             Err(e) => return Err(e),
@@ -188,9 +202,6 @@ where
             .get_by_user_id(tenant_id, user.id)
             .await?;
         if !links.is_empty() {
-            // T-24-91: same constant-time treatment as the unknown-email
-            // branch above — a federated account must not resolve faster.
-            self.dummy_hash_wait(pepper).await;
             return Ok(None);
         }
 
@@ -200,7 +211,21 @@ where
         // dummy verify included, so the request reveals no more about a
         // directory account than about whether an address exists.
         if user.is_directory_account() {
-            self.dummy_hash_wait(pepper).await;
+            return Ok(None);
+        }
+
+        // SB-08 (audit lead N1; maintainer decision D-1): a reset link is
+        // mailed only to an address the account has verified. A self-service
+        // email change clears `email_verified_at` (SEC-050) and sends the new
+        // address the first-verification mail; until that link is followed the
+        // address is not the account's recovery address, so a session that
+        // pointed the account at a mailbox it controls cannot turn that into a
+        // new password. An account that never verified its address (created
+        // `Active` by an administrator, say) verifies it first —
+        // `POST /auth/resend-verification` mails the link to the same address —
+        // or is reset by an administrator. Answered exactly as an unknown
+        // address is, dummy verify included.
+        if user.email_verified_at.is_none() {
             return Ok(None);
         }
 
@@ -336,6 +361,20 @@ where
             .user_repo
             .get_by_id(tenant_id, consumed.user_id)
             .await?;
+
+        // Wave-4 review of SB-14 (M2 d): a link mailed before the account was
+        // deleted or anonymized writes nothing onto the tombstone (no hash, no
+        // OPAQUE record, no history row), and is answered as an invalid link,
+        // before anything is written. Only the tombstones: a locked or
+        // inactive account keeps the reset as its way back in (a reset does
+        // not change the status).
+        if matches!(
+            user.status,
+            axiam_core::models::user::UserStatus::Deleted
+                | axiam_core::models::user::UserStatus::Anonymized
+        ) {
+            return Err(AuthError::ResetTokenInvalid.into());
+        }
 
         // Federated users cannot reset passwords.
         let links = self
@@ -516,11 +555,13 @@ mod tests {
         }
     }
 
+    /// A user whose address is verified: a reset is mailed only to a
+    /// verified address (SB-08).
     async fn create_test_user(
         user_repo: &SurrealUserRepository<Db>,
         tenant_id: Uuid,
     ) -> axiam_core::models::user::User {
-        user_repo
+        let user = user_repo
             .create(CreateUser {
                 tenant_id,
                 username: "testuser".into(),
@@ -528,6 +569,25 @@ mod tests {
                 password: "OldPassw0rd!Strong".into(),
                 metadata: None,
             })
+            .await
+            .unwrap();
+        mark_email_verified(user_repo, tenant_id, user.id).await
+    }
+
+    async fn mark_email_verified(
+        user_repo: &SurrealUserRepository<Db>,
+        tenant_id: Uuid,
+        user_id: Uuid,
+    ) -> axiam_core::models::user::User {
+        user_repo
+            .update(
+                tenant_id,
+                user_id,
+                UpdateUser {
+                    email_verified_at: Some(Some(Utc::now())),
+                    ..Default::default()
+                },
+            )
             .await
             .unwrap()
     }
@@ -665,6 +725,52 @@ mod tests {
             .unwrap();
 
         assert!(result.is_none());
+    }
+
+    /// SB-08 (audit lead N1): no reset link for an address the account has
+    /// not verified — a self-service email change leaves the new address
+    /// unverified until its verification link is followed.
+    #[tokio::test]
+    async fn initiate_reset_returns_none_for_unverified_address() {
+        let (
+            user_repo,
+            token_repo,
+            fed_repo,
+            hist_repo,
+            session_repo,
+            refresh_token_repo,
+            tid,
+            user,
+        ) = full_setup().await;
+        user_repo
+            .update(
+                tid,
+                user.id,
+                UpdateUser {
+                    email_verified_at: Some(None),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let svc = PasswordResetService::new(
+            user_repo,
+            token_repo.clone(),
+            fed_repo,
+            hist_repo,
+            session_repo,
+            refresh_token_repo,
+            Arc::new(Semaphore::new(4)),
+            5,
+        );
+
+        let result = svc.initiate_reset(tid, &user.email, 1, None).await.unwrap();
+        assert!(result.is_none(), "no token for an unverified address");
+        assert_eq!(
+            token_repo.count_today(tid, user.id).await.unwrap(),
+            0,
+            "nothing was minted"
+        );
     }
 
     #[tokio::test]
@@ -1445,9 +1551,81 @@ mod tests {
         );
     }
 
+    /// N24 (SB-12): every `initiate_reset` outcome pays exactly one Argon2id
+    /// verify, so the three branches (unknown address, known-but-unverified
+    /// address, verified address that gets a token) cannot be told apart by
+    /// the presence of that cost. Structural, not wall-clock: counts the
+    /// dummy verifies per branch.
+    #[tokio::test]
+    async fn initiate_reset_runs_one_dummy_verify_on_every_branch() {
+        use std::sync::atomic::Ordering;
+
+        let (
+            user_repo,
+            token_repo,
+            fed_repo,
+            hist_repo,
+            session_repo,
+            refresh_token_repo,
+            tid,
+            verified,
+        ) = full_setup().await;
+        let unverified = user_repo
+            .create(CreateUser {
+                tenant_id: tid,
+                username: "unverified-n24".into(),
+                email: "unverified-n24@example.com".into(),
+                password: "OldPassw0rd!Strong".into(),
+                metadata: None,
+            })
+            .await
+            .unwrap();
+        user_repo
+            .update(
+                tid,
+                unverified.id,
+                UpdateUser {
+                    email_verified_at: Some(None),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let svc = PasswordResetService::new(
+            user_repo,
+            token_repo,
+            fed_repo,
+            hist_repo,
+            session_repo,
+            refresh_token_repo,
+            Arc::new(Semaphore::new(4)),
+            5,
+        );
+
+        let mut per_branch = Vec::new();
+        for (label, email, expect_token) in [
+            ("unknown", "nobody-n24@example.com", false),
+            ("unverified", unverified.email.as_str(), false),
+            ("verified", verified.email.as_str(), true),
+        ] {
+            let before = svc.dummy_verify_count.load(Ordering::SeqCst);
+            let out = svc.initiate_reset(tid, email, 1, None).await.unwrap();
+            assert_eq!(out.is_some(), expect_token, "{label}: outcome");
+            per_branch.push((
+                label,
+                svc.dummy_verify_count.load(Ordering::SeqCst) - before,
+            ));
+        }
+        assert_eq!(
+            per_branch,
+            vec![("unknown", 1), ("unverified", 1), ("verified", 1)],
+            "every branch must pay exactly one dummy Argon2id verify"
+        );
+    }
+
     /// T-24-91 statistical timing test: sample the ineligible/unknown and
-    /// federated `Ok(None)` branches (both now run the constant-time
-    /// `dummy_hash_wait`) alongside the valid-account branch, and assert
+    /// federated `Ok(None)` branches (every branch runs the constant-time
+    /// `dummy_hash_wait` since N24) alongside the valid-account branch, and assert
     /// the ineligible branches are never anomalously fast relative to the
     /// valid branch — the exact enumeration side-channel this task closes
     /// (an attacker timing responses to distinguish "unknown email" from
@@ -1517,6 +1695,7 @@ mod tests {
                 })
                 .await
                 .unwrap();
+            let user = mark_email_verified(&user_repo, tid, user.id).await;
             let start = Instant::now();
             let result = svc.initiate_reset(tid, &user.email, 1, None).await.unwrap();
             valid_samples.push(start.elapsed());
@@ -1638,5 +1817,76 @@ mod tests {
             "unknown-email and federated-user branches diverged too far: \
              mean_unknown={mean_unknown:?}, mean_fed={mean_fed:?}"
         );
+    }
+
+    /// Wave-4 review of SB-14 (M2 d): a reset link minted before the account
+    /// was deleted (here: one the tombstone's own token deletion missed, as a
+    /// mint racing it would) writes nothing onto the tombstone — no password,
+    /// no history row, no OPAQUE record — and is answered as an invalid link.
+    #[tokio::test]
+    async fn m2d_a_reset_confirmed_after_the_delete_writes_nothing() {
+        let (
+            user_repo,
+            token_repo,
+            fed_repo,
+            hist_repo,
+            session_repo,
+            refresh_token_repo,
+            tid,
+            user,
+        ) = full_setup().await;
+        user_repo.delete(tid, user.id).await.unwrap();
+        let tombstone = user_repo.get_by_id(tid, user.id).await.unwrap();
+        let raw = "m2d-raw-reset-token";
+        token_repo
+            .create(CreatePasswordResetToken {
+                tenant_id: tid,
+                user_id: user.id,
+                token_hash: token::hash_refresh_token(raw),
+                expires_at: Utc::now() + Duration::hours(1),
+            })
+            .await
+            .unwrap();
+        let history_before = hist_repo.get_recent(tid, user.id, 50).await.unwrap().len();
+        let svc = PasswordResetService::new(
+            user_repo.clone(),
+            token_repo,
+            fed_repo,
+            hist_repo.clone(),
+            session_repo,
+            refresh_token_repo,
+            Arc::new(Semaphore::new(4)),
+            5,
+        );
+
+        let result = svc
+            .confirm_reset(
+                tid,
+                raw,
+                "Nn1!AfterTheDelete",
+                &relaxed_policy(),
+                None,
+                None,
+            )
+            .await;
+        let after = user_repo.get_by_id(tid, user.id).await.unwrap();
+        let history_after = hist_repo.get_recent(tid, user.id, 50).await.unwrap().len();
+        eprintln!(
+            "m2d observed: {result:?}; hash changed {}, history {history_before} -> \
+             {history_after}, status {:?}",
+            after.password_hash != tombstone.password_hash,
+            after.status
+        );
+        assert!(
+            matches!(
+                &result,
+                Err(AxiamError::Validation { message })
+                    if *message == AuthError::ResetTokenInvalid.to_string()
+            ),
+            "answered as an invalid link: {result:?}"
+        );
+        assert_eq!(after.password_hash, tombstone.password_hash, "no password");
+        assert_eq!(history_after, history_before, "no history row");
+        assert_eq!(after.status, axiam_core::models::user::UserStatus::Deleted);
     }
 }

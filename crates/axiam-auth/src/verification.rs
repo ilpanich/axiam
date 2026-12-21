@@ -5,6 +5,7 @@ use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::email_verification::{
     CreateEmailVerificationToken, EmailVerificationRedemption,
 };
+use axiam_core::models::mail::{MailType, OutboundMailMessage};
 use axiam_core::models::user::{User, UserStatus};
 use axiam_core::repository::{
     EmailVerificationTokenRepository, FederationLinkRepository, UserRepository,
@@ -20,6 +21,41 @@ const MAX_RESENDS_PER_DAY: u64 = 2;
 
 /// Default token expiry in hours.
 const TOKEN_EXPIRY_HOURS: i64 = 24;
+
+/// The activation mail for a token already minted: one builder for the two
+/// senders — `POST /auth/resend-verification` and a sign-in refused because the
+/// account is still pending (U-5) — so the mail is byte-for-byte the same.
+///
+/// The `action_url` is absolute: a mail client has no origin to resolve a
+/// relative link against.
+#[must_use]
+pub fn verification_mail(
+    config: &crate::config::AuthConfig,
+    tenant_id: Uuid,
+    org_id: Uuid,
+    user_id: Uuid,
+    email: &str,
+    raw_token: &str,
+    expires_at: chrono::DateTime<Utc>,
+) -> OutboundMailMessage {
+    let verify_url = config.public_link(&format!(
+        "/auth/verify-email?token={raw_token}&tenant_id={tenant_id}"
+    ));
+    OutboundMailMessage {
+        mail_type: MailType::EmailVerification,
+        tenant_id,
+        org_id,
+        user_id,
+        to_address: email.to_owned(),
+        template_context: serde_json::json!({
+            "token": raw_token,
+            "action_url": verify_url,
+            "expiry_time": expires_at.to_rfc3339(),
+        }),
+        attempt_count: 0,
+        enqueued_at: Utc::now(),
+    }
+}
 
 /// Email verification service.
 ///

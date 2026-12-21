@@ -1,6 +1,7 @@
 //! SurrealDB repository implementations.
 
 mod account_deletion;
+mod account_lock_report;
 mod amqp_nonce_replay;
 mod audit;
 mod ca_certificate;
@@ -18,6 +19,7 @@ mod export_job;
 mod federation_config;
 mod federation_id_token_replay;
 mod federation_link;
+mod federation_link_invitation;
 mod federation_login_state;
 mod group;
 mod mail_cap;
@@ -73,6 +75,7 @@ mod webhook;
 pub use account_deletion::{
     CancelOutcome, OwedErasureRecord, PurgeClaimOutcome, SurrealAccountDeletionRepository,
 };
+pub use account_lock_report::SurrealAccountLockReportRepository;
 pub use amqp_nonce_replay::SurrealAmqpNonceRepository;
 pub use audit::SurrealAuditLogRepository;
 pub use ca_certificate::SurrealCaCertificateRepository;
@@ -90,6 +93,7 @@ pub use export_job::SurrealExportJobRepository;
 pub use federation_config::SurrealFederationConfigRepository;
 pub use federation_id_token_replay::SurrealProviderIdTokenReplayRepository;
 pub use federation_link::SurrealFederationLinkRepository;
+pub use federation_link_invitation::SurrealFederationLinkInvitationRepository;
 pub use federation_login_state::SurrealFederationLoginStateRepository;
 pub use group::SurrealGroupRepository;
 pub use mds::SurrealMdsRepository;
@@ -107,7 +111,7 @@ pub use oauth2_registration_token::SurrealOAuth2RegistrationTokenRepository;
 pub use opaque_credential::SurrealOpaqueCredentialRepository;
 pub use opaque_directory::{CHANGED_SINCE_READ as OPAQUE_DIRECTORY_CHANGED, OpaqueDirectoryClaim};
 pub use opaque_server_setup::SurrealOpaqueServerSetupRepository;
-pub use organization::SurrealOrganizationRepository;
+pub use organization::{ORGANIZATION_HAS_TENANTS, SurrealOrganizationRepository};
 pub use password_history::SurrealPasswordHistoryRepository;
 pub use password_reset_token::SurrealPasswordResetTokenRepository;
 pub use permission::SurrealPermissionRepository;
@@ -138,7 +142,10 @@ pub use ssf_event_buffer::SurrealSsfEventBufferRepository;
 pub use ssf_step_up::SurrealSsfStepUpRepository;
 pub use ssf_stream::SurrealSsfStreamRepository;
 pub use sso_handoff_code::SurrealSsoHandoffCodeRepository;
-pub use tenant::{PendingPurgeRecord, SurrealTenantRepository};
+pub use tenant::{
+    ORGANIZATION_BEING_DELETED, ORGANIZATION_SCOPE_NOT_DELETABLE, PendingPurgeRecord,
+    SurrealTenantRepository,
+};
 pub use user::SurrealUserRepository;
 pub use webauthn_attestation_policy::SurrealWebauthnAttestationPolicyRepository;
 pub use webauthn_credential::SurrealWebauthnCredentialRepository;

@@ -390,10 +390,10 @@ async fn login_locked_user() {
 
     match &err {
         AxiamError::AuthenticationFailed { reason } => {
-            assert!(
-                reason.contains("locked"),
-                "expected 'locked' in reason: {reason}"
-            );
+            // U-5: a correct password on a locked account answers as a wrong
+            // one does; the status is audited, never named to the caller.
+            assert_eq!(reason, "invalid credentials");
+            assert!(!reason.contains("locked"), "the status leaked: {reason}");
         }
         _ => panic!("expected AuthenticationFailed, got another variant"),
     }
@@ -441,10 +441,10 @@ async fn login_inactive_user() {
 
     match &err {
         AxiamError::AuthenticationFailed { reason } => {
-            assert!(
-                reason.contains("inactive"),
-                "expected 'inactive' in reason: {reason}"
-            );
+            // U-5: a correct password on a inactive account answers as a wrong
+            // one does; the status is audited, never named to the caller.
+            assert_eq!(reason, "invalid credentials");
+            assert!(!reason.contains("inactive"), "the status leaked: {reason}");
         }
         _ => panic!("expected AuthenticationFailed, got another variant"),
     }
@@ -1216,7 +1216,10 @@ async fn refresh_locked_user_fails() {
 
     match &err {
         AxiamError::AuthenticationFailed { reason } => {
-            assert!(reason.contains("locked"), "expected 'locked': {reason}");
+            // U-5: a refresh of a session whose account was locked answers
+            // generically too (post-session, so not an enumeration surface, but
+            // one answer for every refused status).
+            assert_eq!(reason, "invalid credentials");
         }
         _ => panic!("expected AuthenticationFailed, got another variant"),
     }
@@ -1322,7 +1325,7 @@ async fn refresh_inactive_user_fails() {
         .unwrap_err();
     match &err {
         AxiamError::AuthenticationFailed { reason } => {
-            assert!(reason.contains("inactive"), "expected 'inactive': {reason}");
+            assert_eq!(reason, "invalid credentials");
         }
         _ => panic!("expected AuthenticationFailed, got another variant"),
     }
@@ -2267,7 +2270,7 @@ async fn login_mfa_not_enforced_no_mfa_returns_success() {
 }
 
 #[tokio::test]
-async fn login_mfa_enforced_federated_user_skips_enforcement() {
+async fn login_mfa_enforced_local_password_of_federated_user_is_held_at_mfa_setup() {
     let (user_repo, session_repo, fed_repo, refresh_token_repo, org_id, tenant_id, user_id, db) =
         setup().await;
     let svc = AuthService::new(
@@ -2324,7 +2327,9 @@ async fn login_mfa_enforced_federated_user_skips_enforcement() {
         .await
         .unwrap();
 
-    // Login with MFA enforced — federated user should skip enforcement.
+    // SB-09 (N4, D-5): a LOCAL password sign-in of a federation-linked account
+    // faces the enforced MFA like any local account. (Federated sign-ins do
+    // not pass through `login`; see the REST federated-sign-in pin.)
     let result = svc
         .login(LoginInput {
             tenant_id,
@@ -2340,8 +2345,8 @@ async fn login_mfa_enforced_federated_user_skips_enforcement() {
         .unwrap();
 
     assert!(
-        matches!(result, LoginResult::Success(_)),
-        "expected Success for federated user"
+        matches!(result, LoginResult::MfaSetupRequired(_)),
+        "a local sign-in of a federation-linked account must be held at MFA setup"
     );
 }
 
@@ -4374,12 +4379,7 @@ async fn sr11_1_a_sign_in_landing_during_a_reset_leaves_no_session() {
         5,
     );
 
-    let email = users
-        .get_by_id(tenant_id, user_id)
-        .await
-        .unwrap()
-        .email
-        .clone();
+    let email = verified_email(&users, tenant_id, user_id).await;
     let (raw_token, _, _) = svc
         .initiate_reset(tenant_id, &email, 1, None)
         .await
@@ -4976,12 +4976,7 @@ async fn sr16_1_a_reset_between_the_rotations_consume_and_create_leaves_no_sessi
         Arc::new(tokio::sync::Semaphore::new(4)),
         5,
     );
-    let email = w
-        .users
-        .get_by_id(w.tenant_id, w.user_id)
-        .await
-        .unwrap()
-        .email;
+    let email = verified_email(&w.users, w.tenant_id, w.user_id).await;
     let (raw_reset, _, _) = reset
         .initiate_reset(w.tenant_id, &email, 1, None)
         .await
@@ -5049,12 +5044,7 @@ async fn qr17_1_a_rotation_committed_after_a_reset_and_its_revocations_does_not_
         Arc::new(tokio::sync::Semaphore::new(4)),
         5,
     );
-    let email = w
-        .users
-        .get_by_id(w.tenant_id, w.user_id)
-        .await
-        .unwrap()
-        .email;
+    let email = verified_email(&w.users, w.tenant_id, w.user_id).await;
     let (raw_reset, _, _) = reset
         .initiate_reset(w.tenant_id, &email, 1, None)
         .await
@@ -6034,4 +6024,25 @@ async fn qr17_a_failed_pending_clear_leaves_no_session_live() {
         refreshed.is_err(),
         "no session survives the reset, whichever write failed"
     );
+}
+
+/// Mark the account's address verified and return it: a password reset is
+/// mailed only to a verified address (SB-08).
+async fn verified_email<U: axiam_core::repository::UserRepository>(
+    users: &U,
+    tenant_id: Uuid,
+    user_id: Uuid,
+) -> String {
+    users
+        .update(
+            tenant_id,
+            user_id,
+            axiam_core::models::user::UpdateUser {
+                email_verified_at: Some(Some(chrono::Utc::now())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .email
 }

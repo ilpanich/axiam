@@ -243,6 +243,7 @@ async fn the_client_lookup_with_context_answers_as_the_three_reads() {
             browser_sso: false,
             allowed_resources: Vec::new(),
             managed_by: ManagedBy::Admin,
+            registered_with_initial_access_token: false,
             ciba: Default::default(),
             default_idp: None,
         })

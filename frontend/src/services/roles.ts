@@ -62,6 +62,20 @@ export interface RoleAssignment {
   inherit?: boolean;
 }
 
+/**
+ * One row of `GET /users/{id}/roles`: an assignment plus where it comes from.
+ *
+ * `source: "direct"` rows were assigned to the user and can be unassigned from
+ * the user; `source: "group"` rows reach the user through `group_id` and are
+ * removed from the group. A role held both ways appears as two rows.
+ */
+export interface UserRoleAssignment extends RoleAssignment {
+  /** Absent on a server older than the field: read it as `"direct"`. */
+  source?: "direct" | "group";
+  group_id?: string | null;
+  group_name?: string | null;
+}
+
 /** `inherit`, with absent read as `true` — the server's own reading. */
 export function assignmentInherits(a: { inherit?: boolean }): boolean {
   return a.inherit !== false;
@@ -223,8 +237,8 @@ export const roleService = {
     fetchAllPages<RoleUserAssignment>(`/api/v1/roles/${roleId}/users`),
 
   /** List a user's role assignments, including roles reaching them via a group. */
-  listByUser: (userId: string): Promise<RoleAssignment[]> =>
-    fetchAllPages<RoleAssignment>(`/api/v1/users/${userId}/roles`),
+  listByUser: (userId: string): Promise<UserRoleAssignment[]> =>
+    fetchAllPages<UserRoleAssignment>(`/api/v1/users/${userId}/roles`),
 
   /**
    * Assign a role to a user, optionally scoped to a resource.

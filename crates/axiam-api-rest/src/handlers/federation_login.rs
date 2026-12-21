@@ -48,6 +48,9 @@ const OIDC_FORM_CALLBACK_PATH: &str = "/api/v1/auth/federation/oidc/callback/for
 #[cfg(feature = "saml")]
 const SAML_FORM_ACS_PATH: &str = "/api/v1/auth/federation/saml/acs/form";
 
+/// The SPA route every OIDC / OAuth2 provider's redirect lands on.
+const SPA_SSO_CALLBACK_PATH: &str = "/auth/sso/callback";
+
 /// Query parameter carrying a handoff code back into the SPA.
 const HANDOFF_QUERY_PARAM: &str = "axiam_handoff";
 
@@ -844,6 +847,26 @@ pub async fn sso_handoff_public<C: Connection + Clone>(
             reason: "user not found after federation login".into(),
         })?;
 
+    // Wave-4 review of SB-14 (L3): the account may have been locked,
+    // deactivated or deleted in the minute since the code was minted; the
+    // redemption asks what every federated sign-in asks. A refusal is recorded
+    // (U-5: the status goes to the audit trail) and answered as a spent code.
+    if state
+        .auth_service
+        .admit_federated_account(
+            &user,
+            "federation_handoff",
+            crate::extractors::client_info::client_ip(&http_req).as_deref(),
+        )
+        .await
+        .is_err()
+    {
+        return Err(AxiamError::AuthenticationFailed {
+            reason: "handoff code not found or expired".into(),
+        }
+        .into());
+    }
+
     // The `login.post_auth` gate already fired when the code was minted — the
     // moment the IdP verified the credentials. Firing it again here would ask
     // a reactor to adjudicate the same sign-in twice.
@@ -1012,6 +1035,7 @@ pub async fn oauth2_start_public<C: Connection + Clone>(
             // #838 — recorded for symmetry; a plain-OAuth2 provider asserts no
             // instant, so `check_fresh` has nothing to compare on this path.
             reauthenticate_after: b.reauthenticate.then(chrono::Utc::now),
+            link_user_id: None,
         })
         .await?;
 
@@ -1386,7 +1410,7 @@ pub(crate) async fn consume_login_state<C: Connection + Clone>(
     state: &AppState<C>,
     value: &str,
 ) -> Result<FederationLoginState, AxiamApiError> {
-    state
+    let row = state
         .federation
         .federation_login_state_repo
         .consume_by_state(value)
@@ -1395,7 +1419,18 @@ pub(crate) async fn consume_login_state<C: Connection + Clone>(
             AxiamApiError(AxiamError::AuthenticationFailed {
                 reason: "state not found or expired".into(),
             })
-        })
+        })?;
+    // U-2b — a row an account-linking start wrote is never a sign-in. It is
+    // consumed (burned) and refused, as an unknown state is: whoever holds a
+    // link's `state` and `code` must not be able to sign in with them, nor
+    // spend another account's link here.
+    if row.link_user_id.is_some() {
+        warn!("refused to complete a sign-in with an account-linking state row (U-2b)");
+        return Err(AxiamApiError(AxiamError::AuthenticationFailed {
+            reason: "state not found or expired".into(),
+        }));
+    }
+    Ok(row)
 }
 
 /// Recover the `(organization, tenant)` pair for a stored login state row.
@@ -1530,6 +1565,98 @@ pub(crate) fn idp_redirect_uri_for<C: Connection + Clone>(
     Ok((spa_redirect_uri.to_string(), None))
 }
 
+/// The URLs an operator registers at an identity provider (U-2a).
+///
+/// `GET /api/v1/federation-configs/callback-urls`. Built by the server from the
+/// same two values that decide where a sign-in may return —
+/// `AuthConfig::effective_issuer()` and `AXIAM__AUTH__SSO_SPA_ORIGINS` — so what
+/// the admin UI shows is by construction what [`require_deployment_spa_origin`]
+/// will accept. Contains no secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct FederationCallbackUrlsResponse {
+    /// OIDC and OAuth2 providers (Google, Microsoft, GitHub, Facebook, generic):
+    /// the SPA callback route on the issuer's origin first, then on each
+    /// origin in `AXIAM__AUTH__SSO_SPA_ORIGINS`. Register the one for the
+    /// address users sign in from.
+    pub spa_callback_urls: Vec<String>,
+    /// Sign in with Apple (`response_mode=form_post`): the server endpoint
+    /// Apple posts to. `null` when the issuer is not a usable HTTPS origin.
+    pub oidc_form_post_url: Option<String>,
+    /// SAML providers: the assertion consumer service URL. `null` when the
+    /// issuer is not a usable HTTPS origin, or this build has no SAML.
+    pub saml_acs_url: Option<String>,
+}
+
+/// The response over the two configuration values it reads, so it can be tested
+/// without an `AppState`.
+fn callback_urls_for(issuer: &str, extra_origins: &[String]) -> FederationCallbackUrlsResponse {
+    let mut origins: Vec<String> = Vec::new();
+    for origin in std::iter::once(issuer)
+        .chain(extra_origins.iter().map(String::as_str))
+        .filter_map(origin_of)
+    {
+        if !origins.contains(&origin) {
+            origins.push(origin);
+        }
+    }
+    let server_url = |path: &str| {
+        let url = format!("{}{path}", issuer.trim_end_matches('/'));
+        validate_redirect_uri(&url).ok().map(|_| url)
+    };
+    FederationCallbackUrlsResponse {
+        spa_callback_urls: origins
+            .into_iter()
+            .map(|o| format!("{o}{SPA_SSO_CALLBACK_PATH}"))
+            .collect(),
+        oidc_form_post_url: server_url(OIDC_FORM_CALLBACK_PATH),
+        #[cfg(feature = "saml")]
+        saml_acs_url: server_url(SAML_FORM_ACS_PATH),
+        #[cfg(not(feature = "saml"))]
+        saml_acs_url: None,
+    }
+}
+
+/// `GET /api/v1/federation-configs/callback-urls`
+#[utoipa::path(
+    get,
+    path = "/api/v1/federation-configs/callback-urls",
+    tag = "federation",
+    responses(
+        (status = 200, description = "The redirect / callback URLs to register at an \
+            identity provider, built from this deployment's issuer and SPA origins",
+         body = FederationCallbackUrlsResponse),
+    ),
+    security(("bearer" = []))
+)]
+pub async fn federation_callback_urls<C: Connection + Clone>(
+    user: crate::extractors::auth::AuthenticatedUser,
+    authz: crate::authz::AuthzData,
+    state: web::Data<AppState<C>>,
+) -> Result<HttpResponse, AxiamApiError> {
+    // The audience of the forms that show it: whoever can create a provider or
+    // edit one. A caller with neither gets the create refusal.
+    if crate::authz::RequirePermission::new("federation:create", Uuid::nil())
+        .check(&user, authz.get_ref().as_ref())
+        .await
+        .is_err()
+    {
+        crate::authz::RequirePermission::new("federation:update", Uuid::nil())
+            .check(&user, authz.get_ref().as_ref())
+            .await
+            .map_err(|_| {
+                AxiamApiError(AxiamError::AuthorizationDenied {
+                    reason: "missing permission federation:create".into(),
+                    action: Some("federation:create".into()),
+                    resource_id: None,
+                })
+            })?;
+    }
+    Ok(HttpResponse::Ok().json(callback_urls_for(
+        state.auth_config.effective_issuer(),
+        &state.auth_config.sso_spa_origins,
+    )))
+}
+
 /// The ACS URL a SAML IdP should be pointed at for this deployment.
 #[cfg(feature = "saml")]
 pub(crate) fn saml_acs_url<C: Connection + Clone>(
@@ -1545,6 +1672,36 @@ mod tests {
     /// #835 (D-N29) — a cross-site return carries the consumed start `state`
     /// after its own parameters, so the SPA can match it to the sign-in it
     /// started; the redirect URI's own query is kept.
+    #[test]
+    fn callback_urls_list_the_issuer_origin_then_each_configured_spa_origin() {
+        let urls = callback_urls_for(
+            "https://iam.example.com/",
+            &[
+                "https://spa.example.com".into(),
+                "https://iam.example.com:443/".into(),
+            ],
+        );
+        assert_eq!(
+            urls.spa_callback_urls,
+            vec![
+                "https://iam.example.com/auth/sso/callback",
+                "https://spa.example.com/auth/sso/callback",
+            ]
+        );
+        assert_eq!(
+            urls.oidc_form_post_url.as_deref(),
+            Some("https://iam.example.com/api/v1/auth/federation/oidc/callback/form")
+        );
+    }
+
+    #[test]
+    fn an_issuer_that_cannot_receive_a_form_post_yields_no_server_urls() {
+        let urls = callback_urls_for("not a url", &[]);
+        assert!(urls.spa_callback_urls.is_empty());
+        assert_eq!(urls.oidc_form_post_url, None);
+        assert_eq!(urls.saml_acs_url, None);
+    }
+
     #[test]
     fn a_cross_site_return_carries_the_start_state() {
         let target = spa_return_target(

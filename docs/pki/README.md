@@ -966,13 +966,21 @@ else's key rather than mint your own:
   read off the CSR itself, not accepted as separate request fields — the
   certificate says what the CSR asked for its name and key to be, and there
   is no second place for those two facts to disagree.
-- **`subjectAltName`, `keyUsage` and `extendedKeyUsage` requests are refused
-  outright, all three — not silently dropped.** A `Server` certificate's names
+- **Any requested extension other than `basicConstraints` and the key's own
+  `subjectKeyIdentifier` is refused outright — not silently dropped.** That
+  covers `subjectAltName`, `keyUsage`, `extendedKeyUsage`, CRL distribution
+  points, authority information access, certificate policies, the Microsoft
+  certificate template extensions Windows `certreq` adds, and any private OID.
+  A `subjectKeyIdentifier` — which OpenSSL and `certreq` add by default — is
+  accepted when its value is the key's identifier (SHA-1 of the public key, as
+  OpenSSL, Windows and Vault compute it, or SHA-256 truncated to 160 bits as
+  RFC 7093 and Go compute it); any other value is refused, so a leaf never
+  carries an identifier you chose, whichever custodian signs it. A `Server` certificate's names
   go in the request's `subject_alt_names` field, never in the CSR, and its
   usages are AXIAM's profile. A CSR asking for any of them
   is rejected with `400` before signing, on any custodian. This is stricter
   than it needs to be for the in-process signer, which would simply overwrite
-  them — but under Vault custody, `sign-verbatim` honours exactly these three
+  them — but under Vault custody, `sign-verbatim` honours the CSR's key usage
   extensions when the CSR carries them, discarding whatever AXIAM's request
   otherwise says about key usage. Silently stripping the extensions would
   therefore keep the promise "a CSR's requested extensions never reach the
@@ -981,7 +989,17 @@ else's key rather than mint your own:
   promise true everywhere, at the cost of asking you to submit a plainer CSR.
   `basicConstraints` needs no such rule: a CA-requesting CSR comes back a
   leaf either way, since the in-process path overwrites it and Vault ignores
-  it.
+  it. As a second line, every issued leaf — generated or CSR-signed, on
+  every custodian — is checked against AXIAM's leaf profile before it is
+  stored: not a CA, and no extension other than basicConstraints, key usage,
+  extended key usage, subjectAltName, subject and authority key identifiers,
+  CRL distribution points, Freshest CRL, authority information access and
+  certificate policies. The list is strict and was not measured against a
+  real Vault's output, so one unexpected extension stops issuance under that
+  CA until the profile is reviewed. Under `vault_pki`, a leaf that fails the
+  check is also **revoked in Vault** (which keeps what `sign-verbatim`
+  issues) before the request fails; if Vault cannot be reached, the serial is
+  logged for revocation by hand.
 - **Key policy is enforced on the actual key, not its label.** The CSR's
   public key must be Ed25519, ECDSA on P-384 or P-521 (signed with SHA-256,
   SHA-384 or SHA-512 — `openssl req` uses SHA-256 unless told otherwise), or
@@ -1198,6 +1216,28 @@ If you have set `CLIENT_AUTH` or `CLIENT_CA_PATH` yourself, AXIAM fills in only
 what you left unset and logs what it did. A `required` you configured is never
 relaxed to `optional`, and a bundle you curated is never replaced with one
 assembled from database rows.
+
+That holds at runtime too, not only at boot. When the listener was built from a
+`CLIENT_CA_PATH` of your own, flagging or un-flagging a CA re-reads **your**
+bundle rather than installing the flagged set, exactly as the next start would
+— so a flagged CA is trusted only if your bundle carries it, and an edit you
+made to your bundle is picked up by the next flag change. That includes a
+`CLIENT_CA_PATH` that names the very file the flagged-CA bundle would be written
+to (`client-ca-bundle.pem` beside `CERT_PATH`, or `CLIENT_CA_BUNDLE_PATH`):
+whether the path is yours is decided from your configuration before boot
+touches anything, and a file you named is never written — boot logs a warning
+that the flagged CAs are not trusted, and every reload re-reads your file.
+
+Under `CLIENT_AUTH=required`, un-flagging the last CA when the listener reads
+the flagged-CA bundle **fails closed**: the listener keeps requesting a client
+certificate and refuses every one (`trusted_anchors: 0`) until a CA is flagged
+again. It neither keeps trusting the CA you just un-flagged nor drops
+`required` to "no certificate requested". Boot is stricter still and unchanged:
+it refuses to start under `required` with no anchors, so after a restart in
+that state the server does not come up until a CA is flagged or `CLIENT_AUTH`
+is changed. Earlier releases let a flag change replace your bundle, drop
+`required` to "no certificate requested", or keep the un-flagged CA trusted
+until the next restart (audit lead N19, wave-5 review).
 
 ### The private key never leaves its custodian
 

@@ -203,6 +203,10 @@ pub struct DeviceAuthorizationService<DG, RT, UR> {
     /// SA-18 (N15) — see [`crate::roles_claim`]. Read only when the device
     /// grant carries the `roles` scope.
     role_source: crate::roles_claim::SharedRoleSource,
+    /// X1 / SB-18 (N17) — the `token.pre_issue` interceptor chain. A field
+    /// rather than an `Option`, for the reason `TokenService::reactor_gate` is:
+    /// a deployment without reactors holds the no-op gate.
+    reactor_gate: axiam_core::models::reactor::SharedReactorGate,
 }
 
 impl<DG, RT, UR> DeviceAuthorizationService<DG, RT, UR>
@@ -231,7 +235,19 @@ where
             verification_uri,
             scope_policy: crate::scope_ceiling::unwired(),
             role_source: crate::roles_claim::unwired(),
+            reactor_gate: axiam_core::models::reactor::noop_reactor_gate(),
         }
+    }
+
+    /// Install the reactor gate (X1, SB-18). Until one is installed the no-op
+    /// gate answers every event with `allow`.
+    #[must_use]
+    pub fn with_reactor_gate(
+        mut self,
+        gate: axiam_core::models::reactor::SharedReactorGate,
+    ) -> Self {
+        self.reactor_gate = gate;
+        self
     }
 
     /// Install the role source for the `roles` claim (SA-18). Until one is
@@ -492,6 +508,21 @@ where
             return Err(refused());
         }
 
+        // X1 / SB-18 (N17, D-3) — the device grant mints an access token, so
+        // `token.pre_issue` runs. Before the refresh token is written, so a
+        // veto leaves no credential behind; the grant is already `Redeemed`, as
+        // for every other refusal after the approval is spent, so the device
+        // starts a new flow.
+        let ext = crate::token::run_pre_issue_gate(
+            &self.reactor_gate,
+            tenant_id,
+            &user.id.to_string(),
+            "user",
+            client.client_id(),
+            &redeemed.scopes,
+        )
+        .await?;
+
         // SA-18 (N15) — the `roles` claim when the approved scopes carry it. Read
         // before the refresh token is written, so a failed read mints nothing.
         let roles = crate::roles_claim::roles_claim(
@@ -578,6 +609,7 @@ where
         .scopes(&redeemed.scopes)
         .roles(roles)
         .cnf(client.cnf.clone())
+        .ext(ext)
         .client_id(Some(client.client_id()))
         .issue(&self.minting_config(issuer))
         .map_err(|e| OAuth2Error::ServerError(e.to_string()))?;

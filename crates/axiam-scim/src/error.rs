@@ -108,6 +108,19 @@ impl ScimError {
         Self::with_type(StatusCode::BAD_REQUEST, "mutability", detail)
     }
 
+    /// RFC 7644 §3.12: 400 with `scimType: tooMany` — the request names more
+    /// operations or values than the server will process in one call.
+    pub fn too_many(detail: impl Into<String>) -> Self {
+        Self::with_type(StatusCode::BAD_REQUEST, "tooMany", detail)
+    }
+
+    /// 413 — the request body exceeds [`crate::routes::SCIM_MAX_BODY_BYTES`].
+    /// RFC 7644 §3.12 defines no `scimType` for 413, so none is sent: an
+    /// invented value would be one a conformant client cannot interpret.
+    pub fn payload_too_large(detail: impl Into<String>) -> Self {
+        Self::new(StatusCode::PAYLOAD_TOO_LARGE, detail)
+    }
+
     /// RFC 7644 §3.12: 501 Not Implemented — bulk operations and complex
     /// filters are explicitly out of scope for this crate (B4). The RFC does
     /// not define a `scimType` for 501, so `scim_type` stays `None`.

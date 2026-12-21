@@ -1473,10 +1473,15 @@ where
 
     /// Run `token.pre_issue` and return the `ext` claims to mint with.
     ///
-    /// Every grant that mints an access token goes through here, which is the
-    /// point: three call sites (authorization code, refresh, client
-    /// credentials) share one hook, so a fourth grant added later cannot
-    /// quietly skip it by forgetting to copy the block.
+    /// Every grant that mints an access token goes through [`run_pre_issue_gate`],
+    /// which is the point: the grants share one hook, so a new grant added
+    /// later cannot quietly skip it by forgetting to copy the block. This method
+    /// is the form the [`TokenService`] grants (authorization code, refresh,
+    /// client credentials, CIBA, native provider ID token) call; the grants that
+    /// live in other services — token exchange (both paths), the device grant
+    /// and the UMA ticket grant's RPT — call the function directly with the gate
+    /// they hold (SB-18, N17: they minted tokens no reactor was asked about until
+    /// they did).
     ///
     /// A veto surfaces as `invalid_grant` — the plan's pinned mapping, and the
     /// right one: RFC 6749 §5.2 `invalid_grant` is "the grant is not valid for
@@ -1492,57 +1497,15 @@ where
         client_id: &str,
         scopes: &[String],
     ) -> Result<Option<std::collections::BTreeMap<String, String>>, OAuth2Error> {
-        match self
-            .reactor_gate
-            .intercept(
-                tenant_id,
-                reactor_events::TOKEN_PRE_ISSUE,
-                serde_json::json!({
-                    // No token, no credential, no signing key (§22.3) — the
-                    // reactor is told what is about to be minted, not handed
-                    // the means to mint it.
-                    "sub": subject,
-                    "sub_kind": subject_kind,
-                    "client_id": client_id,
-                    "tenant_id": tenant_id,
-                    "scopes": scopes,
-                }),
-            )
-            .await
-        {
-            ReactorOutcome::Allow => Ok(None),
-            ReactorOutcome::Mutate { patch } => {
-                Ok(axiam_auth::token::ext_claims_from_patch(&patch))
-            }
-            ReactorOutcome::Deny { reason } => {
-                tracing::info!(
-                    target: "axiam::reactor",
-                    tenant_id = %tenant_id,
-                    client_id,
-                    "token issuance vetoed by a reactor on token.pre_issue"
-                );
-                debug_assert!(!reason.is_empty());
-                Err(OAuth2Error::InvalidGrant(
-                    "token issuance was refused by policy".into(),
-                ))
-            }
-            // `require_mfa` is a `login.post_auth` answer. The reply validator
-            // refuses it on any other event, so this arm is unreachable through
-            // the wire path — and if it were reachable, the token endpoint has
-            // no step-up to perform, so proceeding "as if allowed" would be
-            // silently discarding a security demand.
-            ReactorOutcome::RequireMfa => {
-                tracing::error!(
-                    target: "axiam::reactor",
-                    tenant_id = %tenant_id,
-                    "a reactor demanded step-up on token.pre_issue, which has no \
-                     step-up to perform — refusing the grant"
-                );
-                Err(OAuth2Error::InvalidGrant(
-                    "token issuance was refused by policy".into(),
-                ))
-            }
-        }
+        run_pre_issue_gate(
+            &self.reactor_gate,
+            tenant_id,
+            subject,
+            subject_kind,
+            client_id,
+            scopes,
+        )
+        .await
     }
 
     /// Enable `private_key_jwt` client authentication (X5.1).
@@ -4240,6 +4203,76 @@ fn admitted_tenant_outcome(read: AxiamResult<Tenant>) -> Result<Tenant, OAuth2Er
         return Err(OAuth2Error::TenantSuspended);
     }
     Ok(tenant)
+}
+
+/// The `token.pre_issue` hook as a function of the gate (X1, SB-18).
+///
+/// [`TokenService`]'s own grants reach it through their `pre_issue_ext_claims`
+/// method; the grants that live in other services — token exchange, the device
+/// grant, and the UMA ticket grant at the REST layer — call it directly with
+/// the gate they hold. One function, so the payload and the verdict `match`
+/// cannot drift between grants (N17: the three grants that did not call it
+/// minted tokens no reactor was asked about).
+///
+/// Returns the `ext` claims to mint with, or `invalid_grant` on a veto. The
+/// reactor's reason is **not** echoed to the client; the gate has already
+/// written it to the audit trail with the reactor's id.
+pub async fn run_pre_issue_gate(
+    gate: &SharedReactorGate,
+    tenant_id: Uuid,
+    subject: &str,
+    subject_kind: &'static str,
+    client_id: &str,
+    scopes: &[String],
+) -> Result<Option<std::collections::BTreeMap<String, String>>, OAuth2Error> {
+    match gate
+        .intercept(
+            tenant_id,
+            reactor_events::TOKEN_PRE_ISSUE,
+            serde_json::json!({
+                // No token, no credential, no signing key (§22.3) — the
+                // reactor is told what is about to be minted, not handed
+                // the means to mint it.
+                "sub": subject,
+                "sub_kind": subject_kind,
+                "client_id": client_id,
+                "tenant_id": tenant_id,
+                "scopes": scopes,
+            }),
+        )
+        .await
+    {
+        ReactorOutcome::Allow => Ok(None),
+        ReactorOutcome::Mutate { patch } => Ok(axiam_auth::token::ext_claims_from_patch(&patch)),
+        ReactorOutcome::Deny { reason } => {
+            tracing::info!(
+                target: "axiam::reactor",
+                tenant_id = %tenant_id,
+                client_id,
+                "token issuance vetoed by a reactor on token.pre_issue"
+            );
+            debug_assert!(!reason.is_empty());
+            Err(OAuth2Error::InvalidGrant(
+                "token issuance was refused by policy".into(),
+            ))
+        }
+        // `require_mfa` is a `login.post_auth` answer. The reply validator
+        // refuses it on any other event, so this arm is unreachable through
+        // the wire path — and if it were reachable, the token endpoint has
+        // no step-up to perform, so proceeding "as if allowed" would be
+        // silently discarding a security demand.
+        ReactorOutcome::RequireMfa => {
+            tracing::error!(
+                target: "axiam::reactor",
+                tenant_id = %tenant_id,
+                "a reactor demanded step-up on token.pre_issue, which has no \
+                 step-up to perform — refusing the grant"
+            );
+            Err(OAuth2Error::InvalidGrant(
+                "token issuance was refused by policy".into(),
+            ))
+        }
+    }
 }
 
 #[cfg(test)]

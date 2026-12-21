@@ -1,3 +1,4 @@
+pub mod account_lock_reports;
 pub mod audit;
 pub mod auth;
 pub mod authz_check;
@@ -14,6 +15,7 @@ pub mod directory;
 pub mod email_config;
 pub mod email_verification;
 pub mod federation;
+pub mod federation_account_links;
 pub mod federation_login;
 pub mod gdpr;
 pub mod groups;

@@ -83,6 +83,13 @@ Task-oriented guides for operators and integrators.
 - [`admin/fapi2-profile.md`](./admin/fapi2-profile.md) — the FAPI 2.0 Security
   Profile (Final) constraint bundle, mTLS client authentication and
   certificate-bound access tokens, each opt-in per client
+- [`admin/federation-providers.md`](./admin/federation-providers.md) — the
+  callback URL to register at each identity provider, and the answer for an
+  unlinked existing account
+- [`admin/federation-account-linking.md`](./admin/federation-account-linking.md)
+  — linking a sign-in provider to an existing account: Profile, administrator
+  invitations, review; API in
+  [`api/federation-account-linking.md`](./api/federation-account-linking.md)
 - [`admin/browser-login-hop.md`](./admin/browser-login-hop.md) — the
   `browser_sso` per-client switch that lets a relying party's redirect reach a
   sign-in page

@@ -1142,6 +1142,7 @@ mod refresh_binding_tests {
             updated_at: Utc::now(),
             allowed_resources: Vec::new(),
             managed_by: ManagedBy::Admin,
+            registered_with_initial_access_token: false,
             last_authorized_at: None,
             ciba: Default::default(),
             default_idp: None,

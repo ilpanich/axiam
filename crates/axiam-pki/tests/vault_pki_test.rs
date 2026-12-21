@@ -2495,3 +2495,113 @@ async fn a_tenant_deletion_counts_a_pending_ca_forward_and_a_stuck_one_is_failin
     assert_eq!(pending_ca_forwards(&f).await, [f.tenant_ca]);
     f.server.verify().await;
 }
+
+// ---------------------------------------------------------------------------
+// Wave-5 review F3(c): a leaf refused by the profile check is revoked in Vault
+// ---------------------------------------------------------------------------
+
+/// Signs like [`SignVerbatim`], but adds an identity-bearing private extension
+/// (the AD SID OID) the leaf profile does not allow, and records what it
+/// signed — standing in for a Vault whose `sign-verbatim` puts something into
+/// the leaf AXIAM did not ask for.
+struct SignVerbatimWithExtra {
+    issuer_key_pem: String,
+    issuer_cert_pem: String,
+    signed: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Respond for SignVerbatimWithExtra {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+        let mut csr = rcgen::CertificateSigningRequestParams::from_pem(
+            body["csr"].as_str().expect("a CSR must be sent"),
+        )
+        .expect("a parseable CSR");
+        csr.params
+            .custom_extensions
+            .push(rcgen::CustomExtension::from_oid_content(
+                &[1, 3, 6, 1, 4, 1, 311, 25, 2],
+                vec![0x04, 0x01, 0x00],
+            ));
+        let issuer = Issuer::from_ca_cert_pem(
+            &self.issuer_cert_pem,
+            KeyPair::from_pem(&self.issuer_key_pem).unwrap(),
+        )
+        .unwrap();
+        let pem = csr.signed_by(&issuer).unwrap().pem();
+        self.signed.lock().unwrap().push(pem.clone());
+        ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "certificate": pem, "ca_chain": [self.issuer_cert_pem] }
+        }))
+    }
+}
+
+/// The leaf-profile check refuses what Vault signed, so AXIAM stores nothing —
+/// but Vault keeps what `sign-verbatim` issues, and a certificate nobody may
+/// use must not stay valid there. It is revoked in Vault by serial.
+#[tokio::test]
+async fn a_leaf_the_profile_check_refuses_is_revoked_in_vault() {
+    let server = MockServer::start().await;
+    let root = ca_pair("Acme Root", None);
+    let int = ca_pair("Acme Intermediate", Some(&root));
+    mock_generation(&server, &root, &int).await;
+    let signed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    Mock::given(method("POST"))
+        .and(path("/v1/pki_int/issuer/int-issuer-id/sign-verbatim"))
+        .respond_with(SignVerbatimWithExtra {
+            issuer_key_pem: int.0.clone(),
+            issuer_cert_pem: int.1.clone(),
+            signed: Arc::clone(&signed),
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    let revoked = mount_revoke(&server, 200, 1).await;
+
+    let db = setup_db().await;
+    let org = Uuid::new_v4();
+    let ca = ca_service(db.clone(), &server)
+        .generate(create_ca("Acme Root", org))
+        .await
+        .unwrap();
+    let cert_repo = SurrealCertificateRepository::new(db.clone());
+    let certs = CertService::new(
+        SurrealCaCertificateRepository::new(db),
+        cert_repo.clone(),
+        PkiConfig::default(),
+        Arc::new(tokio::sync::Semaphore::new(4)),
+        custodians(&server),
+    );
+    let tenant = Uuid::new_v4();
+    let result = certs
+        .generate(
+            org,
+            IssuingScope::Organization,
+            CreateCertificate {
+                tenant_id: tenant,
+                issuer_ca_id: ca.certificate.id,
+                subject: "device-extra".into(),
+                cert_type: CertificateType::Device,
+                key_algorithm: KeyAlgorithm::Ed25519,
+                validity_days: 30,
+                metadata: None,
+                subject_alt_names: vec![],
+                user_id: None,
+            },
+            Some(90),
+            &[],
+        )
+        .await;
+    assert!(
+        result.is_err(),
+        "a leaf outside the profile must not be issued"
+    );
+
+    let signed = signed.lock().unwrap().clone();
+    assert_eq!(signed.len(), 1, "Vault signed exactly one leaf");
+    assert_eq!(
+        *revoked.lock().unwrap(),
+        vec![vault_serial(&signed[0])],
+        "the refused leaf must be revoked in Vault by its serial"
+    );
+}

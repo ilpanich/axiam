@@ -200,6 +200,16 @@ pub(crate) struct PendingDpopProof {
     pub(crate) proof: axiam_oauth2::dpop::VerifiedDpopProof,
 }
 
+/// [`record_verified_proof`] for an extractor that holds only the request: reads
+/// the stashed [`PendingDpopProof`] and the registered [`DpopReplayGuard`].
+pub(crate) async fn record_pending_dpop_proof(req: &HttpRequest) -> Result<(), AxiamApiError> {
+    let pending = req.extensions().get::<PendingDpopProof>().cloned();
+    let guard = req
+        .app_data::<web::Data<Arc<dyn DpopReplayGuard>>>()
+        .map(|d| d.get_ref().clone());
+    record_verified_proof(pending, guard).await
+}
+
 /// Make a verified DPoP proof single-use (RFC 9449 §11.1).
 ///
 /// A no-op for every request that presented no proof, which is every request
@@ -341,10 +351,13 @@ pub trait TenantScopeResolver: Send + Sync {
     /// ([`axiam_core::models::tenant::tenant_accepts_principals`]).
     ///
     /// `Err(TenantSuspended)` refuses the request; a tenant that is not stored
-    /// is `Ok` (a tombstoned tenant's sessions are gone and its clients
-    /// refused elsewhere); a datastore error is that error, so "could not
-    /// tell" never reads as an admission. The default admits: a resolver that
-    /// cannot tell (a test double) changes nothing.
+    /// — tombstoned or never created, one answer for both — is
+    /// `Err(AuthenticationFailed)`, `401` (SB-03, C3: a service account's
+    /// machine token and an OAuth2 client's token have no session for the
+    /// tombstone to revoke, so this is the check that refuses them); a
+    /// datastore error is that error, so "could not tell" never reads as an
+    /// admission. The default admits: a resolver that cannot tell (a test
+    /// double) changes nothing.
     ///
     /// One tenant read per authenticated request, uncached: the only tenant
     /// cache in the process (`tenant_org_cache`) holds the organization
@@ -382,7 +395,8 @@ impl<C: Connection> TenantScopeResolver for axiam_db::SurrealTenantRepository<C>
     }
 }
 
-/// SA-13 (N16, D-3): refuse a principal whose own tenant is suspended.
+/// SA-13 (N16, D-3): refuse a principal whose own tenant is suspended, and
+/// (SB-03, C3) one whose tenant no longer exists.
 ///
 /// Asked of the tenant the principal **lives in** (`principal_tenant_id`), not
 /// the one a request acts on: an organization principal acting on a suspended
@@ -1632,6 +1646,17 @@ fn user_session_of(
     validated: &ValidatedClaims,
     allow_missing_aud_as_user: bool,
 ) -> Result<Uuid, &'static str> {
+    // Wave-5 review F1: an RPT (a token carrying UMA `permissions`) is never a
+    // user credential here. Since N3 it names its session as `sid` and, like a
+    // console sign-in's token, carries no `client_id`, so without this it
+    // passed the session check and [`ConsoleSignIn`] and was admitted as its
+    // user for up to 300 s. It authorizes the resource-server permissions it
+    // lists and nothing else; introspection still reads it. Here, rather than
+    // in one extractor, so the extractor (both carriers, and the cached path)
+    // and the principal rate limiter ([`admissible_session`]) all refuse it.
+    if validated.0.permissions.is_some() {
+        return Err("an RPT is not a user credential");
+    }
     match validated.0.aud.as_deref() {
         // Expected audience — accept.
         Some(AUD_USER) => {}
@@ -2387,6 +2412,44 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=\n\
         }
     }
 
+    /// Wave-5 review F1: an RPT names its session as `sid` (N3), so without a
+    /// guard the principal rate limiter keyed it as its user — the same rule
+    /// the extractor applies, through the shared `user_session_of`. The same
+    /// claims without `permissions` stay admissible, so the refusal is the
+    /// RPT's, not the session's.
+    #[test]
+    fn an_rpt_is_not_an_admissible_user_session() {
+        let (user, tenant, org) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let session = Uuid::new_v4();
+        let mut claims = claims_for(user, tenant, org);
+        claims.0.sid = Some(session.to_string());
+        let identity = |claims: ValidatedClaims| CachedUserIdentity {
+            user_id: user,
+            tenant_id: tenant,
+            org_id: org,
+            claims,
+            token: String::new(),
+        };
+        let config = test_auth_config();
+
+        assert_eq!(
+            admissible_session(&identity(claims.clone()), &config, None),
+            Some(session),
+            "a session-bearing user token is admissible"
+        );
+
+        claims.0.permissions = Some(vec![axiam_core::models::uma::RptPermission {
+            resource_id: Uuid::new_v4(),
+            resource_scopes: vec!["view".into()],
+            exp: claims.0.exp,
+        }]);
+        assert_eq!(
+            admissible_session(&identity(claims), &config, None),
+            None,
+            "an RPT is never a user session"
+        );
+    }
+
     /// The whole point of the header: an organization-level principal names a
     /// tenant in its own organization and gets it.
     #[actix_rt::test]
@@ -2790,6 +2853,148 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=\n\
                 "{family}"
             );
         }
+    }
+
+    /// A guard with real memory: the first sight of a `(jkt, jti)` is recorded,
+    /// every later one is a replay.
+    #[derive(Default)]
+    struct MemoryGuard(std::sync::Mutex<std::collections::HashSet<(String, String)>>);
+
+    impl DpopReplayGuard for MemoryGuard {
+        fn record_proof<'a>(
+            &'a self,
+            _tenant_id: Uuid,
+            jkt: &'a str,
+            jti: &'a str,
+            _expires_at: chrono::DateTime<chrono::Utc>,
+        ) -> Pin<Box<dyn Future<Output = Result<(), AxiamError>> + Send + 'a>> {
+            let fresh = self
+                .0
+                .lock()
+                .unwrap()
+                .insert((jkt.to_owned(), jti.to_owned()));
+            Box::pin(async move {
+                if fresh {
+                    Ok(())
+                } else {
+                    Err(AxiamError::ReplayDetected)
+                }
+            })
+        }
+    }
+
+    fn client_token_with_scope(config: &AuthConfig, scope: &str) -> String {
+        issue_client_credentials_token(
+            "resource-server",
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            &[scope.to_owned()],
+            config,
+        )
+        .unwrap()
+    }
+
+    fn pending_proof(jti: &str) -> PendingDpopProof {
+        PendingDpopProof {
+            tenant_id: Uuid::new_v4(),
+            proof: axiam_oauth2::dpop::VerifiedDpopProof {
+                jkt: "jkt".into(),
+                jti: jti.into(),
+                iat: chrono::Utc::now().timestamp(),
+            },
+        }
+    }
+
+    /// N16 / SB-17: the UMA Protection API and SSF receiver extractors verify a
+    /// DPoP proof through `parse_validated_claims`, so they owe the same
+    /// RFC 9449 §11.1 single-use write as every other resource extractor. A
+    /// proof presented twice (DPoP binds no body) is refused the second time,
+    /// and a missing guard fails closed.
+    #[actix_rt::test]
+    async fn a_dpop_proof_is_single_use_on_the_uma_pat_and_ssf_receiver_extractors() {
+        use crate::handlers::{ssf::SsfReceiverToken, uma::ProtectionApiToken};
+
+        let config = test_auth_config();
+        let pat = client_token_with_scope(&config, "uma_protection");
+        let receiver = client_token_with_scope(&config, "ssf.manage");
+
+        let request = |token: &str, guard: Option<Arc<dyn DpopReplayGuard>>, jti: &str| {
+            let mut req = bearer_request(&config, token);
+            if let Some(guard) = guard {
+                req = req.app_data(web::Data::new(guard));
+            }
+            let req = req.to_http_request();
+            req.extensions_mut().insert(pending_proof(jti));
+            req
+        };
+
+        // A guard that has seen everything refuses the first use, so the
+        // extractor must consult it at all.
+        let seen: Arc<dyn DpopReplayGuard> = Arc::new(AlwaysReplayed);
+        let req = request(&pat, Some(seen.clone()), "j");
+        assert!(
+            ProtectionApiToken::extract(&req).await.is_err(),
+            "UMA PAT: a replayed proof must be refused"
+        );
+        assert_eq!(
+            verdict_of(&req),
+            Some(axiam_auth::carrier::AuthVerdict::Refused)
+        );
+        let req = request(&receiver, Some(seen), "j");
+        assert!(
+            SsfReceiverToken::extract(&req).await.is_err(),
+            "SSF receiver: a replayed proof must be refused"
+        );
+        assert_eq!(
+            verdict_of(&req),
+            Some(axiam_auth::carrier::AuthVerdict::Refused)
+        );
+
+        // First use admitted, second use of the same proof refused.
+        let memory: Arc<dyn DpopReplayGuard> = Arc::new(MemoryGuard::default());
+        assert!(
+            ProtectionApiToken::extract(&request(&pat, Some(memory.clone()), "p1"))
+                .await
+                .is_ok(),
+            "UMA PAT: the first use is admitted"
+        );
+        assert!(
+            ProtectionApiToken::extract(&request(&pat, Some(memory.clone()), "p1"))
+                .await
+                .is_err(),
+            "UMA PAT: the second use of the same proof is refused"
+        );
+        assert!(
+            SsfReceiverToken::extract(&request(&receiver, Some(memory.clone()), "s1"))
+                .await
+                .is_ok(),
+            "SSF receiver: the first use is admitted"
+        );
+        assert!(
+            SsfReceiverToken::extract(&request(&receiver, Some(memory), "s1"))
+                .await
+                .is_err(),
+            "SSF receiver: the second use of the same proof is refused"
+        );
+
+        // No guard registered: a verified proof cannot be made single-use, so
+        // it is refused rather than served.
+        assert!(
+            ProtectionApiToken::extract(&request(&pat, None, "p2"))
+                .await
+                .is_err(),
+            "UMA PAT: no guard must fail closed"
+        );
+        assert!(
+            SsfReceiverToken::extract(&request(&receiver, None, "s2"))
+                .await
+                .is_err(),
+            "SSF receiver: no guard must fail closed"
+        );
+
+        // An unbound token presents no proof, so it is untouched.
+        let req = bearer_request(&config, &pat).to_http_request();
+        assert!(ProtectionApiToken::extract(&req).await.is_ok());
     }
 
     /// An admitted machine token leaves no refusal, and the verdict-only mark

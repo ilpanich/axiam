@@ -133,6 +133,7 @@ async fn sa14_an_unresolvable_user_is_not_mailed_at_the_messages_address() {
         &SurrealEmailTemplateRepository::new(db.clone()),
         &SurrealTenantRepository::new(db.clone()),
         &SurrealOrganizationRepository::new(db.clone()),
+        &axiam_db::SurrealAccountLockReportRepository::new(db.clone()),
     )
     .await;
 
@@ -180,6 +181,7 @@ async fn sa14_a_notification_still_goes_to_its_rule_address() {
         &SurrealEmailTemplateRepository::new(db.clone()),
         &SurrealTenantRepository::new(db.clone()),
         &SurrealOrganizationRepository::new(db.clone()),
+        &axiam_db::SurrealAccountLockReportRepository::new(db.clone()),
     )
     .await;
     assert!(result.is_ok(), "{result:?}");

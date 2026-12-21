@@ -170,13 +170,51 @@ gh secret delete NPM_TOKEN --repo ilpanich/axiam-typescript-sdk
 `release.yml` authenticates with the automatically-provided `GITHUB_TOKEN`; there is nothing
 to create. Images are signed with **cosign keyless** — Sigstore issues a short-lived
 certificate from the workflow's OIDC identity, so **no signing key exists and none can
-leak**. Consumers verify with:
+leak**. Consumers verify with an **exact** identity: the release workflow file *and* the
+release tag it ran on. A pattern that accepts `release.yml@.*` also accepts a run from a
+branch or a pull-request merge ref, which is not a release.
 
 ```bash
 cosign verify ghcr.io/ilpanich/axiam/server:1.0.0 \
-  --certificate-identity-regexp 'https://github.com/ilpanich/axiam/.github/workflows/release.yml@.*' \
+  --certificate-identity 'https://github.com/ilpanich/axiam/.github/workflows/release.yml@refs/tags/v1.0.0' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
+
+To accept any release rather than one version, anchor the pattern on the tag ref
+(`--certificate-identity-regexp` is a full-string RE2 match only if you anchor it yourself):
+
+```bash
+  --certificate-identity-regexp '^https://github\.com/ilpanich/axiam/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+```
+
+Release tarballs and SBOMs carry a GitHub build-provenance attestation; pin the workflow and
+ref as well, because `--repo` alone accepts an attestation from any workflow of the repository:
+
+```bash
+gh attestation verify axiam-server-x86_64-linux.tar.gz --repo ilpanich/axiam \
+  --signer-workflow ilpanich/axiam/.github/workflows/release.yml \
+  --source-ref refs/tags/v1.0.0
+```
+
+**Hosted half (not enforceable from the repository).** `release.yml` runs the jobs that hold
+a production write secret or mint signatures/attestations (`merge-images`, `publish-dockerhub`,
+`attest-artifacts`) under `environment: production`; one release therefore needs approval for
+those three jobs. The environment must exist with required reviewers and a deployment-ref
+rule allowing **both** `v*` and `axiam-opaque-v*` tags: `release-opaque.yml` (`publish-crate`,
+`publish-wasm`) uses the same `production` environment, and the crates.io and npm Trusted
+Publishing bindings name it. Do not rename it. The environment protects secrets and adds
+reviewer approval; it does not by itself bind the signing identity. That binding is the `v*`
+tag ruleset (maintainers only) plus the exact `@refs/tags/v...` identity verifiers check.
+
+**Docker Hub credentials are split.**
+- `DOCKERHUB_TOKEN` (write scope) belongs in the `production` environment's secrets only,
+  not in the repository's. Only `publish-dockerhub` reads it.
+- `DOCKERHUB_PULL_TOKEN` (a **read-only** Docker Hub access token) is a repository secret,
+  read by CI jobs and `build-images` through `.github/actions/docker-hub-mirror` for
+  rate-limit login on pulls. It is optional: without it pulls are anonymous. There is
+  deliberately no fallback to `DOCKERHUB_TOKEN`, so pull-request-reachable jobs never see the
+  write token. Maintainer action: create the read-only token, add it as `DOCKERHUB_PULL_TOKEN`,
+  and move `DOCKERHUB_TOKEN` from repository secrets into the `production` environment.
 
 ### 4.2 PyPI — Python SDK (no secret, but one-time config) → `axiam-python-sdk`
 

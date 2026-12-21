@@ -179,11 +179,18 @@ export const authService = {
 
   /**
    * Confirm TOTP MFA enrollment with a 6-digit code.
-   * POST /api/v1/auth/mfa/confirm  (body: { totp_code })
+   * POST /api/v1/auth/mfa/confirm  (body: { totp_code, current_password? })
+   *
+   * `currentPassword` is the step-up (SB-08): the server requires it once the
+   * account already holds a confirmed factor, so a session alone cannot
+   * replace the authenticator. Enrolling the first factor needs none.
    */
-  confirmMfa: (code: string): Promise<void> =>
+  confirmMfa: (code: string, currentPassword?: string): Promise<void> =>
     api
-      .post<void>("/api/v1/auth/mfa/confirm", { totp_code: code })
+      .post<void>("/api/v1/auth/mfa/confirm", {
+        totp_code: code,
+        ...(currentPassword ? { current_password: currentPassword } : {}),
+      })
       .then(() => undefined),
 
   /**

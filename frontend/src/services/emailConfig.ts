@@ -1,4 +1,5 @@
 import api from "@/lib/api";
+import { actingTenantConfig } from "@/lib/activeTenant";
 
 // ─── Provider configuration ───────────────────────────────────────────────────
 
@@ -188,25 +189,41 @@ export const emailConfigService = {
       .delete(`/api/v1/organizations/${orgId}/email-config`)
       .then(() => undefined),
 
-  getTenantOverride: (tenantId: string): Promise<EmailConfigOverride | null> =>
+  getTenantOverride: (
+    tenantId: string,
+    actingTenantId?: string
+  ): Promise<EmailConfigOverride | null> =>
     api
-      .get<EmailConfigOverride>(`/api/v1/tenants/${tenantId}/email-config`)
+      .get<EmailConfigOverride>(
+        `/api/v1/tenants/${tenantId}/email-config`,
+        actingTenantConfig(actingTenantId)
+      )
       .then((r) => r.data)
       .catch(nullOn404),
 
   setTenantOverride: (
     tenantId: string,
-    payload: SetTenantEmailOverridePayload
+    payload: SetTenantEmailOverridePayload,
+    actingTenantId?: string
   ): Promise<EmailConfigOverride> =>
     api
       .put<EmailConfigOverride>(
         `/api/v1/tenants/${tenantId}/email-config`,
-        payload
+        payload,
+        actingTenantConfig(actingTenantId)
       )
       .then((r) => r.data),
 
-  deleteTenantOverride: (tenantId: string): Promise<void> =>
-    api.delete(`/api/v1/tenants/${tenantId}/email-config`).then(() => undefined),
+  deleteTenantOverride: (
+    tenantId: string,
+    actingTenantId?: string
+  ): Promise<void> =>
+    api
+      .delete(
+        `/api/v1/tenants/${tenantId}/email-config`,
+        actingTenantConfig(actingTenantId)
+      )
+      .then(() => undefined),
 
   /**
    * Send one real message through the effective configuration.
@@ -222,8 +239,15 @@ export const emailConfigService = {
       .post<EmailTestResult>(`/api/v1/organizations/${orgId}/email-config/test`)
       .then((r) => r.data),
 
-  sendTenantTest: (tenantId: string): Promise<EmailTestResult> =>
+  sendTenantTest: (
+    tenantId: string,
+    actingTenantId?: string
+  ): Promise<EmailTestResult> =>
     api
-      .post<EmailTestResult>(`/api/v1/tenants/${tenantId}/email-config/test`)
+      .post<EmailTestResult>(
+        `/api/v1/tenants/${tenantId}/email-config/test`,
+        undefined,
+        actingTenantConfig(actingTenantId)
+      )
       .then((r) => r.data),
 };

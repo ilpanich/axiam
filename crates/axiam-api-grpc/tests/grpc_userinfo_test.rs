@@ -381,6 +381,10 @@ async fn userinfo_unknown_subject_is_unauthenticated_whatever_the_scope() {
 /// locked, inactive, anonymized or deleted account's token is UNAUTHENTICATED
 /// (with one message whatever the status), a pending account is answered, and
 /// a reactivated one is answered as before — nothing was revoked.
+///
+/// Deleted and Anonymized are tombstones: the user store refuses every later
+/// write to such a row (SB-14 wave-4 M2a), so each is checked on an account of
+/// its own, after the reversible statuses have been walked on the seed user.
 #[tokio::test]
 async fn p23w1_12_userinfo_refuses_a_suspended_accounts_token() {
     use axiam_core::models::user::{UpdateUser, UserStatus};
@@ -390,11 +394,41 @@ async fn p23w1_12_userinfo_refuses_a_suspended_accounts_token() {
     let (endpoint, _shutdown) = start_test_server(&db, auth_config.clone()).await;
     let user_repo = SurrealUserRepository::new(db.clone());
 
+    let check = |user_id: Uuid, status: UserStatus, answered: bool| {
+        let endpoint = endpoint.clone();
+        let auth_config = auth_config.clone();
+        async move {
+            let token = mint_token(
+                seed.tenant_id,
+                seed.org_id,
+                user_id,
+                &["openid"],
+                &auth_config,
+            );
+            let mut client = authed_client!(endpoint, token);
+            let result = client.get_user_info(GetUserInfoRequest {}).await;
+            if answered {
+                let resp = result.expect("an acting account is answered").into_inner();
+                assert_eq!(resp.sub, user_id.to_string(), "{status:?}");
+            } else {
+                let status_err = result.expect_err("a suspended account must be refused");
+                assert_eq!(
+                    status_err.code(),
+                    tonic::Code::Unauthenticated,
+                    "{status:?}"
+                );
+                assert_eq!(
+                    status_err.message(),
+                    "the token's subject may no longer sign in",
+                    "{status:?}"
+                );
+            }
+        }
+    };
+
     for (status, answered) in [
         (UserStatus::Locked, false),
         (UserStatus::Inactive, false),
-        (UserStatus::Anonymized, false),
-        (UserStatus::Deleted, false),
         (UserStatus::PendingVerification, true),
         (UserStatus::Active, true),
     ] {
@@ -409,31 +443,35 @@ async fn p23w1_12_userinfo_refuses_a_suspended_accounts_token() {
             )
             .await
             .unwrap();
-        let token = mint_token(
-            seed.tenant_id,
-            seed.org_id,
-            seed.user_id,
-            &["openid"],
-            &auth_config,
-        );
-        let mut client = authed_client!(endpoint.clone(), token);
-        let result = client.get_user_info(GetUserInfoRequest {}).await;
-        if answered {
-            let resp = result.expect("an acting account is answered").into_inner();
-            assert_eq!(resp.sub, seed.user_id.to_string(), "{status:?}");
-        } else {
-            let status_err = result.expect_err("a suspended account must be refused");
-            assert_eq!(
-                status_err.code(),
-                tonic::Code::Unauthenticated,
-                "{status:?}"
-            );
-            assert_eq!(
-                status_err.message(),
-                "the token's subject may no longer sign in",
-                "{status:?}"
-            );
-        }
+        check(seed.user_id, status, answered).await;
+    }
+
+    for (name, status) in [
+        ("anonymized", UserStatus::Anonymized),
+        ("deleted", UserStatus::Deleted),
+    ] {
+        let user = user_repo
+            .create(CreateUser {
+                tenant_id: seed.tenant_id,
+                username: name.into(),
+                email: format!("{name}@example.com"),
+                password: test_password(),
+                metadata: None,
+            })
+            .await
+            .unwrap();
+        user_repo
+            .update(
+                seed.tenant_id,
+                user.id,
+                UpdateUser {
+                    status: Some(status.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        check(user.id, status, false).await;
     }
 }
 

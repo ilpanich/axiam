@@ -84,6 +84,7 @@ fn client(tenant_id: Uuid, managed_by: ManagedBy, name: &str) -> CreateOAuth2Cli
         browser_sso: false,
         allowed_resources: vec!["https://mcp.example.com/mcp".into()],
         managed_by,
+        registered_with_initial_access_token: false,
         ciba: Default::default(),
         default_idp: None,
     }

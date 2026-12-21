@@ -1,0 +1,336 @@
+# AXIAM security work, next development round: DRAFT plan
+
+Status: DRAFT, written 2026-12-21 for the maintainer to review. Nothing here is executed. Maintainer
+decisions are quoted from the execution session's decision log ("HARDENING DECISIONS" and "ROUND CLOSE"
+entries; the log is a session scratchpad and is not committed);
+anything the log does not decide is marked **ask maintainer**. Model and test-tier assignments are
+proposals (the log decided only the tiering scheme, D-SPEED-2).
+
+## 1. Purpose and inputs
+
+Purpose: carry the hardening work that the 2026-12-20 triage approved but the round close
+(2026-12-20) deferred, plus the residual gaps this round left, into one plan, re-triaged against the
+current branch (`claude/upbeat-albattani-c492rs`, HEAD `d6da6486a4`, which contains merged
+`origin/main`) and against `origin/main` of all eleven SDK repositories (fetched 2026-12-21, read only).
+
+Inputs:
+- Audit report: [`security-audit-2026-12-16.md`](security-audit-2026-12-16.md) (the "Hardening notes (non-findings)"
+  section is the source of the H-numbers). Not re-read for this draft; the triage quotes it.
+- Fix plan: [`security-audit-2026-12-16-fix-plan.md`](security-audit-2026-12-16-fix-plan.md) (EXECUTED
+  blocks, W5 gate, END GATE, the lead outcome table and the wrap-up record).
+- Triage: [`security-audit-2026-12-16-hardening-triage.md`](security-audit-2026-12-16-hardening-triage.md)
+  (160 rows, H-001..H-160), with a dated note recording the section 3 re-triage results.
+- Decision log: the session's `executed/notes.md`. Session scratchpad, not committed; the maintainer's
+  entries are quoted in section 2.
+- Contract: `sdks/CONTRACT.md` (main is at 1.73; this branch is at 1.74 since `2d421b1`, which made this
+  round's SDK-facing changes binding, §34.18; the draft was written when §38 still read "pending 1.74").
+  The next contract version is therefore **1.75**, if 1.74 is released first. The triage and the
+  2026-12-20 decision say "1.73": 1.73 went to main's TLS 1.3 floor (§6.3) and 1.74 to this round's
+  changes, so every "1.73" in the quoted decisions now reads **1.75**. This is renumbering only; the
+  maintainer's intent (which items ride the next contract bump) is unchanged.
+
+## 2. Maintainer decisions (log entries dated 2026-12-20)
+
+Recorded as logged:
+
+1. HARDENING DECISIONS: "ALL FIX NOW batches approved: B1 B2 B4 B5 B9 (server), B10 reactor coverage,
+   B6 CI/release, B7+B8 in SDK 1.73." (Read as 1.75; see section 1.)
+2. "Into 1.73 contract too: H-131 sign webhook delivery id, H-034 restrict AMQP reply_to, H-059 guard
+   audience default, H-134/H-136 linking re-auth gaps." (Read as: the next contract version, now 1.75.)
+3. "Email: SCIM writes clear verification (+ verification mail); directory stays vouched (D-25)."
+   Consequence: H-085 is FIX NOW; H-084 (directory sync keeps `email_verified_at`) is closed by this
+   decision, no work.
+4. "Promoted: H-105 deployment-operator for org creation, H-140 + H-135, H-051 + H-099 + H-056,
+   H-003 + H-009 + H-092."
+5. "PLUS: re-sync main into the branch first ... exclude items already done there." (Done in this
+   round: merge `5fb4bb1`. This draft applies the exclusion, section 4.)
+6. MAIN-SYNC note: "our contract bump becomes 1.74; H-051 likely done." ROUND CLOSE (2026-12-20):
+   hardening batches NOT executed this round; contract 1.74 carries this round's changes only; the
+   next-round document records "all HARDENING DECISIONS (batches B1-B10, contract items
+   H-131/H-034/H-059/H-134/H-136, email rule, promoted items) + the gaps list, re-triaged against
+   merged main"; "Maintainer releases, then resumes next round."
+7. Earlier standing decisions that still bind: D-SPEED / D-SPEED-2 (FULL vs LIGHT tiering; no
+   `cargo clean` between lead tasks unless disk < ~12 GB; per-wave review gates by diff, no build);
+   D-PR (one axiam pull request, opened after the end gate and wrap-up); SDK-FANOUT (the SDK work
+   implements every SDK-facing change, Sonnet by default, Opus only for new auth-flow design; each SDK
+   branch fresh from its main); GAPS-ASK (ask the maintainer about every residual, one decision each).
+
+## 3. Result of the re-triage against merged main
+
+Method: for each FIX NOW row and each promoted/contract row, the cited code was read or grepped on
+the current branch (server) and on `origin/main` of the SDK repositories. Main's sonar work changed
+many REST handlers (`handlers/*`, `cleanup.rs`, `mtls_anchors.rs`) but not the auth, authz, oauth2, pki,
+federation or core crates the open items sit in, so line numbers in the triage may have drifted
+slightly while the defects remain.
+
+| Result | Items |
+|---|---|
+| DONE by main (SDK repos) | **H-051** C SDK TLS floor, **H-093** `AXIAM_OPAQUE_LIBRARY` via `getenv`, **H-119** C/C++ CI `contents: write` on every job, **H-120** `npm@latest` in OIDC publish jobs |
+| DONE by this round (found while re-triaging; the triage said open) | **H-151** O-2 `dumpbin` check |
+| DONE in part | **H-049** logout-token skew: the C part is clamped on main (`src/config.c:157`, `oidc_validate.c:233-234`); TS, Python, Swift remain |
+| Closed by a maintainer decision | **H-084** (directory addresses stay vouched, D-25) |
+| Still open | everything else in sections 4 and 5 |
+
+Counts: FIX NOW rows 62 (B1 11, B2 7, B4 6, B5 8, B6 8, B7 13, B8 2, B9 5, B10 2). DONE: 4 (H-093,
+H-119, H-120, H-151), one partial (H-049). Still open FIX NOW: **58** (B1 11, B2 7, B4 6, B5 8, B6 5,
+B7 12 including H-049's remainder, B8 2, B9 5, B10 2). Plus open promoted or approved-by-decision
+items: **9** (H-085, H-105, H-135, H-140, H-099, H-056, H-003, H-009, H-092) and open contract items
+**5** (H-131, H-034, H-059, H-134, H-136). Total open work items: **72**. H-051 is a promoted item
+that is DONE.
+
+Evidence for the DONE rows:
+- H-051: `sdks/CONTRACT.md` §6.3 (contract 1.73, rule 1: "MUST set its minimum protocol version to TLS
+  1.3", rule 3 no opt-out). C SDK `origin/main` (3a8da65): `src/transport_curl.c:290`
+  `curl_easy_setopt(c, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_3)`; README section "TLS 1.3 minimum
+  (§6.3, contract 1.73)". This also removes the "PHP is 1.2/1.3, decide one policy" question: the
+  contract now fixes TLS 1.3 for all eleven. (Caveat: the PHP wave-7 branch commit set
+  `TLS1.2|1.3`; PHP main `351ba21` carries the 1.3 minimum, so no work remains for the policy itself.)
+- H-093: C `origin/main` `src/opaque.c:195-204` `loader_env()` uses `secure_getenv` / `issetugid`
+  (commit `2517c33`); C++ `src/opaque.cpp:291-293` (commit `33fcf3c`).
+- H-119: C `origin/main` `sdk-ci-c.yml:10` `contents: read` at workflow level, `contents: write` only on
+  the release job (:386); C++ `sdk-ci-cpp.yml:12`, write only at :310 (commit `e7ae924`).
+- H-120: TS `sdk-ci-typescript.yml:248` and Rust `release-wasm-npm.yml:99` now
+  `npm install -g --ignore-scripts npm@12.2.3`.
+- H-151: `.github/workflows/release-opaque.yml:419-441` ("Assert the Windows DLL does not import the C
+  runtime": `dumpbin /dependents`, fails on vcruntime/msvcp/ucrtbase/api-ms-win-crt), added by
+  `a137795` (O-2). The owner-side half stays: the check only runs on a Windows runner in a release.
+
+## 4. Work list by batch
+
+Legend. Model: S = Sonnet (default), O = Opus (design-heavy or security-critical; proposed). Tier:
+FULL = every lib and integration test binary of each touched crate, one binary at a time, plus scoped
+clippy and fmt; LIGHT = validation test on unfixed code, the fix's tests, the nearest binary, scoped
+clippy and fmt (D-SPEED-2). Contract: C = changes CONTRACT/OpenAPI/proto/registry; T = OpenAPI text
+only (regenerate spec, digest, registry, no SDK code). Open items are plain; done items are struck
+through. "Dep" lists what must land first. All server items share one `target/`, so they run serially.
+
+### B1 Server account/session admission, caches, internal consumers (server, approved)
+
+| ID | Item | Files | Model | Tier | Dep / notes |
+|---|---|---|---|---|---|
+| H-001 | Setup-token completion (TOTP confirm, WebAuthn setup finish) skips the account status/lock re-check | `axiam-auth/src/service.rs` (`complete_setup_token_login` :2609; `create_session_and_tokens` :2770 checks tenant and credential version only) | S | FULL | still open |
+| H-025 | Disabling/locking a user over REST revokes no session | `axiam-api-rest/src/handlers/users.rs` (only `invalidate_subject`, ~:540-557) | S | FULL | still open |
+| H-026 | Disabled service account not read per request; token lives to exp | `axiam-api-rest/src/extractors/auth.rs` (machine branch ~:1967-2000, tenant binding only) | O if a cache design is needed, else S | FULL | still open; same extractor as H-041 |
+| H-041 | Session admission not bound to the token `sub` | `axiam-db/src/session_validation_cache.rs` (:88-246), `extractors/auth.rs` | S | FULL | with H-026 |
+| H-102 | `require_organization_principal_for_tenant` does not check the path tenant is in the caller's org | `axiam-api-rest/src/handlers/org_scope.rs` (:268-337; org compared only in the suspension check :331) | S | FULL | still open |
+| H-104 | `max_failed_login_attempts = 0` locks known users on first failure, never unknown names | `axiam-auth/src/unknown_name_lockout.rs` (`lock_for` :98 returns None for 0), db `user.rs` | S | FULL | T: 400 on 0 |
+| H-147 | Locked/Inactive accounts keep a pending reset token | `axiam-api-rest/src/handlers/users.rs`, password-reset repo | S | LIGHT | still open |
+| H-036 | AMQP audit consumer runs no tenant admission | `axiam-amqp/src/audit_consumer.rs` (no `admit`; authz consumer has it) | S | FULL (amqp) | still open |
+| H-040 | User writes outside `SurrealUserRepository` do not drop the record cache | `axiam-db/src/repository/account_deletion.rs`, `opaque_credential.rs`, `mail_cap.rs` (no cache use) | S | LIGHT | still open |
+| H-042 | `evaluate_batch` ancestor lookup falls back to empty | `axiam-authz/src/engine.rs:1051-1054` | S | FULL (authz) | still open |
+| H-053 | `*_finish` documented to consume state on any failure, NULL state/ksf returns early | `axiam-opaque-ffi/src/lib.rs:242-247, 330-335`, `include/axiam/opaque.h` | S | LIGHT | header text re-vendored by the 8 binding SDKs in the fan-out |
+
+### B2 OAuth2 endpoints and DPoP (server, approved)
+
+| ID | Item | Files | Model | Tier | Dep |
+|---|---|---|---|---|---|
+| H-008 | DB error at /oauth2/authorize redirects to the unvalidated `redirect_uri` with the error text | `axiam-oauth2/src/authorize.rs:322-331` (maps to `ServerError(e.to_string())`), `handlers/oauth2.rs` | S | FULL | still open |
+| H-010 | Authorize Path 1 stores the code under `user.tenant_id` instead of `principal_tenant_id` | `handlers/oauth2.rs:668-677` | S | FULL | still open |
+| H-013 | Public DPoP-bound client: replayed code revokes the session before `dpop_jkt` check | `axiam-oauth2/src/token.rs` (:2520 before :2609) | S | FULL | still open |
+| H-014 | `JwksAssertionVerifier` built from a possibly-empty `oauth2_issuer_url` | `axiam-server/src/boot.rs:1499-1509` | S | LIGHT | still open |
+| H-016 | DPoP `(iat - now).abs()` overflow | `axiam-oauth2/src/dpop.rs:523` | S | FULL | still open |
+| H-019 | DPoP/assertion replay rows expire at the last valid second | `dpop.rs:367-369`, `axiam-db/src/helpers.rs:486,495` | S | FULL | with H-016 |
+| H-121 | `oauth2_clients` update skips `reject_public_client_grants` | `handlers/oauth2_clients.rs` (:928 helper, :976 create only) | S | LIGHT | T: 400 |
+
+### B4 PKI and SSRF (server, approved; W5-FIX has landed, so unblocked)
+
+| ID | Item | Files | Model | Tier | Dep |
+|---|---|---|---|---|---|
+| H-055 | `migrate_key_custody` does not check CA status; a revoked CA can become a live Vault issuer | `axiam-pki/src/ca.rs:868-935` | S | FULL | T: 409 |
+| H-109 | `sign_intermediate_csr` never checks the RSA modulus (`rsa_modulus_bits` exists from SB-21 but only `cert.rs:780` uses it) | `axiam-pki/src/ca.rs:615` | S | FULL | T |
+| H-097 | `is_never_allowed` does not fold NAT64 / 6to4 / SIIT embedded IPv4 | `axiam-core/src/ip_class.rs:14` | S | FULL (core) | still open |
+| H-101 | Azure WireServer 168.63.129.16 not in `is_never_allowed` | `ip_class.rs` | S | FULL (core) | with H-097 |
+| H-098 | Stale doc: `allow_http` said to reach 169.254.169.254 | `axiam-oauth2/src/cimd.rs:835-840`, `settings.rs` | S | LIGHT | goes with H-099 |
+| H-111 | sign-csr 400 description stale (P-384/P-521, SB-21 rules) | `handlers/certificates.rs:378-388` | S | LIGHT | T |
+
+### B5 Federation, token exchange and directory (server, approved)
+
+| ID | Item | Files | Model | Tier | Dep |
+|---|---|---|---|---|---|
+| H-155 | Apple-style config: moving `metadata_url` without re-supplying the key still sends the client-secret JWT | `handlers/federation.rs` (:240, :321, :1020; SB-19 rule `cc25f76`) | O | FULL | T: 400 |
+| H-144 | Directory sync and JIT can update a locked account, incl. one with an open lock report | `axiam-federation`, `axiam-directory`, `UserRepository::update` | O | FULL | still open (open-report check exists in SCIM, `axiam-scim/src/users.rs`, and db `account_lock_report.rs`, not in sync/JIT) |
+| H-083 | Directory `external_id` may map to any user-writable attribute | `axiam-directory/src/config.rs:346` | O | FULL | T: 400/warn |
+| H-066 | Apple `form_post`: unsigned `user.email` fills email/username when the ID token has none | `handlers/federation_login.rs:1266-1275` | O | FULL | still open |
+| H-065 | `resolve_workspace` accepts a tenant UUID of another organization | `federation_login.rs:138-175` | S | LIGHT | still open |
+| H-089 | `nbf` not validated on external subject tokens | `axiam-federation/src/token_exchange.rs` (no `nbf`) | S | FULL | still open |
+| H-091 | Exchange status gate ignores `locked_until` and the PendingVerification grace | `token_exchange.rs:527-548` | S | FULL | still open |
+| H-087 | `RbacScopeAuthority` counts grants that do not reach the exchange tenant | `axiam-api-rest/src/token_exchange.rs` (no `reaches_tenant`) | S | FULL | still open |
+
+### B6 CI / release supply chain (approved; workflows only, can run in parallel with server work)
+
+| ID | Item | Files | Model | Tier | Dep |
+|---|---|---|---|---|---|
+| H-028 | Released image is a second build, not the scanned one | `.github/workflows/release.yml:191-272` (`cache-from` gha) | S | n/a (workflow) | still open |
+| H-032 | OPAQUE C ABI libraries get SHA256SUMS only, no provenance attestation | `release-opaque.yml` (~:472) | S | n/a | still open; the 8 binding SDKs may later verify it |
+| H-029 | Index digest re-resolved from the mutable version tag | `release.yml:436, 586` | S | n/a | still open |
+| H-030 | Docker Hub moving tags pushed before signature verify | `release.yml:591-615` | S | n/a | still open |
+| H-027 | `website-link-check.yml` checks out by tag (`actions/checkout@v7`) | `.github/workflows/website-link-check.yml:43` | S | n/a | still open: other workflows pin a commit SHA |
+| ~~H-119~~ | ~~C/C++ CI write token on every job~~ | C `sdk-ci-c.yml:10`, C++ `sdk-ci-cpp.yml:12` on `origin/main` | | | **DONE by main** (`e7ae924` and the C equivalent) |
+| ~~H-120~~ | ~~`npm@latest` in OIDC publish jobs~~ | TS `sdk-ci-typescript.yml:248`, Rust `release-wasm-npm.yml:99` | | | **DONE by main** (pinned `npm@12.2.3`) |
+| ~~H-151~~ | ~~no `dumpbin` check for the Windows FFI DLL~~ | `release-opaque.yml:419-441` | | | **DONE** (O-2, `a137795`) |
+
+### B7 SDK hardening ride-along (approved; folded into each SDK's next-contract task, Sonnet, tier n/a: SDK tests)
+
+| ID | Item | SDKs | Evidence on `origin/main` | Notes |
+|---|---|---|---|---|
+| H-080 | Webhook verify returns `eventType` from an unsigned header | Kotlin | `AxiamWebhooks.kt:113` `eventType = eventHeader` | the signed delivery id is H-131 |
+| H-075 | `ensure_amqps` echoes the full URL incl. broker password | Rust | `src/amqp/transport.rs:199` | |
+| H-046 | Empty webhook secret accepted | C, Swift, Go, Rust | not individually re-read on main; C `webhook.c:115` checks NULL only | |
+| H-043 | C++ cookie extractor has no §3a CSRF companion | C++ | `authenticator.cpp` has no CSRF handling | S-M |
+| H-117 | `verifyAndDispatch` builds a fresh nonce store per call | TS | `src/amqp/consumer.ts:463` | |
+| H-052 | PHP FFI `const char*` last_error to `FFI::string()` TypeError | PHP | `FfiOpaqueNative.php:105` | |
+| H-079 | Spring fallback chain disables CSRF globally | Java | `AxiamAutoConfiguration.java:142` | S-M |
+| H-045 | Guards do not refuse missing/empty `sub` | C, C++, Go | C `guard.c:200-210`; C++ `authenticator.cpp:255`; Go `middleware/nethttp.go:215` | |
+| H-049 (remainder) | Logout-token skew unclamped; Swift accepts no `exp` | TS (`node/oidc.ts:2473`), Python, Swift | C part is DONE on main (`config.c:157`) | partial |
+| H-054 | Embedded NUL truncates the password at the C ABI | Py, PHP, Java, Kotlin, C#, Swift | not individually re-read on main | |
+| H-058 | Event consumer records the nonce before the handler | C#, PHP, Go, Python | not individually re-read on main | check CONTRACT §8 wording |
+| H-047 | Swift accepts the tenant slug as a `tenant_id` comparand | Swift | not individually re-read on main (slug only found in account types) | |
+| ~~H-093~~ | ~~`AXIAM_OPAQUE_LIBRARY` read with `getenv`~~ | C, C++ | `opaque.c:195-204`, `opaque.cpp:291` | **DONE by main** |
+
+Items marked "not individually re-read on main" were verified on the SDK branches by the triage and
+have had no main change touching them in the commit lists reviewed (sonar refactors, TLS 1.3, CI
+hardening). The executor's first step for each is a one-line confirmation on a fresh branch from main.
+
+### B8 Contract additions (approved; batched into the next contract version with section 5)
+
+| ID | Item | Files | Model | Tier | Dep |
+|---|---|---|---|---|---|
+| H-063 | No revocation route for an initial access token | `axiam-api-rest/src/server.rs:1541-1543` (POST/GET only), `handlers/dcr.rs`, registry | S | FULL | C: new mgmt op; then all 11 SDKs |
+| H-116 | SSF receivers bound `iat` only by type; captured SET replays | Python `ssf/_receiver.py`, TS `node/ssf.ts` | S | SDK tests | C: CONTRACT §32.7 step 8 |
+
+### B9 GDPR retention (server, approved)
+
+| ID | Item | Files | Model | Tier | Dep |
+|---|---|---|---|---|---|
+| H-072 | `export_job` never swept: a failed/expired export blocks Art. 15 with a permanent 409; Art. 17 purge leaves the export blob (the only real finding in the hardening set, M) | `axiam-db/src/repository/export_job.rs:100-128`, `axiam-server/src/cleanup.rs` (export sweep exists for queued jobs only), `cleanup.rs` purge | S | FULL | still open |
+| H-143 | Reset and email-verification tokens never swept in production | `cleanup.rs` (no `delete_expired` for them) | S | LIGHT | with H-147 |
+| H-071 | Purge step (b) swallows federation-link failures yet writes the proof | `cleanup.rs` purge | S | FULL | with H-072 |
+| H-073 | Audit dead-letter file keeps un-pseudonymised rows; replay after erasure re-inserts them | `handlers/gdpr.rs`, `axiam-audit` `dead_letter.rs` | S | LIGHT | still open |
+| H-074 | Consent/session_client rows with IP/UA not purged; inventory covers user-row columns only | `axiam-core/src/personal_data.rs` | S | LIGHT | doc plus inventory |
+
+### B10 Reactor coverage (server, approved; Opus)
+
+| ID | Item | Files | Model | Tier | Dep |
+|---|---|---|---|---|---|
+| H-152 | First-party `/auth/login`, `/auth/refresh` and mTLS device sign-in mint tokens without `token.pre_issue`; device sign-in runs no reactor; refresh continues after a `login.post_auth` veto | `handlers/auth.rs`, device-auth handler, `axiam-auth`; SB-18 `6c0a70a` covered OAuth2 grants and external exchange only | O | FULL | C: CONTRACT reactor table, `docs/admin/reactors.md`; do before the contract bump |
+| H-153 | External exchange: JIT provisioning (and the `user.pre_create` bypass) runs before the `login.post_auth` veto | `axiam-federation/src/token_exchange.rs` | O | FULL | with H-152; pairs with H-092 |
+
+### Promoted and decision-driven items (approved 2026-12-20)
+
+| ID | Item | Decision | Files | Model | Tier | Open design point |
+|---|---|---|---|---|---|---|
+| H-085 | SCIM PUT/PATCH email write keeps `email_verified_at` | email rule: clear verification and send the verification mail | `axiam-scim/src/users.rs` (:839, :1090 per triage) reuse `enqueue_verification_email` from `handlers/email_verification.rs` | S | FULL (scim) | none; directory (H-084) unchanged |
+| H-105 | `organizations::create` admits any organization's `super-admin` | promoted: "deployment-operator for org creation" | `handlers/organizations.rs` (`caller_is_super_admin`), bootstrap, docs | O | FULL | what a deployment-operator principal is (config-defined? bootstrap role?): **ask maintainer** at plan time; triage said "maybe" contract impact |
+| H-135 | Directory account disabled after linking keeps its links (M1) | promoted with H-140 | federation link repo, directory sync | O | FULL | policy on when links drop (sync cadence); decide at plan time |
+| H-140 | Trust-anchor reload reaches a single replica | promoted with H-135 | `axiam-server/src/mtls_anchors.rs`, `tls.rs`, AMQP control broadcast | O | FULL (+ amqp) | needs a control-message design (signing, tenant scope) |
+| H-099 | `cimd.allow_http` has no operator veto | promoted (with H-051, H-056) | `axiam-oauth2/src/cimd.rs`, settings | S | LIGHT | triage default: gate behind an env flag; confirm |
+| H-056 | vault_pki writes CSR O/OU/C verbatim (local path drops them) | promoted | `axiam-pki/src/ca.rs` (:1541-1562) | S | FULL | triage: refusing breaks `openssl -subj /O=...` CSRs; behaviour change needs an upgrade note |
+| ~~H-051~~ | ~~C SDK TLS floor 1.2~~ | promoted | | | | **DONE by main** (CONTRACT §6.3, C SDK `transport_curl.c:290`) |
+| H-003 | Wrong `current_password` on /auth/password/change not counted toward lockout | promoted (with H-009, H-092) | `axiam-auth/src/service.rs` (~:2251) | S | FULL (auth) | the SB-08 self-DoS trade-off the triage cited: count with the per-IP limiter, or other; confirm |
+| H-009 | `axiam_login_hop` unbound (P23W1-08) | promoted | `axiam-oauth2`, `handlers/oauth2.rs` | O | FULL | SAML-style first-leg record |
+| H-092 | No subject-token `jti` single-use; no client-to-provider binding | promoted | `axiam-federation/src/token_exchange.rs`, provider config | O | FULL | possible config field (contract impact "maybe") |
+
+### Contract items for the next contract version (approved)
+
+All five ride the one contract bump (section 6). Server side first, then the SDK fan-out.
+
+| ID | Item | Server | SDKs | Model | Tier |
+|---|---|---|---|---|---|
+| H-131 | Sign the `X-Axiam-Delivery` webhook delivery id (CONTRACT §13.3 r7) | `axiam-api-rest/src/webhook.rs:337` and the signed payload | all 11 (Kotlin's H-080 is the first step) | O (signing format) | FULL |
+| H-034 | Restrict AMQP authz `reply_to` (CONTRACT §8; breaks named reply queues, upgrade note) | `axiam-amqp/src/authz_consumer.rs:307-340` | the 7 AMQP SDKs | S | FULL (amqp) |
+| H-059 | Guards accept any same-tenant audience by default (CONTRACT §10.1 r6) | none | C#, PHP, Java, Kotlin | S each | SDK tests; triage default "a default/warning": the exact rule is **ask maintainer** at plan time |
+| H-134 | Federated-only accounts cannot link a 2nd provider without a password | `handlers/federation` link step-up | clients (browser/native link) | O | FULL |
+| H-136 | Native link has no re-auth parameter; OAuth2 providers give no `auth_time` (T-493) | native link endpoint | Swift, Kotlin, TS | O | FULL |
+
+## 5. Session gaps and residuals from this round
+
+Source: GAPS-ASK, W5-REVIEW "Gaps added", "NEXT-ROUND gaps add", the SB-18..22 notes, and the "Residual"
+paragraphs in the fix plan (W5 gate, END GATE). "Covered" means a maintainer decision already routes it
+into section 4; everything else is **ask maintainer** (one decision each, per GAPS-ASK).
+
+| Gap | Triage row | Status |
+|---|---|---|
+| RPT usable as `claim_token` / `subject_token` (it carries `sid`) | H-015 related | **ask maintainer** (W5 residual) |
+| F1 (RPT as user credential) not examined on gRPC and AMQP | none | **ask maintainer**; needs a read-only examination first |
+| Exchanged tokens admitted on `/api/v1` like code-grant tokens | H-132 (ACCEPT by design) | **ask maintainer** (W5 residual; triage rec is ACCEPT) |
+| Vault leaf profile unmeasured against a real Vault; SKI acceptance is key-derived only | H-157 | owner-side: W5-REVIEW "measuring Vault stays owner-side"; SKI acceptance **ask maintainer** |
+| F7 doc corrections (reactors.md) not independently re-verified | H-152/153 | covered by B10 (docs rewritten there) |
+| Federated-only accounts cannot link a 2nd provider until they set a password | H-134 | covered (contract item) |
+| Directory account disabled after linking keeps its links | H-135 | covered (promoted) |
+| Native link has no re-auth parameter; OAuth2 gives no `auth_time` | H-136 | covered (contract item) |
+| mTLS device sign-in runs no reactor at all | H-152 | covered (B10) |
+| External exchange creates the user before the `login.post_auth` veto | H-153 | covered (B10) |
+| `/auth/refresh` continues after a `login.post_auth` veto | H-152 | covered (B10) |
+| First-party `/auth/login`, `/auth/refresh`, device sign-in mint without `token.pre_issue` | H-152 | covered (B10) |
+| Directory sync and JIT can update a locked account | H-144 | covered (B5) |
+| Locked/Inactive accounts keep their pending reset | H-147 | covered (B1) |
+| Reset and verification tokens never swept in production | H-143 | covered (B9) |
+| Apple-style `metadata_url` move still sends the client-secret JWT; 400 not in the OpenAPI annotation | H-155 | covered (B5) |
+| 5-second tenant cache window | H-039 (ACCEPT) | **ask maintainer** (listed in GAPS-ASK; triage rec ACCEPT) |
+| Trust-anchor reload reaches a single replica | H-140 | covered (promoted) |
+| SB-20: re-read instead of merge (deviation from plan wording); flag-CA message overstates under a curated path (needs a response change); un-flagging the last CA is refused but the next boot refuses to start | H-142 | **ask maintainer**; the default-path overwrite and required un-flag were fixed by W5 F4 |
+| SB-21: sign-csr is 400 on any CSR extension except basicConstraints and SKI; BYOK tooling adding others needs a CHANGELOG/upgrade note | none | done: CHANGELOG (W5 F8) and the upgrade note in `docs/deployment/README.md` (wrap-up, 2026-12-21); no decision left |
+| SB-22: SCIM caps (100 ops, 1000 members) chosen without checking Okta/Entra batch sizes; not advertised in ServiceProviderConfig | H-145 | **ask maintainer** |
+| Legacy `metadata.provisioned_by` still counts; legacy `state` field ignored, not removed | H-137 | **ask maintainer** |
+| Signed-in SAML pair resolves only the tenant's own config | H-138 | **ask maintainer** |
+| M3 tenants with no deleted record; `deleting_at` stuck after a crash | H-139 | **ask maintainer** |
+| New mail kinds have no tenant template override | H-141 | **ask maintainer** |
+| SB-10: optional-mode double charge, refund race | H-148 | **ask maintainer** |
+| SB-08: wrong step-up password counts toward lockout | H-146 (ACCEPT) | **ask maintainer** (triage rec ACCEPT, self-DoS needs a session) |
+| ExchangeOrigin IP is the backend's | H-149 (ACCEPT, documented) | **ask maintainer** to confirm ACCEPT |
+| SB-11(b) directory matching rule | H-150 | owner-side (owner runs directory searches); item `blocked: directory matching rule` |
+| O-2 dumpbin check | H-151 | **DONE** (`release-opaque.yml:419-441`); the log lists it as a gap only because the triage missed it |
+| Pre-existing (O-7b wrap-up): SCIM `active:true` reactivation of a locked account | none | fixed by O-7c `c0c41f6` (no work) |
+| End-gate "Not run": clippy and full api-rest/server tiers with SAML on; Playwright e2e | none | **ask maintainer** whether to run them as the first step of the next round (build needs libxml2 headers) |
+
+## 6. Suggested wave order
+
+Constraints: server tasks serial (shared `target/`, `cargo clean` only between plan steps or at
+disk < ~12 GB, `protoc` and swagger-ui placeholder set up first); SDK and workflow tasks parallel;
+contract changes batched into ONE contract version (1.75) with ONE SDK fan-out.
+
+0. Preparation (read-only): confirm 1.74 is released and the next version number; run the SAML-on tiers
+   not run at the end gate (if the maintainer agrees); fetch the SDK mains.
+1. Track P (parallel with everything, no `cargo`): B6 (H-028, H-032, H-029, H-030, H-027) in
+   `ilpanich/axiam` workflows; verify-then-fix on SDK-side CI is already done by main.
+2. Server serial track, in this order (each ends with a diff-only review gate, D-SPEED):
+   - S1 B1 (11 items), then B2 (7), then B4 (6) and the SSRF promoted items H-099 and H-056 (same
+     files, `ip_class.rs`, `cimd.rs`, `ca.rs`);
+   - S2 B5 (8, Opus), with H-135, H-009, H-092 and H-153 (same federation/exchange files);
+   - S3 B9 (5) with H-143 and H-147 (cleanup.rs), then H-085 (SCIM email rule) and H-003;
+   - S4 H-105 and H-140 (Opus designs; ask for the operator-principal and control-message design
+     first);
+   - S5 B10 (H-152) once S2 is in (H-153 already done in S2), then the server halves of the contract
+     items (H-063, H-131, H-034, H-134, H-136);
+   - FULL gate: workspace clippy, every touched crate's full tier.
+3. Contract bump 1.75 (one commit set): CONTRACT text for B10, H-063, H-116, H-131, H-034, H-059, H-134,
+   H-136 and the OpenAPI/registry text changes from the T items; regenerate spec, digest, registry,
+   anchors, website index. Needs `protoc` (see CLAUDE.md).
+4. SDK fan-out, all eleven repositories in parallel, each from a fresh branch off its main: the
+   contract re-sync, the new/changed operations (H-063, H-131 delivery-id verification, H-034 reply-to,
+   H-134/H-136 link flows), the B7 ride-along items for that SDK, and H-053's header re-vendor for the
+   eight OPAQUE binding SDKs. Sonnet by default; Opus for the link-flow design (Swift, Kotlin, TS) and
+   the webhook signature format.
+5. Wrap-up: upgrade notes (H-034 reply queues, H-056 behaviour, H-104 `0` now 400, sign-csr changes),
+   threat-model entries, one axiam pull request plus SDK pull requests, per D-PR and section 6 of the
+   fix plan.
+
+## 7. Owner-side items known so far (hosted settings and actions outside the repository)
+
+- H-150 / SB-11(b): the owner runs directory searches to settle the directory matching rule.
+- H-157: measure the SB-21 leaf allow-list against a real Vault (maintainer decision W5).
+- H-159: delete `/mnt_err.txt` on the audit host (1 831 bytes, no secrets).
+- Protected `release` environment in the C and C++ SDK repositories (log "Hosted adds").
+- Reviewers and a `v*`/`main` deployment rule on the `docs` environment of the C, C++, Kotlin and
+  Swift SDKs (O-6); consider an environment or ruleset protecting `gh-pages` (the docs gate can be
+  edited out by a writer on a branch).
+- H-118: C# NuGet signing needs the owner's SignPath account (ACCEPT in the triage).
+- Release of contract 1.74 and the SDK releases of this round (the maintainer releases before the
+  next round starts; PHP's next release is a major version per the SB-30 decision).
+- Windows release run to execute the H-151 `dumpbin` check for real (no Windows runner here).
+
+## 8. Items not classified
+
+None. Two classifications rest on partial evidence and are flagged inline: B7 items marked "not
+individually re-read on main" (H-046, H-054, H-058, H-047), and H-049 (partial). The triage's
+H-151 "open" status was wrong; it is corrected above.

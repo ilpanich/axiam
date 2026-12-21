@@ -190,6 +190,8 @@ async fn delete_mfa_method_is_idempotent() {
             CSRF_TOKEN,
         ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+        // SB-08: a change to one's own factors carries the step-up.
+        .set_json(serde_json::json!({ "current_password": TEST_PASSWORD }))
         .to_request();
     let resp = test::call_service(&app, req).await;
     assert_eq!(resp.status().as_u16(), 204);
@@ -311,6 +313,8 @@ async fn reset_mfa_removes_passkeys_as_well_as_totp() {
             CSRF_TOKEN,
         ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+        // SB-08: a change to one's own factors carries the step-up.
+        .set_json(serde_json::json!({ "current_password": TEST_PASSWORD }))
         .to_request();
     assert_eq!(test::call_service(&app, req).await.status().as_u16(), 204);
 
@@ -439,6 +443,8 @@ async fn self_reset_still_works_where_mfa_is_optional() {
             CSRF_TOKEN,
         ))
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+        // SB-08: a change to one's own factors carries the step-up.
+        .set_json(serde_json::json!({ "current_password": TEST_PASSWORD }))
         .to_request();
     assert_eq!(test::call_service(&app, req).await.status().as_u16(), 204);
 }

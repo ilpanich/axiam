@@ -600,11 +600,23 @@ async fn the_same_csr_signed_twice_gets_two_serials_and_one_revocation_lists_one
 #[tokio::test]
 async fn a_deleted_tenants_certificates_stay_on_the_crl_until_they_expire() {
     use axiam_core::models::certificate::CertificateStatus;
+    use axiam_core::models::organization::CreateOrganization;
     use axiam_core::models::tenant::{CreateTenant, TenantKind};
-    use axiam_core::repository::{CertificateRepository, TenantRepository};
-    use axiam_db::repository::SurrealTenantRepository;
+    use axiam_core::repository::{CertificateRepository, OrganizationRepository, TenantRepository};
+    use axiam_db::repository::{SurrealOrganizationRepository, SurrealTenantRepository};
 
     let mut f = Fixture::new().await;
+    // Tenant creation asserts the organization exists (SB-13 wave-4 L1), so
+    // this test, unlike the rest of the file, saves the organization it uses.
+    f.org = SurrealOrganizationRepository::new(f.db.clone())
+        .create(CreateOrganization {
+            name: "crl-org".into(),
+            slug: "crl-org".into(),
+            metadata: None,
+        })
+        .await
+        .expect("organization")
+        .id;
     let tenants = SurrealTenantRepository::new(f.db.clone());
     let tenant = |slug: &'static str| {
         let tenants = tenants.clone();

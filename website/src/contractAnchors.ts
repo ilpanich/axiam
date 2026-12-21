@@ -6,7 +6,7 @@
 const BLOB = "https://github.com/ilpanich/axiam/blob/main/sdks/CONTRACT.md";
 
 /** The contract version these anchors were derived from. */
-export const CONTRACT_VERSION = "1.73";
+export const CONTRACT_VERSION = "1.74";
 
 /** Section number (without the `§`) to its GitHub heading anchor. */
 export const CONTRACT_ANCHORS: Record<string, string> = {
@@ -47,6 +47,7 @@ export const CONTRACT_ANCHORS: Record<string, string> = {
  "35": "#§35-certificate-revocation-lists-informative",
  "36": "#§36-network-segments-reply-profiles-and-the-radius-decision-contract-162",
  "37": "#§37-native-sign-in-with-a-provider-id-token-contract-165",
+ "38": "#§38-linking-a-sign-in-provider-to-an-existing-account-contract-174",
  "1.1": "#§11-grpc-only-operations",
  "1.1.1": "#§111-validate_token-and-introspect_token-contract-151",
  "3a": "#§3a-resource-server-middleware-csrf-inbound",
@@ -197,6 +198,7 @@ export const CONTRACT_ANCHORS: Record<string, string> = {
  "27.13": "#§2713-model-and-status-changes-from-the-dogfooding-remediation-contract-151",
  "27.14": "#§2714-cross-sdk-conformance-review-contract-152",
  "27.15": "#§2715-model-and-behaviour-notes-contract-160",
+ "27.16": "#§2716-model-and-behaviour-notes-contract-174",
  "28.0": "#§280-the-division-of-labour",
  "28.1": "#§281-canonical-operation-set",
  "28.2": "#§282-the-document-and-its-validation-normative",
@@ -284,6 +286,7 @@ export const CONTRACT_ANCHORS: Record<string, string> = {
  "34.15": "#§3415-contract-171--ecdsa-p-384-and-p-521-keys",
  "34.16": "#§3416-contract-172--login-glue-binds-the-go-sdk",
  "34.17": "#§3417-contract-173--tls-13-minimum",
+ "34.18": "#§3418-contract-174--security-audit-2026-12-16-remediation",
  "36.1": "#§361-canonical-operation-set",
  "36.2": "#§362-shapes-normative",
  "36.3": "#§363-server-rules-every-sdk-can-observe-normative",
@@ -303,7 +306,13 @@ export const CONTRACT_ANCHORS: Record<string, string> = {
  "37.6": "#§376-sensitivet-applicability",
  "37.7": "#§377-who-uses-it",
  "37.8": "#§378-what-an-sdk-does-not-do",
- "37.9": "#§379-required-tests"
+ "37.9": "#§379-required-tests",
+ "38.1": "#§381-semantics-normative",
+ "38.2": "#§382-error-mapping",
+ "38.3": "#§383-sensitivet-applicability",
+ "38.4": "#§384-per-language-naming-map",
+ "38.5": "#§385-required-tests",
+ "38.6": "#§386-per-sdk-posture"
 };
 
 /**

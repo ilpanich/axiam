@@ -530,6 +530,21 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
                             .to(handlers::gdpr::cancel_account_delete::<C>),
                     ),
             )
+            // O-7: the email-change notice's "this wasn't me" link, POSTed by
+            // its confirmation page. Public (PUBLIC_PATHS, CSRF-exempt), gated
+            // by the link's secret, limited as the other emailed-link route.
+            .service(
+                web::resource("/email-change/report")
+                    .wrap(build_governor(rate_limit_cfg.login_per_min))
+                    .wrap(RateLimitShared::<C>::new(
+                        "email_change_report",
+                        rate_limit_cfg.login_per_min,
+                    ))
+                    .route(
+                        web::post()
+                            .to(handlers::account_lock_reports::report_email_change::<C>),
+                    ),
+            )
             .service(
                 web::resource("/password/change")
                     .wrap(build_governor(rate_limit_cfg.password_reset_per_min))
@@ -1131,6 +1146,43 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
                             .to(handlers::email_verification::resend_own_verification::<C>),
                     ),
             )
+            // U-2b — linking a federated identity to the caller's own account.
+            // Registered before `/users/{user_id}` for the reason the resend
+            // route above gives. The three that reach a provider or verify a
+            // token carry the authenticated federation routes' limiter
+            // (principal-keyed, with the address backstop); the list and the
+            // unlink are ordinary self-service reads and writes.
+            .service(
+                web::resource("/users/me/federation-links")
+                    .route(web::get().to(handlers::federation_account_links::list_my_links::<C>)),
+            )
+            .service(
+                web::resource("/users/me/federation-links/start")
+                    .wrap(build_principal_governor(rate_limit_cfg.end_session_per_min))
+                    .wrap(build_federation_flow_backstop(rate_limit_cfg.end_session_per_min))
+                    .route(web::post().to(handlers::federation_account_links::start_link::<C>)),
+            )
+            .service(
+                web::resource("/users/me/federation-links/complete")
+                    .wrap(build_principal_governor(rate_limit_cfg.end_session_per_min))
+                    .wrap(build_federation_flow_backstop(rate_limit_cfg.end_session_per_min))
+                    .route(web::post().to(handlers::federation_account_links::complete_link::<C>)),
+            )
+            .service(
+                web::resource("/users/me/federation-links/native")
+                    .wrap(build_principal_governor(rate_limit_cfg.end_session_per_min))
+                    .wrap(build_federation_flow_backstop(rate_limit_cfg.end_session_per_min))
+                    .route(web::post().to(handlers::federation_account_links::native_link::<C>)),
+            )
+            .service(
+                web::resource("/users/me/federation-links/{link_id}")
+                    .route(web::delete().to(handlers::federation_account_links::unlink::<C>)),
+            )
+            .service(
+                web::resource("/users/{user_id}/federation-link-invitations").route(
+                    web::post().to(handlers::federation_account_links::create_invitation::<C>),
+                ),
+            )
             .service(
                 web::resource("/users/{user_id}")
                     .route(web::get().to(handlers::users::get::<C>))
@@ -1144,6 +1196,19 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
             .service(
                 web::resource("/users/{user_id}/reset-mfa")
                     .route(web::post().to(handlers::auth::reset_mfa::<C>)),
+            )
+            // O-7: account-lock reports filed through an email-change notice.
+            .service(
+                web::resource("/account-lock-reports")
+                    .route(web::get().to(handlers::account_lock_reports::list::<C>)),
+            )
+            .service(
+                web::resource("/account-lock-reports/{report_id}")
+                    .route(web::get().to(handlers::account_lock_reports::get::<C>)),
+            )
+            .service(
+                web::resource("/account-lock-reports/{report_id}/unlock")
+                    .route(web::post().to(handlers::account_lock_reports::unlock::<C>)),
             )
             .service(
                 web::resource("/users/{user_id}/mfa-methods")
@@ -1490,6 +1555,11 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
                 web::resource("/federation-configs")
                     .route(web::post().to(handlers::federation::create::<C>))
                     .route(web::get().to(handlers::federation::list::<C>)),
+            )
+            // Registered before `{id}`, which would capture it.
+            .service(
+                web::resource("/federation-configs/callback-urls")
+                    .route(web::get().to(handlers::federation_login::federation_callback_urls::<C>)),
             )
             .service(
                 web::resource("/federation-configs/{id}")

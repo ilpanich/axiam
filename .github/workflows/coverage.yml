@@ -57,7 +57,7 @@ jobs:
         uses: ./.github/actions/docker-hub-mirror
         with:
           username: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
-          token: ${{ secrets.DOCKERHUB_TOKEN }}
+          token: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
       # The instrumented `cargo llvm-cov --workspace` build, the second
       # instrumented build for the gRPC `client` feature set (which recompiles

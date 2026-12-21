@@ -106,6 +106,18 @@ fn test_auth_config() -> AuthConfig {
 }
 
 async fn setup() -> (Surreal<TestDb>, SurrealUserRepository<TestDb>) {
+    let (db, user_repo, _tenant) = setup_with_tenant().await;
+    (db, user_repo)
+}
+
+/// [`setup`], also returning the seeded tenant: a test that presents a token
+/// must name a tenant that exists, since the admission layer refuses the
+/// credentials of one that does not (SB-03, C3).
+async fn setup_with_tenant() -> (
+    Surreal<TestDb>,
+    SurrealUserRepository<TestDb>,
+    axiam_core::models::tenant::Tenant,
+) {
     let db = Surreal::new::<Mem>(()).await.unwrap();
     db.use_ns("test").use_db("test").await.unwrap();
     axiam_db::run_migrations(&db).await.unwrap();
@@ -140,7 +152,7 @@ async fn setup() -> (Surreal<TestDb>, SurrealUserRepository<TestDb>) {
         .await
         .unwrap();
 
-    (db.clone(), user_repo)
+    (db.clone(), user_repo, tenant)
 }
 
 fn make_engine(db: &Surreal<TestDb>) -> TestEngine {
@@ -196,6 +208,17 @@ async fn boot_at(
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let (db, user_repo) = setup().await;
+    boot_with(db, user_repo, addr, tls, shutdown).await
+}
+
+/// [`boot_at`] over a database the caller has already seeded.
+async fn boot_with(
+    db: Surreal<TestDb>,
+    user_repo: SurrealUserRepository<TestDb>,
+    addr: SocketAddr,
+    tls: GrpcTls,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let engine = make_engine(&db);
     let (reactor_engine, reactor_repo, reactor_audit_repo, reactor_routing_invalidator) =
         reactor_admin_args(&db);
@@ -375,7 +398,16 @@ async fn the_running_server_refuses_a_message_over_the_cap() {
         probe.local_addr().unwrap().port()
     };
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
-    let server = tokio::spawn(boot_at(addr, GrpcTls::Plaintext, std::future::pending()));
+    // The token below names this seeded tenant: a token for a tenant that does
+    // not exist is refused at admission (SB-03), before the cap is reached.
+    let (db, user_repo, tenant) = setup_with_tenant().await;
+    let server = tokio::spawn(boot_with(
+        db,
+        user_repo,
+        addr,
+        GrpcTls::Plaintext,
+        std::future::pending(),
+    ));
 
     let channel = {
         let mut connected = None;
@@ -395,8 +427,8 @@ async fn the_running_server_refuses_a_message_over_the_cap() {
 
     let token = axiam_auth::token::issue_access_token(
         uuid::Uuid::new_v4(),
-        uuid::Uuid::new_v4(),
-        uuid::Uuid::new_v4(),
+        tenant.id,
+        tenant.organization_id,
         &["profile".to_string()],
         &test_auth_config(),
         uuid::Uuid::new_v4().to_string(),

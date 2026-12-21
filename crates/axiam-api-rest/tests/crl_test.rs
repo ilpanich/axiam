@@ -414,6 +414,7 @@ async fn a_revoked_leaf_is_refused_at_the_token_endpoint_under_tls_client_auth()
             browser_sso: false,
             allowed_resources: Vec::new(),
             managed_by: ManagedBy::Admin,
+            registered_with_initial_access_token: false,
             ciba: Default::default(),
             default_idp: None,
         })

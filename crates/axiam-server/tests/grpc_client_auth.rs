@@ -37,12 +37,15 @@ use axiam_auth::token::{CnfClaim, issue_service_account_token};
 use axiam_authz::AuthorizationEngine;
 use axiam_core::ca_keys::CaKeyCustody;
 use axiam_core::models::certificate::{KeyAlgorithm, StoreCaCertificate};
+use axiam_core::models::organization::CreateOrganization;
+use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::repository::CaCertificateRepository as _;
+use axiam_core::repository::{OrganizationRepository as _, TenantRepository as _};
 use axiam_db::SurrealCaCertificateRepository;
 use axiam_db::repository::{
-    SurrealAuditLogRepository, SurrealGroupRepository, SurrealPermissionRepository,
-    SurrealReactorRepository, SurrealResourceRepository, SurrealRoleRepository,
-    SurrealScopeRepository, SurrealUserRepository,
+    SurrealAuditLogRepository, SurrealGroupRepository, SurrealOrganizationRepository,
+    SurrealPermissionRepository, SurrealReactorRepository, SurrealResourceRepository,
+    SurrealRoleRepository, SurrealScopeRepository, SurrealTenantRepository, SurrealUserRepository,
 };
 use axiam_server::mtls_anchors::TrustAnchorReload;
 use axiam_server::tls::{
@@ -330,11 +333,43 @@ fn engine(db: &Surreal<Db>) -> TestEngine {
     )
 }
 
-async fn database() -> Surreal<Db> {
+/// The organization and tenant a test's device tokens are issued in.
+#[derive(Clone, Copy)]
+struct Tenancy {
+    org: Uuid,
+    tenant: Uuid,
+}
+
+/// A migrated in-memory datastore holding one organization and one tenant.
+///
+/// The tenant must exist: since SB-03 (C3) the gRPC admission layer refuses a
+/// credential whose tenant has no row with `UNAUTHENTICATED`, which is not
+/// what these tests measure.
+async fn database() -> (Surreal<Db>, Tenancy) {
     let db = Surreal::new::<Mem>(()).await.unwrap();
     db.use_ns("test").use_db("test").await.unwrap();
     axiam_db::run_migrations(&db).await.unwrap();
-    db
+    let org = SurrealOrganizationRepository::new(db.clone())
+        .create(CreateOrganization {
+            name: "gRPC Client Auth Org".into(),
+            slug: format!("grpc-client-auth-org-{}", Uuid::new_v4()),
+            metadata: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let tenant = SurrealTenantRepository::new(db.clone())
+        .create(CreateTenant {
+            organization_id: org,
+            kind: TenantKind::Standard,
+            name: "gRPC Client Auth Tenant".into(),
+            slug: format!("grpc-client-auth-tenant-{}", Uuid::new_v4()),
+            metadata: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    (db, Tenancy { org, tenant })
 }
 
 /// A throwaway Ed25519 signing pair — test material only.
@@ -408,11 +443,11 @@ fn thumbprint(der: &[u8]) -> String {
 
 /// A device token as `/auth/device` mints it since S-3: machine audience,
 /// bound to `presented`'s thumbprint when given.
-fn device_token(auth: &AuthConfig, bound_to: Option<&Leaf>) -> String {
+fn device_token(auth: &AuthConfig, at: Tenancy, bound_to: Option<&Leaf>) -> String {
     issue_service_account_token(
         Uuid::new_v4(),
-        Uuid::new_v4(),
-        Uuid::new_v4(),
+        at.tenant,
+        at.org,
         Uuid::new_v4().to_string(),
         bound_to.map(|l| CnfClaim::from_certificate_thumbprint(thumbprint(l.der.as_ref()))),
         auth,
@@ -562,21 +597,27 @@ async fn off_is_byte_for_byte_todays_handshake() {
     // a certificate the client holds is not exposed to the interceptor, so a
     // token bound to it is refused exactly as before S-8 — while an unbound
     // token is served as it always was.
-    let db = database().await;
+    let (db, at) = database().await;
     let auth = auth_config();
     let addr = serve(&db, &auth, (*off).clone()).await;
     assert_unauthenticated(
         introspect_self(
             &pki,
             addr,
-            &device_token(&auth, Some(&presenting)),
+            &device_token(&auth, at, Some(&presenting)),
             Some(&presenting),
         )
         .await,
         "under `off` the certificate must not reach `peer_certs()`",
     );
     assert_eq!(
-        introspect_self(&pki, addr, &device_token(&auth, None), Some(&presenting)).await,
+        introspect_self(
+            &pki,
+            addr,
+            &device_token(&auth, at, None),
+            Some(&presenting)
+        )
+        .await,
         Ok(String::new()),
         "an unbound token is served under `off`, certificate or not"
     );
@@ -619,10 +660,10 @@ async fn required_refuses_a_handshake_without_a_client_certificate() {
     assert_eq!(admitted.server_peer_certs, Some(1));
 
     // End to end: the refusal happens before any RPC is answered.
-    let db = database().await;
+    let (db, at) = database().await;
     let auth = auth_config();
     let addr = serve(&db, &auth, (*required).clone()).await;
-    let refused = introspect_self(&pki, addr, &device_token(&auth, None), None).await;
+    let refused = introspect_self(&pki, addr, &device_token(&auth, at, None), None).await;
     assert!(
         refused
             .as_ref()
@@ -667,21 +708,21 @@ async fn optional_accepts_both_and_exposes_the_certificate_when_present() {
     // Exposed to the application: the interceptor matches the bound token's
     // thumbprint against the certificate, which it can only have read from
     // `Request::peer_certs()`.
-    let db = database().await;
+    let (db, at) = database().await;
     let auth = auth_config();
     let addr = serve(&db, &auth, (*optional).clone()).await;
     assert_eq!(
         introspect_self(
             &pki,
             addr,
-            &device_token(&auth, Some(&device)),
+            &device_token(&auth, at, Some(&device)),
             Some(&device)
         )
         .await,
         Ok(thumbprint(device.der.as_ref())),
     );
     assert_eq!(
-        introspect_self(&pki, addr, &device_token(&auth, None), None).await,
+        introspect_self(&pki, addr, &device_token(&auth, at, None), None).await,
         Ok(String::new()),
         "an anonymous client with an unbound token is served as before"
     );
@@ -701,7 +742,7 @@ async fn a_bound_token_with_its_certificate_is_accepted() {
     let device = leaf(&pki.a, &["device-01.example"]);
     for mode in [GrpcClientAuth::optional, GrpcClientAuth::required] {
         let dir = Scratch::new();
-        let db = database().await;
+        let (db, at) = database().await;
         let auth = auth_config();
         let addr = serve(&db, &auth, server_config(&pki, &dir, mode)).await;
 
@@ -709,7 +750,7 @@ async fn a_bound_token_with_its_certificate_is_accepted() {
             introspect_self(
                 &pki,
                 addr,
-                &device_token(&auth, Some(&device)),
+                &device_token(&auth, at, Some(&device)),
                 Some(&device)
             )
             .await,
@@ -717,7 +758,7 @@ async fn a_bound_token_with_its_certificate_is_accepted() {
         );
         // I4 twin: an unbound token is not affected by the certificate.
         assert_eq!(
-            introspect_self(&pki, addr, &device_token(&auth, None), Some(&device)).await,
+            introspect_self(&pki, addr, &device_token(&auth, at, None), Some(&device)).await,
             Ok(String::new()),
         );
     }
@@ -740,11 +781,11 @@ async fn a_bound_token_presented_with_a_different_certificate_is_refused() {
         (GrpcClientAuth::required, true),
     ] {
         let dir = Scratch::new();
-        let db = database().await;
+        let (db, at) = database().await;
         let auth = auth_config();
         let addr = serve(&db, &auth, server_config(&pki, &dir, mode)).await;
 
-        let stolen = device_token(&auth, Some(&owner));
+        let stolen = device_token(&auth, at, Some(&owner));
         assert_unauthenticated(
             introspect_self(&pki, addr, &stolen, Some(&other)).await,
             "another device's certificate must not satisfy the binding",
@@ -790,7 +831,7 @@ async fn a_reloaded_anchor_is_honoured_on_the_grpc_listener() {
     init();
     let pki = pki();
     let dir = Scratch::new();
-    let db = database().await;
+    let (db, at) = database().await;
     let auth = auth_config();
 
     // CA A is flagged at boot; the bundle is what the boot path would write.
@@ -809,7 +850,7 @@ async fn a_reloaded_anchor_is_honoured_on_the_grpc_listener() {
     let addr = serve(&db, &auth, config).await;
 
     let from_b = leaf(&pki.b, &["device-b.example"]);
-    let token = device_token(&auth, Some(&from_b));
+    let token = device_token(&auth, at, Some(&from_b));
     assert!(
         introspect_self(&pki, addr, &token, Some(&from_b))
             .await
@@ -835,7 +876,7 @@ async fn a_reloaded_anchor_is_honoured_on_the_grpc_listener() {
         introspect_self(
             &pki,
             addr,
-            &device_token(&auth, Some(&from_a)),
+            &device_token(&auth, at, Some(&from_a)),
             Some(&from_a)
         )
         .await

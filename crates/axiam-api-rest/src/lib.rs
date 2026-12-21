@@ -22,6 +22,7 @@ pub mod scope_policy;
 pub mod server;
 pub mod ssf_emitter;
 pub mod state;
+pub mod subject_credentials;
 pub mod tenant_org_cache;
 pub mod token_exchange;
 pub mod uma;

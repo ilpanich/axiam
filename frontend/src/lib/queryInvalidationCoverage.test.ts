@@ -47,6 +47,8 @@ const STANDALONE: Record<string, string> = {
     "shown only on the OAuth2 Clients page, invalidated by its own issuance mutation",
   "federation-configs":
     "shown only on the Federation page, and on the user detail page as a name lookup that a config change cannot invalidate meaningfully",
+  "federation-callback-urls":
+    "read-only deployment configuration (issuer and SPA origins) shown beside the Federation form; nothing a user does in the app changes it",
   "federation-effective-providers":
     "the Federation page's read-only view of what this tenant can sign in with, from the public providers endpoint. Its inherited half is the organization's rows, which nothing this tenant does can change; its own half is a projection of federation-configs, which the page refetches beside it.",
   "mds-status": "FIDO metadata freshness probe; read-only, server-side state",
@@ -70,8 +72,6 @@ const STANDALONE: Record<string, string> = {
     "service-account membership of a group, invalidated by its own page alongside `service-accounts`",
   "role-service-accounts":
     "service-account assignments of a role, invalidated by its own page alongside `service-accounts`",
-  "user-federation-links":
-    "external identity links for one user, invalidated by the page that unlinks them",
 };
 
 /** Roots that are test scaffolding rather than real cached views. */

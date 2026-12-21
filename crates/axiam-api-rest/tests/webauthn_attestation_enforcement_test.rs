@@ -442,7 +442,10 @@ async fn finish_status(
                 "id": "x", "rawId": "eA", "type": "public-key",
                 "response": {"attestationObject": "eA", "clientDataJSON": "eA"},
                 "extensions": {}
-            }
+            },
+            // SB-08 / wave-3 H1: the step-up runs first; it passes, so the
+            // freshness gate is what decides.
+            "current_password": TEST_PASSWORD,
         }))
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
         .to_request();

@@ -304,11 +304,23 @@ impl<
         // may since have been deactivated (the sync job) or suspended; such an
         // account is refused here — the same answer `complete_authenticated_login`
         // gives — before the mapping could re-add directory memberships to it.
-        Self::check_user_status(
+        if Self::check_user_status(
             &created.status,
             created.created_at,
             self.config.email_verification_grace_period_hours,
-        )?;
+        )
+        .is_err()
+        {
+            // U-5: the generic answer, with the real status recorded.
+            return Err(self
+                .refuse_account_status(
+                    &created,
+                    "directory",
+                    input.ip_address.as_deref(),
+                    AuthError::InvalidCredentials,
+                )
+                .await);
+        }
 
         // T23.3.4: the new account holds no membership yet, so a lookup that
         // fails here leaves it granting nothing; the sign-in is refused and the
@@ -316,7 +328,8 @@ impl<
         self.apply_directory_group_mapping(input, &created, &identity.dn)
             .await?;
 
-        self.complete_authenticated_login(
+        self.complete_authenticated_login_on(
+            "directory",
             created,
             tenant_id,
             input.org_id,
@@ -757,6 +770,45 @@ impl<
             self.equalising_dummy_verify().await?;
             return Ok(None);
         }
+        // N23 (a): this path is reached because the exact username/email
+        // lookup found nothing — `ALICE` and ` alice` both land here although
+        // the account `alice` exists and may be locked (T-302: a locked
+        // account is never bound against the directory, and the directory
+        // resolves these spellings to that very entry). Ask, with the
+        // case-folded probe the D-28 collision check uses, whether the typed
+        // name is an existing account's name, and honour that account's lock
+        // before any bind. Only the lockout decision uses the folded match:
+        // how an account is displayed or matched for a successful login is
+        // unchanged. A probe that fails is a database error, propagated as
+        // such rather than read as "no account".
+        //
+        // Wave-3 review L4: the account found here is kept, so that a bind the
+        // directory refuses is charged to its own counter below, as a refusal
+        // of the exact spelling is.
+        let mut spelled_account = None;
+        if let Some(collision) = self
+            .user_repo
+            .find_identity_collision(
+                input.tenant_id,
+                std::slice::from_ref(&input.username_or_email),
+            )
+            .await?
+        {
+            let holder = self
+                .user_repo
+                .get_by_id(input.tenant_id, collision.user_id)
+                .await?;
+            if crate::lockout::is_locked_out(&holder) {
+                tracing::info!(
+                    target: "axiam::directory",
+                    tenant_id = %input.tenant_id,
+                    "login name spells a locked account: refused without asking the directory"
+                );
+                self.equalising_dummy_verify().await?;
+                return Ok(None);
+            }
+            spelled_account = Some(holder);
+        }
         // The same shape `login_directory_account` uses: a hash permit first,
         // so saturation answers `503` exactly where every other branch does and
         // before the directory is contacted, then the dummy verify and the
@@ -815,6 +867,21 @@ impl<
                         policy,
                         std::time::Instant::now(),
                     );
+                    // Wave-3 review L4: a variant spelling (`BOB`, ` bob`) of an
+                    // existing, unlocked account is a guess against that
+                    // account, so it is charged to the account's own counter
+                    // under the tenant policy, exactly as the exact spelling
+                    // is — otherwise every spelling would be a fresh budget of
+                    // guesses. The per-name key above is charged as well.
+                    if let Some(account) = spelled_account.as_ref() {
+                        crate::lockout::record_failed_login(
+                            &self.user_repo,
+                            policy,
+                            input.tenant_id,
+                            account,
+                        )
+                        .await?;
+                    }
                 }
                 Ok(None)
             }

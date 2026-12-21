@@ -15,11 +15,11 @@ export const THREAT_MODEL: ThreatModel = {
  "title": "Axiam",
  "owner": "ilpanich",
  "description": "Complete IAM SW written in Rust using SurrealDB to store data and relationships. STRIDE threat model covering the system context, authentication and session management, the OAuth2/OIDC provider, inbound federation, the RBAC authorization engine, PKI and IoT device identity, audit/webhooks/email, and the Kubernetes deployment, and a RADIUS front end whose native listener is not built — its native elements recorded Not applicable — with the operator-run FreeRADIUS recipe of 1.0.1 and, since 1.1.0, AXIAM's decision route and network management API (the Live profile, formerly RADIUS D4) on the same diagram.",
- "version": "2.47.0",
+ "version": "2.49.0",
  "diagramCount": 10,
- "total": 529,
- "open": 21,
- "mitigated": 498,
+ "total": 562,
+ "open": 22,
+ "mitigated": 530,
  "notApplicable": 10,
  "diagrams": [
   {
@@ -348,6 +348,24 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Mitigated",
        "description": "Every REST management handler took AuthenticatedUser, which refuses aud = axiam:m2m, so a service account could authenticate and then reach two routes: POST /authz/check and its batch form (DF-013). Automation that has to create resources, roles and groups, assign roles, issue and bind device certificates or register webhooks — a tenant's provisioning job, the demo's domo-bootstrap — was therefore given a person's credential instead: a password or a refresh token sitting in a CI secret or a container environment. That credential carries every role the person holds rather than the few the job needs, cannot be narrowed without narrowing the person, and is revoked only by locking the person out; its session looks interactive, and every change the job makes is audited as that person, so the trail cannot separate an administrator's act from a script's. The plumbing to do better already existed and was unused: AuthenticatedPrincipal, RBAC applied identically to both principal kinds, and role assignments on service accounts.",
        "mitigation": "T22.13 (S-9, 2026-09-23). Decision D-5 admits a service-account token on eight permission families — resources, scopes, permissions, roles (assignments included), groups, service accounts, certificates (generate, sign-csr, bind, list, get, revoke) and webhooks — whose 66 handlers now take AuthenticatedPrincipal; every other guarded route keeps AuthenticatedUser and still answers a machine token with 401. The boundary is two constants in permissions.rs checked against PERMISSION_REGISTRY, and a sweep drives every route of ROUTE_PERMISSION_MAP, plus every other non-public /api/v1 operation in the OpenAPI document, with real service-account tokens: admitted exactly on those families, refused everywhere else, and an account with no role reaches none of them (403 authorization_denied — RBAC is default-deny). Reaching a route is not being allowed on it; each is authorized by the roles assigned to the account. Widening the surface made four latent properties of AuthenticatedPrincipal matter, and all four are closed. (1) A machine-audience token is admitted only with sub_kind = service_account, because an RFC 8693 exchange can narrow a user's token to axiam:m2m and the machine branch skips the session check — such a token would have acted as that user with no session behind it. (2) Its user branch is now AuthenticatedUser's own code, not a copy; the copy read the session id from jti where the original reads sid first, so an OAuth2-issued user token would have been refused on every converted route; a differential test compares both extractors case by case. (3) The T21.6 tenant-path binding applies to both kinds. (4) X-Axiam-Tenant is resolved for a service account through the same function as for a user, so only an organization-level account may name another tenant of its organization, within its tenant_scope; and no service account is an organization principal for issuance, so the organization CA stays human-only (S-1's gate). A certificate-bound device token is refused on the new surface without its certificate, since enforce_sender_constraint runs on every extraction path. The audit middleware records the actor type from the signed sub_kind claim, so a service account's write reads service_account rather than user, and grant.pre_assign payloads carry actor_type for four-eyes rules. The CSRF exemption for bearer-only callers (T-200) is unchanged and does not cover a request that also carries a session cookie. Residual: a service account holding roles:assign can grant itself any role of its tenant, exactly as a user with that permission can — RBAC is the control, and granting it is the operator's decision; a machine token has no session to revoke, so disabling an account stops new tokens and the last one lives out its access-token lifetime (15 minutes by default); families outside D-5 still require a person, each to be argued on its own."
+      },
+      {
+       "number": 544,
+       "title": "SCIM `DELETE /Users/{id}` leaves the account's certificates, passkeys, links and grants in place",
+       "type": "Spoofing",
+       "severity": "High",
+       "status": "Mitigated",
+       "description": "A SCIM delete from the upstream identity provider tombstoned the account but left its `User` certificates Active and off the CRL, and kept its passkeys, federation links, password history, OPAQUE record, SCIM tokens, group memberships and role assignments: the person deprovisioned upstream kept working credentials and grants in AXIAM.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, SB-14, lead N14, ilpanich/axiam#950, commits `64e3f35`, `ba3d2dd`). **SCIM delete runs the same routine.** SCIM `DELETE /Users/{id}` runs `end_subject_credentials` (T-542) through `AppState`'s stores before the tombstone, revoking the account's certificates while the names are still on the row and removing every other credential and edge; a credential failure now stops the delete instead of being skipped. Test: `axiam-scim/tests/scim_delete_ends_credentials_test.rs` (on unfixed code, after a 204, the certificate was Active and off the CRL, and the groups, roles, passkey, link, history, OPAQUE record and SCIM token remained). Residual: none known beyond T-542's; a credential failure now makes the SCIM delete fail rather than tombstone with a credential left."
+      },
+      {
+       "number": 555,
+       "title": "One SCIM Group PATCH turns into tens of thousands of sequential database queries",
+       "type": "Denial of service",
+       "severity": "Medium",
+       "status": "Mitigated",
+       "description": "`/scim/v2` accepted JSON bodies up to the 2 MiB default, and a Group `PATCH` applied any number of operations and member changes, one database round trip each: a single rate-limited request from a provisioning token could hold the tenant's datastore for minutes.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, SB-22, lead N25, ilpanich/axiam#958, commits `41aee5a`, `5e43ea3`). **Bound the body and the work.** `/scim/v2` refuses a JSON body over 64 KiB, matching `/api/v1`, with `413` in the SCIM error envelope (no `scimType` since the wave-5 review, F9: RFC 7644 defines none for 413). A Group `PATCH` with more than 100 operations or 1,000 member changes, counted before deduplication, is `400 tooMany` and applies nothing; member ids are deduplicated before any database work (the last action wins; a bare remove or replace resets earlier member actions). Documented under \"Request limits\" in `docs/api/scim-provisioning.md`. Tests: `scim_group_patch_bounds_test` (5; three failed on unfixed code: a ~100 KiB PATCH, 1,001 member removes and 101 operations were applied with 200) and two unit tests in `patch.rs`. Residuals: the caps were not checked against Okta's or Entra's batch sizes, and ServiceProviderConfig has no standard field to advertise them (next round, H-145)."
       }
      ],
      "open": 0,
@@ -492,6 +510,15 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Mitigated",
        "description": "Three REST edge checks matched too loosely: the public-path matcher classified `/api/docs/%2e%2e/v1/users` as public because it did not decode dot segments; `is_csrf_exempt` used `ends_with`, so `/api/v1/users/api/v1/auth/login` was exempt from the CSRF check; and the duplicate tenant-selector check compared raw keys, so `a=1&tenant%5Fid=x` slipped past it.",
        "mitigation": "Mitigated 2026-11-25 (security audit of 2026-11-14, fix plan `claude_dev/security-audit-2026-11-14-fix-plan.md`; model 2.47.0, SA-40, hardening notes h01-rest-authn, commits `a896030` and `d9e086a`). **Exact matching on decoded values.** `normalize_for_public_check` returns `None` (not public) for a segment that percent-decodes, repeatedly and within a bound, to `.` or `..` (`%252e%252e` included); `is_csrf_exempt` uses exact equality on the scope-relative path (`CsrfMiddleware` wraps only the `/api/v1` and `/api/v1/auth` scopes, which see the full path; the `/oauth2/` prefix rule is unchanged); the tenant-path duplicate-selector check compares percent-decoded keys with `url::form_urlencoded::parse`, and answers `400 invalid_request` before authentication. Tests: `authz::tests::percent_encoded_dot_segments_are_never_public`, `csrf::tests::a_path_merely_ending_in_an_exempt_entry_is_not_exempt` and `tenant_path::tests::an_encoded_tenant_id_key_is_still_a_tenant_selector` (each failed with the fix reverted); `mcp06_a_percent_encoded_tenant_id_on_a_tenant_path_is_still_refused` now expects the earlier `400`."
+      },
+      {
+       "number": 531,
+       "title": "A deleted tenant's credentials stay admitted until they expire",
+       "type": "Spoofing",
+       "severity": "Low",
+       "status": "Mitigated",
+       "description": "`TenantAdmission::admit` refused a suspended tenant but admitted one whose row no longer existed: a tombstoned tenant's service-account token kept working on the M2M management routes until its `exp` (900 s by default) or the purge, and the same gap reached a deleted tenant's user tokens on gRPC (where session checking is opt-in), the UMA PAT and SSF receiver extractors, and the AMQP authorization consumer, which published `allowed: true`.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, SB-03, finding C3, ilpanich/axiam#931, commits `0a2ffa6`, `d313943`). **A tenant that does not exist admits nobody.** `admit` maps `NotFound` to `AuthenticationFailed { \"tenant no longer exists\" }`, so a deleted tenant and one that never existed answer alike: REST `401 authentication_failed`; gRPC `UNAUTHENTICATED \"invalid or expired token\"`, the interceptor's own wording; AMQP a signed denial with no new reason code; a federation callback for a tenant deleted mid-login `401` \"invalid federation request\" (wave-1 review R2, previously 500). Every caller takes the tenant id from a verified credential; bootstrap and tenant or organization creation never call `admit`. `admit` reads the tenant uncached, so the refusal holds at the next request on every replica. Tests: `tenant_suspension_test` (deleted, suspend-then-delete, UMA and SSF extractors, and `the_admission_refuses_a_deleted_tenant_on_a_replica_that_cached_it`), `grpc_authz_test` (two `CheckAccess` cases), `authz_consumer_test::a_deleted_tenants_request_is_denied`, `oidc::tests::a_callback_for_a_deleted_tenant_is_refused_as_an_invalid_federation_request`; the gRPC unit test that pinned the old behaviour was rewritten. Residual (accepted): token issuance through `live_tenant` can still mint on another replica for up to `record_cache_ttl_secs` (default 5 s) after a delete; `admit` refuses such a token at its first use."
       }
      ],
      "open": 0,
@@ -1058,13 +1085,14 @@ export const THREAT_MODEL: ThreatModel = {
      "notApplicable": 0
     }
    ],
-   "total": 37,
+   "total": 40,
    "open": 2,
    "notApplicable": 0,
    "bySeverity": {
-    "High": 18,
-    "Medium": 16,
-    "Critical": 3
+    "High": 19,
+    "Medium": 17,
+    "Critical": 3,
+    "Low": 1
    }
   },
   {
@@ -1253,6 +1281,24 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Mitigated",
        "description": "T-30 requires an unknown user and a wrong password to cost the same. The dummy hash used for an unknown user was a constant with parameters m=65536, t=3, p=4, while production hashes use m=19456, t=2, p=1; with the reference library the dummy verify took about 24 ms against about 176 ms of CPU for a real one (the analytic work ratio is 5.05x), which an anonymous caller can measure.",
        "mitigation": "Mitigated 2026-11-25 (security audit of 2026-11-14, fix plan `claude_dev/security-audit-2026-11-14-fix-plan.md`; model 2.47.0, SA-07, finding C3). **The dummy is produced by the production path.** `crates/axiam-auth/src/password.rs` has a single `production_params()` used by `hash_password`, and the constant is replaced by `dummy_hash()`, a process-wide `OnceLock<String>` filled by `hash_password` on a random value. `equalising_dummy_verify` still goes through `verify_password` with the configured pepper, so the dummy does the same work as a real wrong-password verify with or without a pepper. Test: `password::tests::the_dummy_hash_uses_the_production_argon2_parameters` (failed with memory cost `left: 65536 right: 19456`)."
+      },
+      {
+       "number": 540,
+       "title": "A correct password for a locked, inactive or unverified account is answered with the account's status",
+       "type": "Information disclosure",
+       "severity": "Medium",
+       "status": "Mitigated",
+       "description": "Password, OPAQUE, directory, passkey, MFA verify and federated sign-in answered `account is locked`, `account is inactive` or `account is pending verification` once the credential verified, and a wrong credential with `invalid credentials`: the difference told a credential-stuffing attacker that the password was right (ASVS 5.0 V6.3.8). A refused status also cleared the failed-login counter.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, U-5, out-of-plan item from the maintainer's 2026-12-18 UI report, commits `7b37047`, `ba3d2dd`; contract 1.74, informative). **Every refused status is answered as a wrong credential.** Locked, Inactive, Deleted, Anonymized and PendingVerification get `401 authentication_failed` \"invalid credentials\" on every sign-in path (MFA verify: \"invalid MFA code\"), and a refresh of a session whose account became unusable answers the same, through `AuthError`'s `From` mapping and `AuthService::refuse_account_status`. The status is judged before `admit_unless_locked`, so a refusal no longer clears the counter. The real reason is logged and audited as `login.refused_account_status` (`metadata.status`, `metadata.path`; no credential or address). A pending account is quietly sent a fresh verification mail to its own address, inside the resend limiter (2 a day) and a 15-minute per-account cooldown; the answer is identical either way. Since the wave-4 review (L3) an SSO handoff code for a Locked, Inactive or deleted account no longer signs in. Tests: `account_status_refusal_test` in axiam-auth (12) and axiam-api-rest (2), an OPAQUE case in `opaque_login_test`, and four `auth_service_test` cases rewritten to the secure expectation; on unfixed code the wire carried \"account is locked\" and the counter was 0 where 2 was expected. Residual: `tenant_suspended` (SA-13) still names the tenant's state, by design; clients that branched on the old messages see `invalid credentials` (upgrade note)."
+      },
+      {
+       "number": 542,
+       "title": "An administrator's user delete leaves the OPAQUE record, and a status write re-enables the tombstone",
+       "type": "Spoofing",
+       "severity": "High",
+       "status": "Mitigated",
+       "description": "`DELETE /users/{id}` tombstoned the account but left its OPAQUE registration record, and a later status write (`POST /users/{id}/unlock`, `PUT /users/{id}`) moved the tombstone back to Active: the deleted person's password then signed in as `deleted-<id>` through OPAQUE, with a session.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, SB-14, lead N12, ilpanich/axiam#948, commits `64e3f35`, `ba3d2dd`). **One routine ends every credential, and a tombstone stays dead.** `axiam_core::subject_credentials::end_subject_credentials` ends, in order and before the tombstone, sessions and refresh tokens, federation links, passkeys, password history, the OPAQUE record, SCIM tokens, group memberships, role assignments and `User` certificates (revoked while the names are still on the row); each step stops on the first error and is safe to retry, so the delete now fails rather than tombstoning with a credential left. The tombstone and anonymization transactions also delete `opaque_credential`, `scim_token` and reset and verification tokens, and end sessions, refresh tokens, SSO handoff codes, passkeys and links created after the sweep (wave-4 review L3). `update()` refuses every write to a Deleted or Anonymized row (409), `create_with_pending_flag` and `mark_deletion_pending` refuse tombstones, and `clear_deletion_pending` no longer reactivates one. Tests: `opaque_login_test::n12_an_admin_delete_retires_the_opaque_record_and_the_tombstone_stays_dead` (on unfixed code: record left, unlock 200, PUT 200, status Active, OPAQUE finish 200, session), `axiam-db/tests/tombstone_credentials_test.rs` and the wave-4 guard tests. Residual: none known for this path; see T-543 and T-544 for the other two deletion paths that share the routine."
       }
      ],
      "open": 0,
@@ -1364,6 +1410,15 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Mitigated",
        "description": "Gaps on the MFA path: `enroll_mfa` overwrote the confirmed TOTP secret, so restarting an enrolment locked the owner out of the authenticator they already had; the TOTP setup-token endpoints did not refuse an account that already held a factor, and setup tokens could be spent twice; the WebAuthn second-factor finish did not check that the account could still sign in; `verify_mfa` kept no failure counter, so a second factor could be guessed without reaching the lockout; and a correct password reset whatever counter existed.",
        "mitigation": "Mitigated 2026-11-25 (security audit of 2026-11-14, fix plan `claude_dev/security-audit-2026-11-14-fix-plan.md`; model 2.47.0, SA-43, hardening notes h08-authn-recovery, commits `979e25d`, `d9e086a`; owner decisions of 2026-11-24). **A pending secret, single-use tokens, a counter.** `enroll_mfa` stages the new secret in `user.mfa_pending_secret` (schema v121, erased and never exported) and `confirm_mfa` verifies against it and promotes it with a compare-and-set, so an unconfirmed TOTP is not a live factor and re-enrolment keeps the confirmed one. `enroll_mfa_with_setup_token` and the REST TOTP setup endpoints refuse an account that already has a factor (the guard the WebAuthn twin has), setup tokens carry a `jti` and are single-use, and the WebAuthn setup finish spends the token before it stores the credential, so two concurrent finishes register one credential. The WebAuthn second-factor finish calls `ensure_can_sign_in`. Wrong codes feed the existing per-account lockout and a locked account is refused with the same answer as a wrong code; for MFA accounts the password step no longer resets the counter, only a completed second factor does; `reset_mfa` also clears a pending secret. Residuals: a WebAuthn setup that fails after the token is spent needs a fresh sign-in, and a passkey-first sign-in does not reset the counter (it never did). Tests (12 `sa43_*`, each failed before): `auth_service_test::sa43_restarting_totp_enrolment_keeps_the_confirmed_authenticator`, `…sa43_an_unconfirmed_totp_enrolment_is_not_a_live_factor`, `…sa43_setup_token_cannot_enrol_totp_once_a_passkey_exists`, `…sa43_a_setup_token_completes_one_sign_in`, `…sa43_wrong_totp_codes_lock_the_account`, `…sa43_a_correct_password_does_not_reset_mfa_failures`, `…sa43_a_completed_second_factor_resets_the_counter`, `…sa43_reset_mfa_clears_the_pending_totp_secret`; `webauthn_single_use_test::sa43_a_deactivated_account_gets_no_session_from_the_second_factor`, `…sa43_a_locked_account_gets_no_session_from_the_second_factor`; `webauthn_test::sa43_totp_setup_enroll_refuses_an_account_that_holds_a_passkey` and `…sa43_concurrent_setup_finishes_register_one_credential`."
+      },
+      {
+       "number": 537,
+       "title": "Enforced MFA is waived for a local sign-in of a federation-linked account",
+       "type": "Elevation of privilege",
+       "severity": "Medium",
+       "status": "Mitigated",
+       "description": "`complete_authenticated_login` skipped the enforced-MFA setup token for any account with a federation link, on the assumption that the provider had done MFA. A linked account whose local password was set through SCIM PATCH (the one path that gives it a known password) therefore signed in locally with the password alone, in an organization that enforces MFA, and got a full session.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, SB-09, lead N4, decision D-5, ilpanich/axiam#940, commit `212af81`). **The carve-out follows the sign-in, not the account.** Every caller of `complete_authenticated_login` is a local credential sign-in (password, OPAQUE, directory bind), and the function no longer waives the setup token for linked accounts: such a sign-in is held at MFA setup (`403 mfa_setup_required`) or challenged when enrolled (`202 mfa_required`), like any local account. Federated OIDC and SAML callbacks never reach this function and keep skipping the setup token. Tests: `axiam-scim/tests/federated_account_local_mfa_test.rs` (password set through SCIM PATCH, compared with an unlinked account; on unfixed code the local login returned 200 with a session), `sec095_federated_login_gate_test::an_oidc_sso_sign_in_of_a_linked_account_skips_the_mfa_setup_token` (the federated pin), and `auth_service_test::login_mfa_enforced_local_password_of_federated_user_is_held_at_mfa_setup`, rewritten from the test that pinned the old behaviour. Residual: none known."
       }
      ],
      "open": 0,
@@ -1410,7 +1465,7 @@ export const THREAT_MODEL: ThreatModel = {
        "severity": "High",
        "status": "Mitigated",
        "description": "A failed OPAQUE authentication is a wrong password, but it surfaces as a failed KE3 inside the AKE rather than a failed hash verify. A path that did not accrue toward lockout would mean enabling OPAQUE silently removed brute-force protection from every account that adopted it — the same unmetered-path defect SEC-026b closed for gRPC (T-31), reopened by a new protocol.",
-       "mitigation": "A failed KE3 accrues toward the shared exponential-backoff lockout exactly as a failed Argon2id verify does. OpaqueRejection deliberately has two variants rather than one so the caller can attribute an attempt before accruing it: a malformed client message (AuthError::OpaqueMalformed, 400) is distinguished from a wrong password, and only the latter counts against the account — and from corrupt stored state (500), so junk from a client is never read as a server fault."
+       "mitigation": "A failed KE3 accrues toward the shared exponential-backoff lockout exactly as a failed Argon2id verify does. OpaqueRejection deliberately has two variants rather than one so the caller can attribute an attempt before accruing it: a malformed client message (AuthError::OpaqueMalformed, 400) is distinguished from a wrong password, and only the latter counts against the account — and from corrupt stored state (500), so junk from a client is never read as a server fault. Amended 2026-12-21 for N5 of the 2026-12-16 audit (ilpanich/axiam#941; SB-10, commits `a7618af`, `4c82ca1`; model 2.48.0): the rule held at KE3 only, so an attacker who abandoned every exchange after `login/start` was never counted — 10 abandoned starts left `failed_login_attempts = 0` — and a locked account was still served its real record, whose KE2 the right password opened. `login/start` now counts each exchange against a real record as one failed attempt, through the same helper and tenant policy as `/auth/login`, and seals the count into the exchange; a valid KE3 refunds it through the conditional `UserRepository::refund_failed_login`, and a bad KE3 on a charged exchange is not charged again. A locked account gets a fake record (RFC 9807 §10.9) that keeps the account's own credential identifier and KSF parameters, so the OPRF output does not reveal the lock, and nothing is counted; a parallel burst gets at most one real record. Since the wave-3 review (L3) the decoy and withheld branches make the same counter write and re-read as the real branch. Tests: `opaque_login_test` `n5_*` (7), axiam-auth opaque `n5_*` (2), `refund_failed_login_takes_back_only_its_own_charge` and `opaque::tests::l3_every_login_start_branch_makes_the_same_database_calls`. Residuals: under `optional`, the browser's fallback to password login charges a typo twice (accepted and documented in the code); a refund can race a concurrent charge (both carried to the next round as H-148)."
       },
       {
        "number": 188,
@@ -1420,6 +1475,15 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Mitigated",
        "description": "Every credential path accrued failed attempts against the process-wide AuthConfig defaults. A tenant or organization that lowered max_failed_login_attempts saw the setting stored, merged and returned by the settings API — and never read by the code that locks accounts, so the configured threshold was decoration and an attacker was metered against the more permissive deployment number on every transport.",
        "mitigation": "Fixed in 1.0.0-beta01: the REST login handler, OPAQUE login-finish and gRPC ValidateCredentials all resolve the org→tenant effective LockoutPolicy before accruing, so an account locks after the same number of failures whichever transport the attacker uses. record_failed_login now takes a LockoutPolicy rather than an AuthConfig — there is no longer a type that fits the parameter and carries the wrong numbers. A settings-resolution failure falls back to the deployment default rather than to no threshold, so a settings outage cannot open a brute-force window."
+      },
+      {
+       "number": 538,
+       "title": "Case and edge-space spellings of a locked account's name reach the directory on the just-in-time path",
+       "type": "Spoofing",
+       "severity": "Medium",
+       "status": "Mitigated",
+       "description": "On the directory just-in-time path, a login name that matched no stored account exactly took the unknown-name branch and was bound against the directory. `BOB`, ` bob`, `bob ` and `Bob@Example.com` spellings of a locked account `bob` therefore each produced a directory bind, so the account's lockout did not stop password guessing against the directory. Spellings the directory itself treats as equal (soft hyphen, full-width, zero-width or combining characters) may do the same, depending on the directory's matching rule.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, SB-11, lead N23 half (a), ilpanich/axiam#942, commits `385083f`, `4c82ca1`). **The unknown-name path consults the stored accounts first.** Before any bind, the typed name is probed with the case-folded `find_identity_collision` (the D-28 probe); a name that spells an existing locked account is refused as an unknown user (dummy verify, no bind). Since the wave-3 review (L4) a variant spelling of an unlocked account that the directory refuses charges that account's own counter under the tenant policy. The lockout key, display and login matching are unchanged. Tests: `n23_a_case_and_edge_space_variants_of_a_locked_account_never_reach_the_directory` (5 binds on unfixed code, 0 expected), the pin `n23_a_variants_of_an_unlocked_account_are_still_decided_by_the_directory`, and `directory_provisioning_test::l4_failed_variant_spellings_of_an_unlocked_account_lock_it`. Residual: half (b), spellings equal only under the directory's matching rule, is `blocked: directory matching rule` — it depends on AD or OpenLDAP behaviour outside the repository, and the owner-side directory searches of the report's validation plan remain to be run; the `unknown_name_lockout` module docs record the limit."
       }
      ],
      "open": 0,
@@ -1517,6 +1581,33 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Mitigated",
        "description": "Repeated resend requests turn AXIAM into an email flooder against an arbitrary address and burn provider quota.",
        "mitigation": "Resend is capped (max 2 per day per account) and the endpoint is rate limited. Corrected 2026-10-17 (1.1.0 atomicity audit, item 7): the cap held only for requests made one after another — it was a count made before the mint, so resends (and password resets, capped at three) sent together each counted under it and each minted. Each mint now counts again inside its own transaction, refuses at the cap (the public endpoints still answer the same 200), and writes user.mail_epoch (schema v104), so overlapping mints for one account conflict and the loser re-counts on a fresh snapshot. Test: mail_cap_race_test (surrealkv, 20 of 20 runs). Extended 2026-10-17 (1.1.0 atomicity audit, a follow-up to item 7): A resend's mail did not carry the token its capped mint made: the handler minted a second, uncapped token for the mail, so every resend left two live tokens. The mail now carries the capped token, one token per mail. And the expiry sweep no longer deletes a token minted since UTC midnight: deleting the day's consumed or expired tokens lowered the count the cap reads and handed the account its cap again. Tests: `email_verification_test` (`each_resent_mail_carries_the_one_capped_token_it_minted`), `mail_token_sweep_test`."
+      },
+      {
+       "number": 535,
+       "title": "A console session alone changes the recovery address and replaces the second factor",
+       "type": "Elevation of privilege",
+       "severity": "High",
+       "status": "Mitigated",
+       "description": "With nothing but a console session (a stolen cookie, an unlocked workstation), an attacker could change the account's email to their own, request a password reset to it, and replace the TOTP factor or register a passkey, all without the current password: durable takeover that survives the session's revocation. A reset mail also went to an address nobody had verified, and a first passkey or TOTP could be planted on an account with no factor (the wave-3 review's H1): a discoverable passkey signs in on its own and survives a password reset.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, SB-08, lead N1, decision D-1, ilpanich/axiam#939, commits `1c3c6d7`, `4c82ca1`; contract 1.74 §5.2 rule 4). **Own-account changes to how the account is recovered or proven need the current password.** A self email change, `POST /auth/mfa/confirm` and `/auth/webauthn/register/finish` for every factor (the first included, since the wave-3 review), a self MFA-method delete and a self MFA reset re-verify `current_password` with the Argon2id check `change_password` uses: missing is `400 validation_error`, wrong is `401` and counts toward the tenant lockout. A self email change sends the first-verification mail to the new address, and `initiate_reset` answers an address whose `email_verified_at` is unset exactly as an unknown one. The administrator paths on another user are unchanged and remain the way back for a user who lost a factor. Exempt: the setup-token forced-enrolment endpoints (no session; single-use token minted after the primary credential) and a directory account's first factor (no local password). Tests: `self_service_step_up_test.rs` (the whole chain in one session, one test per part, `first_passkey_requires_the_current_password`, `first_totp_requires_the_current_password`, the pin `directory_account_first_factor_needs_no_step_up`), a `password_reset` unit test and console tests; on unfixed code one session ran the chain end to end (email change 200, TOTP replacement 200, reset mail to the attacker, then reset, login and MFA verify succeeded). Residuals: a wrong step-up password counts toward lockout (accepted, wave-3 L1: it needs a session); directory and federated-only accounts that hold a factor change factors and email through an administrator; the per-account TOTP replay guard can hide the replacement within one 30-second step; an active account that never verified its address gets no reset mail until it does (upgrade note). See T-536 for the notice to the old address."
+      },
+      {
+       "number": 536,
+       "title": "An email change made by someone else goes unnoticed by the account's owner, and a reactivation undoes the owner's lock",
+       "type": "Spoofing",
+       "severity": "High",
+       "status": "Mitigated",
+       "description": "After an email change the previous, verified address heard nothing, so an owner whose session was hijacked had no signal and no way to stop the takeover. A lock alone would not have been enough: a passkey or TOTP the attacker enrolled survived lock and unlock, stacked notices or an old address since taken by another account could steer the unlock's reset mail to an attacker mailbox, the legacy unlock re-enabled the known password, and an upstream provisioning write (SCIM `active:true`) could reactivate the locked account.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, O-7, O-7b and O-7c, out-of-plan items approved by the maintainer on 2026-12-18 (wave-3 review L2), Refs ilpanich/axiam#939, commits `30c6f9b`, `be2fde8`, `c0c41f6`, `ba3d2dd`; schema v124 and v125, additive; contract 1.74 §27). **The old address is told, and its owner can lock the account.** An email change through `PUT /users/{id}` (self or administrator) mails the previous verified address an `email_change_notice` with a single-use, 7-day link (256-bit secret, hash-only storage, constant-time compare, bound to user, both addresses and the change; token in the URL fragment). Redeeming it (`POST /auth/email-change/report`, constant `200 {\"received\":true}`) locks the account and wipes what the attacker could have planted in one flow: the password is replaced (dropping OPAQUE and moving the credential epoch), every TOTP secret and WebAuthn credential is removed, sessions and refresh tokens are revoked, authz is invalidated, an SSF account-disabled event is sent, the old address is restored and verified unless another account now holds it, sibling notices are voided, and an `account_lock_report` is filed (`lock_incomplete` until the wipe succeeds). Reviewers holding `users:review_lock_reports` unlock with an explicit `outcome` (`restore_previous` or `reject_report`); the reset mail goes only to the report's old or new address, `409` when that address is taken. While a report is open, the legacy `POST /users/{id}/unlock`, a `PUT` setting `status=Active` and SCIM `PUT`/`PATCH` with `active:true` answer `409` (the check runs inside `update()`'s transaction since the wave-4 review, L4). An administrator's email change clears verification and mails a verification link. Dead notices are swept after 30 days. Tests: the O-7/O-7b REST suite (9 of 17 failed on unfixed code, among them a discoverable passkey signing in after unlock and a stacked notice ending on the attacker's address), `axiam-scim/tests/scim_open_lock_report_test.rs` (PUT and PATCH `active:true` returned 200 on unfixed code), and the console page tests. Residuals: directory sync and federation JIT updates do not check for an open report (next round, H-144); an administrator victim's own artefacts, directory passwords and certificates are not wiped; the new mail kinds have no tenant template override; reviewers must verify a report out of band, as the docs require."
+      },
+      {
+       "number": 539,
+       "title": "Password-reset timing tells a real account from an unknown address",
+       "type": "Information disclosure",
+       "severity": "Low",
+       "status": "Mitigated",
+       "description": "`initiate_reset` ran the T-24-91 dummy Argon2id verify on its refusal branches (unknown, federated, directory, unverified) but not on the branch that mints a token, so the equalisation was inverted: a real, verified address answered measurably faster than an unknown one, an account-enumeration side channel on an unauthenticated route.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, SB-12, lead N24, ilpanich/axiam#943, commit `ef2ffe7`). **Every outcome pays the same cost.** The dummy verify runs once, at the start of `initiate_reset`, on every outcome; \"both\" was chosen over \"neither\" because removing the verify would make unknown addresses the faster ones. The response body and the semaphore-timeout behaviour are unchanged. Test: `password_reset::tests::initiate_reset_runs_one_dummy_verify_on_every_branch`, a structural count through a `#[cfg(test)]` counter (`[(\"unknown\", 1), (\"unverified\", 1), (\"verified\", 0)]` on unfixed code). Residual: wall-clock timing is deliberately not asserted (the ignored `reset_timing_indistinguishable` stays ignored); the mail send itself still happens only on the token branch, asynchronously."
       }
      ],
      "open": 0,
@@ -2030,13 +2121,13 @@ export const THREAT_MODEL: ThreatModel = {
      "notApplicable": 0
     }
    ],
-   "total": 40,
+   "total": 47,
    "open": 0,
    "notApplicable": 0,
    "bySeverity": {
-    "High": 17,
-    "Medium": 17,
-    "Low": 3,
+    "High": 20,
+    "Medium": 20,
+    "Low": 4,
     "Critical": 3
    }
   },
@@ -2508,6 +2599,33 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Mitigated",
        "description": "Three OAuth2 server gaps: a `code_verifier` presented for a code that carries no stored challenge was ignored and the exchange succeeded (RFC 9700 section 2.1.1); a client that presented another client's PAR `request_uri` spent it before the ownership check; and REST and gRPC introspection reported `active: true` for a token whose session had been logged out.",
        "mitigation": "Mitigated 2026-11-25 (security audit of 2026-11-14, fix plan `claude_dev/security-audit-2026-11-14-fix-plan.md`; model 2.47.0, SA-41, hardening notes h04-oauth2-as, commits `51e8629`, `d9e086a`). **Refuse, check first, and read the session.** The code exchange returns `invalid_grant` when a verifier is presented for a code with no challenge; `ParService::consume` reads the handle with `find_unconsumed` and refuses another client's handle before the destructive consume; introspection (REST, and gRPC `IntrospectToken` through the additive `TokenServiceImpl::with_session_check`, wired to a `SurrealSessionRepository` that has no validation cache) reports `active: false` when the session a user token names is missing or expired and fails closed to `server_error` on any other read failure. The session is named by `sid`, else by `jti` (`AccessTokenClaims::session_reference`): a first-party sign-in token carries its session id in `jti` and has no `sid`, so it is checked too. A service-account, client-credentials, exchanged, RPT or device token names none and is unaffected. Tests: `token_service::sa41_a_verifier_for_a_code_with_no_stored_challenge_is_refused`, `par::tests::consume_by_another_client_does_not_spend_the_handle`, `token_service::sa41_introspection_reports_a_token_of_a_dead_session_inactive` and the gRPC `grpc_units::sa41_introspection_reports_a_token_of_a_dead_session_inactive` (each failed before); the `jti` rule is pinned by `token_service::qr1_1_introspection_reads_a_sign_in_tokens_session_from_jti` and `grpc_units::qr1_1_introspection_reads_a_sign_in_tokens_session_from_jti`. Seven REST introspection fixtures, and later the `uma_test` fixture (`7b66269`), were corrected to create the session row their token names; no assertion changed."
+      },
+      {
+       "number": 547,
+       "title": "The uma-ticket grant mints an RPT from a `claim_token` whose session ended or whose account cannot act",
+       "type": "Elevation of privilege",
+       "severity": "Medium",
+       "status": "Mitigated",
+       "description": "The `uma-ticket` grant accepted any `claim_token` that verified: one whose session had been revoked or had expired, one for a locked account, and a client-credentials token whose `sub` happened to be a user UUID. The RPT it minted carried no `sid`, so it introspected active until its `exp` after the user's logout.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, SB-16, lead N3, ilpanich/axiam#952, commits `e61fd71`, `5e43ea3`; contract 1.74 §20.4, informative). **A claim_token must be a live user's live session.** After the tenant check and before the ticket is consumed, `handle_uma_ticket` refuses with `invalid_grant` a `claim_token` that is not a user token, whose session (`sid`, else `jti`) is not live per `session_validator`, or whose account fails `account_may_act`; a datastore error is a generic `server_error`. `issue_rpt` stamps the session as `sid`, so the RPT introspects inactive as soon as the session ends. Since the wave-5 review (F5) every refusal answers one `error_description` and is audited (`uma.rpt_refused`), with no repository text echoed. Tests: four in `uma_test` (on unfixed code each returned 200 instead of 400, and the RPT had no `sid`) and an axiam-auth unit test. Residuals: a device-grant user token and a token exchanged before this release name no live session and are refused (upgrade note); an RPT, which now carries `sid`, can itself be presented as a `claim_token` or `subject_token` (next round). See T-548 for the RPT as a REST credential."
+      },
+      {
+       "number": 549,
+       "title": "Same-domain token exchange accepts a subject token whose session ended or whose account cannot act",
+       "type": "Elevation of privilege",
+       "severity": "Medium",
+       "status": "Mitigated",
+       "description": "The same-domain token-exchange grant accepted a user `subject_token` (or `actor_token`) after the user had logged out, had their session revoked, or had been locked, and the exchanged token carried no `sid`: logging out or locking a user did not end the tokens a relying party could still mint from one it held.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, wave-5 review F2 (the N3 pattern applied to token exchange), approved by the maintainer on 2026-12-20 as out-of-plan hardening, commit `5e43ea3`; contract 1.74 §15.3, informative). **The subject must be live.** For user subject and actor tokens, the exchange checks the token kind, then the live session, then `account_may_act`, through the new internal seam `axiam_oauth2::token_exchange::SubjectLiveness`, and answers one generic `invalid_grant`, audited. The exchanged token carries the subject's `sid`, so it ends with that session, and still carries `client_id`, so console-sign-in-only routes refuse it. Service-account and client subjects are unchanged. Tests: the F2 cases of the wave-5 gate, observed failing on the unfixed code. Residuals: an exchanged token is admitted on `/api/v1` like a code-grant token (next round; the triage recommends accepting it by design); tokens minted by an exchange before this release name no session and are refused as subjects (upgrade note)."
+      },
+      {
+       "number": 551,
+       "title": "Token exchange, the device grant and the UMA ticket grant mint tokens past the reactor veto",
+       "type": "Elevation of privilege",
+       "severity": "Medium",
+       "status": "Mitigated",
+       "description": "`token.pre_issue` ran on the authorization-code, refresh, client-credentials, CIBA and provider-ID-token grants only. Token exchange (both paths), the device grant and the UMA ticket grant minted access tokens (the device grant a refresh token too) that a tenant's vetoing reactor never saw, and the external exchange, which signs a user in from a partner token, never ran `login.post_auth`: a reactor that refuses a user, a client or a context was bypassed by choosing the grant.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, SB-18, lead N17, decision D-3, ilpanich/axiam#954, commits `6c0a70a`, `5e43ea3`; CONTRACT §22.5, informative). **Every OAuth2 grant that mints an access token passes `token.pre_issue`, and the external exchange passes `login.post_auth`.** One shared function per hook (`run_pre_issue_gate`, `login_post_auth_verdict`); `login.post_auth` runs on the external exchange after the partner token verifies and the user resolves and before any token exists, and a `require_mfa` demand is refused. A veto answers the generic `invalid_grant` and is audited (`oauth2.token_exchange.reactor_refused`); the caller's IP and user agent reach the reactor. Enrichment claims reach the token. Tests: 10 new across `external_token_exchange_test`, `token_exchange_test`, `device_flow_test` and `uma_test` (on unfixed code each vetoing reactor still got 200 and the gate saw no event). Residuals (next round, B10): first-party `/auth/login`, `/auth/refresh` and the mTLS device sign-in mint tokens outside the OAuth2 grants without `token.pre_issue`, the device sign-in runs no reactor, `/auth/refresh` continues after a `login.post_auth` veto, and the external exchange provisions a just-in-time user before the veto runs; the UMA ticket and device code are spent when the veto runs; the reactor sees the backend's view of the caller's IP."
       }
      ],
      "open": 0,
@@ -2706,6 +2824,15 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Mitigated",
        "description": "`OAuth2Client.default_idp` (G-B, #817; schema v113) is the registration's choice of identity provider for requests that carry no hint. If it were accepted unchecked it would let a client administrator reference a provider of another tenant, or one the tenant has disabled or does not inherit, and steer that client's users toward it; and a gate that runs only on create is a gate with a PATCH around it, the lesson of T-241. A self-registering client (dynamic registration, client ID metadata document) must not be able to choose what an operator's sign-in page does at all.",
        "mitigation": "Mitigated 2026-10-31 (G-B, W3.1 and W3.3, #817). **One rule, on both write paths.** `validate_default_idp` (`crates/axiam-api-rest/src/handlers/oauth2_clients.rs`) refuses a `default_idp` that names no provider the client's tenant can sign in with (its own enabled configurations, or the organization's enabled, inheritable, unshadowed ones) with `400 validation_error` naming the field, on create and on the merged update path; the update takes three states (omitted leaves the stored value, `null` clears it, an id is held to the create rule) and a refused update writes nothing. **Only the administrator API sets it.** Dynamic registration (RFC 7591) and client ID metadata documents construct clients with `default_idp: None` and have no field for it. **A stale default is harmless.** If the provider is disabled or deleted after registration, the authorization endpoint ignores the default and shows the chooser, byte-identically to a client with none, so nothing needs to be cascaded and a registration that was valid when written is never an error at sign-in; and a request hint that resolves still beats the default (T-493). The identifier is a typed UUID resolved against the same effective list as the hint, so it carries no string into the redirect. Tests: `crates/axiam-api-rest/tests/oauth2_idp_hint_test.rs` `t494_create_accepts_only_a_provider_the_tenant_can_see`, `t494_update_holds_the_same_rule_and_null_clears`, `the_default_applies_without_a_hint_and_a_hint_overrides_it`, `a_default_whose_provider_was_disabled_is_ignored_byte_identically`; and `frontend/src/pages/oauth2/OAuth2ClientsPage.test.tsx` for the administrator select. **Amended 2026-10-31 (the W3 F4 review, `security-review-social-gap-w3-2026-10-31.md`; F4-W3-05, F4-W3-10, #834, #833; D-N27).** **A change of default is recorded.** `default_idp` steers every sign-in of a client, so setting or clearing it now leaves an audit row: every administrator write to a client is audited, `oauth2.client_created`, `oauth2.client_updated` and `oauth2.client_deleted` (`crates/axiam-api-rest/src/handlers/oauth2_clients.rs`), with the administrator as actor, the tenant, the client's id and `client_id`; an update lists the names of the members it changed against the row the write was conditional on (`changed_fields`, names only) and, when `default_idp` moved, its new value (a tenant-public provider id, or `null` when cleared). Only successful writes are audited, as for the other administrator registries; a refused write changed nothing. No row carries the one-time secret or the stored secret hash. The client-management surface is REST only (no gRPC or AMQP path writes clients), and dynamic registration, RFC 7592 and the #675 conversion to public keep their own rows. The console's select is a convenience fed from the public provider listing; the server's validation above is what decides (F4-W3-10), and the help text says so. Test: `crates/axiam-api-rest/tests/oauth2_idp_hint_test.rs` `t494_client_writes_are_audited_by_field_name_and_never_carry_a_secret` (created, default set with a rename, cleared to null, an unchanged repeat, a refused write with no row, deleted; no secret or hash in any row)."
+      },
+      {
+       "number": 534,
+       "title": "An RFC 7592 update adds the CIBA grant to a client registered before the tenant required an initial access token",
+       "type": "Elevation of privilege",
+       "severity": "Low",
+       "status": "Mitigated",
+       "description": "A client registered anonymously, while the tenant allowed open registration, kept its registration access token after the tenant tightened DCR to `initial_access_token`. A `PUT` to its RFC 7592 configuration endpoint with the full metadata plus `urn:openid:params:grant-type:ciba` and `backchannel_token_delivery_mode: poll` was accepted, though a `POST` naming CIBA without an IAT is refused: the anonymous-era registration gained a back-channel sign-in channel against any user of the tenant.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, SB-04, finding C6, ilpanich/axiam#932, commit `bff6d26`). **An update is bounded by the registration's provenance.** `oauth2_client.registered_with_initial_access_token` (schema v123, additive, `DEFAULT false`, no backfill) is set only after `consume_by_token_hash` succeeds at registration and never by a request body or an update; `validate_update` refuses (`400 invalid_client_metadata`) a request holding the CIBA grant when the stored row does not hold it and the flag is false. A row that already holds CIBA keeps it across updates. The flag appears in no RFC 7591/7592 response. Tests: `dynamic_registration_test` `sb04_*` (the audit case, the IAT control, the CIBA-holding control and a legacy row) and `axiam-oauth2` `sb04_an_update_is_bounded_by_the_registrations_provenance`; on unfixed code the PUT answered 200 with the CIBA grant stored. Residual (upgrade note): rows registered through an IAT before v123 read `false`, so they too cannot newly add CIBA through RFC 7592; an administrator can grant it through the admin API."
       }
      ],
      "open": 0,
@@ -2922,6 +3049,15 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Mitigated",
        "description": "I3 is enforced by pinning `aud` to AXIAM's two built-in audiences in `decode_access_token`, so a token minted for an MCP server is refused at AXIAM's own doors. RFC 8707 resource indicators are validated as absolute URIs without a fragment, and the parser deliberately admits any scheme, because `urn:` resources are legitimate and a loopback `http` MCP server is a resource like any other. AXIAM's audiences are spelled `axiam:user` and `axiam:m2m`, and a scheme followed by a path is all an absolute URI needs — so they parsed, carried no fragment, and were resource indicators like any other. Naming one did not defeat the audience pin; it satisfied it, and the boundary stopped being a boundary. The sharpest case is `client_credentials`, which mints `axiam:m2m` when no resource is named: naming `axiam:user` made the *same* grant mint a token carrying the user audience, from a grant with no end user in it — a shape no other path in the server can produce. `external_client_allowed_resources` is what made it more than untidy, because D3 has DCR and CIMD clients inherit that list wholesale.",
        "mitigation": "2026-09-17 (MCP-02, `013903d`). `axiam_oauth2::resource::normalise` reserves the whole `axiam` scheme rather than the two literals, so an audience added later is covered without anybody having to remember the rule exists. It is checked after parsing, against the scheme `url` resolved, so `AXIAM:user` cannot slip past a byte comparison on the input, and every door answers `invalid_target`: registration refuses the entry, and the token endpoint refuses the parameter even for a row that somehow holds one, because `is_allowed` normalises both sides. Fail-closed and reachable by no existing deployment — `allowed_resources` ships in the same unreleased version, so no stored row can contain one. Asserted at the parser and at both endpoints."
+      },
+      {
+       "number": 550,
+       "title": "A DPoP proof replays on the UMA Protection API and the SSF receiver",
+       "type": "Spoofing",
+       "severity": "Medium",
+       "status": "Mitigated",
+       "description": "The UMA Protection API (PAT) and SSF receiver extractors verified DPoP proofs but never recorded their `jti`, so a captured proof could be replayed against those routes, with any body, for the proof's lifetime: the sender constraint added nothing there.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, SB-17, lead N16, ilpanich/axiam#953, commit `c6feec2`). **The proof is single-use on every route that verifies it.** `ProtectionApiToken::from_request` and `SsfReceiverToken::from_request` await `extractors::auth::record_pending_dpop_proof`, which records the proof through the registered `DpopReplayGuard` after token extraction and before the tenant check; it fails closed when no guard is registered and is a no-op for an unbound token. Test: `extractors::auth::tests::a_dpop_proof_is_single_use_on_the_uma_pat_and_ssf_receiver_extractors` (on unfixed code: \"UMA PAT: a replayed proof must be refused\"). Residual: the validation is at the extractor, not an end-to-end HTTP replay, because those suites have no DPoP proof infrastructure."
       }
      ],
      "open": 0,
@@ -4009,13 +4145,13 @@ export const THREAT_MODEL: ThreatModel = {
      "notApplicable": 0
     }
    ],
-   "total": 94,
+   "total": 99,
    "open": 0,
    "notApplicable": 0,
    "bySeverity": {
     "High": 36,
-    "Low": 8,
-    "Medium": 45,
+    "Low": 9,
+    "Medium": 49,
     "Critical": 5
    }
   },
@@ -4416,6 +4552,15 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Open",
        "description": "With subject_mapping set to jit_provision, every previously-unseen subject the partner vouches for creates an AXIAM user row. A partner with a large or hostile user population can grow the table without an AXIAM administrator acting.",
        "mitigation": "Off by default (linked_only refuses unknown subjects). Every JIT provision is audited with the provider and the external subject, and a provisioned user holds no roles, so the exchange that created them still yields no token. Residual risk accepted: the same exposure the browser SSO JIT path already carries, bounded by the same per-client exchange rate limit."
+      },
+      {
+       "number": 546,
+       "title": "Account linking binds whichever account the provider vouches for, not the signed-in caller",
+       "type": "Elevation of privilege",
+       "severity": "High",
+       "status": "Mitigated",
+       "description": "The authenticated `POST /api/v1/federation/oidc/authorize` and `/callback` pair, presented as account linking, ignored the caller: it provisioned or linked whichever account the provider vouched for (`newly_provisioned: true`), with no step-up. There was no supported way to link a provider to an existing account, so a first federated sign-in for an existing local email answered 500. The review of the fix found more: client and device tokens could start a link, a directory account without a factor skipped the step-up, a stale provider session could complete a link, the caller chose the `state`, unlink needed no proof, the federated-only marker was self-editable metadata, and the signed-in SAML ACS still provisioned regardless of the caller.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, U-2a and U-2b with the U-bundle review, out-of-plan items from the maintainer's 2026-12-18 UI report, commits `90f8177`, `c5043be`, `c5961e6`, `4103e61`; schema v127 and v128, additive; contract 1.74 §38). **Three link flows, each bound to the signed-in account.** Browser link (`/api/v1/users/me/federation-links` list, start, complete, delete: PKCE and a server nonce, a single-use 10-minute state row carrying `link_user_id`, browser binding; link rows and sign-in rows cannot stand in for each other), administrator invitation (`users:update`, 7 days, single use, hashed token in the URL fragment, spent only by the invitee after a successful start, at most 5 per target a day, a new one revoking the earlier unused one) and native ID-token link (the native sign-in checks plus step-up). Every link path, the legacy pair and the signed-in SAML pair included, requires a console sign-in (client and device tokens get 403) and a step-up: the password for a local account, a directory bind for a directory account, and 403 for a federated-only account until it sets a password; `user.federation_provisioned_at` is the server-written federated-only marker. Links force re-authentication at the provider (`max_age=0`, an account chooser for Google and GitHub) and refuse a stale upstream sign-in; the linked external account is returned, shown, mailed and audited; `409` when it is linked to another account; the server generates the `state`. Unlink requires the step-up and mails the owner; the last way in cannot be unlinked; an administrator's unlink is audited. The signed-in SAML ACS links the caller only, for a single-use request issued to that caller, with ForceAuthn, and never provisions. Tests: `federation_account_link_test` (18 of 18 failed on unfixed code; 35 after the review), `federation_first_time_sso_test` (legacy pins rewritten; 409 instead of 500), `rate_limit_principal_test` cases rewritten to 403, and console tests. Residuals (next round): a federated-only account cannot link a second provider without first setting a password (H-134); the native link has no re-authentication parameter and OAuth2 providers give no `auth_time` (H-136, T-493); a directory account disabled after linking keeps its links (H-135); the legacy `metadata.provisioned_by` marker still counts (stricter only); the signed-in SAML pair resolves only the tenant's own config; SAML and Apple browser linking are not supported."
       }
      ],
      "open": 1,
@@ -4471,6 +4616,15 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Mitigated",
        "description": "An operator who configured Google, Apple or Facebook for \"Sign in with X\" in the browser agreed to that. They did not agree to accept ID tokens minted for *mobile apps* as sign-ins at the token endpoint: that is a different trust statement with a different audience set. If the native path were on whenever a provider is configured, an upgrade would silently open it, and a provider whose application registration was never meant to sign anyone in at AXIAM would start to.",
        "mitigation": "Mitigated 2026-10-31 (G-A, W2.1 and W2.2, #816; the X4 argument applied to a second switch). **Off by default, per provider, separate from `token_exchange`.** `native_login` is its own block on the federation configuration (`NativeLoginTrust`: `enabled` false, `client_ids` empty, `max_token_age_secs` 300). A configuration written before the block existed reads as disabled, and upgrading does not enable it. Only an `OidcConnect` provider may enable it (SAML and OAuth2-protocol providers are refused on create and on update), `enabled` requires at least one client ID (T-489), the block is replaced wholesale by an update that sends it and kept by one that does not, it is written by the tenant administrator's `federation:update` route only, and it is never part of the unauthenticated providers listing. At the token endpoint a provider that is disabled, of another tenant, SAML, OAuth2-protocol or without `native_login.enabled` is \"not found\", and reaches the caller as the same generic `invalid_grant` as every other refusal. A client also needs the grant on its own registration (`unauthorized_client` otherwise), so enabling the provider alone opens nothing. Tests: `crates/axiam-core/src/models/federation.rs` `the_default_native_login_block_is_disabled_and_trusts_nothing`, `a_config_payload_without_native_login_reads_as_disabled`, `native_login_may_be_enabled_only_on_an_oidc_protocol_provider`; `crates/axiam-api-rest/tests/federation_login_providers_test.rs` `g_a_native_login_is_disabled_unless_configured`, `g_a_native_login_is_refused_on_saml_and_oauth2_providers_at_create`, `g_a_an_update_replaces_the_native_login_block_wholesale`, `g_a_the_public_providers_listing_never_exposes_native_login`, `g_a_another_tenant_cannot_read_or_replace_the_native_login_block`; `crates/axiam-db/tests/uncovered_repos_test.rs` `an_omitted_native_login_block_is_disabled_and_an_unrelated_update_keeps_it`; `crates/axiam-federation/src/native_login/tests.rs` `a_provider_with_native_login_disabled_is_not_found`, `a_provider_of_another_tenant_is_not_found`, `a_saml_provider_is_not_found`; `crates/axiam-api-rest/tests/provider_id_token_test.rs` `every_refusal_past_the_provider_is_one_generic_invalid_grant` (a provider with native sign-in off is one generic `invalid_grant`), `a_client_not_registered_for_the_grant_is_unauthorized_client`. Residual: an administrator with `federation:update` can turn it on; that is the permission's meaning."
+      },
+      {
+       "number": 552,
+       "title": "A federation config update sends the stored upstream client secret to a moved endpoint",
+       "type": "Information disclosure",
+       "severity": "High",
+       "status": "Mitigated",
+       "description": "`PUT /api/v1/federation-configs/{id}` let an administrator (or a stolen administrator session) move an OIDC config's `metadata_url`, or an OAuth2 config's `token_endpoint`, to an attacker's host while keeping the stored `client_secret`. The next sign-in then sent the secret, and the user's authorization code, to that host; the `userinfo_endpoint` likewise receives every signing-in user's upstream access token.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, SB-19, lead N18, ilpanich/axiam#955, commits `cc25f76`, `5e43ea3`). **Moving an endpoint that receives the secret needs the secret again.** The update answers `400`, naming the field, when a non-SAML config's `metadata_url`, `token_endpoint` or (since the wave-5 review, F6) `userinfo_endpoint` changes to a different non-null value without `client_secret` in the same request; an unchanged re-sent value, clearing a field, and updates that move none of them still work without it. The admin form enforces the same rule, and the 400 is in the OpenAPI document. Tests: four `n18_*` tests in `federation_test.rs` (two failed on unfixed code: both moves returned 200 and kept the secret), the F6 userinfo case, and `FederationPage.test.tsx`. Residual (next round, H-155): an Apple-style config that mints its client-secret JWT from a stored key still sends that short-lived assertion to a moved `metadata_url` without anything being re-supplied."
       }
      ],
      "open": 0,
@@ -6876,11 +7030,11 @@ export const THREAT_MODEL: ThreatModel = {
      "notApplicable": 0
     }
    ],
-   "total": 132,
+   "total": 134,
    "open": 3,
    "notApplicable": 0,
    "bySeverity": {
-    "High": 45,
+    "High": 47,
     "Medium": 54,
     "Critical": 13,
     "Low": 20
@@ -7079,6 +7233,15 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Mitigated",
        "description": "`POST /organizations/{org}/tenants/{tenant}/audit-export` streams a tenant's whole audit trail and `GET …/tenants/{tenant}` returns its record. `tenants:export_audit` was seeded to tenant administrators and neither handler called `require_organization_principal_for_tenant`, so an administrator of tenant A could stream tenant B's trail.",
        "mitigation": "Mitigated 2026-11-25 (security audit of 2026-11-14, fix plan `claude_dev/security-audit-2026-11-14-fix-plan.md`; model 2.47.0, SA-02, lead N9). **The per-tenant organization guard on both handlers.** `tenants::get` and `tenants::export_audit` call `require_organization_principal_for_tenant`, which also honours a restricted organization principal's reach; `tenants:export_audit` is organization-level and withheld from Standard tenants. Tests: `tenant_test::standard_tenant_admin_cannot_export_a_sibling_tenants_audit_trail`, `…::standard_tenant_admin_cannot_read_a_sibling_tenant` and `…::a_restricted_organization_principal_exports_only_the_tenants_it_reaches` (`200` vs `403` before the fix)."
+      },
+      {
+       "number": 548,
+       "title": "An RPT is admitted as its user on the management API",
+       "type": "Elevation of privilege",
+       "severity": "Medium",
+       "status": "Mitigated",
+       "description": "Once the RPT carried the user's `sid` (T-547), the REST user extractors and `admissible_session` admitted it as that user: an RPT, which a resource server receives and is meant to present only to its own UMA-protected resource, opened `/api/v1` and the console-sign-in-only routes as its user for up to 300 s.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, wave-5 review F1, approved by the maintainer on 2026-12-20, commit `5e43ea3`; contract 1.74 §20.4, informative). **A token carrying UMA `permissions` is not a user credential.** Both REST user extractors and `admissible_session` refuse it (`401`), and the principal rate limiter keys it on its address. The RPT keeps `sid`, and introspection still ends it with the session. Tests: the F1 cases of the wave-5 gate, each observed failing on the unfixed code. Residuals (next round): the same question is not yet examined on the gRPC and AMQP surfaces."
       }
      ],
      "open": 0,
@@ -7231,7 +7394,7 @@ export const THREAT_MODEL: ThreatModel = {
        "severity": "High",
        "status": "Mitigated",
        "description": "1.0.0-beta05 adds tenant_scope to role assignments (schema 51 — additive, no backfill, every existing assignment stays unrestricted): an organization-level account can be confined to particular tenants of its organization. A restriction is only as strong as its weakest enforcement point — a path that forgot the filter (the batch engine, an organization-level endpoint that names no tenant, the X-Axiam-Tenant switch, the tenant roster) would leave a confined administrator estate-wide reach through that one door. Two subtleties invited exactly that: the batch path shares one cached assignment vector across items naming different tenants, and the filter must compare against the tenant being acted on rather than the tenant the grants live in — which for this principal is the organization tenant every time, making every restriction vacuous.",
-       "mitigation": "tenant_scope_reaches is written once in axiam-core and read by every consumer, so the engine, /auth/me and the tenant listing cannot drift apart on the rule. Enforced at four sites: the engine’s single and batch paths (the batch filter applied per item against each request’s tenant), require_organization_principal (an action naming no tenant is refused to a restricted account, with a reason naming the restriction), require_organization_principal_for_tenant for organization actions that name one tenant, and the header resolver refusing X-Axiam-Tenant for any tenant outside the account’s reach. Holding no roles is Unrestricted rather than confined-to-nothing, so the permission check refuses for the right reason; one unrestricted assignment makes the whole set unrestricted; an empty scope cannot be created; accepted scopes are deduplicated and sorted so equal grants store identically. /auth/me reports reachable_tenant_ids and withholds the * wildcard from a restricted principal (CONTRACT §5.2.3, contract 1.35). Pinned by engine property tests, a 14-case REST suite and a dedicated E2E matrix principal."
+       "mitigation": "tenant_scope_reaches is written once in axiam-core and read by every consumer, so the engine, /auth/me and the tenant listing cannot drift apart on the rule. Enforced at four sites: the engine’s single and batch paths (the batch filter applied per item against each request’s tenant), require_organization_principal (an action naming no tenant is refused to a restricted account, with a reason naming the restriction), require_organization_principal_for_tenant for organization actions that name one tenant, and the header resolver refusing X-Axiam-Tenant for any tenant outside the account’s reach. Holding no roles is Unrestricted rather than confined-to-nothing, so the permission check refuses for the right reason; one unrestricted assignment makes the whole set unrestricted; an empty scope cannot be created; accepted scopes are deduplicated and sorted so equal grants store identically. /auth/me reports reachable_tenant_ids and withholds the * wildcard from a restricted principal (CONTRACT §5.2.3, contract 1.35). Pinned by engine property tests, a 14-case REST suite and a dedicated E2E matrix principal. Amended for C1 of the 2026-12-16 audit (ilpanich/axiam#929): the guards tested only the union reach of the whole assignment set, while the handler's permission was answered in the tenant X-Axiam-Tenant named, so a grant restricted to tenant A, beside any assignment reaching tenant B (or one with no tenant_scope), authorized acts on B (audit export, signing CA) and on the organization (tenant create, organization settings). Both guards now take the handler's own action and ask it again where the act lands: require_organization_principal in the organization scope (acting tenant = the caller's own, SubjectScope::Tenant), where no restricted assignment applies; require_organization_principal_for_tenant in the named tenant with the grants read from the organization scope. The decision cache keys on the acting tenant and the subject scope, so the re-asks never share an entry with the header-tenant check. The action parameter is mandatory and organization_scope_consistency_test pins that every guard call re-asks its handler's own action. Tests: tenant_test.rs::a_grant_restricted_to_tenant_a_does_not_act_on_tenant_b_through_the_header, a_grant_restricted_to_tenant_a_does_not_act_on_the_organization_through_the_header (the shared email_config action stays open at tenant level) and organization_operators_keep_their_acts_after_the_c1_fix (the bootstrap super-admin with and without the header, and super-admin[B] on B)."
       },
       {
        "number": 226,
@@ -7625,13 +7788,13 @@ export const THREAT_MODEL: ThreatModel = {
      "notApplicable": 0
     }
    ],
-   "total": 31,
+   "total": 32,
    "open": 0,
    "notApplicable": 0,
    "bySeverity": {
     "Critical": 6,
     "High": 16,
-    "Medium": 8,
+    "Medium": 9,
     "Low": 1
    }
   },
@@ -7794,6 +7957,24 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Mitigated",
        "description": "Migrating a CA's key from Vault into database custody wrote custody = database beside an emptied key column, then released the Vault copy — and returned Ok. The CA row claimed to hold a key it did not have, the key it named was gone, and no backup of the row helps, because the row never contained the key. That CA could no longer sign anything.",
        "mitigation": "Fixed in 1.0.0-beta02: the repository writes the ciphertext it is given in the same single statement that records the custodian, so the Vault→database direction carries the key and the database→Vault direction still clears the column — clearing is now the caller's decision, not the repository's assumption. The operation orders copy, record, then release, so a failure before the record leaves the CA exactly as it was. Five integration tests drive the real Vault key store against a mock HTTP server, including that a migrated-back key still decrypts and equals the one Vault handed over."
+      },
+      {
+       "number": 530,
+       "title": "The organization CA list and get routes show every tenant's signing CAs to any tenant principal",
+       "type": "Information disclosure",
+       "severity": "Low",
+       "status": "Mitigated",
+       "description": "`GET /organizations/{org}/ca-certificates` and `GET …/ca-certificates/{id}` returned the organization's CAs and the signing CAs of every tenant of the organization to any principal of any of its tenants, while `GET …/tenants/{B}/signing-cas` refused the same caller with 403. A tenant A viewer read tenant B's signing-CA metadata: subject, chain and the Vault `key_locator`. No private key was exposed.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, SB-02, finding C2, ilpanich/axiam#930, commits `9266445`, `d313943`). **The list and get answer only what the caller reaches.** `CaCertificateRepository::list_visible_to` returns the organization's CAs plus the signing CAs of a tenant set (`tenant_id = NONE OR tenant_id IN $tenants`, count and data query alike); the handler's `CaVisibility` gives an ordinary principal its own tenant, and since the wave-1 review (R1) an organization principal sees everything only if the action is granted in the organization scope (the C1 re-ask), otherwise only the tenants named in a `tenant_scope` where the action is allowed. A CA outside that set answers `404`, not `403`, so the id is not an oracle. Tests: `tenant_test::organization_ca_list_and_get_are_bound_to_the_callers_tenant` (on unfixed code tenant A's viewer got `total:3` including `CN=B Signing`), `tenant_test::organization_ca_visibility_follows_the_grant_that_answered` (R1: 3 ids instead of 2, and 200 instead of 404, on the code before `d313943`), and `ca_certificate_repository_test::list_visible_to_returns_org_cas_and_the_named_tenants_only`. Residual: none known; the console issuer picker needed no change, because a tenant issues only under organization CAs and its own."
+      },
+      {
+       "number": 541,
+       "title": "Deleting an organization leaves its tenants, credentials and CA trust anchors live",
+       "type": "Elevation of privilege",
+       "severity": "High",
+       "status": "Mitigated",
+       "description": "`DELETE /organizations/{org_id}` removed only the organization row. Its tenants' users still signed in, their access and refresh tokens and client-credential grants kept working, the organization's CAs stayed mTLS trust anchors, its email config (with a mail-provider credential) stayed behind, and the organization's own scope tenant — which holds every organization principal — stayed live with its administrators' credentials. The scope tenant could also be deleted through the tenant route, leaving nobody able to delete the organization or revoke its CAs.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, SB-13, lead N2, decision D-2, ilpanich/axiam#947, commits `54bdb72`, `ba3d2dd`; schema v126, additive). **Refuse while tenants exist; end the scope and the CAs.** The delete answers `409 conflict` while any tenant other than the organization's own scope tenant is live (a tombstoned tenant awaiting purge does not count), checked before anything is revoked and again inside the transaction. When only the scope is left, it is ended the way `tenants::delete` ends a tenant (sessions through the revocation feed, refresh tokens, certificates, signing CAs); every active organization CA is revoked through `CaService::revoke`, subordinates first, releasing its key at the custodian; one transaction tombstones the scope and deletes the organization CA rows, email config, templates, security settings and the organization; the trust store is reloaded whenever the organization's active anchors change. Since the wave-4 review the scope tenant cannot be deleted through `tenants::delete` (409), tenant creation is one transaction that answers 404 for a missing organization and 409 during its delete (`deleting_at`, v126), and a CA revoke and a tenant delete also reload the anchors. Tests: `organization_delete_test` (`n2_deleting_an_organization_with_a_live_tenant_is_refused`, `n2_deleting_an_organization_ends_its_scope_and_its_cas`, `a_deleted_tenant_does_not_hold_the_organization_delete_back`, `the_repository_refuses_to_delete_an_organization_with_a_live_tenant`) and the wave-4 tests; on unfixed code the delete answered 204 and the tenant's user, tokens, client grant and the CA anchor all kept working. Residuals: the anchor reload reaches only the replica that served the request (promoted to the next round, H-140); a process crash mid-delete leaves `deleting_at` set until the delete is retried; a tenant removed without a `tenants.deleted` or `purged` record is not found by the T-545 scrub."
       }
      ],
      "open": 0,
@@ -7879,6 +8060,15 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Mitigated",
        "description": "AXIAM could not issue a certificate a TLS server can present (DF-001): leaves carried no subjectAltName and neither leaf request had a field for one, so every listener in a deployment anchored in the organization root was signed offline. Closing that gap creates the threat: a leaf carrying subjectAltName DNS:login.example.com, signed by a tenant signing CA under the organization root, is trusted by every relying party that trusts that root — browsers, gateways, MQTT clients — so a tenant administrator holding certificates:generate could mint a server certificate for a name that is not theirs: another tenant's host, the organization's own apex, or any public name, and impersonate it to every client of the organization. The same reach existed in a quieter form before this change: a leaf carried no extendedKeyUsage, which X.509 reads as any usage, and under vault_pki custody sign-verbatim would copy whatever SANs a CSR AXIAM built carried.",
        "mitigation": "T22.14 (S-7, 2026-09-23). A fourth certificate type, Server, is the only one that may carry SANs, and they come only from an explicit subject_alt_names request field — a CSR that requests a subjectAltName is still refused (inspect_csr), so nothing a caller's CSR says reaches the SAN list. Every SAN and the common name must be admitted by the tenant's effective server_cert_allowed_names: DNS suffixes (strictly below, on label boundaries), exact hosts and IP prefixes, case-insensitive, with trailing dots, Unicode labels, partial wildcards and IPv4-mapped IPv6 refused. The list is written in the organization baseline, is empty by default, and empty refuses every Server request. It rides the settings interlock every other override uses: a tenant may remove or narrow an entry and a widening one is a 400 at write time; when the baseline later shrinks, the effective list is the intersection, computed on every read, so a tenant never keeps a withdrawn name nor gains one it had removed. The fence runs before the issuing CA is looked up, on both leaf paths and both custodians. Under vault_pki custody the admitted names travel inside the CSR AXIAM builds, because sign-verbatim ignores alt_names and ip_sans (observed on Vault 1.18.3), and a caller-CSR Server request is refused because no channel for its names exists. Every leaf now carries a per-type profile — clientAuth for User, Service and Device, serverAuth for Server, keyEncipherment for RSA only — so a Server leaf fails the clientAuth check of the REST and gRPC client-certificate verifiers (InvalidPurposeContext), bind refuses it with 400 and device login refuses it. Tests: the matcher and interlock unit tests in axiam-core, two repository tests of the stored baseline and its shrinking, generate and sign-csr twins in cert_test.rs and sign_csr_test.rs (issued leaves parsed, the profile table for every type and key), four Vault twins, the bind and wire-level settings tests in axiam-api-rest, and a browser-shaped acceptance in axiam-server: a rustls client trusting only the organization root completes a handshake with an actix listener presenting the issued leaf, and fails for a name the leaf does not carry. Nine deliberate mutations of the fence each turned a named test red. Residual, recorded as decision D-7: the fence is AXIAM's and is not embedded in the tenant CA as X.509 nameConstraints, so a relying party trusts the chain for any name AXIAM was made to sign; a compromised AXIAM or a Vault token used outside AXIAM is not bounded by it. Embedding it would make every policy change a CA re-issuance and is deferred to the next PKI pass."
+      },
+      {
+       "number": 554,
+       "title": "A CSR carries CRL, AIA and private extensions into a leaf signed by a tenant CA",
+       "type": "Elevation of privilege",
+       "severity": "Medium",
+       "status": "Mitigated",
+       "description": "`inspect_csr` checked the key and subject of a CSR but not its requested extensions. A tenant administrator's CSR could carry CRL distribution points, an AIA (OCSP or issuer) pointer, a Microsoft template or AD SID extension or any private OID, and under `vault_pki` custody, where Vault's `sign-verbatim` copies requested extensions, those would appear in a leaf signed by the tenant's signing CA under the organization root: relying parties would fetch revocation data from an attacker-chosen location or honour a private extension.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, SB-21, lead N7 (doc-backed), ilpanich/axiam#957, commits `1c940c1`, `5e43ea3`). **Allow-list the request, check the result.** `inspect_csr` reads every `extensionRequest` attribute and allows only `basicConstraints` (neutralised by both custodians) and, since the wave-5 review (F3), a `subjectKeyIdentifier` whose value is the key's own identifier (SHA-1, or SHA-256 truncated to 160 bits, of the public key — what OpenSSL and Windows `certreq` add); every other extension is refused by name (`400`). `parse_issued_leaf` refuses an issued certificate that is a CA or carries an extension outside {basicConstraints, keyUsage, extendedKeyUsage, subjectAltName, SKI, AKI, CRL distribution points, Freshest CRL, AIA, certificate policies}, on both custodians and both issuance paths; under `vault_pki` a refused leaf is revoked in Vault through `revoke_signed` and the request fails. Tests: `sign_csr_test::a_csr_carrying_any_extension_outside_the_allow_list_is_refused` (hand-built DER for AIA, AD SID, private OID and CRLDP; on unfixed code the AIA case was signed and the loop stopped there), the F3 SKI cases and a `cert.rs` leaf-profile unit test. Residuals: the Vault half is `blocked: no Vault binary` — whether `sign-verbatim` copies such extensions, and whether real Vault output fits the leaf-profile list, is unmeasured; the list is inferred, so it fails closed (one unexpected extension stops issuance under that CA) and the maintainer measures it owner-side; SKI acceptance is key-derived only."
       }
      ],
      "open": 0,
@@ -7983,6 +8173,15 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Mitigated",
        "description": "`POST /api/v1/auth/device` authenticates a certificate bound to a service account. Unlike its two sibling paths it did not check the account's status, so locking, deactivating or never activating the service account did not stop the certificate from obtaining new tokens.",
        "mitigation": "Mitigated 2026-11-25 (security audit of 2026-11-14, fix plan `claude_dev/security-audit-2026-11-14-fix-plan.md`; model 2.47.0, SA-05, lead N5). **`device_auth` loads the bound service account and answers `401` unless it is `Active`**, mirroring `network_decide.rs`; it also attributes the audit row to the proven tenant, so the refusal is recorded under that tenant rather than the nil partition. Test: `device_auth_test::device_auth_refuses_a_non_active_service_account` (Inactive, Locked and PendingVerification in turn: `401`, no `access_token`, an audit row with `http_status` 401; control: reactivated gives `200` with the account as `sub`; failed with `left: 200 right: 401` before)."
+      },
+      {
+       "number": 553,
+       "title": "A trust-anchor flag change replaces the operator's curated client-CA bundle and can drop a `required` client-certificate policy",
+       "type": "Spoofing",
+       "severity": "High",
+       "status": "Mitigated",
+       "description": "With `client_auth = required` and an operator-curated `client_ca_path`, flagging an organization CA as an mTLS anchor reloaded the live verifier with the database set in place of the operator's bundle: clients of the curated CA were refused (`UnknownIssuer`) and the flagged CA's clients admitted. Un-flagging the last CA installed an empty set, and an anonymous client then completed the handshake under `required`. An operator `CLIENT_CA_PATH` equal to the default bundle path was overwritten at boot.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, SB-20, lead N19, ilpanich/axiam#956, commits `5ed892c`, `5e43ea3`). **A reload never replaces what the operator configured, and never asks for nothing.** The live verifier records at build time whether the listener uses an operator-curated `client_ca_path` (`ClientCaOrigin`); a reload re-reads that file, as boot and the gRPC listener do, instead of installing the database set, and an empty or unreadable file is refused with the previous anchors kept. Since the wave-5 review (F4) a `CLIENT_CA_PATH` at the default bundle path is never written; under `required` on the flagged-CA bundle, an empty set installs a verifier that still requests a certificate and refuses every one; the gRPC listener is reloaded even when the REST half fails, and both failures are reported. Tests: `tests/mtls_anchor_reload_operator_bundle.rs` (real in-memory TLS 1.3 handshakes; both halves failed on unfixed code), two lib tests and the F4 cases. Residuals: un-flagging the last CA under `required` refuses every client until a CA is flagged again, and the next boot in that state refuses to start (upgrade note); with a curated path the flag endpoint's \"now in the trust store\" message can overstate; the reload reaches only the replica that served the request (next round, H-140); the executor re-reads rather than merges, a deviation from the plan's wording that meets its requirement (\"never replaces\")."
       }
      ],
      "open": 0,
@@ -8507,13 +8706,14 @@ export const THREAT_MODEL: ThreatModel = {
      "notApplicable": 0
     }
    ],
-   "total": 33,
+   "total": 37,
    "open": 1,
    "notApplicable": 0,
    "bySeverity": {
     "Critical": 7,
-    "High": 19,
-    "Medium": 7
+    "High": 21,
+    "Low": 1,
+    "Medium": 8
    }
   },
   {
@@ -8920,6 +9120,15 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Mitigated",
        "description": "An append-only table with no retention policy grows without limit, eventually affecting query latency across the datastore.",
        "mitigation": "CLOSED (T-119). AXIAM now prunes audit records on a clock, defaulting to a 730-day retention window. AuditLogRepository::prune_older_than is the table's first deletion path and is deliberately narrow: reachable only from the background sweep, never from any HTTP handler — retention is a deployment-wide policy, not an operation an administrator can aim at a time range of their choosing — and deployment-wide rather than per-tenant, so one tenant's settings cannot decide how long another tenant's records survive on shared storage. 0 disables pruning and restores the old behaviour, and both states are logged at startup so the window in force is visible rather than inferable from config. Archival to an external WORM sink before the window expires remains the operator's choice (T-118)."
+      },
+      {
+       "number": 545,
+       "title": "The Art. 17 audit scrub leaves an organization principal's identifiers in its other tenants' audit logs",
+       "type": "Information disclosure",
+       "severity": "Medium",
+       "status": "Mitigated",
+       "description": "`pseudonymize_actor` scrubbed only the erased subject's home tenant. An organization principal acts in many tenants of its organization, so its actor id and IP survived in the audit logs of every other tenant it had acted in, after the erasure was certified.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, SB-15, lead N15, ilpanich/axiam#951, commits `5141e02`, `ba3d2dd`). **The scrub follows the organization.** The actor, `resource_id` and network-role grantee scrubs filter `tenant_id IN <the organization's tenants>`, tombstoned ones included and none of another organization's; since the wave-4 review (M3) they also reach the organization's system rows and its purged tenants, located through the system log's `tenants.deleted` and `purged` records. The trait signature is unchanged. Tests: `audit_repository_test::pseudonymize_actor_reaches_every_tenant_of_the_organization_only` (on unfixed code a sibling tenant's row kept the subject's actor id and IP) and the wave-4 M3 test. Residual: a tenant removed without a `tenants.deleted` or `purged` record is not found (next round, H-139)."
       }
      ],
      "open": 0,
@@ -9792,11 +10001,11 @@ export const THREAT_MODEL: ThreatModel = {
      "notApplicable": 0
     }
    ],
-   "total": 59,
+   "total": 60,
    "open": 2,
    "notApplicable": 0,
    "bySeverity": {
-    "Medium": 36,
+    "Medium": 37,
     "High": 13,
     "Low": 10
    }
@@ -10088,9 +10297,18 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Mitigated",
        "description": "No pod in `k8s/` disabled the automounted ServiceAccount token, so a compromised container held a Kubernetes API credential it never needed; `allow-ingress-to-server` selected the ingress controller by namespace alone, admitting any pod there; and the dev and e2e Compose files published SurrealDB, RabbitMQ and the dev Vault on `0.0.0.0`.",
        "mitigation": "Mitigated 2026-11-25 (security audit of 2026-11-14, fix plan `claude_dev/security-audit-2026-11-14-fix-plan.md`; model 2.47.0, SA-45, hardening notes h15-supply-deploy, commit `2a950a0`). **Least privilege in the manifests.** `automountServiceAccountToken: false` on every pod (the `axiam-server` and `axiam-frontend` Deployments, the `vault`, `surrealdb` and `rabbitmq` StatefulSets) and the `vault` ServiceAccount; `allow-ingress-to-server` pairs its `namespaceSelector` with a controller `podSelector` (ingress-nginx chart labels) in one `from` entry, so both must match; the Compose files bind 8000, 5671, 15672 and 8200 to `127.0.0.1`; `TRUSTED_PROXIES` is documented next to `TRUSTED_HOPS` in the ConfigMap. Checks: `check-docker-context`, `check-config-key-coverage`, `docker compose config -q` and a YAML parse (no `kubeconform` or `kubectl` was available, and no repository check validates `k8s/`). Residuals: `allow-ingress-to-frontend.yml` keeps the namespace-only rule, and with a hostNetwork controller (the rpi5-k3s topology) the CNI may see node IPs so neither selector matches, unchanged from before; confirm on the cluster. The rpi5-k3s ServiceLB lead did not reproduce: k3s runs with `--disable servicelb` and every Service is ClusterIP."
+      },
+      {
+       "number": 557,
+       "title": "The release signing identity is not bound to a protected ref, and the documented verification accepts `release.yml` at any ref",
+       "type": "Spoofing",
+       "severity": "High",
+       "status": "Open",
+       "description": "`release.yml` signed and attested the server's images keyless with the workflow's GitHub OIDC identity and read the write-scope Docker Hub token as a repository secret, with no protected environment in front of either; the documented `cosign verify` regexp and `gh attestation verify` accepted `release.yml` at any ref. A writer who ran the workflow from a branch or an unreviewed tag produced images an integrator following the documentation would accept as releases, and could push them to Docker Hub.",
+       "mitigation": "Open 2026-12-21 for the hosted half (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.49.0, SB-24, lead N8, ilpanich/axiam#934; axiam `2c956b2` (cherry-pick of `12363b0`) and `49e1d19`). **Repository side, done.** `build-images`, `merge-images` (cosign keyless sign and attest), `publish-dockerhub`, `attest-artifacts` and `release` declare `environment: production`; the write-scope `DOCKERHUB_TOKEN` is meant to live in that environment, and CI pulls use a separate read-only `DOCKERHUB_PULL_TOKEN` that never falls back to the write token. The documented verification (`claude_dev/publishing-and-secrets.md` §4.1, the axiam.tech runbook, `docs/deployment/README.md`) uses the exact `--certificate-identity https://github.com/ilpanich/axiam/.github/workflows/release.yml@refs/tags/v<version>` (or a regexp anchored on `refs/tags/v<semver>`) and `gh attestation verify --signer-workflow … --source-ref refs/tags/vX.Y.Z`. Validation by inspection and actionlint; there is no executable test. **Why it stays open.** The binding is only as strong as hosted settings the repository cannot hold: the `production` environment needs required reviewers and a `v*` deployment-ref rule, `DOCKERHUB_TOKEN` must be moved into it, and a `v*` tag ruleset must restrict who creates release tags. Until the maintainer sets them, GitHub auto-creates the environment without protection, and anyone who can push a `v*` tag still runs the signing jobs. The entry closes when those settings are confirmed."
       }
      ],
-     "open": 1,
+     "open": 2,
      "notApplicable": 0
     },
     {
@@ -10159,6 +10377,15 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Mitigated",
        "description": "Requesting erasure parks the account as `Inactive`; cancelling it set the status to `Active` whatever it had been, so an account an administrator had locked or deactivated, or one still awaiting verification, regained access by the owner filing and cancelling an erasure request.",
        "mitigation": "Mitigated 2026-11-25 (security audit of 2026-11-14, fix plan `claude_dev/security-audit-2026-11-14-fix-plan.md`; model 2.47.0, SA-09, lead N11). **The prior status is stored and restored.** `create_with_pending_flag` reads the user's status inside its transaction before parking the account and stores it on the request as `prior_status` (schema v120, one optional column, additive); `cancel_tx` restores `prior_status ?? 'Active'`, and a request written before v120 restores `Active` as every cancel did. Tests (`crates/axiam-db/src/repository/account_deletion.rs`): `cancel_restores_prior_status_locked`, `…_inactive` and `…_pending_verification` (read `Active` before), the unchanged cases `cancel_restores_prior_status_active` and `cancel_of_a_legacy_row_without_prior_status_restores_active`, and `schema::tests::v120_adds_only_the_optional_prior_status_column`."
+      },
+      {
+       "number": 543,
+       "title": "An Art. 17 purge writes its erasure proof while credentials of the erased account survive",
+       "type": "Repudiation",
+       "severity": "Medium",
+       "status": "Mitigated",
+       "description": "The GDPR Art. 17 purge wrote its erasure proof while the account's OPAQUE registration record and its SCIM provisioning tokens survived, and a later status write on the anonymized row was accepted: the proof certified an erasure that had not happened, and the remaining credentials could still be used.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, SB-14, lead N13, ilpanich/axiam#949, commits `64e3f35`, `ba3d2dd`). **The proof follows the erasure.** The purge (`ErasureUnit`) runs `end_subject_credentials` (T-542) before the anonymization and writes the erasure proof only after it succeeds; it stops if a federation-link delete fails. The anonymization transaction deletes `opaque_credential` and `scim_token`, and `update()` refuses every write to an Anonymized row. Test: `cleanup::…::n13_the_erasure_proof_is_written_only_once_every_credential_is_gone` (on unfixed code: purged, proof written, OPAQUE record and one SCIM token left, a status write accepted, status Active). Residuals (next round, B9): the purge's step (b) still swallows some federation-link failures before the proof (H-071), the export job and its blob are not swept (H-072), and the audit dead-letter file keeps un-pseudonymised rows (H-073)."
       }
      ],
      "open": 0,
@@ -10564,13 +10791,13 @@ export const THREAT_MODEL: ThreatModel = {
      "notApplicable": 0
     }
    ],
-   "total": 35,
-   "open": 6,
+   "total": 37,
+   "open": 7,
    "notApplicable": 0,
    "bySeverity": {
-    "High": 17,
+    "High": 18,
     "Critical": 2,
-    "Medium": 14,
+    "Medium": 15,
     "Low": 2
    }
   },
@@ -10851,6 +11078,51 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Mitigated",
        "description": "CONTRACT section 3a requires the double-submit check on every guard that accepts a cookie credential. The Kotlin Ktor guard accepted the cookie on state-changing methods without it, so a same-site cross-origin form POST could ride the session cookie.",
        "mitigation": "Mitigated 2026-11-25 (security audit of 2026-11-14, fix plan `claude_dev/security-audit-2026-11-14-fix-plan.md`; model 2.47.0, SA-25 in `axiam-kotlin-sdk`, commit `234709b`, lead N12; contract clause SA-17). **The double-submit check runs for cookie-sourced POST, PUT, PATCH and DELETE** and answers `403 csrf_validation_failed`; CONTRACT 1.68 section 3a restates that it applies to every cookie-accepting guard. Tests: 34 new tests failed before (the lead reproduced); after, 1420 tests and `gradlew build` pass."
+      },
+      {
+       "number": 532,
+       "title": "The Go SDK's login glue completes a callback in a browser that did not start the login",
+       "type": "Spoofing",
+       "severity": "Low",
+       "status": "Mitigated",
+       "description": "The Go SDK's `OidcCallbackHandler` accepted any callback whose `state` was live in the store, whatever browser presented it. An attacker who started a login with their own account and sent the victim the callback URL signed the victim's browser in as the attacker (login CSRF): one code exchange and `OnSuccess` for the attacker's `sub`. The six sibling SDKs that ship login glue already bound the callback to the browser (CONTRACT §12.8 rules 1–2); the contract's scope sentence did not name Go.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, SB-05 and SB-06, finding C4, ilpanich/axiam-go-sdk#125, axiam commit `fee27d2` (contract 1.72, §12.8 binds Go), axiam-go-sdk commit `054c2c8`). **The callback is bound to the browser that started it.** `OidcLoginHandler` sets a 32-byte random `__Host-axiam_oidc_bind` cookie (HttpOnly, Secure, SameSite=Lax, Path=/; the name without `__Host-` and Secure only for an http loopback `redirect_uri`) and stores its SHA-256 on the state entry (`BindingDigest`). The callback consumes the entry first, clears the cookie on every response, compares digests in constant time and answers the uniform 401 of an unknown state on a missing or wrong cookie or a digest-less entry, before any code exchange. Tests: `middleware/oidc_login_test.go` `TestOidcCallback_{NoBindingCookieIs401,WrongBindingCookieIs401,FallbackNameIgnoredOnHTTPS,EntryWithoutDigestIs401,RefusalConsumesTheEntry,RefusalBodyIsUniform,SameBrowserSucceedsAndClearsCookie,LoopbackUsesFallbackName}` and `TestOidcLoginHandler_SetsBindingCookieAndDigest`; on unfixed code a cookie-less callback got 200 and ran the exchange. Residual: a custom `OidcStateStore` must persist `BindingDigest`, or every login is refused (upgrade note); logins in flight across the upgrade are refused once."
+      },
+      {
+       "number": 533,
+       "title": "The Go SDK's login glue redirects to an unvalidated `return_to` after sign-in",
+       "type": "Spoofing",
+       "severity": "Low",
+       "status": "Mitigated",
+       "description": "The Go SDK stored the `return_to` of the login request verbatim and followed it with `http.Redirect` after a genuine sign-in, so a phishing link could land a freshly signed-in user on `https://evil.example/x`, `//evil.example/x` or `/\\evil.example` (open redirect). The handler's doc comment said the value was \"never validated here\".",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.48.0, SB-07, finding C5, ilpanich/axiam-go-sdk#126, axiam-go-sdk commit `a45a0e8`). **Only a same-origin path is followed.** `safeReturnTo` accepts one leading `/`, not `//` or `/\\`, no `\\`, and no U+0000–U+001F or U+007F; it is applied when the state entry is built (a refused value is dropped) and again before the redirect. An optional `OidcLoginOptions.ReturnToAllowed` predicate is consulted only for values the default rule refuses, and a predicate that panics counts as a refusal. A refused value falls back to `SuccessRedirect` or the handler's default 200 JSON summary (CONTRACT §12.8 rule 3). Tests: `TestOidcLoginHandler_DropsUnsafeReturnTo`, `TestOidcCallbackHandler_DoesNotFollowUnsafeStoredReturnTo`, `TestOidcReturnToAllowed_WidensOnlyRefusedValues` (refused: absolute and scheme-relative URLs, backslashes, CR, LF, NUL, DEL, `relative/path`, `javascript:`; followed: `/dashboard?x=1`); on unfixed code every unsafe value was followed with a 302. Residual: an integrator's `ReturnToAllowed` predicate is trusted as written."
+      },
+      {
+       "number": 558,
+       "title": "The C SDK's guard admits cookie-sourced state-changing requests without the CSRF double-submit check",
+       "type": "Tampering",
+       "severity": "Medium",
+       "status": "Mitigated",
+       "description": "The C SDK's guard entry points (`axiam_require_auth`, `_role`, `_access`, `_access_uma`, `_auth_mcp`, `_access_mcp`) accepted a token from the `axiam_access` cookie on any request method and never asked for the `X-CSRF-Token` header that CONTRACT §3a requires for a cookie credential on a state-changing method. A cross-site form or fetch carrying the user's cookie therefore acted as the user on an integrator's C service. The guard API did not receive the request method, and cookie names were matched by substring.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.49.0, SB-27, lead N20, ilpanich/axiam-c-sdk#99, c `818f106`, wave-7 review follow-up `0f49cb6`). **Method-aware guards apply §3a.** New entry points `axiam_require_{auth,role,access,access_uma,auth_mcp,access_mcp}_ex(client, method, …)` record where the credential came from; for a cookie credential on a method other than GET, HEAD or OPTIONS they require `X-CSRF-Token` equal to the `axiam_csrf` cookie (constant-time) and answer 403 before verification and before any authz call. Bearer credentials are exempt. The original entry points pass no method and refuse every cookie credential with 403. Cookie names match exactly on a pair boundary. SDK 1.6.0. Tests: `tests/test_guard_csrf.c` (the §3a four-case vector on all six guards, old-entry-point, exact-name and empty-token cases); `test_guard.c::test_cookie_sourced_token` and two cookie tests in `test_guard_branches.c`, which pinned cookie-only success, were rewritten. On unfixed code a cookie-only POST was admitted (`Expected 200 to be not equal to 200`). Residual: an integrator still on the old entry points loses cookie authentication rather than CSRF protection (upgrade note)."
+      },
+      {
+       "number": 559,
+       "title": "The Swift SDK's guards admit cookie-sourced state-changing requests without the CSRF double-submit check",
+       "type": "Tampering",
+       "severity": "Medium",
+       "status": "Mitigated",
+       "description": "`AxiamRequestAuthenticator.authenticate`, which every Swift guard reaches, accepted a token from the `axiam_access` cookie on a state-changing request with no `X-CSRF-Token`, contrary to CONTRACT §3a; the SDK's own test asserted that cookie-only authentication succeeds. A cross-site request carrying the user's cookie acted as the user on an integrator's Swift service.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.49.0, SB-28, lead N21 (doc-backed, CONTRACT §3a), ilpanich/axiam-swift-sdk#99, swift `0a91214`, wave-7 review follow-up `f4fd819`). **The authenticator applies §3a.** `AxiamRequestContext` gains an additive `method: String?`; a cookie-sourced credential on a method other than GET, HEAD or OPTIONS needs `X-CSRF-Token` equal to `axiam_csrf` (constant-time), otherwise `AuthzError` (403), before verification and before any authz call. An unknown (nil) method is treated as state-changing and fails closed. Bearer credentials are exempt. Tests: five new §3a tests across all four guards (POST, PUT, PATCH, DELETE, lowercase and nil methods with 0 authz calls and 0 JWKS fetches; matching, mismatched and missing CSRF; the Bearer exemption; safe methods); `GuardTests.testAuthenticateFromCookie`, which pinned cookie-only success, was rewritten as `testAuthenticateFromCookieOnSafeMethod`. Swift 6.3 was installed locally, so the failure was observed here: a cookie-only state-changing request was admitted. Residual: an adapter that builds a context without the method gets 403 on cookie credentials (upgrade note)."
+      },
+      {
+       "number": 562,
+       "title": "SDK OPAQUE bindings load the native library by a bare or relative name",
+       "type": "Elevation of privilege",
+       "severity": "Medium",
+       "status": "Mitigated",
+       "description": "The eight SDKs that bind `libaxiam_opaque_ffi` (C, C++, Python, PHP, Swift, Java, Kotlin, C#) handed the platform loader a bare leaf name, which macOS dyld and Windows `LoadLibrary` (for PHP FFI and .NET, and the JVM's default `java.library.path`, which includes `.`) may resolve from the process's working directory, and accepted a relative `AXIAM_OPAQUE_LIBRARY`. A file planted in the working directory of a process that uses OPAQUE ran as that process, holding the user's password in memory. On Linux the relative override reproduced in six SDKs: a stub library was loaded from a relative `AXIAM_OPAQUE_LIBRARY` resolved against the working directory.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.49.0, SB-31, leads N26 and N27, decision D-4, ilpanich/axiam#937; c `467b39f`, cplusplus `f9c64cc`, python `89afa53`, php `17ffea0`, swift `05e8275`, java `0651554`, kotlin `a8871a2`, csharp `7c6556d`, and the wave-7 review follow-ups c `0f49cb6`, cpp `972dbdb`, python `266852b`, swift `f4fd819`, java `d9b9294`, kotlin `da480cb`, csharp `32b9103`). **Absolute paths only, from a location the SDK controls.** Resolution is a pure function with the platform injected in every SDK. `AXIAM_OPAQUE_LIBRARY` (Java and Kotlin: `-Daxiam.opaque.library`) must be absolute on every platform (on Windows drive-qualified or UNC) and is then the only candidate; a relative value is refused, and a failing override no longer falls back to default probing. When it is unset, macOS and Windows load only by absolute path: C, C++ and Swift beside the image that holds the SDK (dladdr and realpath; a non-absolute `dli_fname` is refused), C# from `AppContext.BaseDirectory` with `NativeLibrary.TryLoad(…, SafeDirectories | UseDllDirectoryForDependencies)` and a resolver that throws rather than letting the runtime probe, and Python, PHP, Java and Kotlin require the variable; otherwise OPAQUE reports itself unavailable, naming the variable. Linux keeps the loader's own search, which `LD_DEBUG=libs` showed never searches the working directory; since the wave-7 review an empty or relative `LD_LIBRARY_PATH` element makes the bare name refused. Tests: relative-override, per-platform candidate and absent-message tests in every SDK; tests that pinned bare names were rewritten (Python `test_candidate_names_are_platform_specific`, PHP and Swift `testThePlatformDefaultNamesTheLibrary`). Residuals: the macOS and Windows half is `blocked: no macOS or Windows runner` — the dyld and `LoadLibrary` working-directory resolution was not observed, here or in any repository's CI, and the change ships as hardening per D-4; Swift's Darwin directory lookup first compiles on a macOS build; PHPStan and C# net11.0 were left to CI."
       }
      ],
      "open": 0,
@@ -10936,6 +11208,15 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Mitigated",
        "description": "The server-side half of this (N10) let a ceremony token pass as an access token. The SDK guards had the same gap: with `expect_audience` unset the Rust guard accepted a purpose JWT, and the guards did not check the header `typ` or require a `kid`, so the key-agnostic fallback that SA-03 closed server-side stayed open in the applications the SDKs protect.",
        "mitigation": "Mitigated 2026-11-25 (security audit of 2026-11-14, fix plan `claude_dev/security-audit-2026-11-14-fix-plan.md`; model 2.47.0, all eleven SDKs, SA-20 to SA-30, lead N14, CONTRACT 1.68 section 10.1 rules 10 to 12). **Three rules on the access-token path:** reject a token whose claims contain `purpose`; reject a token whose header `typ` is present and is not `at+jwt` (SDK guards still admit a token with no `typ`, stricter at the server); require a `kid`, with no single-key fallback. Rules 10 and 11 reproduced in every SDK that was examined. Rule 12 reproduced in the TypeScript, Java, Rust, C++ and C SDKs (the C SDK gained `AXIAM_JWT_VERIFY_ACCESS_TOKEN`, part of `STRICT`); the Python, PHP, C#, Kotlin, Go and Swift SDKs already enforced it through their JWKS library, so it is pinned by a test with no production change. Tests: a `purpose` token, a token with `typ: axiam-webauthn-state+jwt` and a `kid`-less token are each refused and a normal token passes, in each repository (TypeScript 1969 passed; Python 2424; PHP 2293; C# 1634 + 112; Java 1639; Kotlin 1420; Go, Rust 1254, C++ 1682, C ctest 85/85, Swift 1538)."
+      },
+      {
+       "number": 560,
+       "title": "The PHP SDK's DPoP verifier lets the proof's own JWK choose HS256 with the public key as the HMAC secret",
+       "type": "Spoofing",
+       "severity": "High",
+       "status": "Mitigated",
+       "description": "`DpopVerifier::verifyProof` handed the proof's embedded JWK, `alg` member included, to firebase/php-jwt. With php-jwt v7.3.1 a proof whose JWK carried `\"alg\":\"HS256\"` and was MACed with that JWK's public key as the HMAC secret verified, and passed the `cnf.jkt` check: anyone holding a DPoP-bound access token and the public JWK it is bound to — which the token's own `cnf` and any earlier proof reveal — could forge proofs, and the sender constraint was void.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.49.0, SB-29, lead N6, ilpanich/axiam-php-sdk#101, php `d2e1315`). **The algorithm follows the key type.** The verifier pins the algorithm to the JWK's key type (EdDSA for OKP, ES256 for EC P-256, PS256 for RSA); a JWK `alg` that is present and contradicts the key type is refused; the header `alg` must equal the derived algorithm; `alg` is stripped before `JWK::parseKey` and the parsed key's algorithm is asserted. Tests (`tests/DpopProofTest.php`): `testCheck2JwkAlgHs256WithPublicKeyAsHmacSecretIsRefused` (three encodings), `testCheck2EcJwkAlgHs256WithPublicKeyAsHmacSecretIsRefused`, `testCheck2JwkAlgThatContradictsKeyTypeIsRefused`, `testCheck2HeaderAlgThatDiffersFromKeyTypeIsRefused`, `testCheck2JwkAlgMatchingKeyTypeIsAccepted`; on unfixed code two forged proofs (an OKP JWK with the padded base64 text of `x` as the secret, and an EC P-256 JWK) verified. Residual: PHPStan and php-cs-fixer ran only in CI for this change."
       }
      ],
      "open": 0,
@@ -10985,6 +11266,15 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Mitigated",
        "description": "Go's `Consume` verified the HMAC over a case-folded struct but gave the handler a case-sensitive parse of the raw body. A broker publisher without the HMAC key could send a body that verified (and was acked) while the handler saw different, unsigned `subject_id`, `action` or `tenant_id` values.",
        "mitigation": "Mitigated 2026-11-25 (security audit of 2026-11-14, fix plan `claude_dev/security-audit-2026-11-14-fix-plan.md`; model 2.47.0, SA-26 in `axiam-go-sdk`, commit `6dbe025`, finding C2; SA-24 parity in `axiam-java-sdk`, commit `7f64c56`). **Verify and deliver the same bytes.** `Event.Fields` and `Event.Raw` are built from the verified canonical bytes, and duplicate keys and top-level case-variant keys are nacked. The Java SDK did not have the Go case but the same root cause reproduced through a repeated key and trailing content and was fixed the same way (owner decision). Residual: issue #882 on this repository tracks consumers that verify over a re-serialization. Tests: the new Go tests for the re-keyed body, the duplicate key and the case-variant key (failed before), `go test ./...`, `go vet` and `gofmt` clean; Java `mvnw verify` (1639 tests)."
+      },
+      {
+       "number": 561,
+       "title": "The PHP SDK's AMQP event consumer opens a plaintext connection",
+       "type": "Information disclosure",
+       "severity": "Medium",
+       "status": "Mitigated",
+       "description": "`Consumer::consume()` opened php-amqplib's plain-TCP `AMQPStreamConnection` from a host, port, user, password and vhost, with no `amqps://` enforcement, contrary to CONTRACT §8b rules 1 and 7 (the PHP reactor transport already enforced it). The broker credential and every event, signed but not encrypted, crossed the network in clear: a loopback listener received the plaintext AMQP protocol header (`414d515000000901`).",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.49.0, SB-30, lead N22 (doc-backed, CONTRACT §8b), ilpanich/axiam-php-sdk#102, php `6e6d806`, wave-7 review follow-up `e383797`). **TLS-only, checked before any socket opens.** `Consumer::consume(string $url, string $queue, callable $handler, ?string $caFile = null)` connects through the new `Amqp\\AmqpsConnection::open()`, which validates the URL with `AmqpLibReactorTransport::parseAmqpsUrl` before any socket opens and always connects with `setIsSecure`, `setSslVerify` and `setSslVerifyName`, pinning the client crypto method after the wave-7 review; `AuthzRequester` and `AmqpLibAuthzTransport` gained an amqps constructor too. Tests: `tests/AmqpsEnforcementTest.php` (9) and a crypto-method config test; they failed against the old signature. Residual: the old `consume(host, port, …)` signature and the worker's `AMQP_HOST/PORT/USER/PASS/VHOST` variables are gone — a breaking change the maintainer chose on 2026-12-17, so the next PHP SDK release is a major version (upgrade note)."
       }
      ],
      "open": 0,
@@ -11126,7 +11416,7 @@ export const THREAT_MODEL: ThreatModel = {
        "severity": "Critical",
        "status": "Open",
        "description": "A stolen registry token or a compromised release workflow publishes an SDK version that exfiltrates credentials from every integrator who upgrades.",
-       "mitigation": "Partially enacted, and narrowed at beta03. Nine of the eleven pipelines carry no long-lived registry credential: Rust, TypeScript, Python and C# and the shared axiam-opaque core publish via Trusted Publishing (OIDC); PHP through Packagist's webhook; Go, Swift, C and C++ from git tags. Every release workflow in the fleet now pins its actions by commit digest, and every published artifact — the server's binary tarballs and CycloneDX SBOMs, the container images, and each SDK's release artifacts — carries a GitHub build-provenance attestation, so an integrator can verify build origin with `gh attestation verify`. Maven Central (Java, Kotlin) still requires a stored Portal user token: Central has no trusted-publishing equivalent, and its OIDC surfaces are account sign-in and Sigstore signing, neither of which authorises an upload — see claude_dev/maven-central-publishing-decision.md. Those two are bounded by compensating controls instead: the credential is an environment secret behind a required-reviewer GitHub environment restricted to v* tags, every published file carries a Sigstore bundle (`.sigstore.json`) alongside its PGP signature — keyless, signed against the release workflow's GitHub OIDC identity and validated by the Central Publisher Portal, so the artifact set Central itself serves carries a statement of build origin the Portal token cannot forge — and the token rotates quarterly. A pull-request gate in each of those two repositories performs a real keyless signing run of the real artifact set on every change, so a release-path misconfiguration surfaces on a pull request rather than at a tag. Open because a stored bearer credential still exists for two of eleven registries."
+       "mitigation": "Partially enacted, and narrowed at beta03. Nine of the eleven pipelines carry no long-lived registry credential: Rust, TypeScript, Python and C# and the shared axiam-opaque core publish via Trusted Publishing (OIDC); PHP through Packagist's webhook; Go, Swift, C and C++ from git tags. Every release workflow in the fleet now pins its actions by commit digest, and every published artifact — the server's binary tarballs and CycloneDX SBOMs, the container images, and each SDK's release artifacts — carries a GitHub build-provenance attestation, so an integrator can verify build origin with `gh attestation verify`. Maven Central (Java, Kotlin) still requires a stored Portal user token: Central has no trusted-publishing equivalent, and its OIDC surfaces are account sign-in and Sigstore signing, neither of which authorises an upload — see claude_dev/maven-central-publishing-decision.md. Those two are bounded by compensating controls instead: the credential is an environment secret behind a required-reviewer GitHub environment restricted to v* tags, every published file carries a Sigstore bundle (`.sigstore.json`) alongside its PGP signature — keyless, signed against the release workflow's GitHub OIDC identity and validated by the Central Publisher Portal, so the artifact set Central itself serves carries a statement of build origin the Portal token cannot forge — and the token rotates quarterly. Pull-request jobs in those two repositories do not sign keyless (a pull request carries no OIDC identity worth trusting and no environment secrets); only the tag-triggered publish jobs, running under the `maven-central` environment, mint the Sigstore signature, so a release-path misconfiguration is caught by the pull-request build and package checks and by reviewer approval at the tag. Open because a stored bearer credential still exists for two of eleven registries. Amended 2026-12-21 (security audit of 2026-12-16; model 2.49.0) for two leads, without a status change. N11 (ilpanich/axiam#936; SB-26, java `663521d`, kotlin `d98a71a`): the documented provenance verification of the Java and Kotlin SDKs accepted a signature from any workflow and ref of the repository, while same-repository pull-request jobs signed pull-request-built jars keyless; RELEASING.md now verifies with the exact `--certificate-identity 'https://github.com/ilpanich/axiam-<lang>-sdk/.github/workflows/sdk-ci-<lang>.yml@refs/tags/v<version>'` and `gh attestation verify --signer-workflow … --source-ref refs/tags/v<version>`, and the pull-request jobs lost `id-token: write` (the sentence above, from `49e1d19`). N10 (ilpanich/axiam#935; SB-25, go `c37557e`, php `1318f73`, swift `607b1cc`): for Go, PHP and Swift the tag push is the publication (the Go module proxy and checksum database, Packagist's webhook, SwiftPM resolving the tag), so their `verify-tag-on-main` job runs after a version is public and cannot withdraw it; the workflow comments that presented it as a release control now describe it as a detective check. For those three registries, and for every SDK, the pre-publication control is a hosted `v*` tag-creation ruleset, which is the maintainer's to set; that is part of why this entry stays open. The python, rust, csharp, c and cplusplus RELEASING documents still verify with `gh attestation verify --repo` only."
       },
       {
        "number": 513,
@@ -11136,6 +11426,15 @@ export const THREAT_MODEL: ThreatModel = {
        "status": "Mitigated",
        "description": "`release-opaque.yml` referenced 22 actions by mutable tag (`actions/checkout@v7`, `dtolnay/rust-toolchain@stable`, `rust-lang/crates-io-auth-action@v1`, ...) and ran `npm install -g npm@latest` in jobs that publish with an OIDC identity. A compromised tag would run with the right to publish the OPAQUE core that every SDK loads.",
        "mitigation": "Mitigated 2026-11-25 (security audit of 2026-11-14, fix plan `claude_dev/security-audit-2026-11-14-fix-plan.md`; model 2.47.0, SA-16, lead N17). **All 22 `uses:` lines are pinned to 40-hex commit SHAs** with a version comment (every SHA reused from `release.yml` and `ci.yml` except `rust-lang/crates-io-auth-action` v1.0.6, resolved with `git ls-remote` and re-checked), and npm is pinned to 11.21.2 (the newest 11.x at least two weeks old, at or above 11.5.1). Check: the acceptance grep for a `uses:` line that is not a 40-hex SHA prints nothing. Residual: mutable base-image tags stay (digest pinning needs registry access and a renewal process; fix plan section 7)."
+      },
+      {
+       "number": 556,
+       "title": "A tag named `origin/main` lets an off-main release tag pass the tag-on-main gate",
+       "type": "Tampering",
+       "severity": "Medium",
+       "status": "Mitigated",
+       "description": "Every `verify-tag-on-main` gate — 18 sites in the server repository and the eleven SDK repositories, the server's `docs-publish.yml` and `release-opaque.yml` and the SDKs' docs-publish gates included — resolved the short ref `origin/main`. A writer who pushed a tag (or, for Swift's `git branch -r --contains` form, a branch ending in `/origin/main`) with that name made the ref ambiguous (`warning: refname 'origin/main' is ambiguous.`), and the gate then accepted a release tag on a commit that is not on `main`.",
+       "mitigation": "Mitigated 2026-12-21 (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.49.0, SB-23, lead N9, ilpanich/axiam#933; axiam `4e59e19` (cherry-pick of `6ab5990`) and `49e1d19`; c `724eef4`, cplusplus `9806956`, csharp `5cb3c2c`, go `5739b65`, java `6b4139d`, kotlin `be0307a`, php `9c9c565`, python `f675055`, rust `ccc75c6`, swift `b4a3b8b`, typescript `4dd585c`). **The gate names the remote-tracking ref in full.** Every gate fetches `+refs/heads/main:refs/remotes/origin/main --no-tags` and runs `git merge-base --is-ancestor \"$GITHUB_SHA\" refs/remotes/origin/main`; Swift's gate is rewritten to the same form. Validation: the audit's local recipe (a bare origin, an off-main commit carrying the release tag and a tag named `origin/main`, checkout emulated with all heads and tags) — the old gate exited 0, the fixed gate exits 1; actionlint is clean on every touched workflow. There is no executable test in CI for a workflow gate. Residual: a hosted tag ruleset forbidding tags and branches named `origin/*` is the maintainer's to set (fix plan §5.4); for Go, PHP and Swift the gate runs after publication and is detective only (T-148)."
       }
      ],
      "open": 1,
@@ -11404,13 +11703,13 @@ export const THREAT_MODEL: ThreatModel = {
      "notApplicable": 0
     }
    ],
-   "total": 37,
+   "total": 45,
    "open": 3,
    "notApplicable": 0,
    "bySeverity": {
-    "High": 14,
-    "Medium": 16,
-    "Low": 5,
+    "High": 15,
+    "Medium": 21,
+    "Low": 7,
     "Critical": 2
    }
   },

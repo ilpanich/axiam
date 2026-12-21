@@ -477,18 +477,40 @@ describe("emailConfigService", () => {
     await expect(
       emailConfigService.getTenantOverride("t1")
     ).resolves.toEqual({ enabled: false });
-    expect(apiMock.get).toHaveBeenCalledWith("/api/v1/tenants/t1/email-config");
+    expect(apiMock.get).toHaveBeenCalledWith(
+      "/api/v1/tenants/t1/email-config",
+      undefined
+    );
+
+    // With an acting tenant named, each call carries it (U-3).
+    const acting = { headers: { "X-Axiam-Tenant": "t9" } };
+    await emailConfigService.getTenantOverride("t1", "t9");
+    expect(apiMock.get).toHaveBeenLastCalledWith(
+      "/api/v1/tenants/t1/email-config",
+      acting
+    );
 
     apiMock.put.mockResolvedValue(res({ enabled: false }));
-    await emailConfigService.setTenantOverride("t1", { enabled: false });
-    expect(apiMock.put).toHaveBeenCalledWith("/api/v1/tenants/t1/email-config", {
-      enabled: false,
-    });
+    await emailConfigService.setTenantOverride("t1", { enabled: false }, "t9");
+    expect(apiMock.put).toHaveBeenCalledWith(
+      "/api/v1/tenants/t1/email-config",
+      { enabled: false },
+      acting
+    );
 
     apiMock.delete.mockResolvedValue(res(undefined));
-    await emailConfigService.deleteTenantOverride("t1");
+    await emailConfigService.deleteTenantOverride("t1", "t9");
     expect(apiMock.delete).toHaveBeenCalledWith(
-      "/api/v1/tenants/t1/email-config"
+      "/api/v1/tenants/t1/email-config",
+      acting
+    );
+
+    apiMock.post.mockResolvedValue(res({}));
+    await emailConfigService.sendTenantTest("t1", "t9");
+    expect(apiMock.post).toHaveBeenCalledWith(
+      "/api/v1/tenants/t1/email-config/test",
+      undefined,
+      acting
     );
   });
 });

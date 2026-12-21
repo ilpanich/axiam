@@ -168,7 +168,7 @@ where
     let nonce = request.nonce;
 
     // SA-13 (N16, D-3): a suspended tenant's principals are refused at every
-    // door, this one included — after the signature, freshness and replay
+    // door, this one included (and, SB-03, a deleted tenant's) — after the signature, freshness and replay
     // checks (an unverified message learns nothing), before the engine.
     match tenants.admit(tenant_id).await {
         Ok(()) => {}
@@ -183,6 +183,26 @@ where
                 allowed: false,
                 reason: Some(AxiamError::TenantSuspended.to_string()),
                 reason_code: Some("tenant_suspended".to_string()),
+                tenant_id,
+                nonce,
+                hmac_signature: None,
+            };
+            return publish_signed(response, master_signing_key, key_version);
+        }
+        Err(e @ AxiamError::AuthenticationFailed { .. }) => {
+            // SB-03 (C3): the tenant is not stored — deleted, or never
+            // created — and admits nobody. Denied, not dead-lettered: the
+            // message verified, and its caller is waiting for an answer.
+            warn!(
+                tenant_id = %tenant_id,
+                correlation_id = %correlation_id,
+                "AuthzRequest for a tenant that no longer exists — denying (SB-03)"
+            );
+            let response = AuthzResponse {
+                correlation_id,
+                allowed: false,
+                reason: Some(e.to_string()),
+                reason_code: None,
                 tenant_id,
                 nonce,
                 hmac_signature: None,

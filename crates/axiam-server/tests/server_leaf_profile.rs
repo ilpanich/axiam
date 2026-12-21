@@ -18,7 +18,7 @@
 //! `axiam-api-rest` drive `TokenService::exchange` with a hand-built
 //! `PresentedCertificate`, because an actix test request carries no TLS
 //! connection. The last three tests here close that gap: a listener built by
-//! the server's own `build_rustls_server_config` over the bundle
+//! the server's own `build_rustls_server_config_with_origin` over the bundle
 //! `TrustAnchorReload` writes from the flagged CAs, the server's own
 //! `on_connect` hook ([`lift_verified_client_certificate`]), and the real
 //! `/oauth2/token` route — driven by a rustls client presenting a leaf AXIAM
@@ -57,7 +57,8 @@ use axiam_db::repository::{
 use axiam_pki::{CaService, CertService, IssuingScope, PkiConfig};
 use axiam_server::mtls_anchors::TrustAnchorReload;
 use axiam_server::tls::{
-    ReloadableClientCertVerifier, build_rustls_server_config, lift_verified_client_certificate,
+    ClientCaOrigin, ReloadableClientCertVerifier, build_rustls_server_config_with_origin,
+    lift_verified_client_certificate,
 };
 use rustls::RootCertStore;
 use rustls::pki_types::pem::PemObject;
@@ -633,6 +634,7 @@ impl RouteFixture {
                 browser_sso: false,
                 allowed_resources: Vec::new(),
                 managed_by: ManagedBy::Admin,
+                registered_with_initial_access_token: false,
                 ciba: Default::default(),
                 default_idp: None,
             })
@@ -708,7 +710,7 @@ impl RouteFixture {
     /// The anchor bundle is written, and installed on the process's live
     /// verifier, by `TrustAnchorReload` — what flagging a CA through the admin
     /// API runs — and the listener is built from it by
-    /// `build_rustls_server_config`, as at boot. Call it after every CA the
+    /// `build_rustls_server_config_with_origin`, as at boot. Call it after every CA the
     /// test needs is flagged.
     async fn listen(&self) -> RouteListener {
         let bundle = self.dir.join("client-ca-bundle.pem");
@@ -730,14 +732,21 @@ impl RouteFixture {
         std::fs::write(&cert_path, server_leaf.pem()).unwrap();
         std::fs::write(&key_path, server_key).unwrap();
 
-        let config = build_rustls_server_config(&TlsConfig {
-            enabled: true,
-            cert_path: Some(cert_path),
-            key_path: Some(key_path),
-            client_auth: ClientAuth::Optional,
-            client_ca_path: Some(bundle),
-            ..TlsConfig::default()
-        })
+        // As boot builds it once `mtls_anchors::apply` has pointed an unset
+        // `client_ca_path` at the flagged-CA bundle: the path is boot's, not
+        // the operator's (wave-5 review F4(a)), so a reload installs the
+        // flagged set rather than re-reading this file.
+        let config = build_rustls_server_config_with_origin(
+            &TlsConfig {
+                enabled: true,
+                cert_path: Some(cert_path),
+                key_path: Some(key_path),
+                client_auth: ClientAuth::Optional,
+                client_ca_path: Some(bundle),
+                ..TlsConfig::default()
+            },
+            ClientCaOrigin::FlaggedCaBundle,
+        )
         .expect("the server's listener config");
 
         let state = self.state.clone();

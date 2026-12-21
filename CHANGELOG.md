@@ -7,6 +7,241 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **uma-ticket grant checks the `claim_token`'s session and account (N3).** `/oauth2/token` with
+  the `uma-ticket` grant refuses (`invalid_grant`) a `claim_token` that is not a user token, whose
+  session is revoked or expired, or whose account is locked, inactive or deleted, and the RPT now
+  carries that session as `sid`, so a logout or session revocation ends it at once (introspection
+  reports it inactive) instead of at its `exp`. A `claim_token` must name a live session: a
+  device-grant user token and a token minted by a token exchange before this release are refused. Every `claim_token` refusal answers one `error_description` (locked, revoked and
+  "not a user token" are indistinguishable to the client) and is audited (`uma.rpt_refused`); a
+  datastore failure answers a generic `server_error` and logs the detail.
+- **An RPT is not a REST user credential (wave-5 review).** Since it carries `sid`, an RPT was
+  admitted as its user on `/api/v1` and on console-sign-in-only routes for up to 300 s. Any token
+  carrying UMA `permissions` is now refused (`401`) by the REST user extractors and keyed on its
+  address by the principal rate limiter. Introspection is unchanged.
+- **Same-domain token exchange checks the subject's session and account (wave-5 review, N3
+  pattern).** `/oauth2/token` with the token-exchange grant refuses (`invalid_grant`) a user
+  `subject_token` (or user `actor_token`) whose session is revoked or expired or that names no
+  session (device-grant user tokens, exchanged tokens minted before this release), or whose
+  account is locked, inactive or deleted. The exchanged token now carries the subject's session
+  as `sid`, so it ends with that session; it still carries `client_id`, so console-sign-in-only
+  routes refuse it (`403`). Service-account and client subjects are unchanged.
+- **`sign-csr` extension allow-list and issued-leaf profile check (SB-21, N7).**
+  `POST /api/v1/certificates/sign-csr` answers `400` for a CSR requesting any extension other than
+  `basicConstraints` and a `subjectKeyIdentifier` whose value is the key's own identifier (SHA-1,
+  or SHA-256 truncated to 160 bits, of the public key) — the SKI OpenSSL and Windows `certreq`
+  add by default. Microsoft template extensions, CRL distribution points, AIA, policies and any
+  private OID are refused. Every issued leaf, on both custodians and both issuance paths, is
+  checked against AXIAM's leaf profile (basicConstraints, keyUsage, extendedKeyUsage,
+  subjectAltName, SKI, AKI, CRL distribution points, Freshest CRL, AIA, certificate policies; not
+  a CA) before it is stored; under `vault_pki`, a leaf that fails the check is revoked in Vault and
+  the request fails. One unexpected extension in Vault's output stops issuance under that CA.
+- **SCIM request bounds (SB-22, N25).** `/scim/v2` refuses a JSON body over 64 KiB with `413` in
+  the SCIM error envelope (no `scimType`; RFC 7644 defines none for 413). A Group `PATCH` with
+  more than 100 operations or 1,000 member changes is `400` `scimType: tooMany` and applies
+  nothing.
+- **Moving a federation endpoint needs the client secret (SB-19, N18).**
+  `PUT /api/v1/federation-configs/{id}` answers `400` when a non-SAML config's `metadata_url`,
+  `token_endpoint` or `userinfo_endpoint` moves to a new value without `client_secret` in the same
+  request (the userinfo endpoint receives every signing-in user's upstream access token). The 400
+  is now in the OpenAPI document.
+- **mTLS trust-anchor reload keeps an operator's bundle and fails closed (SB-20, N19).** A REST
+  listener whose `client_ca_path` the operator set — including one naming the default bundle
+  path beside the server certificate — re-reads that file on a CA flag change instead of
+  installing the flagged set, and boot never writes over it. Under `client_auth = required` on the
+  flagged-CA bundle, un-flagging the last CA installs a verifier that still requests a client
+  certificate and refuses every one (every client is refused until a CA is flagged again); the
+  next boot in that state refuses to start, as before. A REST-side reload failure no longer skips
+  the gRPC listener's reload.
+- **Account-linking review follow-ups (U-1, U-2a, U-2b).** Linking or unlinking a sign-in
+  provider now always proves the caller's password: a directory account's by a bind to its
+  directory (the exemption for a directory account without a second factor is gone), and an
+  account provisioned by a federated sign-in that never set a password is refused (`403`) until it
+  sets one. The legacy authenticated `POST /api/v1/federation/oidc/authorize` + `/callback` take a
+  console sign-in only (a token minted for an OAuth2 client gets `403`), require a redirect on the
+  deployment's own origin and ignore the caller's `state`: the server generates it and returns it
+  in the new response field `state`. Links ask the provider to authenticate again and refuse an
+  answer from an earlier provider session; the result names the linked account
+  (`external_account`), as do the `federation_linked` mail and audit row. Unlinking needs the
+  password and mails the owner (new `federation_unlinked` template); "federated-only" is read from
+  a marker the owner cannot write (`user.federation_provisioned_at`, schema v128, additive);
+  an administrator's unlink is audited with `last_way_in_rule: "not_applied"`. The signed-in
+  SAML `authn-request` + `acs` now link the asserted identity to the caller only, for a request
+  issued to that caller, single use, never provisioning. Invitations are spent only after the
+  start succeeds, a new one revokes the earlier unused one, and a user is sent at most five a day
+  (`429`). A first federated sign-in whose mapped username (not email) is taken is provisioned
+  under a unique variant instead of being told to sign in with a password. A user's role list
+  keeps direct and group-inherited assignments apart at the source, and names the group only to a
+  caller holding `groups:get`. SDK contract §38 updated (made binding in contract 1.74).
+
+- **One generic answer for every refused account status at sign-in (U-5).** A correct
+  credential for a locked, inactive, deleted, anonymised or pending-verification account
+  used to be answered `account is locked` / `account is inactive` / `account is pending
+  verification`, text reachable only after the password verified: a credential-stuffing
+  oracle (ASVS 5.0 V6.3.8). Password, OPAQUE, passkey (discoverable and second factor),
+  MFA verify and federated sign-in now answer exactly as a wrong credential does
+  (`401`, `authentication_failed`, `invalid credentials`), and a refresh of a session whose
+  account became unusable answers the same. The real status is recorded in the audit
+  trail as `login.refused_account_status` (`metadata.status`, `metadata.path`; no
+  credential, no address) and in the log. A refused status no longer clears the failed-login
+  counter. A pending account is quietly sent a fresh verification mail to its own address,
+  at most one per 15 minutes per instance and inside the resend endpoint's two a day; the
+  answer is the same whether or not a mail went out. `tenant_suspended` is unchanged (SA-13).
+
+- **Organization-level acts check the permission where they land (SB-01, C1, #929).** Organization
+  handlers answered their permission in the tenant `X-Axiam-Tenant` named and then tested only the
+  union reach of the caller's assignments, so a grant restricted to tenant A, beside any
+  assignment reaching B, authorized acts on B (audit export, signing CA), and beside an unscoped
+  one, organization acts (tenant create, organization settings, organization CA and email config).
+  Both guards now ask the handler's own action again in the organization scope or in the path
+  tenant. An operator whose grant was only ever valid in another tenant now gets `403`: see the
+  [upgrade
+  notes](docs/deployment/README.md#upgrading-to-the-release-with-the-2026-12-security-audit-fixes).
+
+- **The organization CA list and get show only what the caller reaches (SB-02, C2, #930).** A
+  tenant principal no longer sees sibling tenants' signing CAs on `GET
+  /organizations/{org}/ca-certificates`; a CA outside the caller's visibility answers `404` on
+  get.
+
+- **A deleted tenant's credentials are refused (SB-03, C3, #931).** A tombstoned tenant's
+  service-account and user tokens were admitted until they expired (REST, gRPC, UMA PAT, SSF
+  receiver) and the AMQP authorization consumer answered `allowed`. A tenant that no longer exists
+  now admits nobody: REST `401`, gRPC `UNAUTHENTICATED`, a signed AMQP denial, and `401` for a
+  federated sign-in whose tenant was deleted mid-login ([upgrade
+  notes](docs/deployment/README.md#upgrading-to-the-release-with-the-2026-12-security-audit-fixes)).
+
+- **An RFC 7592 update cannot add CIBA to a client registered without an initial access token
+  (SB-04, C6, #932).** New `oauth2_client.registered_with_initial_access_token` (schema v123,
+  additive); clients registered through an IAT before v123 are recorded as not, so an
+  administrator grants them CIBA through the admin API.
+
+- **Own-account step-up and verified recovery addresses (SB-08, N1, #939).** A self email change,
+  TOTP confirm and WebAuthn registration finish (the first factor included), a self MFA-method
+  delete and a self MFA reset require `current_password` (`400` missing, `401` wrong, counted
+  toward lockout). A self email change sends a verification mail to the new address, and a
+  password reset is no longer mailed to an unverified address. Directory and federated-only
+  accounts change factors through an administrator ([upgrade
+  notes](docs/deployment/README.md#upgrading-to-the-release-with-the-2026-12-security-audit-fixes)).
+
+- **The old address hears about an email change and can lock the account (O-7, O-7b, O-7c;
+  #939).** Every email change through `PUT /users/{id}` mails the previous verified address a
+  single-use, 7-day "this wasn't me" link. Redeeming it locks the account, replaces its password,
+  removes its TOTP and WebAuthn factors, revokes its sessions, restores the old address and files
+  an account-lock report, which reviewers holding the new `users:review_lock_reports` resolve
+  through `/api/v1/account-lock-reports` (restore or reject). While a report is open, the legacy
+  unlock, a `PUT` setting `status: Active` and SCIM `active: true` answer `409`. An
+  administrator's email change clears verification and mails a verification link. Schema v124 and
+  v125, additive.
+
+- **Enforced MFA holds for a linked account's local sign-in (SB-09, N4, #940).** A password,
+  OPAQUE or directory sign-in of a federation-linked account was waived past enforced MFA; it is
+  now held at MFA setup or challenged like any local account. Federated sign-ins are unchanged.
+
+- **OPAQUE `login/start` is metered per account (SB-10, N5, #941).** Each exchange against a real
+  record counts as a failed attempt until a valid KE3 refunds it, and a locked account is served a
+  decoy record keeping its credential identifier, so abandoned exchanges no longer test passwords
+  outside the lockout.
+
+- **Variant spellings of a locked name never reach the directory (SB-11, N23, #942).** On the
+  directory just-in-time path, case and edge-space spellings of a locked account are refused
+  before any bind, and a refused variant spelling of an unlocked account counts toward its
+  lockout. Spellings equal only under the directory's matching rule are not covered (owner-side
+  check pending).
+
+- **Password-reset timing no longer tells real accounts apart (SB-12, N24, #943).**
+  `initiate_reset` runs the equalising dummy Argon2id verify on every outcome, the branch that
+  mints a token included.
+
+- **Deleting an organization refuses while tenants exist and ends its scope (SB-13, N2, #947).**
+  `DELETE /organizations/{org_id}` answers `409` while a tenant other than the organization's
+  scope tenant is live; otherwise it ends the scope tenant's credentials, revokes every
+  organization CA, removes them from the mTLS trust store and deletes the organization's email
+  config. The scope tenant cannot be deleted through the tenant route (`409`), tenant creation is
+  `404` under a missing organization and `409` during its delete, and CA revocations and tenant
+  deletes reload the trust store (schema v126, additive; [upgrade
+  notes](docs/deployment/README.md#upgrading-to-the-release-with-the-2026-12-security-audit-fixes)).
+
+- **Every deletion path ends every credential (SB-14, N12, N13, N14; #948, #949, #950).** An
+  administrator's user delete, SCIM `DELETE /Users/{id}` and the Art. 17 purge run one routine
+  that ends sessions, refresh tokens, federation links, passkeys, password history, the OPAQUE
+  record, SCIM tokens, group and role edges and `User` certificates before the tombstone; the
+  purge writes its erasure proof only after that succeeds. A credential failure now fails the
+  delete. Every write to a Deleted or Anonymized account answers `409`, so a status write can no
+  longer re-enable a tombstone.
+
+- **The Art. 17 audit scrub covers the whole organization (SB-15, N15, #951).**
+  `pseudonymize_actor` scrubs every tenant of the subject's organization, tombstoned and purged
+  ones and its system rows included, and none of another organization's.
+
+- **A DPoP proof is single-use on the UMA Protection API and the SSF receiver (SB-17, N16,
+  #953).** Both extractors record the proof's `jti` through the replay guard, failing closed when
+  none is registered.
+
+- **Reactor gates on every OAuth2 grant that mints an access token (SB-18, N17, #954).**
+  `token.pre_issue` now runs on token exchange (both paths), the device grant and the UMA ticket
+  grant, and `login.post_auth` on the external token exchange, where a `require_mfa` verdict is a
+  refusal. A veto answers `invalid_grant` and is audited
+  (`oauth2.token_exchange.reactor_refused`); review vetoing reactors before upgrading ([upgrade
+  notes](docs/deployment/README.md#upgrading-to-the-release-with-the-2026-12-security-audit-fixes)).
+
+- **Account linking is bound to the signed-in account (U-2b, from the 2026-12-18 UI report).** The
+  authenticated `POST /api/v1/federation/oidc/authorize` + `/callback` pair ignored the caller and
+  provisioned or linked whichever account the provider vouched for. Linking now has three flows
+  bound to the caller — browser link (`/api/v1/users/me/federation-links`), administrator
+  invitation (`POST /api/v1/users/{id}/federation-link-invitations`) and native ID-token link —
+  each with a step-up, single-use state and `409` if linked elsewhere; the legacy pair links the
+  caller only (schema v127, additive; SDK contract §38). The review follow-ups are the
+  "Account-linking review follow-ups" entry above.
+
+- **Release workflows (SB-23, SB-24; #933, #934).** Every `verify-tag-on-main` gate resolves
+  `refs/remotes/origin/main` explicitly, so a tag named `origin/main` no longer lets an off-main
+  release tag pass. The signing and publishing jobs of `release.yml` run in the `production`
+  environment, the write-scope Docker Hub token lives there, and the documented `cosign verify`
+  identity is exact (`release.yml@refs/tags/v<version>`).
+
+- **The Windows OPAQUE FFI DLL links the C runtime statically (O-2).** The release build sets the
+  static CRT for the Windows MSVC target only, and a CI step fails the build if the DLL imports
+  the VC++ runtime.
+
+### Changed
+
+- SDK contract **1.72** (`sdks/CONTRACT.md` §34.16): §12.8 now binds the Go SDK, which
+  ships login glue; no new rule.
+- SDK contract **1.74** (`sdks/CONTRACT.md` §34.18): this round's SDK-facing changes become
+  binding. Own-account step-up (`current_password` on `users.update`, `delete_mfa_method`,
+  `reset_mfa`, `mfa_confirm`, `webauthn_register_finish`; §5.2 rule 4); account-lock reports and
+  `invite_provider_link` join the `users` namespace (registry 202 → 206 operations, §27.1);
+  `users.list_roles` answers `UserRoleAssignment` with `source`, `group_id`, `group_name`; the
+  legacy OIDC link pair carries `current_password`, the server's `state` and `external_account`
+  (§27.16); linking a sign-in provider to an existing account (§38) is no longer pending, with a
+  naming map, required tests and a per-SDK posture table. UMA, token-exchange, reactor and
+  sign-in-refusal notes are informative (§20.4, §15.3, §22.5). The registry marks
+  `current_password` sensitive on `UpdateUserRequest` and `OidcAuthorizeRequest`. The eleven SDK
+  repositories must re-sync `CONTRACT.md`, `openapi.json` and `management-registry.json`
+  (`proto/` is unchanged).
+
+### Added
+
+- `GET /api/v1/users/{user_id}/roles` says whether each assignment is direct or inherited through
+  a group (`source`, and `group_id`/`group_name` for callers holding `groups:get`); the user page
+  lists both kinds (U-1).
+- `GET /api/v1/federation-configs/callback-urls` returns the server-built callback URLs for OIDC,
+  OAuth2, Apple and SAML providers, and the provider form shows the matching one, before save and
+  on edit (U-2a).
+- A user can link a sign-in provider to their account from the profile page, and an administrator
+  can invite a user to link one (U-2b); see the security entry above.
+
+### Fixed
+
+- A first federated sign-in whose verified email belongs to an existing local account answers
+  `409` with a fixed message instead of `500` (U-2a).
+- The organization administrator's tenant override panels act on the tenant they show instead of
+  answering `403` (U-3).
+- Editing a saved OIDC federation provider no longer fails with `500` when the token-exchange max
+  lifetime is empty (U-4).
+
 ## [1.6.0] - 2026-12-16
 
 ### Changed

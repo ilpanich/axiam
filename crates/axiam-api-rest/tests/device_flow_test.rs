@@ -180,6 +180,7 @@ async fn create_device_client(
         browser_sso: false,
         allowed_resources: Vec::new(),
         managed_by: axiam_core::models::oauth2_client::ManagedBy::Admin,
+        registered_with_initial_access_token: false,
         ciba: Default::default(),
         default_idp: None,
     };
@@ -242,6 +243,9 @@ macro_rules! test_app_with_state {
         .await
     };
 }
+
+#[path = "support/event_gate.rs"]
+mod event_gate;
 
 /// Seed a grant directly, so a test can start from any state in the machine
 /// without driving the whole ceremony. Returns the raw device code.
@@ -2031,6 +2035,7 @@ async fn redeem_code_grant_token(
             browser_sso: false,
             allowed_resources: Vec::new(),
             managed_by: axiam_core::models::oauth2_client::ManagedBy::Admin,
+            registered_with_initial_access_token: false,
             ciba: Default::default(),
             default_idp: None,
         })
@@ -2745,4 +2750,75 @@ async fn a_refused_token_is_recorded_unauthenticated_on_the_user_and_principal_r
         assert_eq!(row.metadata["http_status"], 401, "{row:?}");
         assert_eq!(row.metadata["authenticated"], false, "{}", row.action);
     }
+}
+
+// ---------------------------------------------------------------------------
+// SB-18 (N17) — `token.pre_issue` on the device grant (audit D-3)
+// ---------------------------------------------------------------------------
+
+/// The state the composition root builds: a reactor gate on the device
+/// service, and on the shared slot the REST hooks read.
+fn state_with_gate(
+    f: &Fixture,
+    gate: axiam_core::models::reactor::SharedReactorGate,
+) -> AppState<TestDb> {
+    let mut state = AppState::for_test(f.db.clone(), f.auth.clone());
+    state.oauth2.device_authorization_service = state
+        .oauth2
+        .device_authorization_service
+        .clone()
+        .with_reactor_gate(gate.clone());
+    state.events.reactor_gate = gate;
+    state
+}
+
+/// The device grant mints an access token, so `token.pre_issue` can refuse it:
+/// `invalid_grant`, no access token, no refresh token row.
+#[actix_web::test]
+async fn a_token_pre_issue_veto_refuses_the_device_grant() {
+    let f = setup().await;
+    let (gate, seen) = event_gate::denying(&["token.pre_issue"]);
+    let app = test_app_with_state!(f, state_with_gate(&f, gate));
+    let (device_code, _) = seed_grant_with_interval(&f, DeviceGrantStatus::Approved, 600, 0).await;
+
+    let (status, body) = post_token!(app, f.tenant_id, poll_body(&f.client_id, &device_code));
+
+    assert_eq!(status, 400, "a veto must refuse the poll: {body:?}");
+    assert_eq!(body["error"], "invalid_grant", "{body:?}");
+    assert!(body.get("access_token").is_none(), "{body:?}");
+    assert!(body.get("refresh_token").is_none(), "{body:?}");
+    assert_eq!(
+        refresh_token_rows(&f).await,
+        0,
+        "a vetoed device grant left a refresh token behind"
+    );
+    let calls = event_gate::calls(&seen, "token.pre_issue");
+    assert_eq!(
+        calls.len(),
+        1,
+        "the gate was not asked: {:?}",
+        event_gate::events(&seen)
+    );
+    assert_eq!(calls[0]["sub"], f.user_id.to_string());
+    assert_eq!(calls[0]["sub_kind"], "user");
+    assert_eq!(calls[0]["client_id"], f.client_id);
+    assert_eq!(calls[0]["scopes"], serde_json::json!(["openid"]));
+}
+
+/// An enriching reactor's claims reach the device token.
+#[actix_web::test]
+async fn a_token_pre_issue_patch_enriches_the_device_grant() {
+    let f = setup().await;
+    let (gate, _) = event_gate::enriching(&[("ext.region", "eu")]);
+    let app = test_app_with_state!(f, state_with_gate(&f, gate));
+    let (device_code, _) = seed_grant_with_interval(&f, DeviceGrantStatus::Approved, 600, 0).await;
+
+    let (status, body) = post_token!(app, f.tenant_id, poll_body(&f.client_id, &device_code));
+
+    assert_eq!(status, 200, "{body:?}");
+    let claims =
+        axiam_auth::token::validate_access_token(body["access_token"].as_str().unwrap(), &f.auth)
+            .expect("the enriched token still validates")
+            .0;
+    assert_eq!(claims.ext.expect("ext claims")["region"], "eu");
 }

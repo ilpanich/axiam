@@ -80,6 +80,13 @@ EXCLUDED_TAGS: dict[str, str] = {
 
 # Individual routes excluded from an otherwise-included tag.
 EXCLUDED_OPERATIONS: dict[tuple[str, str], str] = {
+    ("GET", "/api/v1/federation-configs/callback-urls"): (
+        "U-2a -- read-only hint for the admin UI's provider form: the redirect "
+        "URL(s) to register at an identity provider, derived from the "
+        "deployment's issuer and SSO_SPA_ORIGINS. An SDK configuring a provider "
+        "already knows its own deployment's origin; it is deliberately not "
+        "management surface, and promoting it later is additive"
+    ),
     ("POST", "/api/v1/organizations"): (
         "§27.0 boundary -- provisioning an organization is a platform-operator "
         "act performed out of band, never from a tenant-scoped SDK client"
@@ -116,6 +123,36 @@ EXCLUDED_OPERATIONS: dict[tuple[str, str], str] = {
         "over mTLS; an SDK client is neither, and a generated method could only ever "
         "be refused. The twelve network management operations beside it ARE the "
         "`network` namespace"
+    ),
+    ("GET", "/api/v1/users/me/federation-links"): (
+        "U-2b, CONTRACT §38 (contract 1.74) -- self-service on the caller's OWN "
+        "account (link a sign-in provider), not administration of other "
+        "principals; a §38 operation with its own naming map, the same class "
+        "as POST /users/me/resend-verification"
+    ),
+    ("POST", "/api/v1/users/me/federation-links/start"): (
+        "U-2b, CONTRACT §38 (contract 1.74) -- self-service on the caller's OWN "
+        "account (link a sign-in provider), not administration of other "
+        "principals; a §38 operation with its own naming map, the same class "
+        "as POST /users/me/resend-verification"
+    ),
+    ("POST", "/api/v1/users/me/federation-links/complete"): (
+        "U-2b, CONTRACT §38 (contract 1.74) -- self-service on the caller's OWN "
+        "account (link a sign-in provider), not administration of other "
+        "principals; a §38 operation with its own naming map, the same class "
+        "as POST /users/me/resend-verification"
+    ),
+    ("POST", "/api/v1/users/me/federation-links/native"): (
+        "U-2b, CONTRACT §38 (contract 1.74) -- self-service on the caller's OWN "
+        "account (link a sign-in provider), not administration of other "
+        "principals; a §38 operation with its own naming map, the same class "
+        "as POST /users/me/resend-verification"
+    ),
+    ("DELETE", "/api/v1/users/me/federation-links/{link_id}"): (
+        "U-2b, CONTRACT §38 (contract 1.74) -- self-service on the caller's OWN "
+        "account (link a sign-in provider), not administration of other "
+        "principals; a §38 operation with its own naming map, the same class "
+        "as POST /users/me/resend-verification"
     ),
     ("POST", "/api/v1/users/me/resend-verification"): (
         "§25 account lifecycle, not §27 management -- this is self-service on "
@@ -179,6 +216,19 @@ NAMESPACES: dict[str, dict[str, Any]] = {
             # refresh-replay marker. Read-only: ending a session is the
             # account-lifecycle surface, not this one.
             ("list_sessions", "GET", "/api/v1/users/{user_id}/sessions"),
+            # O-7 -- reports filed when the owner of an account's previous
+            # email address followed the "this wasn't me" link of a change
+            # notice (the account is locked and back on that address).
+            # `resolve_lock_report` is the reviewer's unlock: it resolves the
+            # report, replaces the password and mails a reset link.
+            ("list_lock_reports", "GET", "/api/v1/account-lock-reports"),
+            ("get_lock_report", "GET", "/api/v1/account-lock-reports/{report_id}"),
+            ("resolve_lock_report", "POST", "/api/v1/account-lock-reports/{report_id}/unlock"),
+            # U-2b, CONTRACT §38 (contract 1.74) -- an administrator invites a
+            # user to link a sign-in provider to their own account. The invitee
+            # completes it through §38's self-service link flow.
+            ("invite_provider_link", "POST",
+             "/api/v1/users/{user_id}/federation-link-invitations"),
         ],
     },
     "groups": {
@@ -627,6 +677,11 @@ SENSITIVE_FIELDS: frozenset[tuple[str, str]] = frozenset({
     # binding statement is CONTRACT §28.12.
     ("RegistrationResponse", "registration_access_token"),
     ("CreateUserRequest", "password"),
+    # SB-08 / CONTRACT §5.2 (contract 1.74). The caller's current password,
+    # re-verified when they change their own email; U-2b / §38.3 for the
+    # legacy OIDC link pair. Write-only and never on a response.
+    ("UpdateUserRequest", "current_password"),
+    ("OidcAuthorizeRequest", "current_password"),
     ("CreateWebhookRequest", "secret"),
     ("UpdateWebhookRequest", "secret"),
     # T23.3.8 / CONTRACT §30.5. The credential of the customer's directory

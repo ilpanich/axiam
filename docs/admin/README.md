@@ -11,8 +11,17 @@ and permissions, and assigning roles. See also:
 [Authenticator policies](authenticator-policies.md) (WebAuthn attestation
 policy, MDS3 operations), [Reactors](reactors.md) (external hook actors —
 webhook vs. listener Reactor, failure-policy implications),
+[Account-lock reports](account-lock-reports.md) (the notice an email-address
+change sends to the previous address, the lock its link applies, and the
+reviewer's unlock under `users:review_lock_reports`),
 [Email delivery](email-delivery.md) (org/tenant inheritance, the delivery
 self-test, per-provider sender-domain requirements),
+[Federation providers](federation-providers.md) (the redirect / callback URL
+to register at each identity provider, and the answer for an email that
+already belongs to a local account),
+[Linking a sign-in provider](federation-account-linking.md) (a person
+links a provider to their existing account from Profile; an administrator's
+seven-day, single-use invitation; reviewing links in the audit log),
 [The browser login hop](browser-login-hop.md) (`browser_sso`: letting a
 third-party relying party's redirect reach a sign-in page, the
 `SameSite=Lax` OP cookie and what it costs, the 60-second PAR window),
@@ -255,6 +264,15 @@ export again. Only the server writes receipts: the AMQP audit ingestion refuses
 every `tenants.*` and `gdpr.*` action (#637). There is no override parameter and the window is not
 configurable: an export taken last quarter is not evidence that anyone thought
 about *this* deletion.
+
+The organization's own scope tenant is not deleted this way: it holds every
+organization principal, so the route answers `409` for it, export or not. It
+ends with the organization, through `DELETE /api/v1/organizations/{org_id}`
+once no other tenant is live; from the moment that delete starts until it
+finishes or fails, no tenant can be created in the organization (`409`), and
+a revoked or deleted mTLS trust anchor (an organization CA or a tenant signing
+CA) leaves the serving replica's listener at once, as revoking any anchor CA
+does.
 
 Two permissions are involved: `tenants:export_audit` for the export and
 `tenants:delete` for the deletion. A role that has the second and not the first

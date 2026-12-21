@@ -1670,8 +1670,11 @@ async fn oidc_authorize_rejects_empty_redirect_uri() {
     assert_eq!(resp.status().as_u16(), 400);
 }
 
+/// U-bundle review L4: the request's `state` is ignored (the server makes its
+/// own), so an empty one is no longer an error in itself. What is refused here
+/// is the redirect, which is not on an origin this deployment serves.
 #[actix_rt::test]
-async fn oidc_authorize_rejects_empty_state() {
+async fn oidc_authorize_ignores_an_empty_state_and_refuses_a_foreign_redirect() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let user_id = create_admin_user(&db, tenant_id).await;
@@ -1744,7 +1747,8 @@ async fn oidc_authorize_fails_when_service_not_configured() {
             "config_id": Uuid::new_v4(),
             "redirect_uri": "https://example.com/cb",
             "state": "some-state",
-            "nonce": "some-nonce"
+            "nonce": "some-nonce",
+            "current_password": "password12345"
         }))
         .to_request();
 
@@ -1927,7 +1931,9 @@ async fn saml_authn_request_nonexistent_config_returns_error() {
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(serde_json::json!({
             "config_id": Uuid::new_v4(),
-            "acs_url": "https://example.com/acs"
+            "acs_url": "https://example.com/acs",
+            // Past the link step-up, so the refusal is the missing config.
+            "current_password": "password12345"
         }))
         .to_request();
 
@@ -2370,6 +2376,7 @@ async fn oidc_callback_public_fails_when_service_not_configured_but_state_exists
             idp_redirect_uri: None,
             browser_binding_hash: Some(fixed_binding().1),
             reauthenticate_after: None,
+            link_user_id: None,
         })
         .await
         .unwrap();
@@ -2790,7 +2797,10 @@ async fn p23w3_07_a_cached_sign_in_fetches_once_and_a_moved_sso_host_is_audited(
             .insert_header(("X-CSRF-Token", CSRF_TOKEN))
             .set_json(serde_json::json!({
                 "config_id": config_id,
-                "acs_url": "https://axiam.example.com/acs"
+                "acs_url": "https://axiam.example.com/acs",
+                // U-bundle H1: starting a signed-in SAML sign-in is a link,
+                // and a link needs the caller's step-up.
+                "current_password": "password12345"
             }))
             .to_request()
     };
@@ -3392,6 +3402,7 @@ async fn r101_02_the_saml_acs_gives_up_on_a_held_crypto_gate_and_reads_like_an_i
                     idp_redirect_uri: None,
                     browser_binding_hash: Some(fixed_binding().1),
                     reauthenticate_after: None,
+                    link_user_id: None,
                 })
                 .await
                 .expect("seed federation_login_state");
@@ -3463,4 +3474,265 @@ async fn r101_02_the_saml_acs_gives_up_on_a_held_crypto_gate_and_reads_like_an_i
         "it was served by the release, not before ({waited:?})"
     );
     assert_eq!(gate.available_permits(), total, "no permit is lost");
+}
+
+// ---------------------------------------------------------------------------
+// SB-19 / N18: the stored upstream client secret is bound to the endpoints it
+// is sent to. Moving `metadata_url` (OIDC discovery decides the token
+// endpoint) or `token_endpoint` (OAuth2) without re-supplying the secret would
+// make the next sign-in POST the old secret to the new host.
+// ---------------------------------------------------------------------------
+
+async fn stored_secret(db: &Surreal<TestDb>, tenant_id: Uuid, id: &str) -> String {
+    let row = SurrealFederationConfigRepository::new(db.clone())
+        .get_by_id(tenant_id, id.parse().unwrap())
+        .await
+        .unwrap();
+    decrypt_client_secret_or_legacy(
+        &TEST_FED_ENC_KEY,
+        row.client_secret_nonce.as_deref(),
+        row.client_secret_ciphertext.as_deref(),
+        &row.client_secret,
+    )
+    .unwrap()
+}
+
+#[actix_rt::test]
+async fn n18_moving_metadata_url_without_the_secret_is_refused() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let app = test_app!(db.clone(), auth);
+
+    let created = create_test_config(&app, &token).await;
+    let id = created["id"].as_str().unwrap();
+
+    let (status, body) = put_config(
+        &app,
+        &token,
+        id,
+        serde_json::json!({
+            "metadata_url": "https://attacker.example.net/.well-known/openid-configuration"
+        }),
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert!(
+        body.to_string().contains("metadata_url") && body.to_string().contains("client_secret"),
+        "the refusal must name the field and the remedy: {body}"
+    );
+
+    // Nothing was written: the endpoint did not move.
+    let row = SurrealFederationConfigRepository::new(db.clone())
+        .get_by_id(tenant_id, id.parse().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        row.metadata_url.as_deref(),
+        Some("https://accounts.google.com/.well-known/openid-configuration")
+    );
+    assert_eq!(stored_secret(&db, tenant_id, id).await, "google-secret");
+}
+
+#[actix_rt::test]
+async fn n18_moving_metadata_url_with_the_secret_succeeds_and_replaces_it() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let app = test_app!(db.clone(), auth);
+
+    let created = create_test_config(&app, &token).await;
+    let id = created["id"].as_str().unwrap();
+
+    let (status, body) = put_config(
+        &app,
+        &token,
+        id,
+        serde_json::json!({
+            "metadata_url": "https://idp.example.org/.well-known/openid-configuration",
+            "client_secret": "secret-for-the-new-idp"
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        stored_secret(&db, tenant_id, id).await,
+        "secret-for-the-new-idp"
+    );
+}
+
+#[actix_rt::test]
+async fn n18_updates_that_move_no_endpoint_still_work_without_the_secret() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let app = test_app!(db.clone(), auth);
+
+    let created = create_test_config(&app, &token).await;
+    let id = created["id"].as_str().unwrap();
+
+    // The admin form re-sends the unchanged URL on every save.
+    let (status, body) = put_config(
+        &app,
+        &token,
+        id,
+        serde_json::json!({
+            "metadata_url": "https://accounts.google.com/.well-known/openid-configuration",
+            "provider": "Renamed",
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(stored_secret(&db, tenant_id, id).await, "google-secret");
+}
+
+#[actix_rt::test]
+async fn n18_moving_an_oauth2_token_endpoint_without_the_secret_is_refused() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let app = test_app!(db.clone(), auth);
+
+    let req = test::TestRequest::post()
+        .uri("/api/v1/federation-configs")
+        .insert_header(("Authorization", format!("Bearer {token}")))
+        .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+        .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+        .set_json(serde_json::json!({
+            "provider": "GitHub",
+            "provider_kind": "github",
+            "protocol": "OAuth2",
+            "client_id": "cid",
+            "client_secret": "gh-secret",
+            "authorization_endpoint": "https://github.com/login/oauth/authorize",
+            "token_endpoint": "https://github.com/login/oauth/access_token",
+            "userinfo_endpoint": "https://api.github.com/user",
+        }))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status().as_u16(), 201);
+    let created: serde_json::Value = test::read_body_json(resp).await;
+    let id = created["id"].as_str().unwrap();
+
+    let (status, body) = put_config(
+        &app,
+        &token,
+        id,
+        serde_json::json!({ "token_endpoint": "https://attacker.example.net/token" }),
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert!(
+        body.to_string().contains("token_endpoint") && body.to_string().contains("client_secret"),
+        "{body}"
+    );
+    assert_eq!(stored_secret(&db, tenant_id, id).await, "gh-secret");
+
+    // Re-supplying the secret in the same write is the way through.
+    let (status, body) = put_config(
+        &app,
+        &token,
+        id,
+        serde_json::json!({
+            "token_endpoint": "https://ghe.example.org/login/oauth/access_token",
+            "client_secret": "ghe-secret",
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(stored_secret(&db, tenant_id, id).await, "ghe-secret");
+
+    // An unchanged endpoint needs no secret.
+    let (status, body) = put_config(
+        &app,
+        &token,
+        id,
+        serde_json::json!({
+            "token_endpoint": "https://ghe.example.org/login/oauth/access_token",
+            "provider": "GHE",
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+}
+
+/// Wave-5 review F6: an OAuth2 config's `userinfo_endpoint` receives every
+/// signing-in user's upstream access token, so it is bound to the secret like
+/// the token endpoint: moving it needs `client_secret` in the same request.
+#[actix_rt::test]
+async fn n18_moving_an_oauth2_userinfo_endpoint_without_the_secret_is_refused() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let app = test_app!(db.clone(), auth);
+
+    let req = test::TestRequest::post()
+        .uri("/api/v1/federation-configs")
+        .insert_header(("Authorization", format!("Bearer {token}")))
+        .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+        .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+        .set_json(serde_json::json!({
+            "provider": "GitHub",
+            "provider_kind": "github",
+            "protocol": "OAuth2",
+            "client_id": "cid",
+            "client_secret": "gh-secret",
+            "authorization_endpoint": "https://github.com/login/oauth/authorize",
+            "token_endpoint": "https://github.com/login/oauth/access_token",
+            "userinfo_endpoint": "https://api.github.com/user",
+        }))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status().as_u16(), 201);
+    let created: serde_json::Value = test::read_body_json(resp).await;
+    let id = created["id"].as_str().unwrap();
+
+    let (status, body) = put_config(
+        &app,
+        &token,
+        id,
+        serde_json::json!({ "userinfo_endpoint": "https://attacker.example.net/user" }),
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert!(
+        body.to_string().contains("userinfo_endpoint")
+            && body.to_string().contains("client_secret"),
+        "{body}"
+    );
+    let row = SurrealFederationConfigRepository::new(db.clone())
+        .get_by_id(tenant_id, id.parse().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        row.userinfo_endpoint.as_deref(),
+        Some("https://api.github.com/user"),
+        "the endpoint must not have moved"
+    );
+
+    // With the secret in the same write it moves; unchanged needs none.
+    let (status, body) = put_config(
+        &app,
+        &token,
+        id,
+        serde_json::json!({
+            "userinfo_endpoint": "https://ghe.example.org/api/v3/user",
+            "client_secret": "ghe-secret",
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = put_config(
+        &app,
+        &token,
+        id,
+        serde_json::json!({ "userinfo_endpoint": "https://ghe.example.org/api/v3/user" }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
 }

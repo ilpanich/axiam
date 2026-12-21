@@ -1,0 +1,180 @@
+# Account-lock reports
+
+When an account's email address changes, AXIAM mails the **previous** address a
+notice with a "this wasn't me" link (see the
+[user guide](../user/email-change-notice.md)). It does so for a self-service
+change and for a change an administrator makes through `PUT /api/v1/users/{id}`,
+provided the previous address had been verified: an address that never proved
+control is not given the power to take the account back.
+
+An administrator's change through `PUT /api/v1/users/{id}` also clears the
+address's verification and mails the new address the first-verification link,
+exactly as a self-service change does: until that link is followed the new
+address receives no password reset, and a later change away from it sends no
+notice to it.
+
+Changes written by an upstream identity source (SCIM provisioning, directory
+sync, federation just-in-time updates) send no notice and keep their own
+verification semantics. The upstream source is authoritative for those
+accounts, and a revert would be overwritten at the next sync; protect them
+there.
+
+## What following the link does
+
+The link is single-use, valid for 7 days and bound to that one change (user,
+previous address, new address, change id). Only a hash of its secret is stored,
+and the secret travels in the link's fragment (`#token=…`), which browsers never
+send to a server, so it does not reach access or proxy logs. Confirming it on
+the landing page does the following.
+
+In **one transaction** with spending the link:
+
+1. every other unused notice of the account is voided, so a chain of changes
+   A → B → C cannot be walked back by a later link once A has reported;
+2. the account is locked (`status: Locked`);
+3. the previous address is put back, marked verified. If that address now
+   belongs to **another account** of the tenant it is **not** restored: the
+   account keeps its current address, that address is marked **unverified**,
+   and its pending password-reset and verification links are deleted. The
+   report records both facts (`previous_address_restored`, `current_email`);
+4. every pending password-reset and verification link of the account is
+   deleted;
+5. an **open** account-lock report is filed, marked `lock_incomplete` until the
+   steps below finish.
+
+Then, through the same code paths the rest of AXIAM uses:
+
+6. the password is replaced by an unusable one (which also drops an OPAQUE
+   record and moves the credential epoch, so every artefact of the old password
+   is refused);
+7. **every TOTP secret and every WebAuthn credential** (passkeys and security
+   keys) is removed, as `POST /api/v1/users/{id}/reset-mfa` does, so a factor
+   enrolled with a stolen session does not survive. If your organization
+   enforces MFA, the owner enrols a factor again at their next sign-in;
+8. every session, session refresh token and OAuth2 refresh token is revoked
+   (access tokens die with their sessions) and cached authorization decisions
+   are dropped;
+9. the SSF `account-disabled` event is emitted to subscribed receivers.
+
+When all of 6 to 8 succeed the report's `lock_incomplete` is cleared. If any of
+them fails, the report keeps `lock_incomplete: true`, the failure is logged and
+audited (`account.lock_incomplete`), and the unlock completes the wipe before it
+does anything else. The account is locked either way.
+
+While an account has an open report, no further notice of it can be redeemed
+(the endpoint answers the same), and a notice of a deleted (tombstoned) tenant
+is never redeemed.
+
+Notices that expired or were used more than 30 days ago are deleted by the
+background cleanup task (job `email_change_notice` in the sweep health
+report). The 30 days cover late mail retries and a month of incident review;
+the account-lock report, not the notice, is the lasting record.
+
+The endpoint (`POST /api/v1/auth/email-change/report`) is unauthenticated and
+rate-limited like sign-in, and always answers `200 {"received": true}`, so it
+reveals nothing about the account or the link.
+
+## Reviewing a report
+
+**Identity → Account-lock reports** in the admin console, or
+`GET /api/v1/account-lock-reports` (`?status=open|resolved`). Access takes the
+permission **`users:review_lock_reports`**, which the seeded `admin` and
+`super-admin` roles of every tenant hold. Grant it to a custom role to delegate
+the review. Reports are per tenant; nobody sees another tenant's reports.
+
+A report shows the previous address, the reported (new) address, whether the
+previous address was restored and the account's address after the lock, whether
+the lock completed, when the change happened and when it was reported.
+
+Whether the request is genuine is your call: AXIAM records what happened, not who
+is telling the truth. **Verify the person out of band**, through a channel you
+already trust and that neither party to the dispute controls: their manager, a
+phone number on record, an in-person check, your helpdesk's identity procedure.
+**Never verify through the disputed mailboxes**, neither the previous address
+nor the new one, and never by replying to a mail: either may be in the hands of
+whoever changed the address (an expired domain, a former employer's mailbox, a
+compromised account).
+
+## Unlocking
+
+**Unlock and reset password** in the report's dialog, or
+`POST /api/v1/account-lock-reports/{id}/unlock` with a required `outcome` and
+an optional `resolution_note` (the console requires one). It requires a console
+sign-in, and you cannot resolve a report about your own account.
+
+You choose where the password-reset mail goes:
+
+| `outcome` | Meaning | Account address after the unlock |
+|---|---|---|
+| `restore_previous` | the report is genuine | the previous address (`old_email`), verified |
+| `reject_report` | the change was genuine | the reported address (`new_email`), verified |
+
+`restore_previous` answers `409` while the previous address belongs to another
+account of the tenant (the lock could not restore it, or it was taken since):
+use `reject_report`, or resolve the conflict by hand first (for example by
+changing the other account's address) and unlock again. The reset mail never goes
+to any address other than these two. The unlock:
+
+- completes the lock's credential wipe (TOTP, WebAuthn credentials) if the
+  report says `lock_incomplete`, and ends any session the account still has;
+- puts the account on the chosen address, marked verified;
+- replaces the account's password with an unusable one;
+- sets the account `Active` and clears its failed-login counters;
+- marks the report **resolved**, recording you, your note and the outcome:
+  this is the **last** step, so an unlock that fails part-way leaves the report
+  open and you can simply retry;
+- mails a password-reset link to the chosen address.
+
+A report can be resolved once; a second unlock answers `409`.
+
+While a report is open the account is unlocked **only** this way: the older
+`POST /api/v1/users/{id}/unlock` and a `PUT /api/v1/users/{id}` that sets
+`status: Active` answer `409` with `conflict`. The user's own password reset
+does not unlock a locked account either.
+
+## What the lock does not undo (residuals)
+
+- **What the account did while it was taken over.** If the account belonged to
+  an administrator, anything created or changed with it in the meantime (users,
+  role grants, OAuth2 clients and their secrets, service accounts and their
+  keys, webhooks, SCIM or directory settings, API keys) stays. Review the audit
+  trail for the account (`GET /api/v1/audit-logs?actor_id=…`) between the
+  change and the report, and revoke what you do not recognise.
+- **Directory accounts.** An account linked to an LDAP or Active Directory
+  identity source has no local password to scramble: its password is the
+  directory's and keeps working after the unlock. Reset it in the directory as
+  part of the review. The MFA wipe and the session revocation apply as usual.
+- **Certificates.** X.509 certificates issued to the account, and keys of
+  service accounts it controlled, are not revoked by the lock. Revoke them under
+  **PKI** if the takeover may have reached them.
+- **Upstream-managed accounts.** SCIM, directory sync and federation changes
+  send no notice (see above). Nothing in SCIM reactivates a locked account
+  while its report is open: `PUT /scim/v2/Users/{id}` with `active: true` and a
+  `PATCH` that sets `active` true (path form, add or replace, or the path-less
+  value object) answer `409` in the SCIM error format, with no `scimType`
+  (RFC 7644 defines only `uniqueness` for 409), and apply nothing, so the rest
+  of the same request is dropped too. The refusal does not depend on the
+  status the request read: the user repository refuses any write of `Active`
+  while a report is open inside the write's own transaction, so a report filed
+  between a caller's check and its write still holds; only the report's own
+  unlock passes. `active: false` and writes that do not
+  touch `active` still work, and a resolved report no longer blocks. SCIM has
+  no bulk endpoint (`/Bulk` is `501`). Directory sync and federation
+  just-in-time updates are not guarded.
+- **Other replicas' caches.** With the record cache enabled, a replica other
+  than the one that served the report may serve the account's previous record
+  from that cache for at most its lifetime. Sign-in reads the account from the
+  datastore, and every session is revoked, so this affects reads only.
+
+## Audit trail
+
+| Action | When |
+|---|---|
+| `account.email_change_notice_sent` | the notice was queued for the previous address |
+| `account.email_change_reported` | a valid link was used |
+| `account.locked` | the account was locked by the report |
+| `account.lock_incomplete` | a step of the lock (password, factors, sessions) failed; the unlock completes it |
+| `account.lock_report_resolved` | a reviewer resolved the report |
+| `account.unlocked` | the reviewer's unlock completed |
+
+The audit rows carry identifiers only, never the addresses themselves.

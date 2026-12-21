@@ -490,6 +490,10 @@ mod tests {
             MailType::DeletionCancel,
             MailType::ExportReady,
             MailType::CibaApproval,
+            MailType::EmailChangeNotice,
+            MailType::FederationLinked,
+            MailType::FederationLinkInvitation,
+            MailType::FederationUnlinked,
         ];
 
         for variant in variants {
@@ -529,6 +533,10 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&MailType::CibaApproval).unwrap(),
             r#""ciba_approval""#
+        );
+        assert_eq!(
+            serde_json::to_string(&MailType::EmailChangeNotice).unwrap(),
+            r#""email_change_notice""#
         );
     }
 

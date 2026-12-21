@@ -317,6 +317,110 @@ ignore this email and the request will expire.</p>
              If you did not expect this, do not approve it — open the link and refuse it, \
              or ignore this email and the request will expire.",
         ),
+        // O-7: the account's email address was changed. Sent to the address it
+        // had BEFORE the change (the mail consumer's one SEC-055 exception
+        // besides notification mail). `new_email` and `changed_at` come from the
+        // publisher; `action_url` is the confirmation page of the "this wasn't
+        // me" link, which locks the account only after an explicit POST, so a
+        // scanner that pre-fetches the link changes nothing.
+        TemplateKind::EmailChangeNotice => (
+            "The email address of your {{tenant_name}} account was changed",
+            r#"<!DOCTYPE html>
+<html><body>
+<h1>Your email address was changed</h1>
+<p>Hi {{username}},</p>
+<p>The email address of your <strong>{{tenant_name}}</strong> account was changed
+to <strong>{{new_email}}</strong> at {{changed_at}}. This address will no longer
+receive password resets for the account.</p>
+<p>If you made this change, you do not need to do anything.</p>
+<p>If you did <strong>not</strong> make this change, someone else may have access
+to your account. <a href="{{action_url}}">Lock my account and report it</a>: the
+account is locked, signed out everywhere, put back on this address, and your
+administrators are asked to review it.</p>
+<p>The link works once and expires at {{expiry_time}}.</p>
+</body></html>"#,
+            "Hi {{username}},\n\n\
+             The email address of your {{tenant_name}} account was changed to \
+             {{new_email}} at {{changed_at}}. This address will no longer receive \
+             password resets for the account.\n\n\
+             If you made this change, you do not need to do anything.\n\n\
+             If you did NOT make this change, lock your account and report it:\n\
+             {{action_url}}\n\n\
+             The account is locked, signed out everywhere, put back on this address, \
+             and your administrators are asked to review it. The link works once and \
+             expires at {{expiry_time}}.",
+        ),
+        // U-2b: a provider identity was linked to the account. Sent to the
+        // account's own address after every new link, so that a link its owner
+        // did not make is noticed. No link to follow: the remedy is the
+        // profile page, reached by signing in as usual.
+        TemplateKind::FederationLinked => (
+            "{{provider_name}} was linked to your {{tenant_name}} account",
+            r#"<!DOCTYPE html>
+<html><body>
+<h1>A sign-in provider was linked to your account</h1>
+<p>Hi {{username}},</p>
+<p><strong>{{provider_name}}</strong> was linked to your <strong>{{tenant_name}}</strong>
+account at {{linked_at}}. The {{provider_name}} account linked is
+<strong>{{external_account}}</strong>. You can now sign in with it.</p>
+<p>If you made this change, you do not need to do anything.</p>
+<p>If you did <strong>not</strong>, sign in, remove it under <em>Profile &rarr; Linked
+sign-in providers</em>, change your password, and tell your administrator.</p>
+</body></html>"#,
+            "Hi {{username}},\n\n\
+             {{provider_name}} was linked to your {{tenant_name}} account at {{linked_at}}. \
+             The {{provider_name}} account linked is {{external_account}}. \
+             You can now sign in with it.\n\n\
+             If you made this change, you do not need to do anything.\n\n\
+             If you did NOT, sign in, remove it under Profile > Linked sign-in providers, \
+             change your password, and tell your administrator.",
+        ),
+        // U-2b: an administrator invited the user to link a provider. The link
+        // opens the profile page, which requires the user's own sign-in and
+        // then their password before the provider flow starts; forwarding this
+        // mail lets nobody else link anything.
+        TemplateKind::FederationLinkInvitation => (
+            "Link {{provider_name}} to your {{tenant_name}} account",
+            r#"<!DOCTYPE html>
+<html><body>
+<h1>Link a sign-in provider</h1>
+<p>Hi {{username}},</p>
+<p>Your administrator invited you to link <strong>{{provider_name}}</strong> to your
+<strong>{{tenant_name}}</strong> account, so you can sign in with it.</p>
+<p><a href="{{action_url}}">Link {{provider_name}}</a>. You will be asked to sign in
+and to confirm your password first.</p>
+<p>The link works once and expires at {{expiry_time}}. If you were not expecting this,
+ignore this email.</p>
+</body></html>"#,
+            "Hi {{username}},\n\n\
+             Your administrator invited you to link {{provider_name}} to your \
+             {{tenant_name}} account, so you can sign in with it.\n\n\
+             Link it here (you will be asked to sign in and confirm your password first):\n\
+             {{action_url}}\n\n\
+             The link works once and expires at {{expiry_time}}. If you were not \
+             expecting this, ignore this email.",
+        ),
+        // U-bundle review L3: the owner removed a provider link. Sent to the
+        // account's own address, so an unlink its owner did not make is
+        // noticed. No link to follow, as for the linked notice.
+        TemplateKind::FederationUnlinked => (
+            "{{provider_name}} was unlinked from your {{tenant_name}} account",
+            r#"<!DOCTYPE html>
+<html><body>
+<h1>A sign-in provider was removed from your account</h1>
+<p>Hi {{username}},</p>
+<p><strong>{{provider_name}}</strong> was unlinked from your <strong>{{tenant_name}}</strong>
+account at {{unlinked_at}}. You can no longer sign in with it.</p>
+<p>If you made this change, you do not need to do anything.</p>
+<p>If you did <strong>not</strong>, sign in, change your password, and tell your
+administrator.</p>
+</body></html>"#,
+            "Hi {{username}},\n\n\
+             {{provider_name}} was unlinked from your {{tenant_name}} account at \
+             {{unlinked_at}}. You can no longer sign in with it.\n\n\
+             If you made this change, you do not need to do anything.\n\n\
+             If you did NOT, sign in, change your password, and tell your administrator.",
+        ),
     };
 
     EmailTemplate {
@@ -548,6 +652,64 @@ mod tests {
         let subject = render(&t.subject, &ctx);
         assert!(!subject.contains("Centre") && !subject.contains("J.Doe"));
         assert!(!subject.contains("{{"));
+    }
+
+    #[test]
+    fn builtin_email_change_notice_names_the_new_address_and_the_lock_link() {
+        let t = builtin_template(TemplateKind::EmailChangeNotice);
+        let mut ctx = full_context();
+        ctx.insert("new_email".into(), "<new>@example.test".into());
+        ctx.insert("changed_at".into(), "2026-12-18T10:00:00Z".into());
+        ctx.insert(
+            PH_ACTION_URL.into(),
+            "https://id.example/auth/email-change-report?change_id=c&token=t".into(),
+        );
+
+        let text = render(&t.text_body, &ctx);
+        assert!(text.contains("<new>@example.test"));
+        assert!(text.contains("https://id.example/auth/email-change-report?change_id=c&token=t"));
+        assert!(!text.contains("{{"));
+
+        let html = render_html(&t.html_body, &ctx);
+        assert!(html.contains("&lt;new&gt;@example.test"));
+        assert!(!html.contains("{{"));
+        assert!(!render(&t.subject, &ctx).contains("{{"));
+    }
+
+    #[test]
+    fn builtin_federation_link_mails_render_every_placeholder() {
+        let linked = builtin_template(TemplateKind::FederationLinked);
+        let mut ctx = full_context();
+        ctx.insert("provider_name".into(), "<Okta>".into());
+        ctx.insert("linked_at".into(), "2026-12-19T10:00:00Z".into());
+        ctx.insert("external_account".into(), "ada@okta.example".into());
+        let text = render(&linked.text_body, &ctx);
+        assert!(text.contains("<Okta>") && !text.contains("{{"));
+        assert!(
+            text.contains("ada@okta.example"),
+            "names the account linked"
+        );
+        let html = render_html(&linked.html_body, &ctx);
+        assert!(html.contains("&lt;Okta&gt;") && !html.contains("{{"));
+        assert!(!render(&linked.subject, &ctx).contains("{{"));
+
+        let invite = builtin_template(TemplateKind::FederationLinkInvitation);
+        ctx.insert(
+            PH_ACTION_URL.into(),
+            "https://id.example/profile?link_provider=p#link_invitation=t".into(),
+        );
+        let text = render(&invite.text_body, &ctx);
+        assert!(text.contains("https://id.example/profile?link_provider=p#link_invitation=t"));
+        assert!(!text.contains("{{"));
+        assert!(!render_html(&invite.html_body, &ctx).contains("{{"));
+        assert!(!render(&invite.subject, &ctx).contains("{{"));
+
+        let unlinked = builtin_template(TemplateKind::FederationUnlinked);
+        ctx.insert("unlinked_at".into(), "2026-12-19T11:00:00Z".into());
+        let text = render(&unlinked.text_body, &ctx);
+        assert!(text.contains("<Okta>") && !text.contains("{{"));
+        assert!(!render_html(&unlinked.html_body, &ctx).contains("{{"));
+        assert!(!render(&unlinked.subject, &ctx).contains("{{"));
     }
 
     // --- render_html / escape_html ---

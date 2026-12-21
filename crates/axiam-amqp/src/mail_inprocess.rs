@@ -35,8 +35,9 @@ use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::mail::OutboundMailMessage;
 use axiam_core::repository::{
-    AuditLogRepository, EmailConfigRepository, EmailTemplateRepository, MailPublisher,
-    OrganizationRepository, TenantRepository, UserRepository,
+    AccountLockReportRepository, AuditLogRepository, EmailConfigRepository,
+    EmailTemplateRepository, MailPublisher, OrganizationRepository, TenantRepository,
+    UserRepository,
 };
 
 use axiam_email::EmailEgress;
@@ -133,7 +134,7 @@ trait MailAttempt: Send + Sync + 'static {
     ) -> impl Future<Output = ()> + Send;
 }
 
-struct Repos<E, A, U, T, N, O> {
+struct Repos<E, A, U, T, N, O, L> {
     egress: EmailEgress,
     email_config: E,
     audit: A,
@@ -141,9 +142,10 @@ struct Repos<E, A, U, T, N, O> {
     template: T,
     tenant: N,
     org: O,
+    notices: L,
 }
 
-impl<E, A, U, T, N, O> MailAttempt for Repos<E, A, U, T, N, O>
+impl<E, A, U, T, N, O, L> MailAttempt for Repos<E, A, U, T, N, O, L>
 where
     E: EmailConfigRepository + 'static,
     A: AuditLogRepository + 'static,
@@ -151,6 +153,7 @@ where
     T: EmailTemplateRepository + 'static,
     N: TenantRepository + 'static,
     O: OrganizationRepository + 'static,
+    L: AccountLockReportRepository + 'static,
 {
     async fn attempt(&self, msg: &OutboundMailMessage) -> Result<SendOutcome, SendError> {
         send_with_retry_and_audit(
@@ -162,6 +165,7 @@ where
             &self.template,
             &self.tenant,
             &self.org,
+            &self.notices,
         )
         .await
     }
@@ -252,7 +256,7 @@ async fn run_mail_worker<M: MailAttempt>(
 /// before it re-enters the queue; production passes
 /// [`default_retry_delay`], the AMQP consumer's own schedule.
 #[allow(clippy::too_many_arguments)]
-pub fn spawn_in_process_mail_worker<E, A, U, T, N, O>(
+pub fn spawn_in_process_mail_worker<E, A, U, T, N, O, L>(
     queue: InProcessMailQueue,
     egress: EmailEgress,
     email_config_repo: E,
@@ -261,6 +265,7 @@ pub fn spawn_in_process_mail_worker<E, A, U, T, N, O>(
     template_repo: T,
     tenant_repo: N,
     org_repo: O,
+    notice_repo: L,
     retry_delay: impl Fn(u32) -> Duration + Send + Sync + 'static,
 ) -> JoinHandle<()>
 where
@@ -270,6 +275,7 @@ where
     T: EmailTemplateRepository + 'static,
     N: TenantRepository + 'static,
     O: OrganizationRepository + 'static,
+    L: AccountLockReportRepository + 'static,
 {
     tokio::spawn(run_mail_worker(
         queue,
@@ -281,6 +287,7 @@ where
             template: template_repo,
             tenant: tenant_repo,
             org: org_repo,
+            notices: notice_repo,
         }),
         Arc::new(retry_delay),
         MAIL_MAX_PENDING_RETRIES,
@@ -289,7 +296,7 @@ where
 
 /// [`spawn_in_process_mail_worker`] with the AMQP consumer's retry schedule.
 #[allow(clippy::too_many_arguments)]
-pub fn spawn_in_process_mail_worker_default<E, A, U, T, N, O>(
+pub fn spawn_in_process_mail_worker_default<E, A, U, T, N, O, L>(
     queue: InProcessMailQueue,
     egress: EmailEgress,
     email_config_repo: E,
@@ -298,6 +305,7 @@ pub fn spawn_in_process_mail_worker_default<E, A, U, T, N, O>(
     template_repo: T,
     tenant_repo: N,
     org_repo: O,
+    notice_repo: L,
 ) -> JoinHandle<()>
 where
     E: EmailConfigRepository + 'static,
@@ -306,6 +314,7 @@ where
     T: EmailTemplateRepository + 'static,
     N: TenantRepository + 'static,
     O: OrganizationRepository + 'static,
+    L: AccountLockReportRepository + 'static,
 {
     spawn_in_process_mail_worker(
         queue,
@@ -316,6 +325,7 @@ where
         template_repo,
         tenant_repo,
         org_repo,
+        notice_repo,
         default_retry_delay,
     )
 }

@@ -169,6 +169,21 @@ pub struct FederationCallbackResult {
     pub upstream_auth_time: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+/// A provider identity a callback verified, not yet resolved to an AXIAM user
+/// (U-2b).
+///
+/// What [`OidcFederationService::verify_callback_identity_for`] and the
+/// OAuth2 equivalent return: the mapped external identity — its subject is
+/// the key a federation link is stored under — and the provider's
+/// authentication instant, if it stated one.
+#[derive(Debug, Clone)]
+pub struct VerifiedFederatedIdentity {
+    /// The identity after the provider's `attribute_map`.
+    pub identity: MappedIdentity,
+    /// When the provider says the user authenticated (X7.2), if it said.
+    pub upstream_auth_time: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 /// The clock-skew allowance on the federation path, in seconds (D-05 / REQ-5).
 ///
 /// What an upstream provider's `exp`/`iat` may be off by before its ID token is
@@ -240,6 +255,9 @@ pub(crate) async fn admit_tenant(
     };
     admission.admit(tenant_id).await.map_err(|e| match e {
         AxiamError::TenantSuspended => FederationError::TenantSuspended,
+        // A tenant deleted while the user was at the provider (SB-03, C3):
+        // `admit` answers a tombstoned tenant as not found.
+        AxiamError::AuthenticationFailed { .. } => FederationError::TenantGone,
         other => FederationError::Internal(other.to_string()),
     })
 }
@@ -560,6 +578,56 @@ where
         code_verifier: Option<&str>,
         extra_claims: Option<&serde_json::Value>,
     ) -> Result<FederationCallbackResult, FederationError> {
+        let verified = self
+            .verify_callback_identity_for(
+                config,
+                code,
+                redirect_uri,
+                expected_nonce,
+                code_verifier,
+                extra_claims,
+            )
+            .await?;
+
+        info!(
+            tenant_id = %requesting_tenant_id,
+            config_id = %config.id,
+            external_subject = %verified.identity.external_subject,
+            "OIDC callback: token exchange and verification successful"
+        );
+
+        // #877 — the ID token has verified; nothing has been written yet.
+        self.admit_requesting_tenant(requesting_tenant_id).await?;
+
+        // X7.2 — attached here, where the verified ID token is still in hand;
+        // `provision_or_link_identity` links an identity and never sees one.
+        let mut result = self
+            .provision_or_link_identity(requesting_tenant_id, config.id, &verified.identity)
+            .await?;
+        result.upstream_auth_time = verified.upstream_auth_time;
+        Ok(result)
+    }
+
+    /// Redeem an authorization code and verify what it yields, **without**
+    /// resolving it to an AXIAM user (U-2b).
+    ///
+    /// The first half of [`Self::handle_callback_for`]: the code exchange
+    /// (with the PKCE verifier when one was stored), the full ID-token
+    /// verification (signature, `iss`, `aud`, `exp`, the nonce from the
+    /// server-side state row) and the provider's `attribute_map`. The browser
+    /// sign-in continues into provisioning; the account-linking completion
+    /// instead binds the returned identity to the signed-in caller, so that
+    /// path never provisions or signs anyone in.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn verify_callback_identity_for(
+        &self,
+        config: &FederationConfig,
+        code: &str,
+        redirect_uri: &str,
+        expected_nonce: &str,
+        code_verifier: Option<&str>,
+        extra_claims: Option<&serde_json::Value>,
+    ) -> Result<VerifiedFederatedIdentity, FederationError> {
         if !config.enabled {
             return Err(FederationError::ConfigDisabled);
         }
@@ -648,13 +716,6 @@ where
             ));
         }
 
-        info!(
-            tenant_id = %requesting_tenant_id,
-            config_id = %config.id,
-            external_subject = %claims.sub,
-            "OIDC callback: token exchange and verification successful"
-        );
-
         // Apply the configured attribute map to the *verified* claim set. The
         // raw object is used rather than the typed `IdTokenClaims` so an
         // operator can map a claim AXIAM has no field for.
@@ -669,17 +730,10 @@ where
                 )
             })?;
 
-        // #877 — the ID token has verified; nothing has been written yet.
-        self.admit_requesting_tenant(requesting_tenant_id).await?;
-
-        // X7.2 — attached here, where the verified ID token is still in hand;
-        // `provision_or_link_identity` links an identity and never sees one.
-        let upstream_auth_time = upstream_instant(claims.auth_time);
-        let mut result = self
-            .provision_or_link_identity(requesting_tenant_id, config.id, &identity)
-            .await?;
-        result.upstream_auth_time = upstream_auth_time;
-        Ok(result)
+        Ok(VerifiedFederatedIdentity {
+            identity,
+            upstream_auth_time: upstream_instant(claims.auth_time),
+        })
     }
 
     /// Verify an OIDC ID token with full cryptographic validation.
@@ -1108,27 +1162,59 @@ where
             metadata["display_name"] = serde_json::Value::String(display_name.clone());
         }
 
-        let create_user = CreateUser {
-            tenant_id,
-            username,
-            email,
-            password: random_password,
-            metadata: Some(metadata),
-        };
-
-        let user = self
-            .user_repo
-            .create(create_user)
-            .await
-            .map_err(|e| match e {
-                // The mapped username or email is another account's. Its own
-                // variant so native sign-in can answer it as a refusal (F4-W2-10);
-                // the browser callback maps both variants the same.
-                AxiamError::AlreadyExists { .. } => {
-                    FederationError::ProvisioningConflict(format!("Failed to create user: {e}"))
+        // U-bundle review L6: a username is not an account's identity, an
+        // email is. When the mapped username alone is taken (by an account
+        // with another address), the newcomer gets a free variant of it rather
+        // than the refusal meant for an address that already has an account
+        // ("not linked, sign in with your password"), which would send them to
+        // sign in as somebody else.
+        let mut candidate = username.clone();
+        let mut renamed = 0;
+        let user = loop {
+            let create_user = CreateUser {
+                tenant_id,
+                username: candidate.clone(),
+                email: email.clone(),
+                password: random_password.clone(),
+                metadata: Some(metadata.clone()),
+            };
+            match self.user_repo.create(create_user).await {
+                Ok(user) => break user,
+                Err(AxiamError::AlreadyExists { .. })
+                    if !self.email_in_use(tenant_id, &email).await? =>
+                {
+                    if renamed == USERNAME_VARIANT_ATTEMPTS {
+                        return Err(FederationError::ProvisioningFailed(
+                            "no free variant of the mapped username was found".into(),
+                        ));
+                    }
+                    renamed += 1;
+                    candidate = username_variant(&username);
                 }
-                e => FederationError::ProvisioningFailed(format!("Failed to create user: {e}")),
-            })?;
+                // The mapped email is another account's. Its own variant so
+                // native sign-in can answer it as a refusal (F4-W2-10) and the
+                // browser callback as a 409 (U-2a).
+                Err(e @ AxiamError::AlreadyExists { .. }) => {
+                    return Err(FederationError::ProvisioningConflict(format!(
+                        "Failed to create user: {e}"
+                    )));
+                }
+                Err(e) => {
+                    return Err(FederationError::ProvisioningFailed(format!(
+                        "Failed to create user: {e}"
+                    )));
+                }
+            }
+        };
+        if renamed > 0 {
+            info!(
+                tenant_id = %tenant_id,
+                user_id = %user.id,
+                "federated sign-in: the mapped username was taken by another account; \
+                 provisioned under a variant of it"
+            );
+        }
+        mark_federation_provisioned(&self.user_repo, tenant_id, user.id).await;
 
         let create_link = CreateFederationLink {
             tenant_id,
@@ -1167,6 +1253,56 @@ where
 // ---------------------------------------------------------------------------
 // Private helpers (also used by unit tests via direct calls)
 // ---------------------------------------------------------------------------
+
+/// How many variants of a taken username a first federated sign-in tries.
+const USERNAME_VARIANT_ATTEMPTS: u32 = 3;
+
+/// `username` with a short random suffix: a candidate for a newcomer whose
+/// mapped username another account already holds.
+fn username_variant(username: &str) -> String {
+    let suffix = Uuid::new_v4().simple().to_string();
+    format!("{username}-{}", &suffix[..8])
+}
+
+impl<FC, FL, UR> OidcFederationService<FC, FL, UR>
+where
+    UR: UserRepository,
+{
+    /// Whether `email` is already an account's address in `tenant_id` — what
+    /// tells a provisioning conflict on the address (refused) from one on the
+    /// username alone (renamed).
+    async fn email_in_use(&self, tenant_id: Uuid, email: &str) -> Result<bool, FederationError> {
+        match self.user_repo.get_by_email(tenant_id, email).await {
+            Ok(_) => Ok(true),
+            Err(AxiamError::NotFound { .. }) => Ok(false),
+            Err(e) => Err(FederationError::ProvisioningFailed(format!(
+                "Failed to look up the address: {e}"
+            ))),
+        }
+    }
+}
+
+/// Record that a just-provisioned account came from a federated sign-in
+/// (U-bundle review L3, schema v128). The account exists either way; a
+/// failure here only leaves the pre-v128 metadata marker to say so, and is
+/// logged.
+pub(crate) async fn mark_federation_provisioned<UR: UserRepository>(
+    user_repo: &UR,
+    tenant_id: Uuid,
+    user_id: Uuid,
+) {
+    if let Err(error) = user_repo
+        .mark_federation_provisioned(tenant_id, user_id)
+        .await
+    {
+        tracing::warn!(
+            %tenant_id,
+            %user_id,
+            %error,
+            "federated provisioning: the federation marker was not recorded"
+        );
+    }
+}
 
 /// Belt-and-suspenders `alg=none` rejection (D-04).
 ///
@@ -3467,5 +3603,71 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
     fn find_jwk_returns_none_when_kid_requested_not_present() {
         let jwks = test_jwks();
         assert!(find_jwk(&jwks, Some("does-not-exist")).is_none());
+    }
+
+    /// SB-03 review (R2): a federated callback whose tenant was deleted after
+    /// the login began — while the user was at the provider — is refused with
+    /// the uniform `401` the callback gives for a login state whose tenant no
+    /// longer resolves, not a `500`.
+    ///
+    /// The handlers resolve the tenant before the upstream exchange, so the
+    /// deletion has to land during that exchange to reach the admission; the
+    /// admission's own answer is what is pinned here, with the real tenant
+    /// repository the composition root attaches. OIDC, plain OAuth2 and SAML
+    /// callbacks all refuse through [`admit_tenant`].
+    #[tokio::test]
+    async fn a_callback_for_a_deleted_tenant_is_refused_as_an_invalid_federation_request() {
+        use axiam_core::models::organization::CreateOrganization;
+        use axiam_core::models::tenant::{CreateTenant, SharedTenantAdmission, TenantKind};
+        use axiam_core::repository::{OrganizationRepository as _, TenantRepository as _};
+        use surrealdb::Surreal;
+        use surrealdb::engine::local::Mem;
+
+        let db = Surreal::new::<Mem>(()).await.expect("in-memory DB");
+        db.use_ns("test").use_db("test").await.expect("namespace");
+        axiam_db::run_migrations(&db).await.expect("migrations");
+        let org = axiam_db::SurrealOrganizationRepository::new(db.clone())
+            .create(CreateOrganization {
+                name: "acme".into(),
+                slug: "acme".into(),
+                metadata: None,
+            })
+            .await
+            .expect("organization");
+        let tenants = axiam_db::SurrealTenantRepository::new(db.clone());
+        let tenant = tenants
+            .create(CreateTenant {
+                organization_id: org.id,
+                kind: TenantKind::Standard,
+                name: "gone".into(),
+                slug: "gone".into(),
+                metadata: None,
+            })
+            .await
+            .expect("tenant");
+        let admission: SharedTenantAdmission = Arc::new(tenants.clone());
+
+        admit_tenant(Some(&admission), tenant.id)
+            .await
+            .expect("an active tenant admits");
+
+        tenants
+            .delete(tenant.id)
+            .await
+            .expect("tombstone the tenant");
+        for (what, tenant_id) in [("deleted", tenant.id), ("never created", Uuid::new_v4())] {
+            let err = admit_tenant(Some(&admission), tenant_id)
+                .await
+                .expect_err("a tenant that does not exist admits nobody");
+            let api: AxiamError = err.into();
+            assert!(
+                matches!(
+                    &api,
+                    AxiamError::AuthenticationFailed { reason }
+                        if reason == "invalid federation request"
+                ),
+                "{what} tenant: expected the uniform 401, got {api:?}"
+            );
+        }
     }
 }

@@ -93,6 +93,10 @@ const CSRF_EXEMPT_PATHS: &[&str] = &[
     // as /login). Without these, a forgotten-password reset is CSRF-blocked (403).
     "/api/v1/auth/reset",
     "/api/v1/auth/reset/confirm",
+    // O-7: the email-change notice's "this wasn't me" confirmation. Its caller
+    // is the owner of the account's PREVIOUS address, who holds no session; the
+    // credential is the link's single-use secret, carried in the body.
+    "/api/v1/auth/email-change/report",
     // Bootstrap is a one-time endpoint called before any session exists.
     // It is protected by the one-time setup token from the first-boot log instead
     // (SA-01, D-03a); AXIAM_BOOTSTRAP_ADMIN_EMAIL is only an additional restriction.

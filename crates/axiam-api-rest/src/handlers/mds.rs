@@ -165,7 +165,13 @@ pub async fn refresh<C: Connection + Clone>(
     //
     // `GET /status` is deliberately left alone: it is a read, and reads are
     // outside this guard everywhere else too.
-    crate::handlers::org_scope::require_organization_principal(&user, state.get_ref()).await?;
+    crate::handlers::org_scope::require_organization_principal(
+        &user,
+        state.get_ref(),
+        authz.get_ref().as_ref(),
+        "ca_certificates:generate",
+    )
+    .await?;
 
     if !state.webauthn.pki_config.mds_enabled {
         return Err(AxiamApiError(AxiamError::Validation {

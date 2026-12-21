@@ -936,3 +936,184 @@ async fn check_access_row_11_the_node_itself_is_always_in_scope() {
         ["no_grant", "no_grant", "allowed"]
     );
 }
+
+// ---------------------------------------------------------------------------
+// SB-03 (C3): a deleted tenant's tokens are refused on this listener
+// ---------------------------------------------------------------------------
+
+/// [`start_test_server`] with the tenant admission layer the production
+/// listener puts in front of every service (`server.rs`), over the same
+/// datastore.
+async fn start_admitting_test_server(
+    db: &Surreal<TestDb>,
+    auth_config: AuthConfig,
+) -> (String, tokio::sync::oneshot::Sender<()>) {
+    use axiam_api_grpc::middleware::tenant_admission::GrpcTenantAdmissionLayer;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let incoming = TcpListenerStream::new(listener);
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+
+    let authz_svc = AuthorizationServiceServer::with_interceptor(
+        AuthorizationServiceImpl::new(make_engine(db), 16),
+        AuthInterceptor::new(auth_config.clone()),
+    );
+    let admission = GrpcTenantAdmissionLayer::new(
+        std::sync::Arc::new(SurrealTenantRepository::new(db.clone())),
+        auth_config,
+    );
+    tokio::spawn(
+        Server::builder()
+            .layer(admission)
+            .add_service(authz_svc)
+            .serve_with_incoming_shutdown(incoming, async {
+                rx.await.ok();
+            }),
+    );
+    (format!("http://{addr}"), tx)
+}
+
+/// One `CheckAccess` for the token's own subject: the decision, or the status
+/// the call was refused with.
+async fn check_own_access(
+    endpoint: &str,
+    token: &str,
+    tenant_id: Uuid,
+    resource_id: Uuid,
+) -> Result<bool, tonic::Status> {
+    let mut client = authed_client!(endpoint.to_owned(), token.to_owned());
+    client
+        .check_access(CheckAccessRequest {
+            tenant_id: tenant_id.to_string(),
+            subject_id: String::new(),
+            action: "read".into(),
+            resource_id: resource_id.to_string(),
+            scope: None,
+        })
+        .await
+        .map(|r| r.into_inner().allowed)
+}
+
+/// SB-03 (C3): once its tenant is deleted, neither a service account's machine
+/// token nor a user's token passes `CheckAccess` — refused `UNAUTHENTICATED`,
+/// with the interceptor's own words for a token it cannot accept, so the
+/// answer does not tell a deleted tenant from one that never existed. Before
+/// the fix both were admitted (the tombstoned tenant reads as not found, which
+/// the admission let through), and the user's grant still answered `allowed`.
+#[tokio::test]
+async fn check_access_refuses_a_deleted_tenants_tokens() {
+    use axiam_auth::token::issue_service_account_client_credentials_token;
+
+    let (db, tenant_id, user_id) = setup().await;
+    let resource_id = create_resource(&db, tenant_id, "svc-read").await;
+    grant_user_role_permission(
+        &db,
+        tenant_id,
+        user_id,
+        "viewer",
+        false,
+        "read",
+        Some(resource_id),
+    )
+    .await;
+    let auth_config = test_auth_config();
+    let user_token = mint_test_token(tenant_id, user_id, &auth_config);
+    let machine_token = issue_service_account_client_credentials_token(
+        Uuid::new_v4(),
+        tenant_id,
+        Uuid::nil(),
+        &[],
+        &auth_config,
+    )
+    .unwrap();
+    let (endpoint, _shutdown) = start_admitting_test_server(&db, auth_config.clone()).await;
+
+    assert!(
+        check_own_access(&endpoint, &user_token, tenant_id, resource_id)
+            .await
+            .expect("a live tenant's user token is answered"),
+        "the user's grant allows while the tenant is live"
+    );
+    check_own_access(&endpoint, &machine_token, tenant_id, resource_id)
+        .await
+        .expect("a live tenant's machine token is answered");
+
+    SurrealTenantRepository::new(db.clone())
+        .delete(tenant_id)
+        .await
+        .unwrap();
+
+    for (kind, token) in [("user", &user_token), ("machine", &machine_token)] {
+        let refused = check_own_access(&endpoint, token, tenant_id, resource_id)
+            .await
+            .expect_err(&format!("a deleted tenant's {kind} token must be refused"));
+        assert_eq!(
+            refused.code(),
+            tonic::Code::Unauthenticated,
+            "{kind}: {refused:?}"
+        );
+        assert_eq!(refused.message(), "invalid or expired token", "{kind}");
+    }
+
+    // A tenant that never existed answers exactly the same.
+    let never = Uuid::new_v4();
+    let refused = check_own_access(
+        &endpoint,
+        &mint_test_token(never, user_id, &auth_config),
+        never,
+        resource_id,
+    )
+    .await
+    .expect_err("a never-created tenant's token must be refused");
+    assert_eq!(refused.code(), tonic::Code::Unauthenticated);
+    assert_eq!(refused.message(), "invalid or expired token");
+}
+
+/// SB-03 (C3): suspending and then deleting a tenant does not re-admit the
+/// machine token the suspension cut off. Before the fix the suspension refused
+/// it `PERMISSION_DENIED` and the deletion let it back in.
+#[tokio::test]
+async fn check_access_refuses_a_suspended_then_deleted_tenants_machine_token() {
+    use axiam_auth::token::issue_service_account_client_credentials_token;
+    use axiam_core::models::tenant::{TenantStatus, UpdateTenant};
+
+    let (db, tenant_id, _user_id) = setup().await;
+    let resource_id = create_resource(&db, tenant_id, "svc-read").await;
+    let auth_config = test_auth_config();
+    let machine_token = issue_service_account_client_credentials_token(
+        Uuid::new_v4(),
+        tenant_id,
+        Uuid::nil(),
+        &[],
+        &auth_config,
+    )
+    .unwrap();
+    let (endpoint, _shutdown) = start_admitting_test_server(&db, auth_config).await;
+    let tenants = SurrealTenantRepository::new(db.clone());
+
+    check_own_access(&endpoint, &machine_token, tenant_id, resource_id)
+        .await
+        .expect("a live tenant's machine token is answered");
+
+    tenants
+        .update(
+            tenant_id,
+            UpdateTenant {
+                status: Some(TenantStatus::Suspended),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let refused = check_own_access(&endpoint, &machine_token, tenant_id, resource_id)
+        .await
+        .expect_err("a suspended tenant's machine token is refused");
+    assert_eq!(refused.code(), tonic::Code::PermissionDenied, "{refused:?}");
+
+    tenants.delete(tenant_id).await.unwrap();
+    let refused = check_own_access(&endpoint, &machine_token, tenant_id, resource_id)
+        .await
+        .expect_err("deleting the suspended tenant must not re-admit its token");
+    assert_eq!(refused.code(), tonic::Code::Unauthenticated, "{refused:?}");
+}

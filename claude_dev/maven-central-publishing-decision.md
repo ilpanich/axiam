@@ -98,7 +98,7 @@ Trusted Publishing repos already grant, for the same OIDC reason.
 
 Independent of Central: the jars, the sources jar, the javadoc jar and the BOM
 get a GitHub build-provenance attestation, verifiable with
-`gh attestation verify <jar> --repo ilpanich/axiam-java-sdk`. This is the same
+`gh attestation verify <jar> --repo ilpanich/axiam-java-sdk --signer-workflow ilpanich/axiam-java-sdk/.github/workflows/sdk-ci-java.yml --source-ref refs/tags/v<version>` (`--repo` alone accepts an attestation from any workflow of the repository). This is the same
 control P0-2 adds to the server release, and it is what makes the "verify what
 you installed" section of H-5 possible for the JVM SDKs.
 

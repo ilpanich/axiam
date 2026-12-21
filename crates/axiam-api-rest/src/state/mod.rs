@@ -660,7 +660,14 @@ impl<C: Connection + Clone> AppState<C> {
             Arc::clone(&crypto_semaphore),
         )
         // SA-13 (N16): as the composition root attaches it.
-        .with_tenant_admission(Arc::new(tenant_repo.clone()));
+        .with_tenant_admission(Arc::new(tenant_repo.clone()))
+        // U-5: audit rows for status-refused sign-ins, as the composition root
+        // attaches them. No mailer: a test that wants one attaches its own.
+        .with_sign_in_refusal_sink(Arc::new(
+            axiam_auth::sign_in_refusal::RepositorySignInRefusalSink::new(
+                SurrealAuditLogRepository::new(db.clone()),
+            ),
+        ));
         let webauthn_service =
             WebauthnService::new(webauthn_cred_repo.clone(), auth_config.clone())
                 .expect("test WebauthnService construction");
@@ -864,7 +871,15 @@ impl<C: Connection + Clone> AppState<C> {
             auth_config.clone(),
             auth_config.access_token_lifetime_secs as i64,
         )
-        .with_role_source(Arc::clone(&role_source));
+        .with_role_source(Arc::clone(&role_source))
+        // Wave-5 review F2: a user subject must name a live session of an
+        // account that may act — the session check every REST request makes.
+        .with_subject_liveness(Arc::new(
+            crate::token_exchange::SessionAndAccountLiveness::new(
+                Arc::new(SurrealSessionRepository::new(db.clone())),
+                user_repo.clone(),
+            ),
+        ));
         let password_reset_service = PasswordResetService::new(
             user_repo.clone(),
             password_reset_token_repo,
@@ -970,6 +985,9 @@ impl<C: Connection + Clone> AppState<C> {
                 egress: axiam_email::EmailEgress::default(),
                 email_verification_service,
                 password_reset_service,
+                account_lock_report_repo: axiam_db::SurrealAccountLockReportRepository::new(
+                    db.clone(),
+                ),
             },
             events: bundles::EventsState {
                 reactor_repo,
@@ -1016,6 +1034,8 @@ impl<C: Connection + Clone> AppState<C> {
                 provider_id_token_replay_repo: axiam_db::SurrealProviderIdTokenReplayRepository::new(
                     db.clone(),
                 ),
+                federation_link_invitation_repo:
+                    axiam_db::SurrealFederationLinkInvitationRepository::new(db.clone()),
                 oidc_federation_service: None,
                 #[cfg(feature = "saml")]
                 // R101W2-01: signature verification under the same gate as

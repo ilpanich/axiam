@@ -134,7 +134,8 @@ impl Tenant {
 /// principals — who live in the organization's own tenant, not this one — keep
 /// reading it and can set it back to [`TenantStatus::Active`]. A tombstoned
 /// tenant is not this predicate's to answer: every read filters it out, so a
-/// door never holds one.
+/// door never holds one, and [`TenantAdmission::admit`] refuses the
+/// "not found" it reads instead.
 #[must_use]
 pub const fn tenant_accepts_principals(tenant: &Tenant) -> bool {
     matches!(tenant.status, TenantStatus::Active)
@@ -149,10 +150,23 @@ pub const fn tenant_accepts_principals(tenant: &Tenant) -> bool {
 /// blanket implementation below; there is deliberately no cache in front of it,
 /// so a suspension takes effect at the next door, on every replica.
 pub trait TenantAdmission: Send + Sync {
-    /// `Ok` when the tenant admits its principals, or when no such tenant is
-    /// stored (a tombstoned or never-created tenant is refused by the door's
-    /// own lookups, not here); `Err(TenantSuspended)` when it does not; the
-    /// datastore's error otherwise.
+    /// `Ok` when the tenant admits its principals; `Err(TenantSuspended)` when
+    /// it is stored and does not; `Err(AuthenticationFailed)` when no such
+    /// tenant is stored; the datastore's error otherwise.
+    ///
+    /// A tombstoned tenant reads as not found, like one that never existed,
+    /// and admits nobody (SB-03, C3). Not every door has a lookup of its own
+    /// that would refuse it: a service account's machine token and an OAuth2
+    /// client's token name no session, so this is their only per-request
+    /// lifecycle check, and a deleted tenant must refuse them at least as
+    /// strictly as a suspended one. The two cases share one answer, so the
+    /// refusal does not tell a deleted tenant from one that never existed.
+    ///
+    /// Every caller passes the tenant of a credential that has already
+    /// verified (a token, a session, a password, an upstream assertion, a
+    /// signed message). A flow that creates the tenant (bootstrap, tenant or
+    /// organization creation) must not call this: the tenant it names does not
+    /// exist yet.
     fn admit(
         &self,
         tenant_id: Uuid,
@@ -173,7 +187,10 @@ impl<T: crate::repository::TenantRepository> TenantAdmission for T {
             match self.get_by_id(tenant_id).await {
                 Ok(tenant) if tenant_accepts_principals(&tenant) => Ok(()),
                 Ok(_) => Err(AxiamError::TenantSuspended),
-                Err(AxiamError::NotFound { .. }) => Ok(()),
+                // A tombstoned or never-created tenant admits nobody.
+                Err(AxiamError::NotFound { .. }) => Err(AxiamError::AuthenticationFailed {
+                    reason: "tenant no longer exists".into(),
+                }),
                 Err(other) => Err(other),
             }
         })

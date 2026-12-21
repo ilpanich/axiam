@@ -5,7 +5,7 @@ use axiam_auth::policy::check_complexity;
 use axiam_core::error::AxiamError;
 use axiam_core::models::settings::PasswordPolicy;
 use axiam_core::models::user::{CreateUser, UpdateUser, User, UserStatus};
-use axiam_core::repository::{PaginatedResult, Pagination, ScimTokenRepository, UserRepository};
+use axiam_core::repository::{PaginatedResult, Pagination, UserRepository};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use surrealdb::Connection;
@@ -78,12 +78,33 @@ pub struct CreateUserRequest {
     pub opaque: Option<axiam_core::models::opaque::OpaqueEnrollment>,
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct UpdateUserRequest {
     pub username: Option<String>,
     pub email: Option<String>,
     pub status: Option<UserStatus>,
     pub metadata: Option<serde_json::Value>,
+    /// The caller's current password. Required when a user changes their OWN
+    /// email address — the address a password reset is mailed to — as
+    /// `POST /api/v1/auth/password/change` requires it (SB-08). Ignored on
+    /// every other update, and on an administrator's update of another user.
+    #[serde(default)]
+    pub current_password: Option<String>,
+}
+
+impl std::fmt::Debug for UpdateUserRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpdateUserRequest")
+            .field("username", &self.username)
+            .field("email", &self.email)
+            .field("status", &self.status)
+            .field("metadata", &self.metadata)
+            .field(
+                "current_password",
+                &self.current_password.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 /// Public-safe user representation (no password_hash, no mfa_secret).
@@ -353,13 +374,17 @@ pub async fn get<C: Connection + Clone>(
     params(("user_id" = Uuid, Path, description = "User ID")),
     request_body = UpdateUserRequest,
     responses(
-        (status = 200, description = "User updated", body = UserResponse),
+        (status = 200, description = "User updated. When the email changes (by the user or by an administrator) the new address is sent the verification mail and stays unverified (and receives no password reset) until its link is followed; the previous, verified address is sent an email-change notice", body = UserResponse),
+        (status = 400, description = "`validation_error`, including a self-service email change without `current_password`"),
+        (status = 401, description = "A self-service email change with a wrong `current_password`"),
         (status = 403, description = "Missing `users:update` on another user, or `authorization_denied`: a console sign-in is required and the caller is updating their own account with a token minted for an OAuth2 client"),
         (status = 404, description = "User not found"),
+        (status = 409, description = "`conflict`: `status: Active` was sent for an account with an open account-lock report (resolve the report instead), or the account was deleted or anonymized, which no write changes or reactivates"),
     ),
     security(("bearer" = []))
 )]
 pub async fn update<C: Connection + Clone>(
+    http_req: HttpRequest,
     user: AuthenticatedUser,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
@@ -404,6 +429,21 @@ pub async fn update<C: Connection + Clone>(
         false
     };
 
+    // SB-08 (audit lead N1; maintainer decision D-1): the email is the address
+    // a password reset is mailed to, so changing one's own is a change to how
+    // the account is recovered. It needs the current password, as a password
+    // change does — a session alone must not be able to point recovery at a
+    // mailbox it controls. Checked before anything is written.
+    if email_changed_for_self {
+        crate::handlers::auth::require_step_up(
+            &state,
+            &user,
+            req.current_password.as_deref(),
+            "change the email address of your own account",
+        )
+        .await?;
+    }
+
     let mut input = UpdateUser {
         username: req.username,
         email: req.email,
@@ -429,13 +469,39 @@ pub async fn update<C: Connection + Clone>(
 
     // G-5 (D-52): a status written by an administrator can disable or enable
     // the account, which is a RISC event. What it was is read before the write.
+    //
+    // O-7: so is the address, when the write carries one — read AFTER the
+    // reactor hook above, which may itself have set `email`. The previous
+    // address is told of the change (see `account_lock_reports`).
+    let before = if input.status.is_some() || input.email.is_some() {
+        state.user_repo.get_by_id(scope, target_id).await.ok()
+    } else {
+        None
+    };
+
+    // O-7b (D-a): while an account-lock report is open, only the report's own
+    // unlock reactivates the account (it completes the credential wipe and the
+    // reviewer chooses where the reset goes).
+    if input.status == Some(UserStatus::Active) {
+        crate::handlers::account_lock_reports::refuse_if_open_report(&state, scope, target_id)
+            .await?;
+    }
+
+    // O-7b (D-c): ANY write that changes the address clears its verification,
+    // an administrator's as well as the user's own (SEC-050 above). An
+    // administrator's word is not proof that the new mailbox is the person's:
+    // the new address is sent the first-verification mail below, as on a self
+    // change. A writer that sets the verification itself keeps its value.
+    let email_changed = match (&input.email, &before) {
+        (Some(new_email), Some(before)) => new_email != &before.email,
+        (Some(_), None) => true,
+        _ => false,
+    };
+    if email_changed && input.email_verified_at.is_none() {
+        input.email_verified_at = Some(None);
+    }
     let status_before = match input.status {
-        Some(_) => state
-            .user_repo
-            .get_by_id(scope, target_id)
-            .await
-            .ok()
-            .map(|u| u.status),
+        Some(_) => before.as_ref().map(|u| u.status.clone()),
         None => None,
     };
 
@@ -493,6 +559,39 @@ pub async fn update<C: Connection + Clone>(
         )
         .await;
 
+    // SB-08 (D-1): the new address is verified through the same flow as the
+    // account's first address — a token bound to it, mailed to it, redeemed at
+    // `POST /auth/verify-email`. Until then `email_verified_at` stays unset
+    // (above) and no password reset is mailed to it. Best-effort, as at user
+    // creation: the update is committed, and `resend-verification` mints a
+    // fresh link if this one is lost.
+    if (email_changed_for_self || email_changed) && updated.email_verified_at.is_none() {
+        crate::handlers::email_verification::enqueue_verification_email(
+            &state,
+            updated.tenant_id,
+            updated.id,
+            &updated.email,
+        )
+        .await;
+    }
+
+    // O-7 (SB-08 review L2): the address the account had before the change is
+    // told, with a link that locks the account if its owner did not make the
+    // change. Self-service and administrator changes alike: an administrator's
+    // session can be stolen too, and the person whose recovery address moved
+    // is the one who can tell whether they asked for it. Only a verified
+    // previous address is told (see `notify_previous_address`).
+    if let Some(before) = before.as_ref() {
+        crate::handlers::account_lock_reports::notify_previous_address(
+            &state,
+            before,
+            &updated,
+            user.user_id,
+            &http_req,
+        )
+        .await;
+    }
+
     Ok(HttpResponse::Ok().json(UserResponse::from(updated)))
 }
 
@@ -504,10 +603,12 @@ pub const AUDIT_USER_CERTIFICATES_REVOKED: &str = "user.certificates_revoked";
 
 /// `DELETE /api/v1/users/{user_id}`
 ///
-/// Revokes the account's sessions and its still-active `User` certificates —
-/// those issued for it (`user_id`), and, for a certificate issued without that
-/// binding, those its `metadata.user_id` or subject common name ties to it —
-/// before the account is tombstoned. A revoked certificate goes on its
+/// Ends every credential of the account before it is tombstoned (SB-14):
+/// sessions and refresh tokens, federation links, passkeys, password history,
+/// the OPAQUE record, SCIM provisioning tokens, group memberships and role
+/// assignments, and its still-active `User` certificates — those issued for it
+/// (`user_id`), and, for a certificate issued without that binding, those its
+/// `metadata.user_id` or subject common name ties to it. A revoked certificate goes on its
 /// issuer's revocation list, and on Vault's for a `vault_pki` issuer through
 /// the cleanup job's sweep (#533).
 #[utoipa::path(
@@ -569,68 +670,46 @@ pub async fn delete<C: Connection + Clone>(
     };
     let purged_subject = target.as_ref().map(SsfSubject::from_user);
     let certificates_revoked = with_cause(Some(InitiatingEntity::Admin), async {
-        state
-            .auth_service
-            .revoke_all_sessions(user.tenant_id, target_id)
-            .await?;
-
-        // #533: the account's `User` certificates, by their binding and — for
-        // a certificate issued without one — by the older convention, which
-        // reads the account's username and email. So this runs before the
-        // tombstone overwrites them, and a failure aborts the delete as the
-        // session revocation's does: retried after the tombstone, the
-        // convention would have nothing left to match. R101W1-01: the
-        // convention matches only certificates issued since the account's
-        // `created_at`, under a name no other account holds — so deleting
-        // `Alice` leaves `alice`'s certificate alone.
+        // SB-14 (audit lead N12): every credential of the account ends here,
+        // through the routine the SCIM delete and the Art. 17 purge also run
+        // (`axiam_core::subject_credentials`): sessions and refresh tokens,
+        // federation links, passkeys, password history, the OPAQUE record
+        // (a password equivalent this delete used to leave), SCIM
+        // provisioning tokens, group memberships and role assignments, and
+        // the account's `User` certificates (#533) — by their binding and,
+        // for a certificate issued without one, by the account's names. These
+        // are the same stores an erasure clears, deliberately so: an
+        // administrator's Delete and a data subject's erasure must not leave
+        // different residue.
         //
-        // R101W1-09 (c): an account that does not exist revokes nothing — the
+        // BEFORE the tombstone, and fail-closed: the certificate convention
+        // reads the names the tombstone overwrites, and a failure aborts the
+        // delete — retried on a row that is still there — rather than leaving
+        // a deleted account with a live credential. R101W1-01: the convention
+        // matches only certificates issued since the account's `created_at`,
+        // under a name no other account holds.
+        //
+        // R101W1-09 (c): an account that does not exist ends nothing — the
         // delete below answers 404, and a `404` must not have revoked the
         // certificates whose `metadata.user_id` happens to name the id.
-        use axiam_core::repository::CertificateRepository as _;
         let mut certificates_revoked = match target.as_ref() {
             Some(t) => {
-                state
-                    .pki
-                    .cert_repo
-                    .revoke_user_certificates(
-                        user.tenant_id,
-                        target_id,
-                        &t.username,
-                        &t.email,
-                        t.created_at,
-                    )
+                crate::subject_credentials::end_account_credentials(&state, t)
                     .await?
+                    .certificates_revoked
             }
             None => 0,
         };
 
         state.user_repo.delete(user.tenant_id, target_id).await?;
 
-        // R101W1-09 (b): an issuance bound to this account that read it alive
-        // before the tombstone may have stored its certificate after the
-        // revocation above ran. Once more, now that the tombstone is written,
-        // by the binding and `metadata.user_id` only (the names are gone):
-        // an issuance that stores its row after this pass reads the account
-        // back afterwards, finds it deleted and revokes the row itself
-        // (`handlers::certificates`). Best effort — the account is deleted
-        // either way, and the window this closes is one request wide.
+        // R101W1-09 (b): a certificate an issuance stored after the pass
+        // above; an issuance that stores its row after this one reads the
+        // account back afterwards, finds it deleted and revokes the row
+        // itself (`handlers::certificates`).
         if let Some(t) = target.as_ref() {
-            match state
-                .pki
-                .cert_repo
-                .revoke_user_certificates(user.tenant_id, target_id, "", "", t.created_at)
-                .await
-            {
-                Ok(late) => certificates_revoked += late,
-                Err(error) => tracing::error!(
-                    tenant_id = %user.tenant_id,
-                    user_id = %target_id,
-                    %error,
-                    "a certificate issued while the account was being deleted could not be \
-                     revoked; revoke the account's certificates by id"
-                ),
-            }
+            certificates_revoked +=
+                crate::subject_credentials::revoke_late_certificates(&state, t).await;
         }
 
         if let Some(subject) = purged_subject {
@@ -648,216 +727,16 @@ pub async fn delete<C: Connection + Clone>(
     // their issuers' lists already; a `vault_pki` issuer's list in Vault is
     // the cleanup job's `vault_revocation` sweep's to update, as it is for
     // directory linking's bulk revocation.
-    if certificates_revoked > 0 {
-        use axiam_core::models::audit::{AuditOutcome, CreateAuditLogEntry};
-        use axiam_core::repository::AuditLogRepository as _;
-        if let Err(error) = state
-            .audit_repo
-            .append(CreateAuditLogEntry {
-                tenant_id: user.tenant_id,
-                actor_id: user.user_id,
-                actor_type: axiam_core::models::audit::ActorType::User,
-                action: AUDIT_USER_CERTIFICATES_REVOKED.to_string(),
-                resource_id: Some(target_id),
-                outcome: AuditOutcome::Success,
-                ip_address: client_ip(&http_req),
-                metadata: Some(serde_json::json!({
-                    "user_id": target_id,
-                    "certificates_revoked": certificates_revoked,
-                    "cause": "user_deleted",
-                })),
-                organization_id: None,
-            })
-            .await
-        {
-            tracing::error!(
-                tenant_id = %user.tenant_id,
-                user_id = %target_id,
-                %error,
-                "the certificates a user deletion revoked could not be audited"
-            );
-        }
-    }
-
-    // Erase the personal data held OUTSIDE the user row.
-    //
-    // The row itself is anonymised by `user_repo.delete` above, but a user's
-    // personal data is not all in one table. A passkey is a registered
-    // authenticator bound to a person; a federation link is their identifier at
-    // an external provider; password history is a chain of hashes of secrets
-    // they chose. Leaving any of those behind means the account is "deleted"
-    // and the data is not, which is the distinction erasure is entirely about.
-    //
-    // These are the same tables `axiam-server`'s Art. 17 purge clears, and
-    // deliberately so: an administrator's Delete and a data subject's erasure
-    // request must not leave different residue.
-    //
-    // Best-effort with a warning each, like the graph cleanup below: the account
-    // can no longer authenticate by this point, so a row that outlives it grants
-    // nothing and is a cleanup task rather than an open door. Failing the
-    // response instead would invite a retry that 404s on the already-erased row.
-    {
-        use axiam_core::repository::{
-            FederationLinkRepository as _, PasswordHistoryRepository as _,
-            WebauthnCredentialRepository as _,
-        };
-
-        match state
-            .webauthn
-            .webauthn_credential_repo
-            .list_by_user(user.tenant_id, target_id)
-            .await
-        {
-            Ok(creds) => {
-                for cred in creds {
-                    if let Err(e) = state
-                        .webauthn
-                        .webauthn_credential_repo
-                        .delete(user.tenant_id, cred.id)
-                        .await
-                    {
-                        tracing::warn!(
-                            error = %e, user_id = %target_id, credential_id = %cred.id,
-                            "could not delete a deleted user's passkey"
-                        );
-                    }
-                }
-            }
-            Err(e) => tracing::warn!(
-                error = %e, user_id = %target_id,
-                "could not list a deleted user's passkeys"
-            ),
-        }
-
-        match state
-            .federation
-            .federation_link_repo
-            .get_by_user_id(user.tenant_id, target_id)
-            .await
-        {
-            Ok(links) => {
-                for link in links {
-                    if let Err(e) = state
-                        .federation
-                        .federation_link_repo
-                        .delete(user.tenant_id, link.id)
-                        .await
-                    {
-                        tracing::warn!(
-                            error = %e, user_id = %target_id, link_id = %link.id,
-                            "could not delete a deleted user's federation link"
-                        );
-                    }
-                }
-            }
-            Err(e) => tracing::warn!(
-                error = %e, user_id = %target_id,
-                "could not list a deleted user's federation links"
-            ),
-        }
-
-        // `keep_count = 0` prunes the whole chain.
-        if let Err(e) = state
-            .password_history_repo
-            .prune(user.tenant_id, target_id, 0)
-            .await
-        {
-            tracing::warn!(
-                error = %e, user_id = %target_id,
-                "could not prune a deleted user's password history"
-            );
-        }
-    }
-
-    // Strip the authorization graph: group memberships first, then the direct
-    // role assignments that remain once inherited ones have gone with the
-    // membership. A tombstone still reachable through `member_of` would keep
-    // appearing in group-member listings and, worse, keep contributing live
-    // authorization paths.
-    //
-    // Best-effort, unlike the session revocation above: the account can no
-    // longer authenticate at all by this point, so a leftover edge grants
-    // nothing. Reporting a completed delete as a failure would invite a retry
-    // that 404s on the already-tombstoned row.
-    use axiam_core::repository::{GroupRepository as _, RoleRepository as _};
-    match state
-        .group_repo
-        .get_user_groups(user.tenant_id, target_id)
-        .await
-    {
-        Ok(groups) => {
-            for group in groups {
-                if let Err(e) = state
-                    .group_repo
-                    .remove_member(user.tenant_id, target_id, group.id)
-                    .await
-                {
-                    tracing::warn!(
-                        error = %e,
-                        tenant_id = %user.tenant_id,
-                        user_id = %target_id,
-                        group_id = %group.id,
-                        "could not remove a deleted user from a group"
-                    );
-                }
-            }
-        }
-        Err(e) => tracing::warn!(
-            error = %e,
-            user_id = %target_id,
-            "could not list the deleted user's groups"
-        ),
-    }
-    match state
-        .role_repo
-        .get_user_role_assignments(user.tenant_id, target_id)
-        .await
-    {
-        Ok(assignments) => {
-            for a in assignments {
-                if let Err(e) = state
-                    .role_repo
-                    .unassign_from_user(user.tenant_id, target_id, a.role.id, a.resource_id)
-                    .await
-                {
-                    tracing::warn!(
-                        error = %e,
-                        tenant_id = %user.tenant_id,
-                        user_id = %target_id,
-                        role_id = %a.role.id,
-                        "could not unassign a role from a deleted user"
-                    );
-                }
-            }
-        }
-        Err(e) => tracing::warn!(
-            error = %e,
-            user_id = %target_id,
-            "could not list the deleted user's role assignments"
-        ),
-    }
-
-    // A SCIM provisioning token authenticates *as* this user, so deleting them
-    // without clearing their tokens would leave a year-long credential naming a
-    // principal that no longer exists. The resolver would refuse it on the
-    // bound-user check, but relying on that would make the credential's
-    // liveness depend on a lookup rather than on the row being gone.
-    // Best-effort: a delete that already succeeded must not be reported as a
-    // failure because the cleanup did not.
-    if let Err(e) = state
-        .scim_token_repo
-        .delete_for_user(user.tenant_id, target_id)
-        .await
-    {
-        tracing::warn!(
-            target: "axiam::audit",
-            event = "scim.token_cleanup_failed",
-            tenant_id = %user.tenant_id,
-            user_id = %target_id,
-            error = %e,
-            "could not remove SCIM provisioning tokens for a deleted user"
-        );
-    }
+    crate::subject_credentials::audit_certificates_revoked(
+        &state,
+        user.tenant_id,
+        user.user_id,
+        client_ip(&http_req),
+        target_id,
+        certificates_revoked,
+        "user_deleted",
+    )
+    .await;
 
     // D7 (REVOCATION — security critical): the subject no longer exists, so every
     // cached `Allow` naming it is now a decision about a deleted principal. Flush
@@ -885,6 +764,12 @@ pub async fn delete<C: Connection + Clone>(
 ///
 /// Resets a locked user account: clears `locked_until`, resets
 /// `failed_login_attempts` to 0, and sets status back to `Active`.
+///
+/// Refused (`409`) while the account has an open account-lock report (O-7b,
+/// D-a): that lock is lifted only by the report's own unlock.
+///
+/// Refused (`409`) for a deleted or anonymized account too (SB-14, audit lead
+/// N12): the repository refuses to write a status over a tombstone.
 #[utoipa::path(
     post,
     path = "/api/v1/users/{user_id}/unlock",
@@ -893,6 +778,7 @@ pub async fn delete<C: Connection + Clone>(
     responses(
         (status = 200, description = "User unlocked", body = UserResponse),
         (status = 404, description = "User not found"),
+        (status = 409, description = "`conflict`: the account has an open account-lock report (resolve it with `POST /api/v1/account-lock-reports/{id}/unlock`), or the account was deleted or anonymized and cannot be reactivated"),
     ),
     security(("bearer" = []))
 )]
@@ -907,6 +793,8 @@ pub async fn unlock<C: Connection + Clone>(
         .await?;
     let user_id = path.into_inner();
     let tenant_id = auth_user.tenant_id;
+    crate::handlers::account_lock_reports::refuse_if_open_report(&state, tenant_id, user_id)
+        .await?;
 
     let update = UpdateUser {
         failed_login_attempts: Some(0),

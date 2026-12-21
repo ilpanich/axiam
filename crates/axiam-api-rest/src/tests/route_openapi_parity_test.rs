@@ -47,6 +47,14 @@ const AUTHENTICATED_SELF_SERVICE_PATHS: &[&str] = &[
     // constant 200 (or it would disclose which addresses have accounts), which
     // made the profile button report success while nothing happened.
     "/api/v1/users/me/resend-verification",
+    // U-2b — linking a provider to the caller's OWN account: the caller acts
+    // on their own record only (and re-enters their password to start), so
+    // there is no capability for an operator to grant or withhold.
+    "/api/v1/users/me/federation-links",
+    "/api/v1/users/me/federation-links/start",
+    "/api/v1/users/me/federation-links/complete",
+    "/api/v1/users/me/federation-links/native",
+    "/api/v1/users/me/federation-links/{link_id}",
     // Federation OIDC account-linking (authenticated user, no role permission)
     "/api/v1/federation/oidc/authorize",
     // Federation SAML SP-initiated AuthnRequest (authenticated user, no role

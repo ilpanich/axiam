@@ -605,7 +605,7 @@ jobs:
         uses: ./.github/actions/docker-hub-mirror
         with:
           username: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
-          token: ${{ secrets.DOCKERHUB_TOKEN }}
+          token: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
       # Measured on a failing run: after `cargo test --workspace` the runner
       # had 4.4G free of 145G and `target/` alone was 104G; the next feature
@@ -1050,7 +1050,7 @@ jobs:
         uses: ./.github/actions/docker-hub-mirror
         with:
           username: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
-          token: ${{ secrets.DOCKERHUB_TOKEN }}
+          token: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
       - name: Start backend services (built from PR source)
         # --build forces the server image to be built from this PR's source code.

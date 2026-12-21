@@ -325,7 +325,26 @@ async fn run_oidc_sso_for(
     outcome: ReactorOutcome,
     linked_status: Option<axiam_core::models::user::UserStatus>,
 ) -> OidcOutcome {
+    run_oidc_sso_with(outcome, linked_status, false).await
+}
+
+/// [`run_oidc_sso_for`], optionally in an organisation that enforces MFA
+/// (SB-09, N4).
+async fn run_oidc_sso_with(
+    outcome: ReactorOutcome,
+    linked_status: Option<axiam_core::models::user::UserStatus>,
+    enforce_mfa: bool,
+) -> OidcOutcome {
     let (db, org_id, tenant_id) = setup_db().await;
+    if enforce_mfa {
+        use axiam_core::repository::SettingsRepository;
+        let mut defaults = axiam_core::models::settings::system_defaults();
+        defaults.mfa_enforced = true;
+        axiam_db::repository::SurrealSettingsRepository::new(db.clone())
+            .set_org_settings(org_id, defaults)
+            .await
+            .expect("enforce MFA for the organisation");
+    }
     let auth = test_auth_config();
 
     let idp = MockServer::start().await;
@@ -562,6 +581,27 @@ async fn an_allowing_reactor_leaves_an_oidc_sso_sign_in_unchanged() {
     );
 }
 
+/// **SB-09 (N4, D-5).** The federated carve-out stays: a sign-in that really
+/// came from the identity provider is not held at MFA setup, because the
+/// provider performed the second factor. Only the *local* password sign-in of a
+/// linked account is held (see `axiam-scim`'s `federated_account_local_mfa_test`).
+#[actix_rt::test]
+async fn an_oidc_sso_sign_in_of_a_linked_account_skips_the_mfa_setup_token() {
+    let out = run_oidc_sso_with(
+        ReactorOutcome::Allow,
+        Some(axiam_core::models::user::UserStatus::Active),
+        true,
+    )
+    .await;
+
+    assert_eq!(
+        out.status, 200,
+        "a federated sign-in is not held at MFA setup, even when the org enforces MFA"
+    );
+    assert!(out.has_access_cookie, "the federated session is issued");
+    assert_eq!(out.sessions, 1);
+}
+
 /// **F4 P23W1-04.** A suspended account is not signed back in by its identity
 /// provider. Locking or deactivating a user in AXIAM — by hand, or through
 /// SCIM `active: false` — leaves the upstream account untouched, and the
@@ -713,6 +753,7 @@ mod saml {
                     BINDING.as_bytes(),
                 ))),
                 reauthenticate_after: None,
+                link_user_id: None,
             })
             .await
             .expect("seed federation_login_state");
@@ -835,6 +876,7 @@ mod saml {
                     BINDING.as_bytes(),
                 ))),
                 reauthenticate_after: None,
+                link_user_id: None,
             })
             .await
             .expect("seed federation_login_state");

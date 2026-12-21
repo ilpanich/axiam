@@ -203,6 +203,18 @@ async fn reset_requests_sent_together_never_exceed_the_cap_and_leave_one_live_li
     for round in 0..ROUNDS {
         let email = format!("reset-{round}@example.com");
         let user_id = account(&w, &email).await;
+        // A reset is mailed only to a verified address (SB-08).
+        SurrealUserRepository::new(w.db.clone())
+            .update(
+                w.tenant_id,
+                user_id,
+                axiam_core::models::user::UpdateUser {
+                    email_verified_at: Some(Some(chrono::Utc::now())),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
         let svc = Arc::new(PasswordResetService::new(
             SurrealUserRepository::new(w.db.clone()),
             RacingResets {

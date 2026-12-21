@@ -29,10 +29,9 @@ use axiam_core::repository::{
     AmqpNonceRepository, AssertionReplayRepository, AuditLogFilter, AuditLogRepository,
     ConsentRepository, ErasureProofRepository, ExportJobRepository, FederationLinkRepository,
     FederationLoginStateRepository, GroupRepository, MailPublisher, Pagination,
-    PasswordHistoryRepository, PendingSamlRequestRepository, ProviderIdTokenReplayRepository,
-    RoleRepository, SamlLogoutRunRepository, SamlSpSessionRepository, SessionRepository,
-    SsfEventBufferRepository, SsoHandoffCodeRepository, TenantRepository, UserRepository,
-    WebauthnCredentialRepository,
+    PendingSamlRequestRepository, ProviderIdTokenReplayRepository, RoleRepository,
+    SamlLogoutRunRepository, SamlSpSessionRepository, SessionRepository, SsfEventBufferRepository,
+    SsoHandoffCodeRepository, TenantRepository, UserRepository, WebauthnCredentialRepository,
 };
 use axiam_db::repository::PurgeClaimOutcome;
 use axiam_db::{
@@ -130,6 +129,10 @@ pub struct CleanupTask<C: Connection> {
     // #533: the erased account's `User` certificates are revoked (never
     // deleted: their issuers' revocation lists are computed from the rows).
     cert_repo: Arc<axiam_db::SurrealCertificateRepository<C>>,
+    // SB-14 (N13): the erased account's OPAQUE record and SCIM provisioning
+    // tokens are deleted before its erasure is certified.
+    opaque_repo: Arc<axiam_db::SurrealOpaqueCredentialRepository<C>>,
+    scim_token_repo: Arc<axiam_db::SurrealScimTokenRepository<C>>,
     // GDPR export sweep (D-12).
     export_job_repo: Arc<SurrealExportJobRepository<C>>,
     consent_repo: Arc<SurrealConsentRepository<C>>,
@@ -196,6 +199,11 @@ pub struct CleanupTask<C: Connection> {
     /// #638: the shared rate-limit table, whose stale buckets the
     /// `rate_limit_bucket` sweep removes. `None` runs no sweep.
     rate_limit_bucket_repo: Option<Arc<axiam_db::SurrealRateLimitBucketRepository<C>>>,
+    /// O-7b (L5): the email-change notices, whose used or expired rows the
+    /// `email_change_notice` sweep removes once they have been dead for
+    /// [`axiam_core::models::account_lock_report::EMAIL_CHANGE_NOTICE_RETENTION_DAYS`].
+    /// `None` runs no sweep.
+    email_change_notice_repo: Option<Arc<axiam_db::SurrealAccountLockReportRepository<C>>>,
     /// T-470: forwards to Vault the revocations of `vault_pki` leaves it does
     /// not have yet, as the `vault_revocation` job. `None` runs no sweep.
     vault_revocations: Option<Arc<VaultRevocationForwarder<C>>>,
@@ -3011,6 +3019,8 @@ struct ErasureUnit<C: Connection> {
     role_repo: Arc<SurrealRoleRepository<C>>,
     permission_repo: Arc<axiam_db::SurrealPermissionRepository<C>>,
     cert_repo: Arc<axiam_db::SurrealCertificateRepository<C>>,
+    opaque_repo: Arc<axiam_db::SurrealOpaqueCredentialRepository<C>>,
+    scim_token_repo: Arc<axiam_db::SurrealScimTokenRepository<C>>,
     audit_repo: Arc<SurrealAuditLogRepository<C>>,
     erasure_proof_repo: Arc<SurrealErasureProofRepository<C>>,
     user_repo: Arc<SurrealUserRepository<C>>,
@@ -3108,68 +3118,82 @@ impl<C: Connection> ErasureUnit<C> {
         .await
     }
 
-    /// Steps (a)…(b4): sessions, federation links, credentials, the
-    /// authorization graph and the account's certificates. Returns how many
-    /// certificates were revoked.
+    /// Steps (a)…(b4): every credential of the account, through the routine
+    /// the administrator's delete and the SCIM delete also run (SB-14,
+    /// `axiam_core::subject_credentials`): sessions and OAuth2 refresh tokens,
+    /// federation links, passkeys, password history, the OPAQUE record and
+    /// SCIM provisioning tokens (N13: both used to survive a certified
+    /// erasure), the authorization graph, and the account's certificates.
+    /// Fail-closed: the erasure proof is never written while any of them
+    /// remains — an error leaves the account due, and every step is
+    /// idempotent. Returns how many certificates were revoked.
     async fn prepare(&self, user: &axiam_core::models::user::User) -> Result<u64, AxiamError> {
-        let (user_id, tenant_id) = (user.id, user.tenant_id);
-        // (a) Revoke all sessions and OAuth2 refresh tokens, then delete the
-        // refresh-token rows (#753): they name the user, the client and the
-        // device key. Both are idempotent, so a re-entered erasure is safe.
+        Ok(
+            axiam_core::subject_credentials::end_subject_credentials(self, user)
+                .await?
+                .certificates_revoked,
+        )
+    }
+}
+
+/// The erasure's stores for the credential routine, with three steps of its
+/// own: (a) also deletes the refresh-token rows (#753), (b3) writes the
+/// network-role audit rows and flushes the cached decisions (#758, #802), and
+/// (b4) also clears the certificates' `metadata` (R101W1-05).
+impl<C: Connection> axiam_core::subject_credentials::SubjectCredentialStores for ErasureUnit<C> {
+    type Certificates = axiam_db::SurrealCertificateRepository<C>;
+    type Passkeys = SurrealWebauthnCredentialRepository<C>;
+    type FederationLinks = SurrealFederationLinkRepository<C>;
+    type PasswordHistory = SurrealPasswordHistoryRepository<C>;
+    type Groups = SurrealGroupRepository<C>;
+    type Roles = SurrealRoleRepository<C>;
+    type Opaque = axiam_db::SurrealOpaqueCredentialRepository<C>;
+    type ScimTokens = axiam_db::SurrealScimTokenRepository<C>;
+
+    fn certificates(&self) -> &Self::Certificates {
+        &self.cert_repo
+    }
+    fn passkeys(&self) -> &Self::Passkeys {
+        &self.webauthn_repo
+    }
+    fn federation_links(&self) -> &Self::FederationLinks {
+        &self.federation_link_repo
+    }
+    fn password_history(&self) -> &Self::PasswordHistory {
+        &self.password_history_repo
+    }
+    fn groups(&self) -> &Self::Groups {
+        &self.group_repo
+    }
+    fn roles(&self) -> &Self::Roles {
+        &self.role_repo
+    }
+    fn opaque_records(&self) -> &Self::Opaque {
+        &self.opaque_repo
+    }
+    fn scim_tokens(&self) -> &Self::ScimTokens {
+        &self.scim_token_repo
+    }
+
+    /// (a) Revoke all sessions and OAuth2 refresh tokens, then delete the
+    /// refresh-token rows (#753): they name the user, the client and the
+    /// device key.
+    async fn revoke_sessions(&self, tenant_id: Uuid, user_id: Uuid) -> Result<(), AxiamError> {
         self.auth_svc
             .revoke_all_sessions(tenant_id, user_id)
             .await?;
         erase_oauth2_refresh_tokens(self.refresh_token_repo.as_ref(), tenant_id, user_id).await?;
+        Ok(())
+    }
 
-        // (b) Hard-delete federation identity links.
-        match self
-            .federation_link_repo
-            .get_by_user_id(tenant_id, user_id)
-            .await
-        {
-            Ok(links) => {
-                for link in links {
-                    if let Err(e) = self.federation_link_repo.delete(tenant_id, link.id).await {
-                        tracing::warn!(
-                            error = %e,
-                            %tenant_id,
-                            link_id = %link.id,
-                            "cleanup: failed to delete expired federation link; will retry next cycle"
-                        );
-                    }
-                }
-            }
-            Err(e) => {
-                tracing::warn!(error = ?e, user_id = %user_id, "failed to list federation links for purge");
-            }
-        }
-
-        // (b2) Hard-delete stored credential material (SEC-056). Done with `?`
-        // (fail-closed): erasure must not be certified while a user's passkeys or
-        // password hashes remain. A transient failure aborts the purge and it is
-        // retried next sweep — every step here is idempotent.
-        let webauthn_creds = self.webauthn_repo.list_by_user(tenant_id, user_id).await?;
-        for cred in webauthn_creds {
-            self.webauthn_repo.delete(tenant_id, cred.id).await?;
-        }
-        // Prune the entire password-history chain (keep_count = 0 deletes all).
-        self.password_history_repo
-            .prune(tenant_id, user_id, 0)
-            .await?;
-
-        // (b3) Prune authorization-graph edges so the anonymized row is left as
-        // an isolated tombstone — no dangling `member_of` / `has_role` relations
-        // skewing group-member queries or leaving live authorization paths.
-        // Remove group memberships first so the subsequent role pass only sees
-        // the user's *direct* has_role edges (inherited ones vanish with the
-        // membership). Fail-closed (`?`): the tombstone must not be created while
-        // graph edges survive; every delete is idempotent and retried on failure.
-        let groups = self.group_repo.get_user_groups(tenant_id, user_id).await?;
-        for group in groups {
-            self.group_repo
-                .remove_member(tenant_id, user_id, group.id)
-                .await?;
-        }
+    /// (b3) The direct role assignments left once the group memberships have
+    /// gone, with an audit row per network role and the subject's cached
+    /// decisions flushed.
+    async fn remove_role_assignments(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+    ) -> Result<(), AxiamError> {
         remove_erased_users_roles(
             self.role_repo.as_ref(),
             self.permission_repo.as_ref(),
@@ -3179,13 +3203,17 @@ impl<C: Connection> ErasureUnit<C> {
             user_id,
         )
         .await?;
+        Ok(())
+    }
 
-        // (b4) Revoke the account's `User` certificates (#533) and clear their
-        // `metadata` (R101W1-05), while its username and email — which the
-        // convention for a certificate issued without a `user_id` reads — are
-        // still on the row. Fail-closed, like the steps above; idempotent (an
-        // already revoked row is not matched, a cleared one is not rewritten).
-        revoke_erased_users_certificates(self.cert_repo.as_ref(), user).await
+    /// (b4) Revoke the account's `User` certificates (#533) and clear their
+    /// `metadata` (R101W1-05), while its username and email are still on
+    /// the row.
+    async fn revoke_certificates(
+        &self,
+        account: &axiam_core::models::user::User,
+    ) -> Result<u64, AxiamError> {
+        revoke_erased_users_certificates(self.cert_repo.as_ref(), account).await
     }
 }
 
@@ -3256,6 +3284,10 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
         // `audit_retention` is: an erasure that silently skipped the account's
         // certificates is the omission this exists to make impossible.
         cert_repo: Arc<axiam_db::SurrealCertificateRepository<C>>,
+        // SB-14 (N13) — required for the same reason: an erasure certified
+        // while a password equivalent or a provisioning token survives.
+        opaque_repo: Arc<axiam_db::SurrealOpaqueCredentialRepository<C>>,
+        scim_token_repo: Arc<axiam_db::SurrealScimTokenRepository<C>>,
         export_job_repo: Arc<SurrealExportJobRepository<C>>,
         consent_repo: Arc<SurrealConsentRepository<C>>,
         tenant_repo: Arc<SurrealTenantRepository<C>>,
@@ -3309,6 +3341,8 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             webauthn_repo,
             password_history_repo,
             cert_repo,
+            opaque_repo,
+            scim_token_repo,
             export_job_repo,
             consent_repo,
             tenant_repo,
@@ -3334,6 +3368,7 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             scim_reconciliation: None,
             ciba_request_repo: None,
             rate_limit_bucket_repo: None,
+            email_change_notice_repo: None,
             vault_revocations: None,
             last_orphan_scan: None,
             step_for_tests: None,
@@ -3362,6 +3397,19 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
         repo: Arc<axiam_db::SurrealRateLimitBucketRepository<C>>,
     ) -> Self {
         self.rate_limit_bucket_repo = Some(repo);
+        self
+    }
+
+    /// Sweep the email-change notices (O-7b, L5), as the `email_change_notice`
+    /// job: see [`Self::sweep_email_change_notices`].
+    ///
+    /// A builder step for the reason [`Self::with_ssf`] is one.
+    #[must_use]
+    pub fn with_email_change_notices(
+        mut self,
+        repo: Arc<axiam_db::SurrealAccountLockReportRepository<C>>,
+    ) -> Self {
+        self.email_change_notice_repo = Some(repo);
         self
     }
 
@@ -3709,6 +3757,18 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
         if self.stop_requested() {
             return;
         }
+        // O-7b (L5): email-change notices used or expired more than thirty
+        // days ago. DEBUG: such a notice is one no redemption accepts.
+        Self::record(
+            &self.job_health,
+            "email_change_notice",
+            self.sweep_email_change_notices().await,
+            tracing::Level::DEBUG,
+        );
+
+        if self.stop_requested() {
+            return;
+        }
         // T-470: a `vault_pki` leaf revoked in AXIAM whose
         // revocation Vault does not have yet — a revoke request
         // could not reach it, or the revocation came from a bulk
@@ -4018,6 +4078,25 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
         .await
     }
 
+    /// Delete the email-change notices used or expired more than
+    /// [`axiam_core::models::account_lock_report::EMAIL_CHANGE_NOTICE_RETENTION_DAYS`]
+    /// ago (O-7b, L5).
+    ///
+    /// A size and data-minimisation bound, not a correctness one: redemption
+    /// refuses a used or expired notice inside its own write, and the mail
+    /// consumer drops a notice message whose record is used or gone. The
+    /// reports the notices filed are kept. `Ok(0)` without the repository.
+    async fn sweep_email_change_notices(&self) -> Result<u64, AxiamError> {
+        use axiam_core::repository::AccountLockReportRepository as _;
+        let Some(repo) = &self.email_change_notice_repo else {
+            return Ok(0);
+        };
+        let retention = chrono::Duration::days(
+            axiam_core::models::account_lock_report::EMAIL_CHANGE_NOTICE_RETENTION_DAYS,
+        );
+        repo.sweep_notices(Utc::now() - retention).await
+    }
+
     /// Remove the shared rate-limit table's stale buckets (#638), as the
     /// `rate_limit_bucket` job. A size bound, not a correctness one: see
     /// [`sweep_rate_limit_buckets`]. `Ok(0)` without the repository.
@@ -4237,6 +4316,8 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             role_repo: Arc::clone(&self.role_repo),
             permission_repo: Arc::clone(&self.permission_repo),
             cert_repo: Arc::clone(&self.cert_repo),
+            opaque_repo: Arc::clone(&self.opaque_repo),
+            scim_token_repo: Arc::clone(&self.scim_token_repo),
             audit_repo: Arc::clone(&self.audit_repo),
             erasure_proof_repo: Arc::clone(&self.erasure_proof_repo),
             user_repo: Arc::clone(&self.user_repo),
@@ -5241,6 +5322,8 @@ mod w1_failure_arm_tests {
             Arc::new(SurrealWebauthnCredentialRepository::new(db.clone())),
             Arc::new(SurrealPasswordHistoryRepository::new(db.clone())),
             Arc::new(SurrealCertificateRepository::new(db.clone())),
+            Arc::new(axiam_db::SurrealOpaqueCredentialRepository::new(db.clone())),
+            Arc::new(axiam_db::SurrealScimTokenRepository::new(db.clone())),
             Arc::new(SurrealExportJobRepository::new(db.clone())),
             Arc::new(SurrealConsentRepository::new(db.clone())),
             Arc::new(SurrealTenantRepository::new(db.clone())),
@@ -5339,6 +5422,107 @@ mod w1_failure_arm_tests {
             0,
             "nothing is left due"
         );
+    }
+
+    /// N13 (SB-14): the Art. 17 sweep certifies an erasure only once every
+    /// credential of the account is gone, the OPAQUE record (a password
+    /// equivalent) and the SCIM provisioning tokens included, and the
+    /// anonymized row cannot be written back to `Active` afterwards.
+    ///
+    /// Every part is observed before anything is asserted, so a run on the
+    /// unfixed code reports all of them at once.
+    #[tokio::test]
+    async fn n13_the_erasure_proof_is_written_only_once_every_credential_is_gone() {
+        use axiam_core::models::opaque::{
+            CreateOpaqueCredential, OpaqueKsf, OpaqueKsfParams, OpaqueSuite,
+        };
+        use axiam_core::models::scim_token::CreateScimToken;
+        use axiam_core::models::user::{UpdateUser, UserStatus};
+        use axiam_core::repository::{OpaqueCredentialRepository, ScimTokenRepository};
+
+        let db = migrated_db().await;
+        let tenant_id = Uuid::new_v4();
+        let user = due_user(&db, tenant_id, "n13_account").await;
+        let opaque = axiam_db::SurrealOpaqueCredentialRepository::new(db.clone());
+        opaque
+            .upsert(CreateOpaqueCredential {
+                tenant_id,
+                user_id: user.id,
+                credential_identifier: "ab".repeat(32),
+                suite: OpaqueSuite::default(),
+                ksf_params: OpaqueKsfParams::defaults_for(OpaqueKsf::Argon2id),
+                record: "cd".repeat(192),
+            })
+            .await
+            .expect("an OPAQUE record");
+        let scim_tokens = axiam_db::SurrealScimTokenRepository::new(db.clone());
+        scim_tokens
+            .create(CreateScimToken {
+                tenant_id,
+                user_id: user.id,
+                name: "idp".into(),
+                token_hash: "ef".repeat(32),
+                created_by: user.id,
+                expires_at: Utc::now() + chrono::TimeDelta::days(30),
+            })
+            .await
+            .expect("a SCIM token");
+
+        let purged = task(&db, Some(PEPPER))
+            .sweep_pending_purges()
+            .await
+            .expect("the sweep runs");
+        let proofs = SurrealErasureProofRepository::new(db.clone());
+        let proof_written = write_erasure_proof(&proofs, tenant_id, user.id, "p", Utc::now())
+            .await
+            .is_err_and(|e| is_existing_proof(&e));
+        let record_left = opaque.get_by_user(tenant_id, user.id).await.is_ok();
+        let tokens_left = scim_tokens
+            .list_for_tenant(tenant_id)
+            .await
+            .expect("list tokens")
+            .into_iter()
+            .filter(|t| t.user_id == user.id)
+            .count();
+        let users = SurrealUserRepository::new(db.clone());
+        let reactivated = users
+            .update(
+                tenant_id,
+                user.id,
+                UpdateUser {
+                    status: Some(UserStatus::Active),
+                    ..Default::default()
+                },
+            )
+            .await
+            .is_ok();
+        let status_after = users
+            .get_by_id(tenant_id, user.id)
+            .await
+            .expect("the row stays")
+            .status;
+
+        let observed = (
+            purged,
+            proof_written,
+            record_left,
+            tokens_left,
+            reactivated,
+            status_after.clone(),
+        );
+        eprintln!(
+            "n13 observed (purged, proof, opaque record left, scim tokens left, \
+             status write accepted, status): {observed:?}"
+        );
+        assert_eq!(purged, 1, "the due account was erased");
+        assert!(proof_written, "the erasure proof was written");
+        assert!(
+            !record_left,
+            "no OPAQUE record survives a certified erasure"
+        );
+        assert_eq!(tokens_left, 0, "no SCIM token survives a certified erasure");
+        assert!(!reactivated, "an anonymized account cannot be set Active");
+        assert_eq!(status_after, UserStatus::Anonymized);
     }
 
     /// Without the pepper the sweep skips the erasure: nothing is touched.

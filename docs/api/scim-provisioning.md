@@ -102,6 +102,20 @@ Anything outside these paths — a complex `emails[type eq "work"].value`
 path, an unrecognized op — returns `400` with `scimType: invalidPath` or
 `invalidValue`.
 
+### Request limits
+
+Every `/scim/v2` route refuses a JSON body larger than **64 KiB** with `413`
+in the SCIM error envelope (no `scimType`: RFC 7644 §3.12 defines none for
+`413`), the same bound the `/api/v1` scopes apply. A Group
+`PATCH` may carry at most **100 operations** and **1,000 member changes**
+(one per `members` value entry, plus one per value-less `remove` or
+`replace`); beyond either, the response is `400` with `scimType: tooMany` and
+nothing is applied. Repeated member ids are collapsed before any database
+work (the last action on an id wins, and a value-less `remove` or `replace`
+discards every earlier member action), so a client that re-sends the same id
+costs one repository call. IdPs that push large groups should batch their
+member changes across several requests.
+
 ## Authentication and tenant scoping
 
 `/scim/v2/*` uses the same bearer-token authentication as every other
@@ -179,6 +193,18 @@ live session **and** every OAuth2 refresh token the target holds, in addition
 to flushing the authorization decision cache. Before this was fixed
 (SEC-098), only the decision cache was flushed, so an account deactivated by
 an IdP's offboarding job kept a spendable refresh token.
+
+`DELETE /scim/v2/Users/{id}` ends **every** credential of the account before
+the row is tombstoned, through the same routine as the administrator's
+`DELETE /api/v1/users/{id}` (SB-14): besides sessions and refresh tokens, its
+federation links, passkeys, password history, OPAQUE record and SCIM
+provisioning tokens are deleted, its group memberships and role assignments
+are removed, and its `User` certificates are revoked and so listed on their
+issuers' revocation lists (one `user.certificates_revoked` audit row with the
+count, cause `scim_deleted`). A failure in any step answers an error and
+leaves the account as it was, for the provider's retry. A deleted account
+cannot be reactivated afterwards: the user repository refuses any status write
+on a `Deleted` or `Anonymized` row.
 
 ### Rate limiting
 

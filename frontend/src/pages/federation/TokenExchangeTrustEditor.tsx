@@ -141,12 +141,18 @@ export function TokenExchangeTrustEditor({
           }
         >
           <option value="linked_only">
-            Refuse — the user must already be linked
+            Refuse — token exchange only, for subjects not yet linked
           </option>
           <option value="jit_provision">
             Provision an AXIAM user on first sight
           </option>
         </select>
+        <p className="text-xs text-muted-foreground">
+          This applies to token exchange only; it does not affect browser
+          sign-in. With <em>Refuse</em>, an exchange whose subject is not
+          already linked to an AXIAM user fails. Signing in through the
+          provider in a browser is unaffected by this setting.
+        </p>
         <p className="text-xs text-muted-foreground">
           A just-provisioned user holds no roles, so their first exchange still
           yields nothing. Provisioning an identity is not granting it anything.

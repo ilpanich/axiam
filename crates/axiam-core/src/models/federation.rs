@@ -1314,6 +1314,67 @@ pub struct CreateFederationLink {
     pub external_email: Option<String>,
 }
 
+/// How long an administrator's invitation to link a provider stays usable
+/// (U-2b): seven days, as an email-change notice's link (O-7).
+pub const FEDERATION_LINK_INVITATION_TTL_DAYS: i64 = 7;
+
+/// How many link invitations one user may be sent per UTC day (U-bundle
+/// review L8), counted at the datastore inside the mint, like the daily cap on
+/// reset and verification links. Each invitation is a mail to that user; the
+/// cap bounds what a holder of `users:update` can make the system send to one
+/// mailbox.
+pub const FEDERATION_LINK_INVITATIONS_PER_USER_PER_DAY: u64 = 5;
+
+/// An administrator's invitation to a user to link one federation provider to
+/// their own account (U-2b, schema v127).
+///
+/// The invitation grants nothing by itself. Its mailed link leads the user,
+/// once signed in, into the self-service link flow for the named provider,
+/// which still demands the user's own step-up and binds the provider identity
+/// to whoever completes it. The invitation only makes that flow start on the
+/// right provider, and is spent (`used_at`) when the user starts it.
+///
+/// Only the SHA-256 of the link's secret is stored. `Debug` is derived: the
+/// hash is not the secret, and the record carries no address.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FederationLinkInvitation {
+    /// Record id.
+    pub id: Uuid,
+    /// The tenant the invited user lives in.
+    pub tenant_id: Uuid,
+    /// The invited user.
+    pub user_id: Uuid,
+    /// The provider the user is invited to link.
+    pub federation_config_id: Uuid,
+    /// Lowercase hex SHA-256 of the link's secret.
+    pub token_hash: String,
+    /// The administrator who sent it.
+    pub invited_by: Uuid,
+    /// When it was sent.
+    pub created_at: DateTime<Utc>,
+    /// When it stops being usable.
+    pub expires_at: DateTime<Utc>,
+    /// When the user started the link flow with it; `None` while unused.
+    pub used_at: Option<DateTime<Utc>>,
+}
+
+/// Input for [`FederationLinkInvitation`] creation.
+#[derive(Debug, Clone)]
+pub struct CreateFederationLinkInvitation {
+    /// The tenant the invited user lives in.
+    pub tenant_id: Uuid,
+    /// The invited user.
+    pub user_id: Uuid,
+    /// The provider the user is invited to link.
+    pub federation_config_id: Uuid,
+    /// Lowercase hex SHA-256 of the link's secret (64 characters).
+    pub token_hash: String,
+    /// The administrator sending it.
+    pub invited_by: Uuid,
+    /// When it stops being usable.
+    pub expires_at: DateTime<Utc>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

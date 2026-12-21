@@ -171,14 +171,17 @@ export function TenantDetailPage() {
           operator without it sees no half-loaded panel. */}
       {tenant && can("settings:get") && (
         <div className="mt-6">
-          <TenantSecurityOverridePanel tenantId={tenantId} />
+          <TenantSecurityOverridePanel
+            tenantId={tenantId}
+            tenantName={tenant.name}
+          />
         </div>
       )}
 
       {/* FUNC-03 / D-13 */}
       {tenant && can("email_config:read") && (
         <div className="mt-6">
-          <TenantEmailConfigPanel tenantId={tenantId} />
+          <TenantEmailConfigPanel tenantId={tenantId} tenantName={tenant.name} />
         </div>
       )}
     </div>

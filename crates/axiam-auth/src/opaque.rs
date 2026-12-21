@@ -74,6 +74,15 @@
 //!    cookie the exchange would have produced anyway. The 120-second lifetime
 //!    bounds even that.
 //!
+//! What "requires a valid `KE3`" does *not* cover is password guessing: the
+//! client decides a guess from `KE2` alone, because its envelope opens only
+//! under the right password, and a guesser never sends `KE3`. Lockout is
+//! therefore metered at `login/start` (N5, SB-10) — the caller charges each
+//! real exchange before sealing it, the count travels in the sealed state, and
+//! a valid `KE3` refunds it — and a locked account is served a fake record
+//! ([`OpaqueServer::login_start_withheld`]). An abandoned exchange costs no
+//! storage; it does cost its account one attempt.
+//!
 //! A registration session and a login session are sealed under the same key
 //! but carry distinct `kind` tags that are checked on open, so a token minted
 //! by one exchange cannot be presented to the other.
@@ -220,6 +229,14 @@ struct SealedLogin {
     /// timestamp check alone then applies).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     credential_version: Option<i64>,
+    /// The account's failed-attempt count once `login/start` charged this
+    /// exchange as one attempt (N5, SB-10). `login/finish` refunds the charge
+    /// on a valid `KE3` and does not charge a bad one a second time. `None`
+    /// for a decoy or withheld exchange, and for a blob sealed by a build that
+    /// predates metering at `login/start` — such an exchange is charged at
+    /// `login/finish` as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    charged_failures: Option<u32>,
     expires_at: DateTime<Utc>,
 }
 
@@ -293,6 +310,10 @@ pub enum OpaqueRejection {
         /// exchange against an identity that does not exist, where there is
         /// nothing to lock out.
         user_id: Option<Uuid>,
+        /// Whether `login/start` already charged this exchange as a failed
+        /// attempt (N5, SB-10). One exchange is one guess: when it was
+        /// charged at the start, the caller must not charge it again here.
+        charged_at_start: bool,
     },
 }
 
@@ -313,6 +334,11 @@ pub struct OpaqueVerified {
     /// SR3-1); the caller refuses the exchange when the user's version
     /// differs. `None` for an exchange sealed before the field existed.
     pub credential_version: Option<i64>,
+    /// The failed-attempt count `login/start` left after charging this
+    /// exchange (N5, SB-10). The caller refunds the charge, since a valid
+    /// `KE3` shows the exchange was no wrong guess. `None` for an exchange
+    /// sealed before metering at `login/start` existed.
+    pub charged_failures: Option<u32>,
 }
 
 // ---------------------------------------------------------------------------
@@ -521,6 +547,12 @@ impl OpaqueServer {
     // -- login ----------------------------------------------------------
 
     /// First message of a login, for a user who *has* a record.
+    ///
+    /// `charged_failures` is the account's failed-attempt count after the
+    /// caller charged this exchange as one attempt (N5, SB-10): `login/start`
+    /// is where an OPAQUE guess is decided, so it is where lockout meters. It
+    /// is sealed into the exchange so that `login/finish` can refund the
+    /// charge on a valid `KE3` and not charge a bad one twice.
     pub fn login_start(
         &self,
         server_setup: &OpaqueServerSetup,
@@ -528,6 +560,7 @@ impl OpaqueServer {
         org_id: Uuid,
         ke1_hex: &str,
         credential_version: i64,
+        charged_failures: Option<u32>,
     ) -> Result<OpaqueLoginStartResponse, AuthError> {
         let record_bytes = decode_stored_hex(&credential.record, "OPAQUE record")?;
         let record = ServerRegistration::<Ristretto255Sha512>::deserialize(&record_bytes)
@@ -545,6 +578,50 @@ impl OpaqueServer {
             Some(credential.user_id),
             ke1_hex,
             Some(credential_version),
+            charged_failures,
+        )
+    }
+
+    /// First message of a login for a user who has a record that must not be
+    /// served — an account serving a lockout (N5, SB-10).
+    ///
+    /// A real `KE2` is a password oracle: the client opens its envelope only
+    /// under the right password, with no further help from the server. So a
+    /// locked account is answered with a fake record (RFC 9807 §10.9), and
+    /// the fake must not differ from the real one in anything visible without
+    /// the password:
+    ///
+    /// - **The account's own credential identifier**, not the decoy one. The
+    ///   OPRF key is derived from the identifier alone, so the evaluated
+    ///   element a client unblinds is the same one the real record gives. A
+    ///   decoy identifier would change it at the moment of locking, and a
+    ///   prober comparing its unblinded output before and after would learn
+    ///   both that the account exists and that it is locked.
+    /// - **The account's own KSF parameters**, not the tenant's current ones,
+    ///   for the same reason.
+    /// - **No user in the sealed state**, so the exchange can never
+    ///   authenticate and a `KE3` against it is attributed to nobody: a start
+    ///   during a lockout is no evaluable guess and is not counted.
+    pub fn login_start_withheld(
+        &self,
+        server_setup: &OpaqueServerSetup,
+        credential: &OpaqueCredential,
+        org_id: Uuid,
+        ke1_hex: &str,
+    ) -> Result<OpaqueLoginStartResponse, AuthError> {
+        let credential_identifier =
+            decode_stored_hex(&credential.credential_identifier, "credential_identifier")?;
+        self.build_login(
+            server_setup,
+            None,
+            &credential_identifier,
+            credential.ksf_params,
+            credential.tenant_id,
+            org_id,
+            None,
+            ke1_hex,
+            None,
+            None,
         )
     }
 
@@ -582,6 +659,7 @@ impl OpaqueServer {
             None,
             ke1_hex,
             None,
+            None,
         )
     }
 
@@ -604,6 +682,7 @@ impl OpaqueServer {
         let bad = OpaqueRejection::BadCredentials {
             tenant_id: sealed.tenant_id,
             user_id: sealed.user_id,
+            charged_at_start: sealed.charged_failures.is_some(),
         };
 
         let state_bytes = hex::decode(&sealed.ke2_state).map_err(|_| OpaqueRejection::Unusable)?;
@@ -636,6 +715,7 @@ impl OpaqueServer {
             user_id,
             issued_at: sealed.issued_at(),
             credential_version: sealed.credential_version,
+            charged_failures: sealed.charged_failures,
         })
     }
 
@@ -653,6 +733,7 @@ impl OpaqueServer {
         user_id: Option<Uuid>,
         ke1_hex: &str,
         credential_version: Option<i64>,
+        charged_failures: Option<u32>,
     ) -> Result<OpaqueLoginStartResponse, AuthError> {
         require_supported_suite(server_setup.suite)?;
         let setup = self.open_setup(server_setup)?;
@@ -682,6 +763,7 @@ impl OpaqueServer {
             ke2_state: hex::encode(started.state.serialize()),
             issued_at: Some(issued_at),
             credential_version,
+            charged_failures,
             expires_at: issued_at + Duration::seconds(SESSION_LIFETIME_SECS),
         };
 
@@ -1018,7 +1100,7 @@ mod tests {
         let ke1 = hex::encode(start.message.serialize());
 
         let started = match credential {
-            Some(c) => srv.login_start(setup, c, org_id, &ke1, 0).unwrap(),
+            Some(c) => srv.login_start(setup, c, org_id, &ke1, 0, None).unwrap(),
             None => srv
                 .login_start_decoy(setup, params(), identity, tenant_id, org_id, &ke1)
                 .unwrap(),
@@ -1132,7 +1214,9 @@ mod tests {
             password("wrong"),
         );
         match verdict {
-            Err(OpaqueRejection::BadCredentials { tenant_id, user_id }) => {
+            Err(OpaqueRejection::BadCredentials {
+                tenant_id, user_id, ..
+            }) => {
                 assert_eq!(tenant_id, tenant);
                 assert_eq!(
                     user_id,
@@ -1164,12 +1248,142 @@ mod tests {
             password("anything"),
         );
         match verdict {
-            Err(OpaqueRejection::BadCredentials { tenant_id, user_id }) => {
+            Err(OpaqueRejection::BadCredentials {
+                tenant_id, user_id, ..
+            }) => {
                 assert_eq!(tenant_id, tenant);
                 assert_eq!(user_id, None);
             }
             Err(OpaqueRejection::Unusable) => {}
             Ok(_) => panic!("a decoy exchange must never authenticate anybody"),
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // N5 (SB-10): metering at login/start
+    // ---------------------------------------------------------------
+
+    /// Run the client against `started` with `password`: whether the envelope
+    /// opened, and the server's verdict on the resulting (or a junk) `KE3`.
+    fn client_and_finish(
+        srv: &OpaqueServer,
+        start: opaque_ke::ClientLoginStartResult<FastClient>,
+        started: &OpaqueLoginStartResponse,
+        password: &[u8],
+    ) -> (bool, Result<OpaqueVerified, OpaqueRejection>) {
+        let mut rng = OsRng;
+        let ke2 =
+            CredentialResponse::<FastClient>::deserialize(&hex::decode(&started.ke2).unwrap())
+                .unwrap();
+        match start.state.finish(
+            &mut rng,
+            password,
+            ke2,
+            ClientLoginFinishParameters::default(),
+        ) {
+            Ok(f) => (
+                true,
+                srv.login_finish(&started.opaque_session, &hex::encode(f.message.serialize())),
+            ),
+            Err(_) => (
+                false,
+                srv.login_finish(&started.opaque_session, &hex::encode([0u8; 64])),
+            ),
+        }
+    }
+
+    #[test]
+    fn n5_a_withheld_record_does_not_open_under_the_right_password() {
+        let srv = server();
+        let tenant = Uuid::new_v4();
+        let setup = srv
+            .create_server_setup(tenant, OpaqueSuite::Ristretto255Sha512)
+            .unwrap();
+        let cred = enrol(&srv, &setup, Uuid::new_v4(), password("correct"));
+
+        let mut rng = OsRng;
+        let start = ClientLogin::<FastClient>::start(&mut rng, password("correct")).unwrap();
+        let ke1 = hex::encode(start.message.serialize());
+        let withheld = srv
+            .login_start_withheld(&setup, &cred, Uuid::new_v4(), &ke1)
+            .unwrap();
+        let real_shape = srv
+            .login_start(&setup, &cred, Uuid::new_v4(), &ke1, 0, Some(1))
+            .unwrap();
+        assert_eq!(withheld.ke2.len(), real_shape.ke2.len());
+        assert_eq!(withheld.ksf, real_shape.ksf);
+        assert_eq!(withheld.memory_kib, real_shape.memory_kib);
+
+        let (opened, verdict) = client_and_finish(&srv, start, &withheld, password("correct"));
+        assert!(
+            !opened,
+            "the right password must not open a withheld record: that is the oracle"
+        );
+        match verdict {
+            Err(OpaqueRejection::BadCredentials {
+                user_id,
+                charged_at_start,
+                ..
+            }) => {
+                assert_eq!(user_id, None, "a withheld exchange names nobody");
+                assert!(!charged_at_start);
+            }
+            Err(OpaqueRejection::Unusable) => {}
+            Ok(_) => panic!("a withheld exchange must never authenticate"),
+        }
+    }
+
+    #[test]
+    fn n5_the_start_charge_travels_to_finish() {
+        let srv = server();
+        let tenant = Uuid::new_v4();
+        let user = Uuid::new_v4();
+        let setup = srv
+            .create_server_setup(tenant, OpaqueSuite::Ristretto255Sha512)
+            .unwrap();
+        let cred = enrol(&srv, &setup, user, password("correct"));
+        let mut rng = OsRng;
+
+        // Right password: verified, carrying the count to refund.
+        let start = ClientLogin::<FastClient>::start(&mut rng, password("correct")).unwrap();
+        let started = srv
+            .login_start(
+                &setup,
+                &cred,
+                Uuid::new_v4(),
+                &hex::encode(start.message.serialize()),
+                0,
+                Some(4),
+            )
+            .unwrap();
+        let (opened, verdict) = client_and_finish(&srv, start, &started, password("correct"));
+        assert!(opened);
+        assert_eq!(verdict.unwrap().charged_failures, Some(4));
+
+        // Wrong password: attributed, and marked as already charged.
+        let start = ClientLogin::<FastClient>::start(&mut rng, password("wrong")).unwrap();
+        let started = srv
+            .login_start(
+                &setup,
+                &cred,
+                Uuid::new_v4(),
+                &hex::encode(start.message.serialize()),
+                0,
+                Some(5),
+            )
+            .unwrap();
+        let (opened, verdict) = client_and_finish(&srv, start, &started, password("wrong"));
+        assert!(!opened);
+        match verdict {
+            Err(OpaqueRejection::BadCredentials {
+                user_id,
+                charged_at_start,
+                ..
+            }) => {
+                assert_eq!(user_id, Some(user));
+                assert!(charged_at_start, "charged once at start, never twice");
+            }
+            other => panic!("expected BadCredentials, got {other:?}"),
         }
     }
 
@@ -1388,6 +1602,7 @@ mod tests {
             ke2_state: hex::encode([0u8; 128]),
             issued_at: None,
             credential_version: None,
+            charged_failures: None,
             expires_at: Utc::now() - Duration::seconds(1),
         };
         let token = srv.seal_session(&sealed).unwrap();
@@ -1409,6 +1624,7 @@ mod tests {
             ke2_state: hex::encode([0u8; 128]),
             issued_at: None,
             credential_version: None,
+            charged_failures: None,
             expires_at: Utc::now() + Duration::seconds(60),
         };
         let token = srv.seal_session(&sealed).unwrap();
@@ -1556,11 +1772,11 @@ mod tests {
             .unwrap();
         let cred = enrol(&srv, &setup, Uuid::new_v4(), password("pw"));
         assert!(
-            srv.login_start(&setup, &cred, Uuid::new_v4(), "zz", 0)
+            srv.login_start(&setup, &cred, Uuid::new_v4(), "zz", 0, None)
                 .is_err()
         );
         assert!(
-            srv.login_start(&setup, &cred, Uuid::new_v4(), &"00".repeat(10), 0)
+            srv.login_start(&setup, &cred, Uuid::new_v4(), &"00".repeat(10), 0, None)
                 .is_err()
         );
     }
@@ -1583,7 +1799,8 @@ mod tests {
                 &cred,
                 Uuid::new_v4(),
                 &hex::encode(start.message.serialize()),
-                0
+                0,
+                None
             )
             .is_err()
         );
@@ -1653,6 +1870,7 @@ mod tests {
                 Uuid::new_v4(),
                 &hex::encode(start.message.serialize()),
                 0,
+                None,
             )
             .unwrap();
         let ke2 = CredentialResponse::<StretchingClient>::deserialize(

@@ -187,6 +187,13 @@ What that means at AXIAM's own routes:
   as it did (its response does not echo an access token's `client_id`), and
   revocation acts on the refresh token, which its client revokes as before.
 
+The poll mints an access token, so the tenant's `token.pre_issue`
+[reactor](../admin/reactors.md) runs before anything is written (SB-18;
+CONTRACT §22.5): a veto answers the poll `400 invalid_grant` with no access
+token and no refresh token, and — as with every refusal after the approval is
+spent — the grant stays redeemed, so the device starts a new flow. A reactor's
+patch adds `ext.` claims to the access token.
+
 The poll also returns a refresh token, which a client holding the
 `refresh_token` grant redeems with `grant_type=refresh_token` and its
 authentication. For a **public**

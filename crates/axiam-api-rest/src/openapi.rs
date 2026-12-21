@@ -92,6 +92,10 @@ use crate::handlers;
         handlers::users::update,
         handlers::users::delete,
         handlers::users::unlock,
+        handlers::account_lock_reports::report_email_change,
+        handlers::account_lock_reports::list,
+        handlers::account_lock_reports::get,
+        handlers::account_lock_reports::unlock,
         // Groups
         handlers::groups::create,
         handlers::groups::list,
@@ -377,12 +381,20 @@ use crate::handlers;
         handlers::federation::get,
         handlers::federation::update,
         handlers::federation::delete,
+        handlers::federation_login::federation_callback_urls,
         handlers::federation::oidc_authorize,
         handlers::federation::oidc_callback,
         // SAML SP paths live in `SamlApiDoc` (feature-gated) and are merged in
         // by `api_doc()` when the `saml` feature is enabled.
         handlers::federation::list_user_links,
         handlers::federation::delete_link,
+        // U-2b — linking a federated identity to an existing account.
+        handlers::federation_account_links::list_my_links,
+        handlers::federation_account_links::start_link,
+        handlers::federation_account_links::complete_link,
+        handlers::federation_account_links::native_link,
+        handlers::federation_account_links::unlink,
+        handlers::federation_account_links::create_invitation,
         // First-time SSO — public OIDC start/callback (FUNC-01 / D-12). The
         // SAML counterparts (saml_login_public, saml_acs_public) are
         // `#[cfg(feature = "saml")]` and documented in `SamlApiDoc` instead.
@@ -440,6 +452,7 @@ use crate::handlers;
         handlers::auth::MfaRequiredResponse,
         handlers::auth::RefreshRequest,
         handlers::auth::MfaConfirmRequest,
+        handlers::auth::StepUpRequest,
         handlers::auth::MfaVerifyRequest,
         handlers::auth::MfaEnrollResponse,
         handlers::auth::MfaConfirmResponse,
@@ -480,6 +493,13 @@ use crate::handlers;
         handlers::users::CreateUserRequest,
         handlers::users::UpdateUserRequest,
         handlers::users::UserResponse,
+        handlers::account_lock_reports::ReportEmailChangeRequest,
+        handlers::account_lock_reports::ReportEmailChangeResponse,
+        handlers::account_lock_reports::UnlockRequest,
+        handlers::account_lock_reports::UnlockResponse,
+        axiam_core::models::account_lock_report::AccountLockReport,
+        axiam_core::models::account_lock_report::AccountLockReportStatus,
+        axiam_core::models::account_lock_report::UnlockOutcome,
         // Groups
         axiam_core::models::group::Group,
         axiam_core::models::group::CreateGroup,
@@ -499,6 +519,8 @@ use crate::handlers;
         handlers::roles::RoleServiceAccountAssignment,
         handlers::roles::RoleUserAssignment,
         handlers::roles::RoleGroupAssignment,
+        handlers::roles::UserRoleAssignment,
+        handlers::roles::UserRoleSource,
         // Permissions
         axiam_core::models::permission::Permission,
         axiam_core::models::permission::CreatePermission,
@@ -610,8 +632,20 @@ use crate::handlers;
         handlers::federation::OidcCallbackResponse,
         // SAML SP schemas live in `SamlApiDoc` (feature-gated).
         handlers::federation::FederationLinkResponse,
+        handlers::federation_account_links::LinkedProviderResponse,
+        handlers::federation_account_links::LinkableProviderResponse,
+        handlers::federation_account_links::MyFederationLinksResponse,
+        handlers::federation_account_links::StartFederationLinkRequest,
+        handlers::federation_account_links::StartFederationLinkResponse,
+        handlers::federation_account_links::CompleteFederationLinkRequest,
+        handlers::federation_account_links::FederationLinkResultResponse,
+        handlers::federation_account_links::NativeFederationLinkRequest,
+        handlers::federation_account_links::UnlinkFederationLinkRequest,
+        handlers::federation_account_links::CreateFederationLinkInvitationRequest,
+        handlers::federation_account_links::FederationLinkInvitationResponse,
         handlers::federation_login::PublicFederationProvider,
         handlers::federation_login::PublicFederationProvidersResponse,
+        handlers::federation_login::FederationCallbackUrlsResponse,
         handlers::federation_login::OAuth2StartRequest,
         handlers::federation_login::OAuth2StartResponse,
         handlers::federation_login::OAuth2CallbackRequest,

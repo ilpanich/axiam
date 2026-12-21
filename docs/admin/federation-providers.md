@@ -1,0 +1,40 @@
+# Federation providers: what to register at the identity provider
+
+An administrator adding Google, Apple, GitHub, Microsoft, a generic OIDC or
+OAuth2 provider, or a SAML IdP has to register a **redirect / callback URL** at
+the provider. The admin UI shows it in the *New Config* form, before anything is
+saved, and updates it as the provider changes; it is also on the edit form.
+
+The values are built **by the server**, never by the browser:
+`GET /api/v1/federation-configs/callback-urls` (same permission as creating a
+provider, `federation:create`; it carries no secret).
+
+| Provider | Register this | Built from |
+|---|---|---|
+| OIDC / OAuth2: Google, Microsoft, GitHub, Facebook, generic | `<origin>/auth/sso/callback` (`spa_callback_urls`) | the origin of the effective issuer, plus every origin in `AXIAM__AUTH__SSO_SPA_ORIGINS` |
+| Sign in with Apple (`form_post`) | `<issuer>/api/v1/auth/federation/oidc/callback/form` (`oidc_form_post_url`) | the effective issuer |
+| SAML | `<issuer>/api/v1/auth/federation/saml/acs/form` (`saml_acs_url`) | the effective issuer |
+
+When the SPA is served from the same host as the API there is one OIDC URL. When
+`AXIAM__AUTH__SSO_SPA_ORIGINS` lists additional origins, one URL per origin is
+returned; register the one for the address your users sign in from (or all of
+them). A redirect URI whose origin is neither the issuer's nor listed there is
+refused at sign-in start.
+
+## An email that already belongs to a local account
+
+A first sign-in through a provider creates an AXIAM user from the provider's
+verified email. If a **local account already uses that email**, nothing is
+created and the sign-in answers `409` with: "This account is not linked to this
+identity provider. Sign in with your password and link it from your profile, or
+ask your administrator." The SPA callback page shows the same sentence naming
+the provider. The message is produced only after the provider has authenticated
+the caller and vouched for the email, and it does not repeat the address.
+
+How the person links it, and how an administrator can invite them to:
+[Linking a sign-in provider to an existing account](federation-account-linking.md).
+
+## The token-exchange "Refuse" setting
+
+*Unknown subjects: Refuse* in the token-exchange trust applies to **token
+exchange only**. It has no effect on browser sign-in.

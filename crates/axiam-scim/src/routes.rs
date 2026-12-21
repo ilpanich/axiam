@@ -60,6 +60,10 @@ pub fn scim_routes_with_rate_limits<C: Connection + Clone>(
     let scim_per_min = rate_limit_cfg.scim_per_min;
     cfg.service(
         web::scope("/scim/v2")
+            // N25: the same 64 KiB JSON bound every `/api/v1` scope sets;
+            // without it the scope inherited actix's 2 MiB default. A refusal
+            // is a SCIM-shaped 413, not actix's plain-text one.
+            .app_data(scim_json_config())
             .wrap(AuthzMiddleware)
             .wrap(build_governor(scim_per_min))
             .wrap(RateLimitShared::<C>::new(SCIM_BUCKET, scim_per_min))
@@ -104,6 +108,27 @@ pub fn scim_routes_with_rate_limits<C: Connection + Clone>(
                     .route(web::delete().to(groups::delete::<C>)),
             ),
     );
+}
+
+/// Largest JSON body any `/scim/v2` route accepts (N25). Matches the
+/// `/api/v1` scopes' limit (CQ-B21).
+pub const SCIM_MAX_BODY_BYTES: usize = 65_536;
+
+fn scim_json_config() -> web::JsonConfig {
+    web::JsonConfig::default()
+        .limit(SCIM_MAX_BODY_BYTES)
+        .error_handler(|err, _req| {
+            let scim = match &err {
+                actix_web::error::JsonPayloadError::OverflowKnownLength { .. }
+                | actix_web::error::JsonPayloadError::Overflow { .. } => {
+                    ScimError::payload_too_large(format!(
+                        "request body exceeds the {SCIM_MAX_BODY_BYTES}-byte limit"
+                    ))
+                }
+                _ => ScimError::invalid_value("request body is not valid JSON"),
+            };
+            scim.into()
+        })
 }
 
 async fn bulk_not_supported() -> HttpResponse {

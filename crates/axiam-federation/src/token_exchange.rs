@@ -89,6 +89,11 @@ pub struct ExternalSubject {
     /// for anything downstream.
     pub external_subject: String,
     pub user_id: Uuid,
+    /// The resolved user's username, for the `login.post_auth` payload the
+    /// token endpoint sends (SB-18, N17).
+    pub username: String,
+    /// Whether the resolved user has MFA enrolled, for the same payload.
+    pub mfa_enabled: bool,
     /// True when this call created the AXIAM user. The only record that a
     /// partner's IdP provisioned a local identity.
     pub newly_provisioned: bool,
@@ -556,6 +561,8 @@ where
             provider_name: config.provider.clone(),
             external_subject: claims.sub,
             user_id,
+            username: user.username.clone(),
+            mfa_enabled: user.mfa_enabled,
             newly_provisioned,
             candidate_scopes,
             subject_exp,

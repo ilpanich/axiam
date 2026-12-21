@@ -19,6 +19,7 @@ vi.mock("@/lib/fetchCurrentUser", () => ({
 import { SsoCallbackPage } from "./SsoCallbackPage";
 import { renderWithProviders } from "@/test/renderWithProviders";
 import { rememberPendingSso } from "@/services/ssoLogin";
+import { rememberPendingLink } from "@/services/federationLinks";
 
 const hydratedUser = {
   id: "u1",
@@ -148,6 +149,25 @@ describe("SsoCallbackPage", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       /expired or was already used/i,
     );
+  });
+
+  /**
+   * U-2a — a provider-verified email that already belongs to an unlinked local
+   * account answers 409. It must not read as a generic failure or an expiry.
+   */
+  it("explains an existing unlinked account instead of a generic error", async () => {
+    rememberPendingSso({ protocol: "OidcConnect", displayName: "Google" });
+    apiMock.post.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 409, data: { error: "conflict", message: "x" } },
+    });
+    renderWithProviders(<SsoCallbackPage />, {
+      route: "/auth/sso/callback?code=c&state=s",
+    });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/not linked to Google/);
+    expect(alert).toHaveTextContent(/Sign in with your password/);
+    expect(alert).toHaveTextContent(/ask your administrator/);
   });
 
   /**
@@ -363,5 +383,152 @@ describe("SsoCallbackPage — the login hop", () => {
       "href",
       "/login",
     );
+  });
+
+  /**
+   * U-2b — a link started from Profile returns to this same route. Only the
+   * arrival carrying the state that link stored completes it, at the link
+   * endpoint, and lands back on the profile.
+   */
+  it("completes a profile link at the link endpoint and returns to the profile", async () => {
+    rememberPendingLink({ state: "link-state", providerName: "Okta" });
+    apiMock.post.mockResolvedValue(
+      res({
+        link: {
+          id: "l1",
+          federation_config_id: "c1",
+          provider_name: "Okta",
+          provider_kind: "generic",
+          external_email: "ada@okta.example",
+          external_account: "ada@okta.example",
+          created_at: "2026-12-19T00:00:00Z",
+        },
+        already_linked: false,
+      }),
+    );
+    renderWithProviders(<SsoCallbackPage />, {
+      route: "/auth/sso/callback?code=c&state=link-state",
+    });
+
+    await vi.waitFor(() =>
+      expect(apiMock.post).toHaveBeenCalledWith(
+        "/api/v1/users/me/federation-links/complete",
+        { state: "link-state", code: "c" },
+      ),
+    );
+    // U-bundle review M2: the profile is told WHICH provider account was
+    // linked, so the person can see it is theirs before reading "linked".
+    await vi.waitFor(() =>
+      expect(navigate).toHaveBeenCalledWith("/profile", {
+        replace: true,
+        state: {
+          linkedProvider: "Okta",
+          linkedAccount: "ada@okta.example",
+          alreadyLinked: false,
+        },
+      }),
+    );
+    expect(fetchCurrentUserMock).not.toHaveBeenCalled();
+  });
+
+  it("treats an arrival with another state as a sign-in, not as the stored link", async () => {
+    rememberPendingLink({ state: "link-state", providerName: "Okta" });
+    renderWithProviders(<SsoCallbackPage />, {
+      route: "/auth/sso/callback?code=c&state=other",
+    });
+    await vi.waitFor(() =>
+      expect(apiMock.post).toHaveBeenCalledWith(
+        "/api/v1/auth/federation/oidc/callback",
+        { state: "other", code: "c" },
+      ),
+    );
+    expect(apiMock.post).not.toHaveBeenCalledWith(
+      "/api/v1/users/me/federation-links/complete",
+      expect.anything(),
+    );
+  });
+
+  it("explains an identity already linked to another account", async () => {
+    rememberPendingLink({ state: "link-state", providerName: "Okta" });
+    apiMock.post.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 409, data: { error: "conflict", message: "x" } },
+    });
+    renderWithProviders(<SsoCallbackPage />, {
+      route: "/auth/sso/callback?code=c&state=link-state",
+    });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/already linked to another account/);
+    expect(screen.getByRole("link", { name: /back to your profile/i })).toHaveAttribute(
+      "href",
+      "/profile",
+    );
+  });
+
+  it.each([
+    ["consent_required", /sign in there first/],
+    ["server_error", /Try again shortly/],
+    ["invalid_scope", /not configured correctly/],
+    ["weird_code", /refused the sign-in \(weird_code\)/],
+  ])("maps the provider error %s to an actionable message", async (code, expected) => {
+    rememberPendingSso({ protocol: "OidcConnect", displayName: "Okta" });
+    renderWithProviders(<SsoCallbackPage />, {
+      route: `/auth/sso/callback?error=${code}`,
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(expected);
+  });
+
+  it("says so when the sign-in succeeded but the account cannot be loaded", async () => {
+    fetchCurrentUserMock.mockResolvedValue(null);
+    renderWithProviders(<SsoCallbackPage />, {
+      route: "/auth/sso/callback?code=c&state=s",
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(/could not be loaded/);
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("reports a provider refusal on a profile link and offers the way back", async () => {
+    rememberPendingLink({ state: "link-state", providerName: "Okta" });
+    renderWithProviders(<SsoCallbackPage />, {
+      route: "/auth/sso/callback?error=access_denied&state=link-state",
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Okta was cancelled/);
+    expect(apiMock.post).not.toHaveBeenCalled();
+    expect(screen.getByRole("link", { name: /back to your profile/i })).toBeInTheDocument();
+  });
+
+  it("refuses a profile-link arrival with no code", async () => {
+    rememberPendingLink({ state: "link-state", providerName: "Okta" });
+    renderWithProviders(<SsoCallbackPage />, {
+      route: "/auth/sso/callback?state=link-state",
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(/link response is incomplete/);
+    expect(apiMock.post).not.toHaveBeenCalled();
+  });
+
+  it("explains an expired or foreign profile-link state", async () => {
+    rememberPendingLink({ state: "link-state", providerName: "Okta" });
+    apiMock.post.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 401, data: {} },
+    });
+    renderWithProviders(<SsoCallbackPage />, {
+      route: "/auth/sso/callback?code=c&state=link-state",
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /expired, was already used, or was started by another session/,
+    );
+  });
+
+  it("falls back to a generic message when linking fails otherwise", async () => {
+    rememberPendingLink({ state: "link-state", providerName: "Okta" });
+    apiMock.post.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 500, data: {} },
+    });
+    renderWithProviders(<SsoCallbackPage />, {
+      route: "/auth/sso/callback?code=c&state=link-state",
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Could not link Okta/);
   });
 });

@@ -173,11 +173,17 @@ for (const principal of MATRIX_PRINCIPALS) {
       //   - the public/auth routes are reached signed OUT, so a principal's
       //     permissions say nothing about them (`login.spec.ts` covers them);
       //   - a parameterised path has no single URL to visit;
-      //   - `*` is the not-found fallback.
+      //   - `*` is the not-found fallback;
+      //   - `/link-provider` is the public landing page of an administrator's
+      //     "link a sign-in provider" mail (U-2b), outside the protected layout
+      //     and reached signed out as often as signed in. It is gated by
+      //     nothing, offered by no sidebar, and only keeps the invitation for
+      //     the tab and points at `/profile` (which the matrix does visit).
       const exempt = (path: string) =>
         path.includes(":") ||
         path === "*" ||
         path === "/" ||
+        path === "/link-provider" ||
         path.startsWith("/login") ||
         path.startsWith("/bootstrap") ||
         path.startsWith("/auth/");

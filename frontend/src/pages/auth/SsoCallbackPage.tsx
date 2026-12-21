@@ -20,6 +20,7 @@ import {
   type SsoLoginHop,
 } from "@/services/ssoLogin";
 import { useAuthStore } from "@/stores/auth";
+import { federationLinksService, takePendingLink } from "@/services/federationLinks";
 
 /**
  * Where the browser lands after an identity provider is done with it.
@@ -68,10 +69,49 @@ export function SsoCallbackPage() {
   // credential this route consumes is single-use — a second attempt would
   // always fail and would report *that* failure to the user.
   const started = useRef(false);
+  // Set when this arrival completes a profile link rather than a sign-in, so a
+  // failure offers the way back to the profile instead of to the sign-in page.
+  const [isLinkArrival, setIsLinkArrival] = useState(false);
 
   useEffect(() => {
     if (started.current) return;
     started.current = true;
+
+    // U-2b — a link started from Profile returns here too. Only an arrival
+    // carrying the very `state` that link stored is completed as a link; the
+    // server additionally binds that state to the account that started it.
+    const pendingLink = takePendingLink(searchParams.get("state"));
+    if (pendingLink) {
+      const completeLink = async () => {
+        window.history.replaceState(null, "", window.location.pathname);
+        setIsLinkArrival(true);
+        const idpError = searchParams.get("error");
+        if (idpError) {
+          setError(errorMessageFor(idpError, pendingLink.providerName));
+          return;
+        }
+        const code = searchParams.get("code");
+        if (!code) {
+          setError("This link response is incomplete. Start again from your profile.");
+          return;
+        }
+        try {
+          const result = await federationLinksService.complete(pendingLink.state, code);
+          navigate("/profile", {
+            replace: true,
+            state: {
+              linkedProvider: result.link.provider_name,
+              linkedAccount: result.link.external_account,
+              alreadyLinked: result.already_linked,
+            },
+          });
+        } catch (err) {
+          setError(linkCompletionMessage(err, pendingLink.providerName));
+        }
+      };
+      void completeLink();
+      return;
+    }
 
     const pending = takePendingSso();
     const providerName = pending?.displayName ?? "your identity provider";
@@ -172,7 +212,11 @@ export function SsoCallbackPage() {
         <span>{error}</span>
       </div>
       <Button asChild className="w-full">
-        <Link to={loginHopRetryPath(hop)}>Back to sign in</Link>
+        {isLinkArrival ? (
+          <Link to="/profile">Back to your profile</Link>
+        ) : (
+          <Link to={loginHopRetryPath(hop)}>Back to sign in</Link>
+        )}
       </Button>
     </PublicLayout>
   );
@@ -208,6 +252,12 @@ function errorMessageFor(code: string, providerName: string): string {
 
 /** The message for a failure on AXIAM's own completion call. */
 function completionMessage(err: unknown, providerName: string): string {
+  if (getApiErrorStatus(err) === 409) {
+    // The provider vouched for an email that already belongs to a local
+    // account which is not linked to it. Not a generic failure: the person has
+    // a way forward, and it is not "try again".
+    return `This account is not linked to ${providerName}. Sign in with your password and link it from your profile, or ask your administrator.`;
+  }
   if (getApiErrorStatus(err) === 401) {
     // The single-use state or handoff row was missing or expired — which is
     // one message, because the server deliberately does not distinguish them,
@@ -225,4 +275,16 @@ function completionMessage(err: unknown, providerName: string): string {
     err,
     `Could not complete sign-in with ${providerName}. Please try again.`,
   );
+}
+
+/** The message for a failure completing a profile link (U-2b). */
+function linkCompletionMessage(err: unknown, providerName: string): string {
+  const status = getApiErrorStatus(err);
+  if (status === 409) {
+    return `This ${providerName} account is already linked to another account. Sign in to that account and unlink it first, or ask your administrator.`;
+  }
+  if (status === 401) {
+    return `This link has expired, was already used, or was started by another session. Start again from your profile.`;
+  }
+  return getApiErrorMessage(err, `Could not link ${providerName}. Please try again.`);
 }

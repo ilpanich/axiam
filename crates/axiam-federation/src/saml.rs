@@ -93,6 +93,50 @@ pub struct SamlAuthnRequestResult {
     pub sso_host_change: Option<SsoHostChange>,
 }
 
+/// A SAML assertion [`SamlFederationService::verify_saml_response_for`]
+/// verified: the subject and what the config's `attribute_map` resolved, not
+/// yet bound to any AXIAM account.
+#[derive(Debug, Clone)]
+pub struct VerifiedSamlAssertion {
+    /// The assertion's `NameID` — the key a federation link is stored under.
+    pub name_id: String,
+    /// The email the `attribute_map` resolved, if any.
+    pub email: Option<String>,
+    /// The display name the `attribute_map` resolved, if any.
+    pub display_name: Option<String>,
+    /// `AuthnStatement/@AuthnInstant`, if the assertion carried one (X7.2).
+    pub authn_instant: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// The `InResponseTo` a SAML Response names, read **before** it is verified
+/// (U-bundle review L5).
+///
+/// Unauthenticated, so it is only ever a lookup key: the account-linking ACS
+/// uses it to find the single-use request row AXIAM wrote for the signed-in
+/// caller, then verifies the whole response against that row's request id
+/// ([`SamlFederationService::verify_saml_response_for`]), which fails unless
+/// the signed values match. The same refusals as the full parse run first: a
+/// response that is not plain UTF-8, or that declares a DTD or an entity, is
+/// not parsed at all.
+pub fn peek_in_response_to(saml_response_b64: &str) -> Result<Option<String>, FederationError> {
+    let decoded = STANDARD
+        .decode(saml_response_b64)
+        .map_err(|e| FederationError::SamlResponseFailed(format!("Base64 decode failed: {e}")))?;
+    let decoded_xml = String::from_utf8(decoded).map_err(|e| {
+        FederationError::SamlResponseFailed(format!("Invalid UTF-8 in SAML response: {e}"))
+    })?;
+    let xml = refuse_other_encodings(&decoded_xml).map_err(|_| {
+        FederationError::SamlResponseFailed("SAML response is not plain UTF-8".into())
+    })?;
+    refuse_markup_declarations(xml).map_err(|_| {
+        FederationError::SamlResponseFailed("SAML response declares a DTD or an entity".into())
+    })?;
+    let response: samael::schema::Response = xml.parse().map_err(|e| {
+        FederationError::SamlResponseFailed(format!("Failed to parse SAML Response XML: {e}"))
+    })?;
+    Ok(response.in_response_to)
+}
+
 /// Claims extracted from a SAML assertion.
 #[derive(Debug, Clone)]
 pub struct SamlAssertionClaims {
@@ -483,8 +527,60 @@ where
         expected_destination: Option<&str>,
         require_in_response_to: bool,
     ) -> Result<FederationCallbackResult, FederationError> {
-        let config_id = config.id;
+        let verified = self
+            .verify_saml_response_for(
+                config,
+                saml_response_b64,
+                expected_request_id,
+                expected_destination,
+                require_in_response_to,
+            )
+            .await?;
+        info!(
+            tenant_id = %requesting_tenant_id,
+            config_tenant_id = %config.tenant_id,
+            config_id = %config.id,
+            name_id = %verified.name_id,
+            "SAML ACS: assertion validated successfully"
+        );
 
+        // #877 — the assertion has verified (and is spent); nothing has been
+        // written in the requesting tenant yet. See `crate::oidc::admit_tenant`.
+        crate::oidc::admit_tenant(self.tenant_admission.as_ref(), requesting_tenant_id).await?;
+
+        // X7.2 — attached where the assertion is still in hand, exactly as the
+        // OIDC path attaches `auth_time`.
+        let mut result = self
+            .provision_or_link_user(
+                requesting_tenant_id,
+                config.id,
+                &verified.name_id,
+                verified.email.as_deref(),
+                verified.display_name.as_deref(),
+            )
+            .await?;
+        result.upstream_auth_time = verified.authn_instant;
+        Ok(result)
+    }
+
+    /// Every check [`Self::handle_saml_response_for`] makes of a SAML
+    /// Response — signature, XSW binding, `InResponseTo`, `Destination`,
+    /// status, conditions and audience, the bearer `SubjectConfirmation`, the
+    /// assertion-replay record — and **nothing it then writes in a tenant**:
+    /// no admission check, no provisioning, no link. Answers the verified
+    /// subject (U-bundle review L5).
+    ///
+    /// The account-linking ACS uses this and binds the subject to the
+    /// signed-in caller itself; the sign-in paths go on to provision.
+    /// The assertion is spent (its replay row written) on success.
+    pub async fn verify_saml_response_for(
+        &self,
+        config: &FederationConfig,
+        saml_response_b64: &str,
+        expected_request_id: Option<&str>,
+        expected_destination: Option<&str>,
+        require_in_response_to: bool,
+    ) -> Result<VerifiedSamlAssertion, FederationError> {
         if !config.enabled {
             return Err(FederationError::ConfigDisabled);
         }
@@ -717,34 +813,15 @@ where
         // Extract claims from assertion.
         let claims = extract_assertion_claims(assertion)?;
 
-        info!(
-            tenant_id = %requesting_tenant_id,
-            config_tenant_id = %config.tenant_id,
-            config_id = %config_id,
-            name_id = %claims.name_id,
-            "SAML ACS: assertion validated successfully"
-        );
-
         // Apply attribute_map to resolve email and display name.
         let (email, display_name) = apply_attribute_map(&claims, &config.attribute_map);
 
-        // #877 — the assertion has verified (and is spent); nothing has been
-        // written in the requesting tenant yet. See `crate::oidc::admit_tenant`.
-        crate::oidc::admit_tenant(self.tenant_admission.as_ref(), requesting_tenant_id).await?;
-
-        // X7.2 — attached where the assertion is still in hand, exactly as the
-        // OIDC path attaches `auth_time`.
-        let mut result = self
-            .provision_or_link_user(
-                requesting_tenant_id,
-                config_id,
-                &claims.name_id,
-                email.as_deref(),
-                display_name.as_deref(),
-            )
-            .await?;
-        result.upstream_auth_time = claims.authn_instant;
-        Ok(result)
+        Ok(VerifiedSamlAssertion {
+            name_id: claims.name_id,
+            email,
+            display_name,
+            authn_instant: claims.authn_instant,
+        })
     }
 
     /// Generate SP metadata XML for the given federation config.
@@ -925,6 +1002,7 @@ where
         let user = self.user_repo.create(create_user).await.map_err(|e| {
             FederationError::ProvisioningFailed(format!("Failed to create user: {e}"))
         })?;
+        crate::oidc::mark_federation_provisioned(&self.user_repo, tenant_id, user.id).await;
 
         let create_link = CreateFederationLink {
             tenant_id,

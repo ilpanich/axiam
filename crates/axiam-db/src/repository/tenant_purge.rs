@@ -389,6 +389,8 @@ pub const TENANT_PURGE_ORDER: &[PurgeStep] = &[
     PurgeStep::by_tenant("federation_login_state", Grants),
     PurgeStep::by_tenant("password_reset_token", Grants),
     PurgeStep::by_tenant("email_verification_token", Grants),
+    // O-7 (schema v124): the "this wasn't me" link of an email-change notice.
+    PurgeStep::by_tenant("email_change_notice", Grants),
     PurgeStep::by_tenant("saml_authn_request", Grants),
     PurgeStep::by_tenant("saml_sp_session", Grants),
     PurgeStep::by_tenant("saml_logout_run", Grants),
@@ -402,6 +404,8 @@ pub const TENANT_PURGE_ORDER: &[PurgeStep] = &[
     // purged tenant's early could re-enable a token elsewhere before `exp`.
     // (b) Identity links.
     PurgeStep::by_tenant("federation_link", IdentityLinks),
+    // U-2b (schema v127): administrators' invitations to link a provider.
+    PurgeStep::by_tenant("federation_link_invitation", IdentityLinks),
     // (b2) Stored credential material.
     PurgeStep::by_tenant("webauthn_credential", Credentials),
     PurgeStep::by_tenant("opaque_credential", Credentials),
@@ -424,6 +428,8 @@ pub const TENANT_PURGE_ORDER: &[PurgeStep] = &[
     PurgeStep::by_tenant("account_deletion", Records),
     PurgeStep::by_tenant("export_job", Records),
     PurgeStep::by_tenant("erasure_proof", Records),
+    // O-7 (schema v124): the reports filed through those links.
+    PurgeStep::by_tenant("account_lock_report", Records),
     // (e) The accounts.
     PurgeStep::by_tenant("user", Accounts),
     // Configuration, and the credentials the tenant held for others.

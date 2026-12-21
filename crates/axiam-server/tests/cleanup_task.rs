@@ -115,6 +115,7 @@ async fn cleanup_sweeps_expired_federation_login_state_rows() {
         idp_redirect_uri: None,
         browser_binding_hash: None,
         reauthenticate_after: None,
+        link_user_id: None,
     };
     let fresh_row = axiam_core::repository::FederationLoginState {
         state: "state-fresh".into(),
@@ -128,6 +129,7 @@ async fn cleanup_sweeps_expired_federation_login_state_rows() {
         idp_redirect_uri: None,
         browser_binding_hash: None,
         reauthenticate_after: None,
+        link_user_id: None,
     };
 
     repo.insert(&expired_row).await.expect("insert expired");
@@ -883,6 +885,7 @@ async fn seed_client(
             browser_sso: false,
             allowed_resources: Vec::new(),
             managed_by,
+            registered_with_initial_access_token: false,
             ciba: Default::default(),
             default_idp: None,
         })
@@ -1182,6 +1185,7 @@ async fn a_swept_cimd_clients_grants_do_not_come_back_when_it_rematerialises() {
         browser_sso: false,
         allowed_resources: Vec::new(),
         managed_by: ManagedBy::Cimd,
+        registered_with_initial_access_token: false,
         ciba: Default::default(),
         default_idp: None,
     };
@@ -1520,6 +1524,7 @@ fn the_sweep_decision_reads_last_authorized_then_created() {
         browser_sso: false,
         allowed_resources: Vec::new(),
         managed_by: ManagedBy::Dcr,
+        registered_with_initial_access_token: false,
         last_authorized_at: authorized_days.map(|d| now - chrono::Duration::days(d)),
         created_at: now - chrono::Duration::days(created_days),
         updated_at: now,
@@ -1607,6 +1612,7 @@ fn the_second_clock_reads_never_authorized_in_anonymous_mode_only() {
         browser_sso: false,
         allowed_resources: Vec::new(),
         managed_by: ManagedBy::Dcr,
+        registered_with_initial_access_token: false,
         last_authorized_at: authorized_days.map(|d| now - chrono::Duration::days(d)),
         created_at: now - chrono::Duration::seconds(age_secs),
         updated_at: now,

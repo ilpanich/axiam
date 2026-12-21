@@ -1613,6 +1613,9 @@ pub fn issue_client_credentials_token_for_resource(
 /// `config.access_token_lifetime_secs`, because an RPT must never outlive the
 /// token that authorised it.
 ///
+/// `session_id` is the session the subject token rests on; the RPT carries it
+/// as `sid` so that the session ending ends the RPT's authority.
+///
 /// `aud` is [`AUD_USER`]: the subject is the requesting party, a user, and the
 /// RPT authenticates as that user.
 pub fn issue_rpt(
@@ -1621,10 +1624,39 @@ pub fn issue_rpt(
     org_id: Uuid,
     permissions: Vec<RptPermission>,
     lifetime_secs: i64,
+    session_id: Option<Uuid>,
     config: &AuthConfig,
     cnf: Option<CnfClaim>,
 ) -> Result<String, AuthError> {
+    rpt_spec(
+        subject_id,
+        tenant_id,
+        org_id,
+        permissions,
+        lifetime_secs,
+        session_id,
+        cnf,
+    )
+    .issue(config)
+}
+
+/// The [`AccessTokenSpec`] [`issue_rpt`] signs, for a caller that adds to it
+/// first — the UMA ticket grant adds the `ext` claims a `token.pre_issue`
+/// reactor contributed (X1, SB-18) before signing.
+pub fn rpt_spec(
+    subject_id: Uuid,
+    tenant_id: Uuid,
+    org_id: Uuid,
+    permissions: Vec<RptPermission>,
+    lifetime_secs: i64,
+    session_id: Option<Uuid>,
+    cnf: Option<CnfClaim>,
+) -> AccessTokenSpec {
     AccessTokenSpec::user(subject_id, tenant_id, org_id, Uuid::new_v4().to_string())
+        // The session of the claim_token the RPT was minted from (N3): with a
+        // `sid` the RPT is no longer "a grant that names no session", so
+        // introspection and REST admission end it with the session.
+        .session(session_id)
         // The `permissions` claim carries the authority. Stamping an OAuth2
         // `scope` too would give a resource server two disagreeing places to
         // read authority from, and only one of them was evaluated -- so this
@@ -1636,7 +1668,6 @@ pub fn issue_rpt(
         // grant. `None` for a client that registered no binding, which
         // reproduces the pre-SEC-096 bytes.
         .cnf(cnf)
-        .issue(config)
 }
 
 /// Issue a JWT access token for a service account authenticated via mTLS
@@ -3319,6 +3350,7 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
             Uuid::new_v4(),
             vec![],
             60,
+            None,
             &config,
             Some(CnfClaim::from_dpop_thumbprint(JKT)),
         )
@@ -3338,6 +3370,7 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
             Uuid::new_v4(),
             vec![],
             60,
+            None,
             &config,
             None,
         )
@@ -3981,7 +4014,7 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
             ),
             (
                 "issue_rpt",
-                issue_rpt(user, tenant, org, vec![], 300, &config, None).unwrap(),
+                issue_rpt(user, tenant, org, vec![], 300, None, &config, None).unwrap(),
                 AUD_USER,
                 SubjectKind::User,
             ),
@@ -3993,6 +4026,32 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
             assert_eq!(claims.sub_kind, expected_kind, "{name}: sub_kind");
             assert_eq!(claims.iss, config.effective_issuer(), "{name}: iss");
         }
+    }
+
+    #[test]
+    fn an_rpt_minted_from_a_session_names_it_as_its_sid() {
+        // N3: with a `sid` the RPT is bound to the session, so introspection
+        // and REST admission end it with the session.
+        let config = test_config();
+        let session = Uuid::new_v4();
+        let claims = decode_claims(
+            &issue_rpt(
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                vec![],
+                300,
+                Some(session),
+                &config,
+                None,
+            )
+            .unwrap(),
+            &config,
+        );
+        assert_eq!(
+            claims.session_reference(),
+            Some(session.to_string().as_str())
+        );
     }
 
     #[test]
@@ -4008,6 +4067,7 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
                 Uuid::new_v4(),
                 vec![],
                 300,
+                None,
                 &config,
                 None,
             )

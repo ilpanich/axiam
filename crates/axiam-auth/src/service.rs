@@ -361,6 +361,10 @@ pub struct AuthService<
     /// suspended tenant's sign-in or refresh is refused `tenant_suspended`
     /// with nothing issued. One tenant read per sign-in or refresh, uncached.
     tenant_admission: Option<axiam_core::models::tenant::SharedTenantAdmission>,
+    /// U-5 — where a sign-in refused for the account's *status* is recorded
+    /// (audit row, and a fresh verification mail for a pending account). The
+    /// caller is answered `invalid credentials` whether or not one is attached.
+    sign_in_refusal: Option<axiam_core::models::sign_in_refusal::SharedSignInRefusalSink>,
 }
 
 impl<
@@ -391,6 +395,100 @@ impl<
             directory_group_mapper: None,
             unknown_name_lockout: Arc::default(),
             tenant_admission: None,
+            sign_in_refusal: None,
+        }
+    }
+
+    /// Attach the record of status-refused sign-ins (U-5). Without one the
+    /// refusal is still generic on the wire and still logged; nothing is
+    /// audited and no verification mail is sent.
+    pub fn with_sign_in_refusal_sink(
+        mut self,
+        sink: axiam_core::models::sign_in_refusal::SharedSignInRefusalSink,
+    ) -> Self {
+        self.sign_in_refusal = Some(sink);
+        self
+    }
+
+    /// Answer a sign-in whose credential verified for an account whose status
+    /// refuses it (U-5).
+    ///
+    /// The answer is `generic`, the one a wrong credential gets on this path:
+    /// which status the account is in is a fact about the account that a
+    /// stolen-credential run must not learn (ASVS 5.0 V6.3.8). The real reason
+    /// is recorded here instead — a `tracing` event, and the attached
+    /// [`axiam_core::models::sign_in_refusal::SignInRefusalSink`]'s audit row
+    /// (and, for a pending account, its mail). Nothing about the credential is
+    /// recorded.
+    ///
+    /// Returns the error to send. The caller must not clear the failed-attempt
+    /// counter on this path: a right password on a refused account is not a
+    /// successful sign-in.
+    async fn refuse_account_status(
+        &self,
+        user: &User,
+        path: &'static str,
+        ip_address: Option<&str>,
+        generic: AuthError,
+    ) -> AxiamError {
+        tracing::warn!(
+            target: "axiam::auth",
+            tenant_id = %user.tenant_id,
+            user_id = %user.id,
+            status = ?user.status,
+            path,
+            "sign-in refused: the credential verified but the account's status refuses it              (answered as invalid credentials)"
+        );
+        if let Some(sink) = &self.sign_in_refusal {
+            sink.refused(axiam_core::models::sign_in_refusal::SignInRefusal {
+                tenant_id: user.tenant_id,
+                user_id: user.id,
+                email: user.email.clone(),
+                status: user.status.clone(),
+                path,
+                ip_address: ip_address.map(str::to_owned),
+            })
+            .await;
+        }
+        generic.into()
+    }
+
+    /// [`Self::ensure_can_sign_in`] for a caller that has just verified a
+    /// credential or an assertion (U-5): a refusal is recorded and answered as
+    /// `invalid credentials`, never with the account's status.
+    pub async fn admit_account_to_sign_in(
+        &self,
+        user: &User,
+        path: &'static str,
+        ip_address: Option<&str>,
+    ) -> AxiamResult<()> {
+        match self.ensure_can_sign_in(user) {
+            Ok(()) => Ok(()),
+            Err(
+                AuthError::AccountLocked
+                | AuthError::AccountInactive
+                | AuthError::AccountPendingVerification,
+            ) => Err(self
+                .refuse_account_status(user, path, ip_address, AuthError::InvalidCredentials)
+                .await),
+            Err(other) => Err(other.into()),
+        }
+    }
+
+    /// [`account_may_act`] for a federated sign-in (U-5): the identity provider
+    /// has authenticated the person, and a status that refuses the account is
+    /// answered `invalid credentials` and recorded, never named.
+    pub async fn admit_federated_account(
+        &self,
+        user: &User,
+        path: &'static str,
+        ip_address: Option<&str>,
+    ) -> AxiamResult<()> {
+        match account_may_act(user) {
+            Ok(()) => Ok(()),
+            Err(_) => Err(self
+                .refuse_account_status(user, path, ip_address, AuthError::InvalidCredentials)
+                .await),
         }
     }
 
@@ -758,7 +856,8 @@ impl<
                 // applied is a refused sign-in, never a stale session.
                 self.apply_directory_group_mapping(&input, &user, &identity.dn)
                     .await?;
-                self.complete_authenticated_login(
+                self.complete_authenticated_login_on(
+                    "directory",
                     user,
                     input.tenant_id,
                     input.org_id,
@@ -823,6 +922,26 @@ impl<
         user_agent: Option<String>,
         mfa_policy: Option<MfaPolicy>,
     ) -> AxiamResult<LoginResult> {
+        self.complete_authenticated_login_on(
+            "password", user, tenant_id, org_id, ip_address, user_agent, mfa_policy,
+        )
+        .await
+    }
+
+    /// [`Self::complete_authenticated_login`] for a named sign-in path
+    /// (`opaque`, `directory`, ...), which is what a status refusal's audit row
+    /// records as `metadata.path` (U-5).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn complete_authenticated_login_on(
+        &self,
+        path: &'static str,
+        user: User,
+        tenant_id: Uuid,
+        org_id: Uuid,
+        ip_address: Option<String>,
+        user_agent: Option<String>,
+        mfa_policy: Option<MfaPolicy>,
+    ) -> AxiamResult<LoginResult> {
         // 3b. QR3-1 (SA-13, N16, D-3): a tenant that does not admit its
         //     principals is refused here, once the credential has verified
         //     and before anything below writes or calls out — the lockout
@@ -854,6 +973,33 @@ impl<
         //    password could zero the counter between rounds of TOTP guesses.
         //    The lock check itself is unchanged; accounts without MFA are
         //    reset here exactly as before.
+        //
+        //    U-5: the account's status is judged FIRST, and a refusal neither
+        //    resets the counter nor says why. A right password on a locked,
+        //    inactive, deleted, anonymised or still-pending account is not a
+        //    successful sign-in — clearing its failure counter here let that
+        //    password buy back lockout progress — and the answer is the one a
+        //    wrong password gets, so the refusal is no oracle for "this
+        //    password is valid" (ASVS 5.0 V6.3.8). The real status goes to the
+        //    audit trail and the log, and a pending account is quietly sent a
+        //    fresh verification mail.
+        if Self::check_user_status(
+            &user.status,
+            user.created_at,
+            self.config.email_verification_grace_period_hours,
+        )
+        .is_err()
+        {
+            return Err(self
+                .refuse_account_status(
+                    &user,
+                    path,
+                    ip_address.as_deref(),
+                    // A refused status answers as the wrong credential does.
+                    AuthError::InvalidCredentials,
+                )
+                .await);
+        }
         let clear_failures =
             !user.mfa_enabled && (user.failed_login_attempts > 0 || user.locked_until.is_some());
         if !self
@@ -863,13 +1009,6 @@ impl<
         {
             return Err(AuthError::InvalidCredentials.into());
         }
-
-        // 5. Check account status.
-        Self::check_user_status(
-            &user.status,
-            user.created_at,
-            self.config.email_verification_grace_period_hours,
-        )?;
 
         // 5c. X1 `login.post_auth` — after the credentials verify, before any
         //     session or challenge is issued.
@@ -891,7 +1030,7 @@ impl<
             .await?;
 
         // 5b. MFA enforcement — if policy requires MFA but user hasn't set it up,
-        //     return a setup token (unless the user is federated).
+        //     return a setup token.
         //
         //     A reactor's `require_mfa` composes with the tenant policy by
         //     joining it, never by replacing it: it can only *add* a step-up
@@ -901,26 +1040,20 @@ impl<
             .as_ref()
             .is_some_and(|policy| policy.mfa_enforced);
         if (policy_enforces_mfa || reactor_requires_mfa) && !user.mfa_enabled {
-            let links = self
-                .federation_repo
-                .get_by_user_id(tenant_id, user.id)
-                .await?;
-            // A reactor's demand is not waived for a federated user the way the
-            // tenant policy's is. The federated carve-out exists because the
-            // upstream IdP already performed the second factor; a reactor that
-            // asked for step-up *after* seeing this login has, by definition,
-            // seen that and asked anyway.
-            if links.is_empty() || reactor_requires_mfa {
-                let setup_token = self.issue_mfa_setup_token(
-                    user.id,
-                    tenant_id,
-                    org_id,
-                    user.credential_version,
-                )?;
-                return Ok(LoginResult::MfaSetupRequired(MfaSetupOutput {
-                    setup_token,
-                }));
-            }
+            // SB-09 (N4, D-5): no federation carve-out here. Every caller of
+            // this function is a *local* credential sign-in (password, OPAQUE,
+            // directory bind); the identity provider's own second factor was
+            // never part of it, so a federation link on the account says
+            // nothing about this sign-in. A linked account holding a local
+            // password (SCIM PATCH can set one) is held at MFA setup like any
+            // other local account. Federated sign-ins (OIDC/SAML callbacks)
+            // issue their session elsewhere and never reach this function, so
+            // they keep skipping the setup token.
+            let setup_token =
+                self.issue_mfa_setup_token(user.id, tenant_id, org_id, user.credential_version)?;
+            return Ok(LoginResult::MfaSetupRequired(MfaSetupOutput {
+                setup_token,
+            }));
         }
 
         // 6. Check MFA — trigger for any user with mfa_enabled, regardless
@@ -1026,57 +1159,17 @@ impl<
         ip_address: Option<&str>,
         user_agent: Option<&str>,
     ) -> AxiamResult<bool> {
-        match self
-            .reactor_gate
-            .intercept(
-                tenant_id,
-                reactor_events::LOGIN_POST_AUTH,
-                serde_json::json!({
-                    // What is being decided, never the means to act on it
-                    // elsewhere (§22.3): no password, no token, no session id
-                    // — the session does not exist yet.
-                    "user_id": user.id,
-                    "username": user.username,
-                    "tenant_id": tenant_id,
-                    "org_id": org_id,
-                    "ip_address": ip_address,
-                    "user_agent": user_agent,
-                    "mfa_enabled": user.mfa_enabled,
-                }),
-            )
-            .await
-        {
-            ReactorOutcome::Allow => Ok(false),
-            ReactorOutcome::Deny { reason } => {
-                // The gate has already audited this with the reactor's id; the
-                // reason travels in the typed error for the caller's own audit
-                // record and never reaches the HTTP response body.
-                tracing::info!(
-                    target: "axiam::reactor",
-                    tenant_id = %tenant_id,
-                    user_id = %user.id,
-                    "login vetoed by a reactor on login.post_auth"
-                );
-                Err(AuthError::ReactorDenied { reason }.into())
-            }
-            ReactorOutcome::RequireMfa => Ok(true),
-            // `login.post_auth` is veto-only: the registry marks it
-            // `mutable: false`, the reply validator refuses a `mutate` on it,
-            // and the gate re-checks. Reaching this arm would mean all three
-            // failed, so it is treated as a refusal rather than ignored.
-            ReactorOutcome::Mutate { .. } => {
-                tracing::error!(
-                    target: "axiam::reactor",
-                    tenant_id = %tenant_id,
-                    "a mutation reached the login.post_auth call site, which is a \
-                     veto-only event — refusing the login"
-                );
-                Err(AuthError::ReactorDenied {
-                    reason: "reactor attempted to mutate a veto-only event".into(),
-                }
-                .into())
-            }
-        }
+        login_post_auth_verdict(
+            &self.reactor_gate,
+            tenant_id,
+            org_id,
+            user.id,
+            &user.username,
+            user.mfa_enabled,
+            ip_address,
+            user_agent,
+        )
+        .await
     }
 
     /// [`Self::intercept_login_post_auth`] for a sign-in path that has **no**
@@ -1099,26 +1192,17 @@ impl<
         ip_address: Option<&str>,
         user_agent: Option<&str>,
     ) -> AxiamResult<()> {
-        let requires_mfa = self
-            .intercept_login_post_auth(tenant_id, org_id, user, ip_address, user_agent)
-            .await?;
-        if requires_mfa {
-            tracing::error!(
-                target: "axiam::reactor",
-                tenant_id = %tenant_id,
-                user_id = %user.id,
-                "a reactor demanded step-up MFA on a federated login.post_auth, which \
-                 this sign-in path cannot honour — refusing the login rather than \
-                 issuing a session the reactor did not authorise"
-            );
-            return Err(AuthError::ReactorDenied {
-                reason: "reactor required step-up MFA on a sign-in path that cannot \
-                         perform it"
-                    .into(),
-            }
-            .into());
-        }
-        Ok(())
+        federated_login_post_auth_verdict(
+            &self.reactor_gate,
+            tenant_id,
+            org_id,
+            user.id,
+            &user.username,
+            user.mfa_enabled,
+            ip_address,
+            user_agent,
+        )
+        .await
     }
 
     /// Complete MFA verification after a login challenge.
@@ -1159,11 +1243,24 @@ impl<
             );
             return Err(AuthError::TokenInvalid(NOT_AN_MFA_CHALLENGE.into()).into());
         }
-        Self::check_user_status(
+        // U-5: a status that refuses the account is answered as a wrong code
+        // is (the answer the lockout check below gives), and recorded.
+        if Self::check_user_status(
             &user.status,
             user.created_at,
             self.config.email_verification_grace_period_hours,
-        )?;
+        )
+        .is_err()
+        {
+            return Err(self
+                .refuse_account_status(
+                    &user,
+                    "mfa_verify",
+                    input.ip_address.as_deref(),
+                    AuthError::MfaInvalidCode,
+                )
+                .await);
+        }
         // SA-43: an account serving a lockout is refused before the code is
         // looked at — a correct code during the lockout neither succeeds nor
         // shows — with the answer a wrong code gets.
@@ -1390,7 +1487,8 @@ impl<
         // `verify_mfa` ask it. An account deactivated, locked out or
         // anonymised between the password step and the assertion gets no
         // session.
-        self.ensure_can_sign_in(&user)?;
+        self.admit_account_to_sign_in(&user, "webauthn_second_factor", None)
+            .await?;
         // SA-43: the second factor completed the sign-in, so the
         // failed-attempt counter resets here (the password step no longer
         // resets it for an account with MFA on) — unless a lock committed in
@@ -2239,6 +2337,161 @@ impl<
         Ok(revocation)
     }
 
+    /// Re-verify the signed-in account's current password before a
+    /// self-service change to how the account is recovered or signed into
+    /// (SB-08, audit lead N1; maintainer decision D-1).
+    ///
+    /// The check [`Self::change_password_reporting_revocation`] makes before it
+    /// writes a new password (T-04-21: a hijacked session must not become a
+    /// durable credential), applied to the paths beside it: changing the
+    /// account's email (the address a password reset is mailed to), enrolling
+    /// a second factor, and deleting or resetting a factor. The same Argon2id
+    /// verify, under the same bounded hash permit; a directory account is
+    /// refused exactly as a password change refuses it, because its password
+    /// belongs to its directory.
+    ///
+    /// Two differences from the password change, both because these endpoints
+    /// do not sit behind its per-route rate limit:
+    ///
+    /// * a wrong password counts as a failed sign-in attempt under the
+    ///   tenant's lockout policy (`lockout_policy`; the deployment default when
+    ///   `None`), so a stolen session cannot guess the password without bound;
+    /// * while the account is temporarily locked the password is not checked
+    ///   at all, and the answer is the same refusal (after the same equalising
+    ///   verify), as a sign-in during the lockout is answered.
+    ///
+    /// `Err(InvalidCredentials)` means "not re-verified": nothing may be
+    /// changed.
+    pub async fn verify_current_password(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        current_password: &str,
+        lockout_policy: Option<&LockoutPolicy>,
+    ) -> AxiamResult<()> {
+        let user = self.user_repo.get_by_id(tenant_id, user_id).await?;
+
+        if user.is_directory_account() {
+            return Err(AuthError::DirectoryAccountPassword.into());
+        }
+
+        if let Some(locked_until) = user.locked_until
+            && locked_until > Utc::now()
+        {
+            self.equalising_dummy_verify().await?;
+            return Err(AuthError::InvalidCredentials.into());
+        }
+
+        let permit = acquire_hash_permit(
+            &self.crypto_semaphore,
+            std::time::Duration::from_secs(self.config.hash_acquire_timeout_secs),
+        )
+        .await?;
+        let pw_owned = current_password.to_string();
+        let hash_owned = user.password_hash.clone();
+        let pepper_owned = self.config.pepper.clone();
+        let valid = tokio::task::spawn_blocking(move || {
+            password::verify_password(
+                &pw_owned,
+                &hash_owned,
+                pepper_owned.as_ref().map(|p| p.expose_secret()),
+            )
+        })
+        .await
+        .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))?
+        .map_err(|e| AxiamError::Crypto(e.to_string()))?;
+        drop(permit);
+
+        if !valid {
+            self.record_failed_login(tenant_id, &user, lockout_policy)
+                .await?;
+            return Err(AuthError::InvalidCredentials.into());
+        }
+        Ok(())
+    }
+
+    /// Re-verify a **directory** account's password by a bind to its
+    /// directory, for a step-up (U-bundle review H1).
+    ///
+    /// [`Self::verify_current_password`] refuses a directory account outright
+    /// (its local hash is an unusable random one), so a signed-in directory
+    /// account used to be waved through the link step-up instead. This is the
+    /// same proof directory sign-in takes ([`Self::login_directory_account`]):
+    /// a bind as the account's login name through the injected
+    /// [`DirectoryAuthenticator`](axiam_core::models::directory::DirectoryAuthenticator),
+    /// accepted only when the entry that answered is the one the account is
+    /// bound to. A lock in force, an account whose status refuses sign-in, an
+    /// empty password and a deployment without a directory authenticator are
+    /// refused before the directory is contacted; a refused bind (or one that
+    /// answers as another entry) counts against the account as a wrong
+    /// password does; an unreachable or misconfigured directory fails closed
+    /// without counting. Every refusal is `InvalidCredentials`.
+    ///
+    /// For a non-directory account this is a refusal too, never a fallback to
+    /// the local hash: the caller chooses the verifier by the account's kind.
+    pub async fn verify_directory_password(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        password: &str,
+        lockout_policy: Option<&LockoutPolicy>,
+    ) -> AxiamResult<()> {
+        let user = self.user_repo.get_by_id(tenant_id, user_id).await?;
+        let Some(marker) = user.directory_external_id.clone() else {
+            return Err(AuthError::InvalidCredentials.into());
+        };
+        if let Some(locked_until) = user.locked_until
+            && locked_until > Utc::now()
+        {
+            return Err(AuthError::InvalidCredentials.into());
+        }
+        let status_permits = Self::check_user_status(
+            &user.status,
+            user.created_at,
+            self.config.email_verification_grace_period_hours,
+        )
+        .is_ok();
+        if !status_permits {
+            return Err(AuthError::InvalidCredentials.into());
+        }
+        let Some(authenticator) = self.directory_authenticator.as_ref().map(Arc::clone) else {
+            tracing::warn!(
+                target: "axiam::directory",
+                %tenant_id,
+                %user_id,
+                "directory step-up refused: no directory authenticator is configured in this \
+                 deployment"
+            );
+            return Err(AuthError::InvalidCredentials.into());
+        };
+        if password.is_empty() {
+            self.record_failed_login(tenant_id, &user, lockout_policy)
+                .await?;
+            return Err(AuthError::InvalidCredentials.into());
+        }
+        match authenticator
+            .authenticate(tenant_id, &user.username, password)
+            .await
+        {
+            Ok(identity) if identity.external_id.eq_ignore_ascii_case(&marker) => Ok(()),
+            Ok(_) | Err(DirectoryAuthError::InvalidCredentials) => {
+                self.record_failed_login(tenant_id, &user, lockout_policy)
+                    .await?;
+                Err(AuthError::InvalidCredentials.into())
+            }
+            Err(other) => {
+                tracing::info!(
+                    target: "axiam::directory",
+                    %tenant_id,
+                    %user_id,
+                    outcome = ?other,
+                    "directory step-up refused without counting against the account"
+                );
+                Err(AuthError::InvalidCredentials.into())
+            }
+        }
+    }
+
     /// Start MFA enrollment using an MFA setup token (enforcement flow).
     ///
     /// This is the same as `enroll_mfa` but authenticates via the
@@ -3013,4 +3266,126 @@ mod debug_redaction_tests {
             assert!(text.contains("<redacted>"));
         }
     }
+}
+
+/// The `login.post_auth` verdict for a principal whose authentication has just
+/// succeeded, as a function of the gate rather than of an [`AuthService`]
+/// (X1 / R2.2, SEC-095, SB-18).
+///
+/// [`AuthService::intercept_login_post_auth`] is a thin wrapper over this. The
+/// function exists because a sign-in door can live in a service that holds the
+/// gate but not an `AuthService` — the external token exchange in
+/// `axiam-oauth2` is one — and a second copy of the payload and of the verdict
+/// `match` is exactly how SEC-095 and N17 happened: one payload builder, one
+/// verdict `match`, however many doors.
+///
+/// Returns `Ok(true)` when a reactor demanded step-up MFA, `Err(ReactorDenied)`
+/// when the login is vetoed.
+#[allow(clippy::too_many_arguments)]
+pub async fn login_post_auth_verdict(
+    gate: &SharedReactorGate,
+    tenant_id: Uuid,
+    org_id: Uuid,
+    user_id: Uuid,
+    username: &str,
+    mfa_enabled: bool,
+    ip_address: Option<&str>,
+    user_agent: Option<&str>,
+) -> AxiamResult<bool> {
+    match gate
+        .intercept(
+            tenant_id,
+            reactor_events::LOGIN_POST_AUTH,
+            serde_json::json!({
+                // What is being decided, never the means to act on it
+                // elsewhere (§22.3): no password, no token, no session id
+                // — the session does not exist yet.
+                "user_id": user_id,
+                "username": username,
+                "tenant_id": tenant_id,
+                "org_id": org_id,
+                "ip_address": ip_address,
+                "user_agent": user_agent,
+                "mfa_enabled": mfa_enabled,
+            }),
+        )
+        .await
+    {
+        ReactorOutcome::Allow => Ok(false),
+        ReactorOutcome::Deny { reason } => {
+            // The gate has already audited this with the reactor's id; the
+            // reason travels in the typed error for the caller's own audit
+            // record and never reaches the HTTP response body.
+            tracing::info!(
+                target: "axiam::reactor",
+                tenant_id = %tenant_id,
+                user_id = %user_id,
+                "login vetoed by a reactor on login.post_auth"
+            );
+            Err(AuthError::ReactorDenied { reason }.into())
+        }
+        ReactorOutcome::RequireMfa => Ok(true),
+        // `login.post_auth` is veto-only: the registry marks it
+        // `mutable: false`, the reply validator refuses a `mutate` on it,
+        // and the gate re-checks. Reaching this arm would mean all three
+        // failed, so it is treated as a refusal rather than ignored.
+        ReactorOutcome::Mutate { .. } => {
+            tracing::error!(
+                target: "axiam::reactor",
+                tenant_id = %tenant_id,
+                "a mutation reached the login.post_auth call site, which is a \
+                 veto-only event — refusing the login"
+            );
+            Err(AuthError::ReactorDenied {
+                reason: "reactor attempted to mutate a veto-only event".into(),
+            }
+            .into())
+        }
+    }
+}
+
+/// [`login_post_auth_verdict`] for a sign-in path with no step-up branch (SAML
+/// ACS, OIDC callback, usernameless passkey, native provider ID token, and —
+/// since SB-18 — the external token exchange): a `require_mfa` answer is
+/// **refused**, never dropped. See
+/// [`AuthService::intercept_federated_login_post_auth`].
+#[allow(clippy::too_many_arguments)]
+pub async fn federated_login_post_auth_verdict(
+    gate: &SharedReactorGate,
+    tenant_id: Uuid,
+    org_id: Uuid,
+    user_id: Uuid,
+    username: &str,
+    mfa_enabled: bool,
+    ip_address: Option<&str>,
+    user_agent: Option<&str>,
+) -> AxiamResult<()> {
+    let requires_mfa = login_post_auth_verdict(
+        gate,
+        tenant_id,
+        org_id,
+        user_id,
+        username,
+        mfa_enabled,
+        ip_address,
+        user_agent,
+    )
+    .await?;
+    if requires_mfa {
+        tracing::error!(
+            target: "axiam::reactor",
+            tenant_id = %tenant_id,
+            user_id = %user_id,
+            "a reactor demanded step-up MFA on a federated login.post_auth, which \
+             this sign-in path cannot honour — refusing the login rather than \
+             issuing a session the reactor did not authorise"
+        );
+        return Err(AuthError::ReactorDenied {
+            reason: "reactor required step-up MFA on a sign-in path that cannot \
+                     perform it"
+                .into(),
+        }
+        .into());
+    }
+    Ok(())
 }

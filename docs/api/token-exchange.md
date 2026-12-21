@@ -311,9 +311,17 @@ All errors use the standard OAuth2 error response shape.
 | Client not registered for the exchange grant | `unauthorized_client` |
 | Client authentication fails / unknown client | `invalid_client` |
 | `act` chain already at depth 3 | `invalid_request` |
+| A `token.pre_issue` reactor refused the exchange | `invalid_grant` |
 | `actor_token_type` missing or not `access_token` | `invalid_request` |
 | `actor_token` unparseable, invalid signature, expired, or for another tenant | `invalid_grant` |
 | `actor_token` not issued to the exchanging client | `invalid_request` |
+
+An exchange mints an access token, so the tenant's `token.pre_issue`
+[reactor](../admin/reactors.md) runs before it is signed (SB-18; CONTRACT §22.5):
+a veto is `invalid_grant` (`token issuance was refused by policy`, the reactor's
+reason is never echoed), and a patch adds `ext.` claims. The external-IdP path
+additionally fires `login.post_auth`; see
+[Federated token exchange](federated-token-exchange.md#reactors).
 
 A cross-tenant subject token is `invalid_grant` rather than a distinct error on
 purpose: a caller learning that a token is valid *somewhere else* is a

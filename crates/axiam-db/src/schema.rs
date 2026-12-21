@@ -643,6 +643,36 @@ static MIGRATIONS: &[Migration] = &[
         name: "key_algorithm_ecdsa_p384_p521",
         sql: SCHEMA_V122,
     },
+    Migration {
+        version: 123,
+        name: "oauth2_client_registered_with_initial_access_token",
+        sql: SCHEMA_V123,
+    },
+    Migration {
+        version: 124,
+        name: "email_change_notice_and_account_lock_report",
+        sql: SCHEMA_V124,
+    },
+    Migration {
+        version: 125,
+        name: "account_lock_report_lock_state_and_outcome",
+        sql: SCHEMA_V125,
+    },
+    Migration {
+        version: 126,
+        name: "organization_deleting_at_and_tenants_created",
+        sql: SCHEMA_V126,
+    },
+    Migration {
+        version: 127,
+        name: "federation_account_linking",
+        sql: SCHEMA_V127,
+    },
+    Migration {
+        version: 128,
+        name: "federation_provisioned_marker_and_invitation_revocation",
+        sql: SCHEMA_V128,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -6026,9 +6056,355 @@ DEFINE FIELD OVERWRITE key_algorithm ON TABLE certificate TYPE string \
     ASSERT $value IN ['Rsa4096', 'Ed25519', 'EcdsaP384', 'EcdsaP521'];
 ";
 
+// -----------------------------------------------------------------------
+// Schema v123 — the provenance of a dynamic registration (SB-04, C6)
+// -----------------------------------------------------------------------
+//
+// `oauth2_client.registered_with_initial_access_token`: whether the client was
+// registered by presenting (and spending) an initial access token. D-62 admits
+// the CIBA grant only on such a registration, and an RFC 7592 `PUT` has to know
+// whether the row it replaces was one, because a tenant that tightened from
+// `anonymous` to `initial_access_token` leaves earlier anonymous registrants
+// holding a live management token.
+//
+// **Strictly additive.** One `DEFINE FIELD IF NOT EXISTS … DEFAULT false`, no
+// backfill. Every existing row reads `false`, which is the safe answer: it is
+// the claim "no initial access token is on record". A client registered
+// through one before this version therefore cannot add CIBA by `PUT` either;
+// an administrator can still give it the grant. Inventing `true` for a row
+// whose registration cannot be reconstructed would be the over-grant this
+// column exists to prevent.
+const SCHEMA_V123: &str = "\
+DEFINE FIELD IF NOT EXISTS registered_with_initial_access_token ON TABLE oauth2_client \
+    TYPE bool DEFAULT false;
+";
+
+// -----------------------------------------------------------------------
+// Schema v124 — O-7 (SB-08 review L2): email-change notices and the
+// account-lock reports their link files
+// -----------------------------------------------------------------------
+//
+// Two new tenant-scoped tables, additive DDL only (`DEFINE … IF NOT EXISTS`),
+// nothing backfilled, no existing definition restated.
+//
+// **`email_change_notice`** — one row per change of an account's email
+// address whose previous address was verified: the previous and new address,
+// the SHA-256 hash of the "this wasn't me" link's secret (never the secret),
+// its expiry (seven days) and `used_at`, set once by the redemption. The
+// record id is the change id the link carries.
+//
+// **`account_lock_report`** — one row per redeemed link, written in the same
+// transaction that spends it: the change, both addresses, when the change was
+// made and reported, `status` (`open` until a reviewer holding
+// `users:review_lock_reports` resolves it), the resolver and their note.
+// `change_id` is UNIQUE, so one link files at most one report.
+//
+// Both name a person, so both leave with the account (the two erasure paths)
+// and with the tenant (`TENANT_PURGE_ORDER`).
+const SCHEMA_V124: &str = "\
+DEFINE TABLE IF NOT EXISTS email_change_notice SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS tenant_id ON TABLE email_change_notice TYPE string;
+DEFINE FIELD IF NOT EXISTS user_id ON TABLE email_change_notice TYPE string;
+DEFINE FIELD IF NOT EXISTS old_email ON TABLE email_change_notice TYPE string;
+DEFINE FIELD IF NOT EXISTS new_email ON TABLE email_change_notice TYPE string;
+DEFINE FIELD IF NOT EXISTS token_hash ON TABLE email_change_notice TYPE string
+    ASSERT string::len($value) = 64;
+DEFINE FIELD IF NOT EXISTS created_at ON TABLE email_change_notice TYPE datetime;
+DEFINE FIELD IF NOT EXISTS expires_at ON TABLE email_change_notice TYPE datetime;
+DEFINE FIELD IF NOT EXISTS used_at ON TABLE email_change_notice TYPE option<datetime>;
+DEFINE INDEX IF NOT EXISTS idx_email_change_notice_user ON TABLE email_change_notice
+    COLUMNS tenant_id, user_id;
+DEFINE INDEX IF NOT EXISTS idx_email_change_notice_expires ON TABLE email_change_notice
+    COLUMNS expires_at;
+DEFINE TABLE IF NOT EXISTS account_lock_report SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS tenant_id ON TABLE account_lock_report TYPE string;
+DEFINE FIELD IF NOT EXISTS user_id ON TABLE account_lock_report TYPE string;
+DEFINE FIELD IF NOT EXISTS change_id ON TABLE account_lock_report TYPE string;
+DEFINE FIELD IF NOT EXISTS old_email ON TABLE account_lock_report TYPE string;
+DEFINE FIELD IF NOT EXISTS new_email ON TABLE account_lock_report TYPE string;
+DEFINE FIELD IF NOT EXISTS changed_at ON TABLE account_lock_report TYPE datetime;
+DEFINE FIELD IF NOT EXISTS reported_at ON TABLE account_lock_report TYPE datetime;
+DEFINE FIELD IF NOT EXISTS status ON TABLE account_lock_report TYPE string
+    ASSERT $value IN ['open', 'resolved'];
+DEFINE FIELD IF NOT EXISTS resolved_at ON TABLE account_lock_report TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS resolved_by ON TABLE account_lock_report TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS resolution_note ON TABLE account_lock_report TYPE option<string>
+    ASSERT $value = NONE OR string::len($value) <= 2000;
+DEFINE INDEX IF NOT EXISTS idx_account_lock_report_change ON TABLE account_lock_report
+    COLUMNS change_id UNIQUE;
+DEFINE INDEX IF NOT EXISTS idx_account_lock_report_tenant_status ON TABLE account_lock_report
+    COLUMNS tenant_id, status;
+";
+
+// -----------------------------------------------------------------------
+// Schema v125 — O-7b (review of O-7): what the lock did, and what the
+// reviewer chose
+// -----------------------------------------------------------------------
+//
+// Four new optional fields on `account_lock_report`, additive DDL only
+// (`DEFINE FIELD … IF NOT EXISTS`), nothing backfilled, no existing
+// definition restated:
+//
+// * `previous_address_restored` — whether the lock put the account back on
+//   `old_email` (false when another account of the tenant held it);
+// * `current_email` — the account's address once the lock was done;
+// * `lock_incomplete` — set by the redemption, cleared once the credential
+//   wipe and session revocation succeeded (fail closed);
+// * `outcome` — the reviewer's choice at the unlock: `restore_previous` or
+//   `reject_report`.
+//
+// All four are `option<…>`: a row filed before v125 has none of them, and the
+// repository reads such a row conservatively (`lock_incomplete` true,
+// `previous_address_restored` false).
+const SCHEMA_V125: &str = "\
+DEFINE FIELD IF NOT EXISTS previous_address_restored ON TABLE account_lock_report
+    TYPE option<bool>;
+DEFINE FIELD IF NOT EXISTS current_email ON TABLE account_lock_report TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS lock_incomplete ON TABLE account_lock_report TYPE option<bool>;
+DEFINE FIELD IF NOT EXISTS outcome ON TABLE account_lock_report TYPE option<string>
+    ASSERT $value = NONE OR $value IN ['restore_previous', 'reject_report'];
+";
+
+// -----------------------------------------------------------------------
+// Schema v126 — wave-4 review of SB-13 (L1): the organization delete's mark
+// -----------------------------------------------------------------------
+//
+// Two new optional fields on `organization`, additive DDL only (`DEFINE FIELD
+// … IF NOT EXISTS`), nothing backfilled, no existing definition restated:
+//
+// * `deleting_at` — set by the organization delete, in a transaction that
+//   re-checks that no tenant is live, before it revokes anything; cleared if
+//   the delete fails. A tenant is not created while it is set.
+// * `tenants_created` — bumped by every tenant creation in its own
+//   transaction, so the creation and the delete's mark write the same row and
+//   conflict instead of both committing.
+//
+// Both are `option<…>`: an organization written before v126 reads `NONE`,
+// which is "not being deleted" and "no count yet".
+const SCHEMA_V126: &str = "\
+DEFINE FIELD IF NOT EXISTS deleting_at ON TABLE organization TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS tenants_created ON TABLE organization TYPE option<int>;
+";
+
+// -----------------------------------------------------------------------
+// Schema v127 — U-2b: linking a federated identity to an existing account
+// -----------------------------------------------------------------------
+//
+// Additive DDL only (`DEFINE … IF NOT EXISTS`), nothing backfilled, no
+// existing definition restated:
+//
+// * `federation_login_state.link_user_id` (`option<string>`) — set by the
+//   account-linking start to the signed-in user the provider identity is to
+//   be linked to. A row with it set can be consumed only by the linking
+//   completion, for that user; every sign-in completion refuses it. `NONE` on
+//   every sign-in row and on every row written before v127.
+// * `federation_link_invitation` — an administrator's invitation to a user to
+//   link one provider: the user, the provider, the SHA-256 of the mailed
+//   link's secret (never the secret), who sent it, its expiry (seven days)
+//   and `used_at`, set once when the user starts the link flow with it.
+//   Tenant-scoped; it names a person, so it leaves with the account (the two
+//   erasure paths) and with the tenant (`TENANT_PURGE_ORDER`).
+const SCHEMA_V127: &str = "\
+DEFINE FIELD IF NOT EXISTS link_user_id ON TABLE federation_login_state TYPE option<string>;
+DEFINE TABLE IF NOT EXISTS federation_link_invitation SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS tenant_id ON TABLE federation_link_invitation TYPE string;
+DEFINE FIELD IF NOT EXISTS user_id ON TABLE federation_link_invitation TYPE string;
+DEFINE FIELD IF NOT EXISTS federation_config_id ON TABLE federation_link_invitation TYPE string;
+DEFINE FIELD IF NOT EXISTS token_hash ON TABLE federation_link_invitation TYPE string
+    ASSERT string::len($value) = 64;
+DEFINE FIELD IF NOT EXISTS invited_by ON TABLE federation_link_invitation TYPE string;
+DEFINE FIELD IF NOT EXISTS created_at ON TABLE federation_link_invitation TYPE datetime;
+DEFINE FIELD IF NOT EXISTS expires_at ON TABLE federation_link_invitation TYPE datetime;
+DEFINE FIELD IF NOT EXISTS used_at ON TABLE federation_link_invitation TYPE option<datetime>;
+DEFINE INDEX IF NOT EXISTS idx_fed_link_invitation_user ON TABLE federation_link_invitation
+    COLUMNS tenant_id, user_id;
+DEFINE INDEX IF NOT EXISTS idx_fed_link_invitation_hash ON TABLE federation_link_invitation
+    COLUMNS token_hash UNIQUE;
+";
+
+// -----------------------------------------------------------------------
+// Schema v128 — U-bundle review: a federation marker the owner cannot write,
+// and revocable link invitations
+// -----------------------------------------------------------------------
+//
+// Additive DDL only (`DEFINE FIELD IF NOT EXISTS`), nothing backfilled:
+//
+// * `user.federation_provisioned_at` (`option<datetime>`) — stamped by
+//   just-in-time provisioning from a federated sign-in (OIDC, OAuth2, SAML)
+//   and written by nothing else. "Federated-only" (no password of the
+//   account's own) is this marker with `credential_changed_at` unset; it used
+//   to be read from `metadata.provisioned_by`, which the owner can rewrite.
+//   `NONE` on every account provisioned before v128: those still carry the
+//   metadata marker, which keeps counting, since it can only add a refusal.
+// * `federation_link_invitation.revoked_at` (`option<datetime>`) — set on
+//   every earlier unused invitation of the same user for the same provider
+//   when a new one is sent, so only the newest mailed link works. `NONE` on
+//   every row written before v128.
+const SCHEMA_V128: &str = "\
+DEFINE FIELD IF NOT EXISTS federation_provisioned_at ON TABLE user TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS revoked_at ON TABLE federation_link_invitation TYPE option<datetime>;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// U-bundle review — v128 adds two optional fields, `IF NOT EXISTS`, and
+    /// restates, rewrites or backfills nothing.
+    #[test]
+    fn v128_is_additive_and_only_adds_two_optional_fields() {
+        let statements: Vec<&str> = SCHEMA_V128
+            .split(';')
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        assert_eq!(
+            statements,
+            [
+                "DEFINE FIELD IF NOT EXISTS federation_provisioned_at ON TABLE user \
+                 TYPE option<datetime>",
+                "DEFINE FIELD IF NOT EXISTS revoked_at ON TABLE federation_link_invitation \
+                 TYPE option<datetime>",
+            ]
+        );
+        for forbidden in ["UPDATE", "REMOVE", "DELETE", "OVERWRITE", "DEFAULT"] {
+            assert!(!SCHEMA_V128.contains(forbidden), "{forbidden} in v128");
+        }
+        assert!(is_additive(SCHEMA_V128));
+    }
+
+    /// U-2b — v127 adds one optional field to `federation_login_state` and
+    /// defines the new `federation_link_invitation` table, `IF NOT EXISTS`,
+    /// and restates or rewrites nothing.
+    #[test]
+    fn v127_is_additive() {
+        for statement in SCHEMA_V127
+            .split(';')
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+        {
+            assert!(
+                statement.starts_with("DEFINE FIELD IF NOT EXISTS")
+                    || statement.starts_with("DEFINE TABLE IF NOT EXISTS")
+                    || statement.starts_with("DEFINE INDEX IF NOT EXISTS"),
+                "not additive: {statement}"
+            );
+            assert!(
+                statement.contains("federation_link_invitation")
+                    || statement.contains(
+                        "link_user_id ON TABLE federation_login_state TYPE option<string>"
+                    ),
+                "touches another table or is not optional: {statement}"
+            );
+        }
+        for forbidden in ["UPDATE", "REMOVE", "DELETE", "OVERWRITE", "DEFAULT"] {
+            assert!(!SCHEMA_V127.contains(forbidden), "{forbidden} in v127");
+        }
+        assert!(is_additive(SCHEMA_V127));
+    }
+
+    /// Wave-4 review of SB-13 (L1) — v126 only adds two optional fields to
+    /// `organization`, `IF NOT EXISTS`, and restates or rewrites nothing.
+    #[test]
+    fn v126_is_additive_and_only_adds_organization_fields() {
+        for statement in SCHEMA_V126
+            .split(';')
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+        {
+            assert!(
+                statement.starts_with("DEFINE FIELD IF NOT EXISTS"),
+                "not additive: {statement}"
+            );
+            assert!(
+                statement.contains("ON TABLE organization TYPE option<"),
+                "touches another table or is not optional: {statement}"
+            );
+        }
+        for forbidden in [
+            "UPDATE",
+            "REMOVE",
+            "DELETE",
+            "OVERWRITE",
+            "DEFINE TABLE",
+            "DEFAULT",
+        ] {
+            assert!(!SCHEMA_V126.contains(forbidden), "{forbidden} in v126");
+        }
+        assert!(is_additive(SCHEMA_V126));
+    }
+
+    /// O-7b — v125 only adds optional fields to `account_lock_report`,
+    /// `IF NOT EXISTS`, and restates or rewrites nothing.
+    #[test]
+    fn v125_is_additive_and_only_adds_report_fields() {
+        for statement in SCHEMA_V125
+            .split(';')
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+        {
+            assert!(
+                statement.starts_with("DEFINE FIELD IF NOT EXISTS"),
+                "not additive: {statement}"
+            );
+            assert!(
+                statement.contains("ON TABLE account_lock_report"),
+                "touches another table: {statement}"
+            );
+        }
+        for forbidden in ["UPDATE", "REMOVE", "DELETE", "OVERWRITE", "DEFINE TABLE"] {
+            assert!(!SCHEMA_V125.contains(forbidden), "{forbidden} in v125");
+        }
+    }
+
+    /// O-7 — v124 only defines its two new tables, `IF NOT EXISTS`, and
+    /// restates or rewrites nothing.
+    #[test]
+    fn v124_is_additive_and_defines_only_its_two_tables() {
+        for statement in SCHEMA_V124
+            .split(';')
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+        {
+            assert!(
+                statement.starts_with("DEFINE TABLE IF NOT EXISTS")
+                    || statement.starts_with("DEFINE FIELD IF NOT EXISTS")
+                    || statement.starts_with("DEFINE INDEX IF NOT EXISTS"),
+                "not additive: {statement}"
+            );
+            assert!(
+                statement.contains("email_change_notice")
+                    || statement.contains("account_lock_report"),
+                "touches another table: {statement}"
+            );
+        }
+        for forbidden in ["UPDATE", "REMOVE", "DELETE", "OVERWRITE"] {
+            assert!(!SCHEMA_V124.contains(forbidden), "{forbidden} in v124");
+        }
+    }
+
+    /// SB-04 (C6) — v123 is the one provenance column on `oauth2_client`,
+    /// defaulting to `false`, additive, with no backfill.
+    #[test]
+    fn v123_adds_only_the_registration_provenance_column() {
+        let statements: Vec<&str> = SCHEMA_V123
+            .split(';')
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        assert_eq!(statements.len(), 1);
+        assert!(statements[0].contains(
+            "registered_with_initial_access_token ON TABLE oauth2_client \
+    TYPE bool DEFAULT false"
+        ));
+        for forbidden in ["UPDATE", "REMOVE", "DELETE", "OVERWRITE", "INDEX"] {
+            assert!(
+                !SCHEMA_V123.contains(forbidden),
+                "v123 must not contain {forbidden}: additive DDL, no backfill"
+            );
+        }
+        assert!(is_additive(SCHEMA_V123));
+    }
 
     /// v122 widens the two `key_algorithm` assertions to the four
     /// `KeyAlgorithm` values, still names the two every existing row carries,
@@ -8346,8 +8722,20 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&122),
-            "v122 is the newest migration (`ca_certificate.key_algorithm` and \
+            Some(&128),
+            "v128 is the newest migration (U-bundle review: \
+             `user.federation_provisioned_at` and `federation_link_invitation.revoked_at`, \
+             optional, additive, no backfill); v127 was (U-2b: `federation_login_state.link_user_id`, \
+             optional, and the `federation_link_invitation` table, additive, no backfill); \
+             v126 was (wave-4 review of SB-13: \
+             `organization.deleting_at` and `organization.tenants_created`, optional, additive, \
+             no backfill); v125 was (O-7b: four optional fields on \
+             `account_lock_report`, additive, no backfill); v124 was (O-7: the \
+             `email_change_notice` and \
+             `account_lock_report` tables, additive, no backfill); v123 was \
+             (`oauth2_client.registered_with_initial_access_token`, \
+             `bool DEFAULT false`, the provenance of a dynamic registration, additive, no \
+             backfill); v122 was (`ca_certificate.key_algorithm` and \
              `certificate.key_algorithm` admit `EcdsaP384` and `EcdsaP521`, an OVERWRITE that \
              rewrites no row); v121 was (SA-43, h08-authn-recovery — \
              `user.mfa_pending_secret`, the unconfirmed TOTP secret, optional, absent reading \

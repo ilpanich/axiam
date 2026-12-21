@@ -187,7 +187,13 @@ pub async fn get_org_email_config<C: Connection + Clone>(
     // SA-02: the organization's mail configuration, like its setter, is
     // organization-level. `email_config:read` stays grantable — the tenant
     // handler shares it — so the scope guard is the only boundary here.
-    crate::handlers::org_scope::require_organization_principal(&user, state.get_ref()).await?;
+    crate::handlers::org_scope::require_organization_principal(
+        &user,
+        state.get_ref(),
+        authz.get_ref().as_ref(),
+        "email_config:read",
+    )
+    .await?;
     let org_id = path.into_inner();
 
     super::common::require_own_organization(&user, org_id, READ_OTHER_ORGANIZATION)?;
@@ -233,7 +239,13 @@ pub async fn set_org_email_config<C: Connection + Clone>(
         .await?;
     // Organization-level action: the caller must live in the organization
     // scope, not merely belong to the organization. See `handlers::org_scope`.
-    crate::handlers::org_scope::require_organization_principal(&user, state.get_ref()).await?;
+    crate::handlers::org_scope::require_organization_principal(
+        &user,
+        state.get_ref(),
+        authz.get_ref().as_ref(),
+        "email_config:write",
+    )
+    .await?;
 
     let org_id = path.into_inner();
 
@@ -278,7 +290,13 @@ pub async fn delete_org_email_config<C: Connection + Clone>(
         .await?;
     // Organization-level action: the caller must live in the organization
     // scope, not merely belong to the organization. See `handlers::org_scope`.
-    crate::handlers::org_scope::require_organization_principal(&user, state.get_ref()).await?;
+    crate::handlers::org_scope::require_organization_principal(
+        &user,
+        state.get_ref(),
+        authz.get_ref().as_ref(),
+        "email_config:write",
+    )
+    .await?;
 
     let org_id = path.into_inner();
 
@@ -521,7 +539,13 @@ pub async fn test_org_email_config<C: Connection + Clone>(
         .await?;
     // Organization-level action: the caller must live in the organization
     // scope, not merely belong to the organization. See `handlers::org_scope`.
-    crate::handlers::org_scope::require_organization_principal(&user, state.get_ref()).await?;
+    crate::handlers::org_scope::require_organization_principal(
+        &user,
+        state.get_ref(),
+        authz.get_ref().as_ref(),
+        "email_config:write",
+    )
+    .await?;
 
     let org_id = path.into_inner();
 

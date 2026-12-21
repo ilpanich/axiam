@@ -515,6 +515,7 @@ pub async fn download_account_export<C: Connection + Clone>(
         (status = 200, description = "Deletion scheduled"),
         (status = 401, description = "Not authenticated"),
         (status = 403, description = "Forbidden: the token is not a console sign-in's (AXIAM minted it for an OAuth2 client), or the caller lacks the permission to act for another user"),
+        (status = 409, description = "`conflict`: the account was deleted or anonymized; there is nothing left to erase, and nothing was written"),
     ),
     security(("bearer" = []))
 )]

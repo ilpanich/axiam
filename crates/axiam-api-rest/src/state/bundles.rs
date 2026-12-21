@@ -151,6 +151,9 @@ pub struct MailState<C: Connection + Clone> {
 
     // -- QUAL-07: hoisted per-request service constructions (13 call sites) --
     pub password_reset_service: PasswordResetServiceT<C>,
+    /// O-7: the email-change notices mailed to an account's previous address
+    /// and the account-lock reports their link files.
+    pub account_lock_report_repo: axiam_db::SurrealAccountLockReportRepository<C>,
 }
 
 /// Reactors, webhooks and notification rules — everything AXIAM emits outward.
@@ -280,6 +283,8 @@ pub struct FederationState<C: Connection + Clone> {
     /// guard for the same reason: what it guards is an upstream provider's
     /// assertion, and the native sign-in grant is its only writer.
     pub provider_id_token_replay_repo: axiam_db::SurrealProviderIdTokenReplayRepository<C>,
+    /// U-2b — administrators' invitations to link a provider to an account.
+    pub federation_link_invitation_repo: axiam_db::SurrealFederationLinkInvitationRepository<C>,
     /// `None` when `AXIAM__AUTH__FEDERATION_ENCRYPTION_KEY` is unset — the
     /// OIDC federation encryption key is baked into `OidcFederationService`
     /// at construction, so absence is resolved once at startup rather than

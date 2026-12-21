@@ -120,3 +120,20 @@ export function setActiveTenant(
 export function getActiveTenant(): string | null {
   return activeTenantId;
 }
+
+/**
+ * Axios request config that makes ONE call act on `tenantId`, whatever the
+ * tab's selection says — or `undefined` when no tenant is named, so a call that
+ * does not need it stays byte-identical to what it always was.
+ *
+ * For a panel that shows a tenant other than the one selected in the topbar: an
+ * organization admin reading tenant B's detail page while the organization (or
+ * tenant A) is selected. The server's own-tenant checks compare the path's
+ * tenant with the ACTING tenant, so the panel has to say which one it means.
+ * `lib/api` leaves an explicitly set header alone.
+ */
+export function actingTenantConfig(
+  tenantId?: string | null,
+): { headers: Record<string, string> } | undefined {
+  return tenantId ? { headers: { [ACTIVE_TENANT_HEADER]: tenantId } } : undefined;
+}

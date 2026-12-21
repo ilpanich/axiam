@@ -623,6 +623,52 @@ async fn a_suspended_tenants_request_is_denied_tenant_suspended() {
     }
 }
 
+/// SB-03 (C3): a verified, fresh request for a deleted tenant is denied — its
+/// role assignments outlive the tombstone until the purge, so before the fix
+/// the engine was asked and the grant answered `allowed`.
+#[tokio::test]
+async fn a_deleted_tenants_request_is_denied() {
+    let db = setup_db().await;
+    let (tenant_id, user_id) = seed_tenant_user(&db).await;
+    let resource_id = grant(&db, tenant_id, user_id, "read").await;
+    let engine = make_engine(&db);
+    let nonce_repo = SurrealAmqpNonceRepository::new(db.clone());
+
+    tenants(&db).delete(tenant_id).await.unwrap();
+
+    let now = Utc::now();
+    let raw = signed_request(
+        tenant_id,
+        user_id,
+        resource_id,
+        "read",
+        CURRENT_KEY_VERSION,
+        now,
+        Uuid::new_v4(),
+    );
+    let outcome = process_authz_request(
+        &raw,
+        &engine,
+        MASTER,
+        &nonce_repo,
+        &tenants(&db),
+        skew(),
+        now,
+    )
+    .await;
+    match outcome {
+        AuthzOutcome::Publish(payload) => {
+            let v: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+            assert_eq!(v["allowed"], false, "a deleted tenant is denied: {v}");
+            assert!(
+                v.get("reason_code").is_none_or(serde_json::Value::is_null),
+                "no new reason code: {v}"
+            );
+        }
+        other => panic!("expected a published denial, got {other:?}"),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // SA-15 (N2): the response is bound to its tenant and request, and signed
 // ---------------------------------------------------------------------------

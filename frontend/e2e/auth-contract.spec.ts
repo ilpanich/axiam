@@ -205,6 +205,37 @@ async function mockMfaMethods(page: Page): Promise<void> {
   });
 }
 
+/**
+ * Mock GET /api/v1/users/me/federation-links (ProfilePage's "Linked sign-in
+ * providers" section, U-2b).
+ *
+ * Same failure class as `mockMfaMethods` and the CIBA badge in `mockAuthMe`:
+ * this suite's session is mocked, so any GET the page makes that reaches the
+ * real backend is answered 401. The api interceptor then tries a silent
+ * /auth/refresh, which fails too, replays the GET, gets 401 again, and — doing
+ * exactly what it should for a session that is really gone — clears the auth
+ * state and sends the browser to /login, mid-click, under the button the test
+ * was pressing. Unlike mfa-methods, this route really is addressed as
+ * `/users/me/…` (the server reads the caller from the token), so the exact
+ * path is matched.
+ */
+async function mockFederationLinks(page: Page): Promise<void> {
+  await page.route(
+    (url) => url.pathname === "/api/v1/users/me/federation-links",
+    (route) => {
+      if (route.request().method() === "GET") {
+        route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ links: [], providers: [] }),
+        });
+      } else {
+        route.fallback();
+      }
+    },
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Test suite — "Auth endpoint contract"
 // ---------------------------------------------------------------------------
@@ -379,6 +410,7 @@ test.describe("Auth endpoint contract", () => {
       await mockAuthMe(page);
       await mockUserProfile(page);
       await mockMfaMethods(page);
+      await mockFederationLinks(page);
 
       // The profile button now targets `/users/me/…`, so the `**/auth/**`
       // pattern the other blocks use would never fire here.

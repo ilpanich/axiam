@@ -93,8 +93,8 @@ jobs:
       - name: Assert the tagged commit is an ancestor of origin/main
         run: |
           set -euo pipefail
-          git fetch --no-tags origin main
-          if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/main; then
+          git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
+          if ! git merge-base --is-ancestor "${GITHUB_SHA}" refs/remotes/origin/main; then
             echo "::error::Tag ${GITHUB_REF_NAME} points at ${GITHUB_SHA}, which is NOT on origin/main."
             exit 1
           fi
@@ -379,7 +379,17 @@ jobs:
           - { os: ubuntu-latest,  target: aarch64-unknown-linux-gnu, lib: libaxiam_opaque_ffi.so, cross: true }
           - { os: macos-latest,   target: x86_64-apple-darwin,       lib: libaxiam_opaque_ffi.dylib }
           - { os: macos-latest,   target: aarch64-apple-darwin,      lib: libaxiam_opaque_ffi.dylib }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc,    lib: axiam_opaque_ffi.dll }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc,    lib: axiam_opaque_ffi.dll, rustflags: '-C target-feature=+crt-static' }
+    # Windows only: link the C runtime statically so axiam_opaque_ffi.dll imports
+    # no VCRUNTIME140.dll / UCRT. PHP FFI, Java (JNA) and Python load the DLL with
+    # LoadLibrary, which can resolve a missing runtime DLL from the working
+    # directory or an application directory, so a planted VCRUNTIME140.dll would
+    # run inside the host process. Set here, in this job's env, rather than in
+    # .cargo/config.toml, so no other crate, target or developer build changes.
+    # Target-scoped variable: it applies only to x86_64-pc-windows-msvc, so a
+    # set-but-empty RUSTFLAGS cannot override build.rustflags for other targets.
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: ${{ matrix.rustflags }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31  # stable (2026-03-27)
@@ -404,6 +414,30 @@ jobs:
       - name: Test the ABI
         if: '!matrix.cross'
         run: cargo test -p axiam-opaque-ffi --release --target ${{ matrix.target }}
+
+      # The static-CRT claim is only worth what it is checked against: read the
+      # built DLL's import table with dumpbin (shipped with the MSVC toolset
+      # already on the runner, located through vswhere) and fail if it names the
+      # dynamic C runtime.
+      - name: Assert the Windows DLL does not import the C runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          DLL: target/${{ matrix.target }}/release/${{ matrix.lib }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $dumpbin = & $vswhere -latest -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -Last 1
+          if (-not $dumpbin) { throw 'dumpbin.exe not found through vswhere' }
+          $deps = (& $dumpbin /dependents $env:DLL) -join "`n"
+          Write-Host $deps
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin failed ($LASTEXITCODE)" }
+          if ($deps -notmatch '(?i)kernel32\.dll') { throw 'dumpbin output not understood: no kernel32.dll import listed' }
+          $bad = [regex]::Matches($deps, '(?im)^\s*(vcruntime\w*\.dll|msvcp\w*\.dll|ucrtbase\.dll|api-ms-win-crt-[\w-]+\.dll)\s*$')
+          if ($bad.Count -gt 0) {
+            throw ('DLL imports the dynamic C runtime: ' + (($bad | ForEach-Object { $_.Groups[1].Value }) -join ', '))
+          }
+          Write-Host 'OK: no VCRUNTIME / UCRT import.'
 
       - name: Stage
         shell: bash

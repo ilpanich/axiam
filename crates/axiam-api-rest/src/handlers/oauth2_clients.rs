@@ -1030,6 +1030,7 @@ pub async fn create<C: Connection + Clone>(
         // has no such member, so an API caller cannot claim a provenance, and
         // this is the one handler entitled to assert `admin`.
         managed_by: axiam_core::models::oauth2_client::ManagedBy::Admin,
+        registered_with_initial_access_token: false,
         ciba,
         default_idp: req.default_idp,
     };

@@ -202,6 +202,9 @@ async fn activate(users: &SurrealUserRepository<Db>, tenant_id: Uuid, id: Uuid) 
             id,
             UpdateUser {
                 status: Some(UserStatus::Active),
+                // Verified, as an activated account normally is: a reset is
+                // mailed only to a verified address (SB-08).
+                email_verified_at: Some(Some(chrono::Utc::now())),
                 ..Default::default()
             },
         )
@@ -667,6 +670,7 @@ async fn a_reset_confirm_is_refused_for_a_directory_account() {
         .await
         .unwrap()
         .id;
+    activate(&h.users, h.tenant_id, local).await;
     let (token, _, _) = reset
         .initiate_reset(h.tenant_id, "carol@example.com", 1, None)
         .await

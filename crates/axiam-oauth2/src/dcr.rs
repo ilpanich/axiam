@@ -640,6 +640,9 @@ pub fn validate(
             // D5 — forced. A request cannot claim to be an administrator's
             // client, because this value is built here rather than echoed.
             managed_by: axiam_core::models::oauth2_client::ManagedBy::Dcr,
+            // SB-04 (C6) — never claimed by a request. The handler sets it
+            // after, and only after, it has spent an initial access token.
+            registered_with_initial_access_token: false,
             ciba,
             default_idp: None,
         },
@@ -939,6 +942,22 @@ pub fn validate_update(
         )
     })?;
     let validated = validate(tenant_id, &req, policy)?;
+    // SB-04 (C6) — an update is bounded by how the row was registered. The
+    // tenant's *current* mode is not that: it may have tightened to
+    // `initial_access_token` after this client registered anonymously, and a
+    // grant the original registration could not have obtained must not arrive
+    // through the management token. A row that already holds the grant keeps
+    // it; one that does not may gain it only if it spent an initial access
+    // token.
+    if crate::ciba::holds_ciba_grant(&validated.create.grant_types)
+        && !crate::ciba::holds_ciba_grant(&stored.grant_types)
+        && !stored.registered_with_initial_access_token
+    {
+        return Err(DcrError::InvalidClientMetadata(format!(
+            "the {CIBA_GRANT_TYPE} grant cannot be added through the client configuration \
+             endpoint; register a new client with an initial access token"
+        )));
+    }
     if validated.create.token_endpoint_auth_method != stored.token_endpoint_auth_method {
         return Err(DcrError::InvalidClientMetadata(format!(
             "token_endpoint_auth_method cannot be changed from {} through the client \
@@ -1407,6 +1426,7 @@ mod tests {
             browser_sso: c.browser_sso,
             allowed_resources: c.allowed_resources,
             managed_by: c.managed_by,
+            registered_with_initial_access_token: c.registered_with_initial_access_token,
             last_authorized_at: None,
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
@@ -1723,6 +1743,53 @@ mod tests {
         let info =
             serde_json::to_value(client_information(&stored, "u".into(), None, None)).unwrap();
         assert_eq!(info["backchannel_token_delivery_mode"], "poll");
+    }
+
+    /// SB-04 (C6) — what an update may do with the CIBA grant is decided by the
+    /// stored row's provenance, not by the tenant's current mode.
+    #[test]
+    fn sb04_an_update_is_bounded_by_the_registrations_provenance() {
+        let protected = policy(|p| {
+            p.dynamic_registration = DynamicRegistrationMode::InitialAccessToken;
+        });
+        let ciba_body = |stored: &OAuth2Client| {
+            let mut body = serde_json::json!({
+                "client_id": stored.client_id,
+                "client_name": "Call centre",
+                "grant_types": [CIBA_GRANT_TYPE, "refresh_token"],
+                "token_endpoint_auth_method": "client_secret_basic",
+                "scope": "openid profile",
+                "backchannel_token_delivery_mode": "poll",
+            });
+            body["redirect_uris"] = serde_json::json!([]);
+            body
+        };
+        let update = |stored: &OAuth2Client| {
+            validate_update(
+                stored.tenant_id,
+                &stored.client_id,
+                &ciba_body(stored),
+                stored,
+                &protected,
+            )
+        };
+
+        // Registered anonymously (flag false), no CIBA: adding it is refused.
+        let mut anonymous = stored(&inspector_request());
+        anonymous.token_endpoint_auth_method = ClientAuthMethod::ClientSecretBasic;
+        anonymous.grant_types = vec!["refresh_token".into()];
+        let err = update(&anonymous).unwrap_err();
+        assert_eq!(err.error_code(), "invalid_client_metadata");
+
+        // Registered with an initial access token: adding it is allowed.
+        let mut with_iat = anonymous.clone();
+        with_iat.registered_with_initial_access_token = true;
+        assert!(update(&with_iat).is_ok());
+
+        // A row that already holds it keeps it, flag or no flag.
+        let mut holds = anonymous;
+        holds.grant_types = vec![CIBA_GRANT_TYPE.into(), "refresh_token".into()];
+        assert!(update(&holds).is_ok());
     }
 
     #[test]

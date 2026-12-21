@@ -2517,7 +2517,7 @@ async fn token_inner<C: Connection + Clone>(
         // registered for `tls_client_auth` / `private_key_jwt` is
         // authenticated by the credential its registration names rather than
         // by the secret it was also, unavoidably, issued.
-        return handle_token_exchange(tenant_id, form, &state, &ctx).await;
+        return handle_token_exchange(&req, tenant_id, form, &state, &ctx).await;
     }
 
     // G-A (W2.3) — native sign-in with a provider ID token. Its own arm for
@@ -4728,6 +4728,11 @@ async fn device_authorization_inner<C: Connection + Clone>(
     }
 }
 
+/// The one `error_description` every `claim_token` refusal answers (wave-5
+/// review F5): not a user token, no live session, or an account that may not
+/// act are indistinguishable to the client; the audit record has the reason.
+const UMA_CLAIM_TOKEN_REFUSED: &str = "the claim_token is not a live user access token";
+
 /// The `urn:ietf:params:oauth:grant-type:token-exchange` arm of the token
 /// endpoint (B3).
 ///
@@ -4863,6 +4868,69 @@ async fn handle_uma_ticket<C: Connection + Clone>(
         ));
     }
 
+    // N3 — the claim_token is a bearer credential presented for a decision,
+    // so it must still be a live principal by the same rules REST admission,
+    // introspection and the refresh/code/CIBA grants apply: a user token (a
+    // machine token whose `sub` happens to parse as a user id is not a
+    // requesting party), whose session has not been revoked or expired, and
+    // whose account may still act. The signature and `exp` alone left a
+    // logged-out user's token good for an RPT until its `exp`.
+    //
+    // Wave-5 review F5: every refusal answers ONE description — telling a
+    // client "locked" from "revoked" from "not a user token" is an account
+    // oracle — and every refusal is audited with its reason.
+    let refuse = |reason: &str| {
+        tracing::info!(
+            target: "axiam::audit",
+            event = "uma.rpt_refused",
+            tenant_id = %tenant_id,
+            client_id = %client.client_id,
+            subject = %claims.sub,
+            reason = %reason,
+            "uma-ticket grant refused: the claim_token is not a live user's"
+        );
+        build_oauth2_error_response(&OAuth2Error::InvalidGrant(UMA_CLAIM_TOKEN_REFUSED.into()))
+    };
+    if claims.sub_kind != axiam_auth::token::SubjectKind::User {
+        return refuse("not a user access token");
+    }
+    // The session the token names (`sid`, else `jti` for a first-party
+    // sign-in token). A user token that names none (a device-grant token, an
+    // exchanged token minted before exchanged tokens carried `sid`), or one
+    // that is not a session id, cannot be live.
+    let session_id = match claims.session_reference().map(Uuid::parse_str) {
+        Some(Ok(session_id)) => session_id,
+        _ => return refuse("names no session"),
+    };
+    if !state
+        .session_validator
+        .is_session_active(tenant_id, session_id)
+        .await
+    {
+        return refuse("session revoked or expired");
+    }
+    match state
+        .user_repo
+        .get_by_id_cached(tenant_id, subject_id)
+        .await
+    {
+        Ok(account) => {
+            if let Err(reason) = axiam_auth::service::account_may_act(&account) {
+                return refuse(&format!("account may not act: {reason}"));
+            }
+        }
+        Err(AxiamError::NotFound { .. }) => return refuse("account not found"),
+        Err(e) => {
+            // The detail is for the log, never for the client.
+            tracing::error!(
+                tenant_id = %tenant_id,
+                error = %e,
+                "uma-ticket grant: the claim_token's account could not be read"
+            );
+            return build_oauth2_error_response(&OAuth2Error::ServerError("server error".into()));
+        }
+    }
+
     let subject_remaining_secs = claims.exp - chrono::Utc::now().timestamp();
 
     let granted = match state
@@ -4900,17 +4968,61 @@ async fn handle_uma_ticket<C: Connection + Clone>(
         }
     };
 
-    let rpt = match axiam_auth::token::issue_rpt(
+    // X1 / SB-18 (N17, D-3) — an RPT is an access token, so the grant that
+    // mints one runs the `token.pre_issue` veto like every other. The payload's
+    // `scopes` are the distinct resource scopes the ticket was granted (an RPT
+    // carries no OAuth2 `scope`; these are what it authorises). The ticket is
+    // already spent, as the authorization code is on every other grant when a
+    // reactor vetoes: the resource server obtains a fresh one.
+    let mut granted_scopes: Vec<String> = granted
+        .permissions
+        .iter()
+        .flat_map(|p| p.resource_scopes.iter().cloned())
+        .collect();
+    granted_scopes.sort();
+    granted_scopes.dedup();
+    let ext = match axiam_oauth2::token::run_pre_issue_gate(
+        &state.events.reactor_gate,
+        tenant_id,
+        &subject_id.to_string(),
+        "user",
+        &client.client_id,
+        &granted_scopes,
+    )
+    .await
+    {
+        Ok(ext) => ext,
+        Err(e) => {
+            tracing::info!(
+                target: "axiam::audit",
+                event = "uma.rpt_refused",
+                tenant_id = %tenant_id,
+                client_id = %client.client_id,
+                subject = %subject_id,
+                error = e.error_code(),
+                "uma-ticket grant refused by a token.pre_issue reactor"
+            );
+            return build_oauth2_error_response(&e);
+        }
+    };
+
+    let rpt = match axiam_auth::token::rpt_spec(
         subject_id,
         tenant_id,
         org_id,
         granted.permissions.clone(),
         granted.lifetime_secs,
-        // T21.6 — the RPT is a token this request minted, so it names the
-        // issuer the request arrived under like every other one.
-        &uma_issuer_config(ctx, state),
+        // N3 — the RPT names the session it rests on, so introspection's
+        // session gate ends it with that session instead of at `exp`.
+        Some(session_id),
         cnf.clone(),
-    ) {
+    )
+    // X1 / SB-18 — what a `token.pre_issue` reactor contributed.
+    .ext(ext)
+    // T21.6 — the RPT is a token this request minted, so it names the
+    // issuer the request arrived under like every other one.
+    .issue(&uma_issuer_config(ctx, state))
+    {
         Ok(token) => token,
         Err(e) => return build_oauth2_error_response(&OAuth2Error::ServerError(e.to_string())),
     };
@@ -5060,6 +5172,7 @@ fn uma_error_to_oauth2(e: UmaError) -> OAuth2Error {
 }
 
 async fn handle_token_exchange<C: Connection + Clone>(
+    req: &HttpRequest,
     tenant_id: Uuid,
     form: TokenRequest,
     state: &web::Data<AppState<C>>,
@@ -5151,7 +5264,20 @@ async fn handle_token_exchange<C: Connection + Clone>(
     match state
         .oauth2
         .token_exchange_service
-        .exchange_at(tenant_id, &client, exchange_req, cnf, ctx.issuer.as_deref())
+        .exchange_from(
+            tenant_id,
+            &client,
+            exchange_req,
+            cnf,
+            ctx.issuer.as_deref(),
+            // SB-18 (N17): what the external exchange's `login.post_auth`
+            // reactor is told about the caller, as every other sign-in door
+            // tells it.
+            &axiam_oauth2::token_exchange::ExchangeOrigin {
+                ip_address: client_ip(req),
+                user_agent: crate::extractors::client_info::user_agent(req),
+            },
+        )
         .await
     {
         Ok(outcome) => {

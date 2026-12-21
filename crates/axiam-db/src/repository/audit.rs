@@ -43,9 +43,11 @@ use crate::helpers::{CountRow, paginate, take_first_or_not_found};
 /// Query 2b of `pseudonymize_actor` (#808): one `SELECT` over the four
 /// network-role actions, then one `UPDATE` that clears, per row, the field its
 /// action names. The `IF` per field leaves every other field as it was.
+///
+/// `{scope}` is the erasure's partition clause ([`erasure_scope_clause`]).
 const ERASE_GRANTEE_SQL: &str = "\
     LET $rows = (SELECT VALUE id FROM audit_log \
-        WHERE tenant_id = $tenant_id \
+        WHERE {scope} \
         AND action IN ['network_role.assigned', 'network_role.unassigned', \
                        'network_role.assign_refused', 'network_role.unassign_refused'] \
         AND ((action IN ['network_role.assigned', 'network_role.unassigned'] \
@@ -370,7 +372,81 @@ impl<C: Connection> SurrealAuditLogRepository<C> {
     }
 }
 
+/// Where the erasure scrub reaches (SB-15, N15; wave-4 review M3): the rows of
+/// every tenant in `$tenant_ids` and, when the subject's organization is
+/// known, the organization's own rows in the system partition (`tenant_id`
+/// nil, `organization_id` that organization; bound as `$nil_uuid` and
+/// `$org_id`). Without an organization the system partition is not touched:
+/// `organization_id = NONE` would match every organization's rows written
+/// before v116.
+fn erasure_scope_clause(organization: bool) -> &'static str {
+    if organization {
+        "(tenant_id IN $tenant_ids OR (tenant_id = $nil_uuid AND organization_id = $org_id))"
+    } else {
+        "tenant_id IN $tenant_ids"
+    }
+}
+
 impl<C: Connection> SurrealAuditLogRepository<C> {
+    /// The subject's organization and the ids (as strings) of every tenant of
+    /// it, the home tenant included:
+    ///
+    /// * the tenant rows of the organization, tombstoned ones included;
+    /// * wave-4 review (M3): the tenants of the organization that the purge
+    ///   has already removed, whose rows written after their audit export stay
+    ///   until the retention sweep. Their tenant row is gone, so they are read
+    ///   from the system log, whose `tenants.deleted` and `tenants.purged`
+    ///   records name the tenant (`resource_id`) and its organization (the
+    ///   purge never deletes a system row). A tenant removed with no such
+    ///   record (an orphan of a deletion before #523) cannot be found.
+    ///
+    /// The organization is read from the home tenant's row, or, when that row
+    /// is gone too, from its own deletion record. Falls back to `[tenant_id]`
+    /// and no organization, so the scrub never narrows below the home tenant.
+    async fn organization_tenant_ids(
+        &self,
+        tenant_id: Uuid,
+    ) -> AxiamResult<(Option<String>, Vec<String>)> {
+        let home = tenant_id.to_string();
+        let mut r = self
+            .db
+            .current()
+            .query(
+                "LET $org = (SELECT VALUE organization_id FROM type::record('tenant', $tenant_id))[0] \
+                     ?? (SELECT VALUE organization_id FROM audit_log \
+                         WHERE tenant_id = $nil_uuid AND action IN $records \
+                           AND resource_id = $tenant_id AND organization_id != NONE \
+                         LIMIT 1)[0]; \
+                 RETURN $org; \
+                 RETURN IF $org = NONE THEN [] ELSE \
+                     array::union( \
+                         (SELECT VALUE meta::id(id) FROM tenant WHERE organization_id = $org), \
+                         (SELECT VALUE resource_id FROM audit_log \
+                             WHERE tenant_id = $nil_uuid AND organization_id = $org \
+                               AND action IN $records AND resource_id != NONE)) \
+                 END;",
+            )
+            .bind(("tenant_id", home.clone()))
+            .bind(("nil_uuid", Uuid::nil().to_string()))
+            .bind((
+                "records",
+                vec![
+                    super::tenant_purge::TENANT_DELETED_ACTION.to_string(),
+                    super::tenant_purge::TENANT_PURGED_ACTION.to_string(),
+                ],
+            ))
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(|e| DbError::Migration(e.to_string()))?;
+        let organization: Option<String> = r.take(1).map_err(DbError::from)?;
+        let mut ids: Vec<String> = r.take(2).map_err(DbError::from)?;
+        if !ids.contains(&home) {
+            ids.push(home);
+        }
+        Ok((organization, ids))
+    }
+
     /// Write one already-minimised entry under `id`.
     async fn create_one(&self, id: Uuid, input: CreateAuditLogEntry) -> AxiamResult<AuditLogEntry> {
         let organization_id_str = system_partition_organization(&input);
@@ -613,6 +689,18 @@ impl<C: Connection> AuditLogRepository for SurrealAuditLogRepository<C> {
         let nil_uuid = Uuid::nil().to_string();
         let user_id_str = user_id.to_string();
         let tenant_id_str = tenant_id.to_string();
+        // N15: an organization principal acting in a sibling tenant writes its
+        // audit rows to THAT tenant with its own id as actor, so the scrub
+        // covers every tenant of the subject's organization (tombstoned ones
+        // included) and never another organization's.
+        //
+        // The wave-4 review (M3) widened it to the organization's own rows in
+        // the system partition (`system_partition_organization` stamps them,
+        // and an organization principal's request rows land there) and to the
+        // rows a purged tenant of the organization keeps for the retention
+        // sweep.
+        let (organization, scope_tenant_ids) = self.organization_tenant_ids(tenant_id).await?;
+        let scope = erasure_scope_clause(organization.is_some());
         let pii_keys = ["email", "username", "name", "display_name", "phone"];
         let redacted_value = json!("[redacted]");
 
@@ -643,7 +731,7 @@ impl<C: Connection> AuditLogRepository for SurrealAuditLogRepository<C> {
              metadata.actor_pseudonym = $pseudonym, \
              ip_address = NONE, \
              metadata.forwarded_for_claimed = NONE{} \
-             WHERE tenant_id = $tenant_id AND actor_id = $user_id \
+             WHERE {scope} AND actor_id = $user_id \
              AND NOT (action = 'gdpr.user_pseudonymized' AND metadata.pseudonym = $pseudonym)",
             pii_set
         );
@@ -653,7 +741,8 @@ impl<C: Connection> AuditLogRepository for SurrealAuditLogRepository<C> {
             .query(&q1_sql)
             .bind(("nil_uuid", nil_uuid.clone()))
             .bind(("pseudonym", pseudonym.to_string()))
-            .bind(("tenant_id", tenant_id_str.clone()))
+            .bind(("tenant_ids", scope_tenant_ids.clone()))
+            .bind(("org_id", organization.clone()))
             .bind(("user_id", user_id_str.clone()))
             .await
             .map_err(DbError::from)?
@@ -664,12 +753,13 @@ impl<C: Connection> AuditLogRepository for SurrealAuditLogRepository<C> {
         let _ = self
             .db
             .current()
-            .query(
+            .query(format!(
                 "UPDATE audit_log SET resource_id = $nil_uuid \
-                 WHERE tenant_id = $tenant_id AND resource_id = $user_id",
-            )
+                 WHERE {scope} AND resource_id = $user_id"
+            ))
             .bind(("nil_uuid", nil_uuid.clone()))
-            .bind(("tenant_id", tenant_id_str.clone()))
+            .bind(("tenant_ids", scope_tenant_ids.clone()))
+            .bind(("org_id", organization.clone()))
             .bind(("user_id", user_id_str.clone()))
             .await
             .map_err(DbError::from)?
@@ -703,9 +793,10 @@ impl<C: Connection> AuditLogRepository for SurrealAuditLogRepository<C> {
         let _ = self
             .db
             .current()
-            .query(ERASE_GRANTEE_SQL)
+            .query(ERASE_GRANTEE_SQL.replace("{scope}", scope))
             .bind(("nil_uuid", nil_uuid.clone()))
-            .bind(("tenant_id", tenant_id_str.clone()))
+            .bind(("tenant_ids", scope_tenant_ids.clone()))
+            .bind(("org_id", organization))
             .bind(("user_id", user_id_str.clone()))
             .await
             .map_err(DbError::from)?

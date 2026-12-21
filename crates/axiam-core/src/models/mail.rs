@@ -27,6 +27,27 @@ pub enum MailType {
     /// (G-7, T23.7.2). Carries the client's name, its `binding_message` and a
     /// link to the approval page — never the `auth_req_id` or any token.
     CibaApproval,
+    /// The account's email address was changed (O-7). Sent to the address the
+    /// account had BEFORE the change, with a single-use link that locks the
+    /// account if its owner did not make the change.
+    ///
+    /// The one type besides `Notification` whose recipient is not the user
+    /// record's current address: by the time it is delivered the record holds
+    /// the NEW address. See the mail consumer's SEC-055 exception.
+    EmailChangeNotice,
+    /// A federation provider identity was linked to the account (U-2b). Sent
+    /// to the account's own address after every new link, so a link the owner
+    /// did not make is noticed. Carries the provider's display name only.
+    FederationLinked,
+    /// An administrator invited the user to link a federation provider to
+    /// their account (U-2b). The link leads, after sign-in, into the
+    /// self-service link flow for that provider; it grants nothing by itself.
+    FederationLinkInvitation,
+    /// A federation provider identity was unlinked from the account by its
+    /// owner (U-bundle review L3). Sent to the account's own address, so an
+    /// unlink the owner did not make is noticed. Carries the provider's
+    /// display name only.
+    FederationUnlinked,
 }
 
 impl MailType {
@@ -44,6 +65,10 @@ impl MailType {
         Self::DeletionCancel,
         Self::ExportReady,
         Self::CibaApproval,
+        Self::EmailChangeNotice,
+        Self::FederationLinked,
+        Self::FederationLinkInvitation,
+        Self::FederationUnlinked,
     ];
 }
 

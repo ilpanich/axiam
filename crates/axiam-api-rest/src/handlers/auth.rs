@@ -192,9 +192,168 @@ pub struct RefreshRequest {
     pub org_id: Option<Uuid>,
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct MfaConfirmRequest {
     pub totp_code: String,
+    /// The caller's current password. Required to enrol any factor, the
+    /// first included, so a signed-in session alone cannot plant or replace
+    /// one (SB-08). Not needed only by an account with no local password (a
+    /// directory account) enrolling its first factor.
+    #[serde(default)]
+    pub current_password: Option<String>,
+}
+
+impl std::fmt::Debug for MfaConfirmRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MfaConfirmRequest")
+            .field("totp_code", &"[REDACTED]")
+            .field(
+                "current_password",
+                &self.current_password.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
+}
+
+/// Body of `DELETE /api/v1/users/{user_id}/mfa-methods/{method_id}` and
+/// `POST /api/v1/users/{user_id}/reset-mfa` when the caller acts on their OWN
+/// account (SB-08): the step-up those two take. An administrator acting on
+/// another user sends no body.
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct StepUpRequest {
+    /// The caller's current password, re-verified as
+    /// `POST /api/v1/auth/password/change` re-verifies it.
+    pub current_password: String,
+}
+
+impl std::fmt::Debug for StepUpRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StepUpRequest")
+            .field("current_password", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// Step-up for a self-service change to how the caller's own account is
+/// recovered or signed into (SB-08, audit lead N1; maintainer decision D-1).
+///
+/// `change_password` re-verifies the current password so that a hijacked
+/// session cannot become a durable credential (T-04-21). The paths beside it
+/// — changing the email a reset is mailed to, adding or replacing a factor,
+/// removing one — are held to the same rule here, with the same check
+/// ([`AuthService::verify_current_password`]). Missing: `400
+/// validation_error`, naming `current_password`. Wrong: `401`, counted
+/// against the tenant's lockout policy.
+///
+/// Always the caller's OWN account, so the tenant is the one the caller lives
+/// in (`principal_tenant_id`), never the acting tenant — the rule
+/// `change_password` spells out.
+///
+/// [`AuthService::verify_current_password`]:
+///     axiam_auth::service::AuthService::verify_current_password
+pub(crate) async fn require_step_up<C: Connection + Clone>(
+    state: &AppState<C>,
+    user: &AuthenticatedUser,
+    current_password: Option<&str>,
+    action: &str,
+) -> Result<(), AxiamApiError> {
+    let Some(current_password) = current_password.filter(|p| !p.is_empty()) else {
+        return Err(AxiamError::Validation {
+            message: format!("current_password is required to {action}"),
+        }
+        .into());
+    };
+    // DoS guard, as `change_password` bounds its own input before hashing.
+    if current_password.len() > 1024 {
+        return Err(AxiamError::Validation {
+            message: "current_password exceeds maximum length of 1024 bytes".into(),
+        }
+        .into());
+    }
+    let tenant_id = user.principal_tenant_id;
+    let tenant = state.tenant_repo.get_by_id(tenant_id).await?;
+    let settings = state
+        .settings_repo
+        .get_effective_settings(tenant.organization_id, tenant_id)
+        .await?;
+    state
+        .auth_service
+        .verify_current_password(
+            tenant_id,
+            user.user_id,
+            current_password,
+            Some(&settings.lockout),
+        )
+        .await?;
+    Ok(())
+}
+
+/// Step-up for enrolling a factor on the caller's OWN account from a console
+/// session: `POST /auth/mfa/confirm` and `POST /auth/webauthn/register/finish`
+/// (SB-08; wave-3 review H1).
+///
+/// Required for **every** factor, the first included, whenever the account
+/// has a local password to re-verify. A passkey is a way into the account on
+/// its own — a discoverable credential signs in with a full session through
+/// `finish_discoverable_authentication`, without the password, and survives a
+/// password reset — so a hijacked session of a victim without MFA must not be
+/// able to plant one. A first TOTP factor planted the same way holds the victim
+/// at a second factor they do not have.
+///
+/// Not affected: the forced-enrolment paths (`/auth/mfa/setup/*`,
+/// `/auth/webauthn/setup/register/*`). They take no session; their only
+/// credential is the single-use setup token that sign-in mints after the
+/// primary credential was verified, and they add a first factor only.
+///
+/// # Residual: accounts with no local password
+///
+/// A directory account (`User::is_directory_account`) has no local password —
+/// the directory holds it and `verify_current_password` refuses it — so it
+/// cannot step up. Its FIRST factor is therefore still enrolled on the session
+/// alone; once it holds a factor, later changes are refused here and go
+/// through an administrator (SB-08). An account provisioned by federation
+/// (OIDC/SAML JIT) carries an unguessable random local hash and no marker the
+/// caller cannot write (its `metadata` is self-editable), so it is NOT
+/// exempted: it is held to the step-up like any local account, fails closed,
+/// and enrols through the forced-enrolment path, an administrator, or after
+/// setting a password through a reset.
+pub(crate) async fn require_enrolment_step_up<C: Connection + Clone>(
+    state: &AppState<C>,
+    user: &AuthenticatedUser,
+    current_password: Option<&str>,
+    action: &str,
+) -> Result<(), AxiamApiError> {
+    let tenant_id = user.principal_tenant_id;
+    let account = state.user_repo.get_by_id(tenant_id, user.user_id).await?;
+    if account.is_directory_account()
+        && !has_confirmed_mfa_method(state, tenant_id, user.user_id).await?
+    {
+        return Ok(());
+    }
+    require_step_up(state, user, current_password, action).await
+}
+
+/// Whether the account already holds a confirmed second factor: a confirmed
+/// TOTP authenticator or any WebAuthn credential. A directory account's FIRST
+/// factor needs no step-up ([`require_enrolment_step_up`]); every other
+/// enrolment does.
+pub(crate) async fn has_confirmed_mfa_method<C: Connection + Clone>(
+    state: &AppState<C>,
+    tenant_id: Uuid,
+    user_id: Uuid,
+) -> Result<bool, AxiamApiError> {
+    use axiam_core::repository::WebauthnCredentialRepository as _;
+
+    let user = state.user_repo.get_by_id(tenant_id, user_id).await?;
+    if user.mfa_enabled && user.mfa_secret.is_some() {
+        return Ok(true);
+    }
+    Ok(!state
+        .webauthn
+        .webauthn_credential_repo
+        .list_by_user(tenant_id, user_id)
+        .await?
+        .is_empty())
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -891,7 +1050,8 @@ pub async fn enroll_mfa<C: Connection + Clone>(
     request_body = MfaConfirmRequest,
     responses(
         (status = 200, description = "MFA confirmed", body = MfaConfirmResponse),
-        (status = 401, description = "Unauthorized"),
+        (status = 400, description = "`validation_error`: `current_password` is missing (required for every factor, the first included, unless the account's password is held by a directory)"),
+        (status = 401, description = "Unauthorized, a wrong TOTP code, or a wrong `current_password`"),
         (status = 403, description = "`authorization_denied`: a console sign-in is required; this token was minted for an OAuth2 client"),
     ),
     security(("bearer" = []))
@@ -901,6 +1061,17 @@ pub async fn confirm_mfa<C: Connection + Clone>(
     state: web::Data<AppState<C>>,
     body: web::Json<MfaConfirmRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
+    // SB-08 (audit lead N1) and its wave-3 review (H1): confirming adds a
+    // factor, or replaces the confirmed one, so it needs the current password,
+    // as a password change does — the FIRST factor included. Checked before
+    // the code, so a refused request consumes no TOTP step.
+    require_enrolment_step_up(
+        &state,
+        &user,
+        body.current_password.as_deref(),
+        "enrol or replace an authenticator on your own account",
+    )
+    .await?;
     state
         .auth_service
         .confirm_mfa(user.principal_tenant_id, user.user_id, &body.totp_code)
@@ -1471,9 +1642,15 @@ pub async fn me<C: Connection + Clone>(
     params(
         ("user_id" = Uuid, Path, description = "Target user ID"),
     ),
+    request_body(
+        content = Option<StepUpRequest>,
+        description = "On the caller's OWN account: the current password (SB-08). \
+                       An administrator resetting another user sends no body."
+    ),
     responses(
         (status = 204, description = "MFA reset successful"),
-        (status = 401, description = "Unauthorized"),
+        (status = 400, description = "`validation_error`: the caller is resetting their own account and `current_password` is missing"),
+        (status = 401, description = "Unauthorized, or a wrong `current_password` on the caller's own account"),
         (
             status = 403,
             description = "Forbidden — cross-tenant access, `mfa_enforced`: \
@@ -1499,6 +1676,7 @@ pub async fn reset_mfa<C: Connection + Clone>(
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
+    body: Option<web::Json<StepUpRequest>>,
 ) -> Result<HttpResponse, AxiamApiError> {
     let target_user_id = path.into_inner();
     if is_own_resource(&caller, target_user_id) {
@@ -1532,6 +1710,16 @@ pub async fn reset_mfa<C: Connection + Clone>(
         if settings.mfa.mfa_enforced {
             return Err(AxiamError::MfaEnforced.into());
         }
+        // SB-08 (audit lead N1): removing every factor at once is the
+        // strongest change a session can make to how the account is signed
+        // into, so it needs the current password, as a password change does.
+        require_step_up(
+            &state,
+            &caller,
+            body.as_ref().map(|b| b.current_password.as_str()),
+            "reset the MFA methods of your own account",
+        )
+        .await?;
     } else {
         RequirePermission::new("users:admin", Uuid::nil())
             .check(&caller, authz.get_ref().as_ref())

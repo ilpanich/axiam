@@ -146,15 +146,39 @@ authorization, and interactive claims-gathering — are both deferred, so this i
 the only channel that exists. Requiring it and saying so beats resolving to some
 default subject and minting an RPT for a party nobody named.
 
+**The `claim_token` must name a live session.** It must be a user access token
+whose session (`sid`, else the `jti` of a console sign-in token) is still live,
+of an account that may still act (not locked, inactive or deleted). A user token
+that names no session cannot show that, so it is refused: a **device-grant**
+user token and a token minted by a **token exchange** before exchanged tokens
+carried `sid` are both `invalid_grant`. Every refusal answers the same `error_description`, whatever
+the reason, so a caller cannot use the grant to learn whether an account is
+locked or a session was revoked; the reason is in the audit record
+(`uma.rpt_refused`).
+
+An RPT is not a user credential on AXIAM's own REST API either: presented as a
+bearer token to `/api/v1`, it is refused (`401`). It authorizes the requested
+resource-server permissions and nothing else; introspection still reports it,
+and reports it inactive once its session ends.
+
 The ticket is **consumed before the request is evaluated**. Evaluating first
 would let two concurrent redemptions both pass and both mint, which is what
 single-use exists to prevent.
 
 ### Lifetime
 
-`min(claim_token's remaining life, configured ceiling, 300 s)`. An RPT must
+`min(claim_token's remaining life, configured ceiling, 300 s)`. The RPT carries the claim_token's session as `sid`, so it ends when that session does. An RPT must
 never outlive the token that authorised it. There is **no refresh token** —
 re-run the grant.
+
+### Reactors
+
+An RPT is an access token, so the tenant's `token.pre_issue`
+[reactor](../admin/reactors.md) runs before it is signed (SB-18; CONTRACT
+§22.5). The payload's `scopes` are the distinct resource scopes the ticket was
+granted. A veto is `invalid_grant` and no RPT; the ticket is already spent, so
+the resource server asks for a new one. A reactor's patch adds `ext.` claims to
+the RPT, which keeps its `permissions` claim.
 
 ### Partial grants are refused whole
 
@@ -209,7 +233,7 @@ the 403 pointed at.
 | Protection API | `403` | not a PAT — wrong subject kind, or no `uma_protection` scope |
 | `/uma2/perm` | `400` | a scope the resource has not declared, or a resource this resource server did not register (the same body as an unknown id) |
 | ticket grant | `invalid_request` | `ticket` or `claim_token` absent, or an unsupported `claim_token_format` |
-| ticket grant | `invalid_grant` | ticket unknown, expired, used, or presented by the wrong client; or `claim_token` invalid, expired, or cross-tenant |
+| ticket grant | `invalid_grant` | ticket unknown, expired, used, or presented by the wrong client; or `claim_token` invalid, expired, cross-tenant, not a user token, of a revoked or expired session or one that names no session (device-grant tokens), or of an account that may no longer act (locked, inactive, deleted); every `claim_token` refusal answers one `error_description` |
 | ticket grant | `access_denied` (**403**) | the requesting party is not authorized for every requested pair |
 
 **The four ticket refusals answer one message on purpose.** Unknown, expired,

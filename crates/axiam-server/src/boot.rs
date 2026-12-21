@@ -40,8 +40,8 @@ use axiam_core::outbound::OutboundKind;
 use axiam_core::repository::ServiceAccountRepository;
 use axiam_db::attestation_metadata_source::MdsAttestationMetadataSource;
 use axiam_db::{
-    DbConfig, SurrealAccountDeletionRepository, SurrealAmqpNonceRepository,
-    SurrealAssertionReplayRepository, SurrealAuditLogRepository,
+    DbConfig, SurrealAccountDeletionRepository, SurrealAccountLockReportRepository,
+    SurrealAmqpNonceRepository, SurrealAssertionReplayRepository, SurrealAuditLogRepository,
     SurrealAuthorizationCodeRepository, SurrealCaCertificateRepository,
     SurrealCertificateRepository, SurrealDeviceGrantRepository, SurrealEmailConfigRepository,
     SurrealEmailTemplateRepository, SurrealEmailVerificationTokenRepository,
@@ -993,6 +993,17 @@ where
     // into the health checker further down.
     let directory_sync_state_repo =
         axiam_db::SurrealDirectorySyncStateRepository::new(pool.handle_for_repo());
+    // U-5: where a sign-in refused for the account's status is recorded — an
+    // audit row on the same append-only repository (and minimisation) as every
+    // other, and, once the mail queue exists below, a quiet fresh verification
+    // mail for an account still pending. The caller is answered `invalid
+    // credentials` either way.
+    let sign_in_refusal_sink = Arc::new(
+        axiam_auth::sign_in_refusal::RepositorySignInRefusalSink::new(
+            SurrealAuditLogRepository::new(pool.handle_for_repo())
+                .with_minimisation(audit_minimisation),
+        ),
+    );
     let auth_service = AuthService::new(
         user_repo.clone(),
         session_repo.clone(),
@@ -1017,6 +1028,9 @@ where
     // the linking of an account, on the same append-only repository (and the
     // same minimisation) as every other audit row.
     .with_directory_audit(Arc::clone(&directory_audit_sink) as _)
+    // U-5: a sign-in refused for the account's status is audited and, for a
+    // pending account, answered with a fresh verification mail.
+    .with_sign_in_refusal_sink(Arc::clone(&sign_in_refusal_sink) as _)
     // SA-13 (N16, D-3): a suspended tenant's sign-in and refresh are refused.
     .with_tenant_admission(Arc::new(tenant_repo.clone()));
     // Password history repository — used by the password-change handler.
@@ -1519,7 +1533,10 @@ where
         device_verification_uri,
     )
     .with_scope_policy(Arc::clone(&scope_policy))
-    .with_role_source(Arc::clone(&role_source));
+    .with_role_source(Arc::clone(&role_source))
+    // X1 / SB-18 (N17) — the device grant mints an access token, so it holds
+    // the same gate `TokenService` does and runs `token.pre_issue`.
+    .with_reactor_gate(Arc::clone(&reactor_gate));
 
     // G-7 — CIBA. The pending-request store seals a ping-mode request's
     // notification credentials under `pki_encryption_key`, the key webhook
@@ -1581,7 +1598,20 @@ where
         i64::try_from(config.auth.access_token_lifetime_secs)
             .expect("access_token_lifetime_secs exceeds i64::MAX"),
     )
-    .with_role_source(Arc::clone(&role_source));
+    .with_role_source(Arc::clone(&role_source))
+    // X1 / SB-18 (N17) — the exchange runs `token.pre_issue` on both paths and
+    // `login.post_auth` on the external one, through the same gate
+    // `AuthService` and `TokenService` hold.
+    .with_reactor_gate(Arc::clone(&reactor_gate))
+    // Wave-5 review F2 — a user subject or actor token must name a live
+    // session (the validator every REST request uses) of an account that may
+    // still act.
+    .with_subject_liveness(Arc::new(
+        axiam_api_rest::token_exchange::SessionAndAccountLiveness::new(
+            Arc::clone(&session_validator),
+            user_repo.clone(),
+        ),
+    ));
 
     // B5 / RFC 9126. Composed here at the root, not lazily: an AppState field
     // that only the test builder populates is exactly the gap that left B2's
@@ -1876,6 +1906,11 @@ where
     // Read here rather than at the bind below because rustls builds its
     // `RootCertStore` once, from this config — and because a flagged CA has to
     // reach `tls_config` before it is moved into the App factory.
+    // Wave-5 review F4(a): who chose `client_ca_path`, read before `apply`
+    // can rewrite it — afterwards a path boot set to the bundle and an
+    // operator's own file at that same path look alike.
+    let client_ca_origin = crate::tls::ClientCaOrigin::of_configured(&tls_config);
+    let operator_owns_bundle = crate::mtls_anchors::operator_owns_bundle_path(&tls_config);
     let anchor_result = {
         use axiam_core::repository::CaCertificateRepository as _;
         // A fresh handle: `ca_cert_repo` was moved into the CA service above,
@@ -1897,6 +1932,18 @@ where
                          AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH (or \
                          AXIAM__SERVER__TLS__CERT_PATH, beside which it defaults). \
                          Client-certificate authentication is NOT enabled."
+                    );
+                }
+                crate::mtls_anchors::AnchorPlan::OperatorOwnsBundlePath { path, anchor_count } => {
+                    tracing::warn!(
+                        anchors = anchor_count,
+                        client_ca_path = %path.display(),
+                        "CA certificates are flagged as mTLS trust anchors, but \
+                         AXIAM__SERVER__TLS__CLIENT_CA_PATH names the file the flagged-CA \
+                         bundle would be written to. That file is the operator's and is left \
+                         exactly as it is; the flagged CAs are NOT trusted. Point \
+                         AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH elsewhere, or unset \
+                         CLIENT_CA_PATH, to use them."
                     );
                 }
                 crate::mtls_anchors::AnchorPlan::Write { anchor_count, .. } => {
@@ -1941,7 +1988,12 @@ where
     let trust_anchor_reloader: Option<Arc<dyn axiam_api_rest::TrustAnchorReloader>> =
         Some(Arc::new(crate::mtls_anchors::TrustAnchorReload::new(
             SurrealCaCertificateRepository::new(pool.handle_for_repo()),
-            crate::mtls_anchors::bundle_path(&tls_config),
+            // F4(a): never the operator's own file.
+            if operator_owns_bundle {
+                None
+            } else {
+                crate::mtls_anchors::bundle_path(&tls_config)
+            },
         )));
 
     let rate_limit_cfg = config.rate_limit.clone();
@@ -2371,6 +2423,19 @@ where
         ),
     };
 
+    // U-5: the mail queue exists now, so a sign-in refused because the account
+    // is still pending verification can quietly be sent a fresh activation
+    // link (one per account per cooldown, inside the resend endpoint's daily
+    // cap). The mailer reads nothing back to the caller.
+    sign_in_refusal_sink.attach_mailer(Arc::new(
+        axiam_auth::sign_in_refusal::VerificationMailer::new(
+            email_verification_service.clone(),
+            tenant_repo.clone(),
+            mail_outbound_publisher.clone(),
+            config.auth.clone(),
+        ),
+    ));
+
     // Webhook delivery publisher (CORR-03/D-06/D-07) — used by emit() to
     // enqueue onto the webhook kind (the durable axiam.webhook queue with the
     // broker, the in-process dispatcher without), and by the consumer below to
@@ -2573,6 +2638,9 @@ where
         // "activate your {{tenant_name}} account".
         let mail_tenant_repo = SurrealTenantRepository::new(db_handle.clone());
         let mail_org_repo = SurrealOrganizationRepository::new(db_handle.clone());
+        // L4: the EmailChangeNotice recipient exception is checked against its
+        // notice record before any mail leaves.
+        let mail_notice_repo = SurrealAccountLockReportRepository::new(db_handle.clone());
         if let Some(amqp) = &amqp {
             let mail_channel = amqp
                 .create_channel()
@@ -2594,6 +2662,7 @@ where
                     mail_template_repo,
                     mail_tenant_repo,
                     mail_org_repo,
+                    mail_notice_repo,
                 )
                 .await;
                 died.raise("AMQP mail consumer");
@@ -2608,6 +2677,7 @@ where
                 mail_template_repo,
                 mail_tenant_repo,
                 mail_org_repo,
+                mail_notice_repo,
             );
         }
         tracing::info!("Mail consumer spawned");
@@ -3097,6 +3167,11 @@ where
         Arc::new(password_history_repo.clone()),
         // #533: an erased account's certificates are revoked by the purge.
         Arc::new(cert_repo.clone()),
+        // SB-14 (N13): and its OPAQUE record and SCIM provisioning tokens.
+        Arc::new(axiam_db::SurrealOpaqueCredentialRepository::new(
+            db_handle.clone(),
+        )),
+        Arc::new(axiam_db::SurrealScimTokenRepository::new(db_handle.clone())),
         Arc::new(export_job_repo.clone()),
         Arc::new(consent_repo.clone()),
         Arc::new(tenant_repo.clone()),
@@ -3181,6 +3256,10 @@ where
     .with_ciba(Arc::new(ciba_request_repo.clone()))
     // #638: the shared rate-limit table's stale buckets.
     .with_rate_limit_buckets(Arc::new(axiam_db::SurrealRateLimitBucketRepository::new(
+        db_handle.clone(),
+    )))
+    // O-7b (L5): email-change notices dead for more than thirty days.
+    .with_email_change_notices(Arc::new(axiam_db::SurrealAccountLockReportRepository::new(
         db_handle.clone(),
     )))
     // T-470: `vault_pki` revocations a revoke request could not forward.
@@ -3328,6 +3407,16 @@ where
             egress: email_outbound.clone(),
             email_verification_service: email_verification_service.clone(),
             password_reset_service: password_reset_service.clone(),
+            account_lock_report_repo: {
+                let repo =
+                    axiam_db::SurrealAccountLockReportRepository::new(pool.handle_for_repo());
+                // O-7b: the redemption writes the user row, so it forgets the
+                // cached copy the user repository would otherwise serve.
+                match &record_caches {
+                    Some(c) => repo.with_record_caches(Arc::clone(c)),
+                    None => repo,
+                }
+            },
         },
         events: bundles::EventsState {
             reactor_repo: reactor_repo.clone(),
@@ -3384,6 +3473,9 @@ where
             provider_id_token_replay_repo: axiam_db::SurrealProviderIdTokenReplayRepository::new(
                 db_handle.clone(),
             ),
+            // U-2b — administrators' invitations to link a provider.
+            federation_link_invitation_repo:
+                axiam_db::SurrealFederationLinkInvitationRepository::new(db_handle.clone()),
             oidc_federation_service: oidc_federation_service.clone(),
             #[cfg(feature = "saml")]
             saml_federation_service: saml_federation_service.clone(),
@@ -3520,7 +3612,8 @@ where
     let http_server = if tls_config.enabled {
         // Also fails fast on `http2=false`, which the actix rustls bind cannot
         // honour (it re-prepends h2 to ALPN) — see `crate::tls`.
-        let rustls_config = crate::tls::build_rustls_server_config(&tls_config)?;
+        let rustls_config =
+            crate::tls::build_rustls_server_config_with_origin(&tls_config, client_ca_origin)?;
         // The seam that lets an ACME renewal take effect without a restart.
         // Spawned only on the TLS path: with no listener there is no leaf to
         // reload, and a SIGHUP handler that logs "nothing to reload" on a

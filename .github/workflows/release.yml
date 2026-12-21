@@ -35,8 +35,8 @@ jobs:
       - name: Assert the tagged commit is an ancestor of origin/main
         run: |
           set -euo pipefail
-          git fetch --no-tags origin main
-          if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/main; then
+          git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
+          if ! git merge-base --is-ancestor "${GITHUB_SHA}" refs/remotes/origin/main; then
             echo "::error::Tag ${GITHUB_REF_NAME} points at ${GITHUB_SHA}, which is NOT on origin/main. Release tags must be cut from main."
             exit 1
           fi
@@ -119,6 +119,9 @@ jobs:
     name: Build ${{ matrix.image }} (${{ matrix.platform }})
     needs: verify-tag-on-main
     runs-on: ${{ matrix.runner }}
+    # build-images holds only the read-only DOCKERHUB_PULL_TOKEN (rate-limit
+    # login for base-image pulls) and pushes to GHCR with GITHUB_TOKEN, so it
+    # does not enter the `production` environment.
     permissions:
       contents: read
       packages: write
@@ -154,7 +157,7 @@ jobs:
         uses: ./.github/actions/docker-hub-mirror
         with:
           username: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
-          token: ${{ secrets.DOCKERHUB_TOKEN }}
+          token: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
@@ -293,6 +296,16 @@ jobs:
     name: Merge + sign ${{ matrix.image }} (multi-arch)
     needs: build-images
     runs-on: ubuntu-latest
+    # SB-24 (N8): this job holds a production write secret or mints a
+    # signature/attestation, so it runs under the `production` environment (a
+    # hosted setting: required reviewers, deployment refs limited to `v*` tags
+    # and `axiam-opaque-v*` tags, DOCKERHUB_TOKEN stored there). The
+    # environment protects the secret and adds reviewer approval; it does NOT by
+    # itself bind the signing identity. That binding is the `v*` tag ruleset
+    # (maintainers only) plus the exact `@refs/tags/v...` identity that
+    # verifiers check. One release needs approval for three jobs:
+    # merge-images, publish-dockerhub and attest-artifacts.
+    environment: production
     permissions:
       contents: read
       packages: write
@@ -448,7 +461,10 @@ jobs:
   #
   # Configuration (Settings → Secrets and variables → Actions):
   #   DOCKERHUB_USERNAME   the account that pushes; a variable or a secret
-  #   DOCKERHUB_TOKEN      a Docker Hub access token with write scope; a secret
+  #   DOCKERHUB_TOKEN      a Docker Hub access token with write scope; a secret in
+  #                        the `production` environment ONLY (not a repository secret)
+  #   DOCKERHUB_PULL_TOKEN a read-only token, repository secret, used by CI jobs and
+  #                        build-images for rate-limit login on pulls; optional
   #   DOCKERHUB_NAMESPACE  optional, a variable or a secret; the organization or
   #                        user the repositories live under (default: the username)
   # The username is not sensitive and reads best as a variable (a secret is
@@ -465,6 +481,16 @@ jobs:
     name: Mirror ${{ matrix.image }} to Docker Hub
     needs: merge-images
     runs-on: ubuntu-latest
+    # SB-24 (N8): this job holds a production write secret or mints a
+    # signature/attestation, so it runs under the `production` environment (a
+    # hosted setting: required reviewers, deployment refs limited to `v*` tags
+    # and `axiam-opaque-v*` tags, DOCKERHUB_TOKEN stored there). The
+    # environment protects the secret and adds reviewer approval; it does NOT by
+    # itself bind the signing identity. That binding is the `v*` tag ruleset
+    # (maintainers only) plus the exact `@refs/tags/v...` identity that
+    # verifiers check. One release needs approval for three jobs:
+    # merge-images, publish-dockerhub and attest-artifacts.
+    environment: production
     permissions:
       contents: read
       packages: read
@@ -752,7 +778,10 @@ jobs:
   # the artifact is not evidence of WHERE the artifact came from.
   #
   # After a release, an integrator verifies a downloaded file with:
-  #   gh attestation verify axiam-server-x86_64-linux.tar.gz --repo ilpanich/axiam
+  #   gh attestation verify axiam-server-x86_64-linux.tar.gz --repo ilpanich/axiam \
+  #     --signer-workflow ilpanich/axiam/.github/workflows/release.yml \
+  #     --source-ref refs/tags/vX.Y.Z
+  # (`--repo` alone accepts an attestation minted by ANY workflow of the repo.)
   #
   # Deliberately a leaf job: nothing `needs:` it, and it changes no existing
   # job's `needs:` list. A provenance failure must not be able to hold back a
@@ -766,6 +795,16 @@ jobs:
     name: Attest release artifacts
     needs: [build-binary, sbom]
     runs-on: ubuntu-latest
+    # SB-24 (N8): this job holds a production write secret or mints a
+    # signature/attestation, so it runs under the `production` environment (a
+    # hosted setting: required reviewers, deployment refs limited to `v*` tags
+    # and `axiam-opaque-v*` tags, DOCKERHUB_TOKEN stored there). The
+    # environment protects the secret and adds reviewer approval; it does NOT by
+    # itself bind the signing identity. That binding is the `v*` tag ruleset
+    # (maintainers only) plus the exact `@refs/tags/v...` identity that
+    # verifiers check. One release needs approval for three jobs:
+    # merge-images, publish-dockerhub and attest-artifacts.
+    environment: production
     permissions:
       contents: read
       id-token: write        # mint the Sigstore OIDC identity
@@ -812,6 +851,9 @@ jobs:
     name: Create GitHub Release
     needs: [merge-images, build-binary, sbom]
     runs-on: ubuntu-latest
+    # No `environment:` here: GITHUB_TOKEN (contents: write) is the only
+    # credential, and the job is gated transitively by `needs:` on merge-images
+    # and build-binary/sbom; see merge-images for the approval note.
     permissions:
       contents: write   # create the GitHub Release and upload its assets
     steps:

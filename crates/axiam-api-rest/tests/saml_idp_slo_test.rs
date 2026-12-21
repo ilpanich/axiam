@@ -1395,6 +1395,7 @@ async fn back_channel_logout_is_dispatched_to_oidc_rps_bound_to_the_session() {
             browser_sso: false,
             allowed_resources: Vec::new(),
             managed_by: ManagedBy::Admin,
+            registered_with_initial_access_token: false,
             ciba: Default::default(),
             default_idp: None,
         })

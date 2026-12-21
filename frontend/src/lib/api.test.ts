@@ -3,6 +3,7 @@ import type { InternalAxiosRequestConfig, AxiosResponse } from "axios";
 import api from "./api";
 import { useAuthStore } from "@/stores/auth";
 import { queryClient } from "@/lib/queryClient";
+import { setActiveTenant } from "@/lib/activeTenant";
 
 // Reach into the axios instance's registered interceptor handlers so we can
 // drive them directly without issuing real HTTP requests.
@@ -101,6 +102,31 @@ describe("request interceptor — CSRF injection", () => {
   it("rejected handler propagates the error", async () => {
     const err = new Error("boom");
     await expect(reqHandler.rejected(err)).rejects.toBe(err);
+  });
+});
+
+describe("request interceptor — acting tenant header (U-3)", () => {
+  afterEach(() => setActiveTenant(null));
+
+  it("adds the selected tenant when the request names none", () => {
+    setActiveTenant("t-selected");
+    const out = reqHandler.fulfilled(cfg({ method: "get" })) as InternalAxiosRequestConfig;
+    expect(out.headers["X-Axiam-Tenant"]).toBe("t-selected");
+  });
+
+  it("leaves an explicitly set tenant header alone", () => {
+    setActiveTenant("t-selected");
+    const out = reqHandler.fulfilled(
+      cfg({ method: "get", headers: { "X-Axiam-Tenant": "t-explicit" } as never })
+    ) as InternalAxiosRequestConfig;
+    expect(out.headers["X-Axiam-Tenant"]).toBe("t-explicit");
+  });
+
+  it("keeps an explicit tenant header when none is selected", () => {
+    const out = reqHandler.fulfilled(
+      cfg({ method: "get", headers: { "X-Axiam-Tenant": "t-explicit" } as never })
+    ) as InternalAxiosRequestConfig;
+    expect(out.headers["X-Axiam-Tenant"]).toBe("t-explicit");
   });
 });
 

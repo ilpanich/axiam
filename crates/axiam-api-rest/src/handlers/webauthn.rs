@@ -33,12 +33,32 @@ pub struct StartRegistrationResponse {
     pub state_token: String,
 }
 
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct FinishRegistrationRequest {
     pub state_token: String,
     pub credential_name: String,
     #[schema(value_type = Object)]
     pub response: RegisterPublicKeyCredential,
+    /// The caller's current password. Required to register any passkey or
+    /// security key, the first included, so a signed-in session alone cannot
+    /// plant one (SB-08). Not needed only by an account with no local password
+    /// (a directory account) registering its first factor.
+    #[serde(default)]
+    pub current_password: Option<String>,
+}
+
+impl std::fmt::Debug for FinishRegistrationRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FinishRegistrationRequest")
+            .field("state_token", &self.state_token)
+            .field("credential_name", &self.credential_name)
+            .field("response", &self.response)
+            .field(
+                "current_password",
+                &self.current_password.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 /// Body of `POST /api/v1/auth/webauthn/setup/register/start`.
@@ -415,7 +435,8 @@ async fn enforce_mds_freshness<C: Connection + Clone>(
     responses(
         (status = 201, description = "Credential registered",
          body = CredentialResponse),
-        (status = 401, description = "Unauthorized"),
+        (status = 400, description = "`validation_error`: `current_password` is missing (required for every factor, the first included, unless the account's password is held by a directory)"),
+        (status = 401, description = "Unauthorized, or a wrong `current_password`"),
         (status = 403, description = "Denied by the tenant's attestation policy \
             (this security key model is not permitted by your organization), or \
             `authorization_denied`: a console sign-in is required and this token was \
@@ -431,6 +452,18 @@ pub async fn finish_registration<C: Connection + Clone>(
     let b = body.into_inner();
     // The caller's own account — same rule as `start_registration` above.
     let scope = user.principal_tenant_id;
+    // SB-08 (audit lead N1) and its wave-3 review (H1): a passkey is a way
+    // into the account on its own — a discoverable one signs in without the
+    // password and survives a reset — so registering one needs the current
+    // password, the FIRST one included. Checked before the ceremony, so a
+    // refused request writes nothing.
+    crate::handlers::auth::require_enrolment_step_up(
+        &state,
+        &user,
+        b.current_password.as_deref(),
+        "register a passkey or security key on your own account",
+    )
+    .await?;
     let policy = state
         .webauthn
         .webauthn_attestation_policy_repo
@@ -1091,10 +1124,15 @@ pub async fn finish_discoverable_authentication<C: Connection + Clone>(
     // The username-bound ceremony inherits that gate from the password step
     // that minted its challenge token — this one has no such step, so a
     // deactivated, locked or anonymised user would otherwise get a session.
+    //
+    // U-5: a refusal is answered `invalid credentials` and recorded, never
+    // named — a valid passkey must not tell its holder what the account's
+    // status is.
     state
         .auth_service
-        .ensure_can_sign_in(&user)
-        .map_err(|e| AxiamApiError(e.into()))?;
+        .admit_account_to_sign_in(&user, "webauthn_discoverable", client_ip(&req).as_deref())
+        .await
+        .map_err(AxiamApiError)?;
 
     // X1/SEC-095: after the assertion verifies, before any session exists.
     state

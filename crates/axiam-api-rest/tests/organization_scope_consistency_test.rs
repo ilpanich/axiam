@@ -61,6 +61,10 @@ struct Handler {
     /// Whether the body calls the per-tenant form,
     /// `require_organization_principal_for_tenant(…)`.
     tenant_guard: bool,
+    /// The action each guard call in the body passes — the first string
+    /// literal between the call and its `.await` — or `None` for a call that
+    /// passes none as a literal (C1, #929).
+    guard_actions: Vec<Option<String>>,
 }
 
 fn handlers_dir() -> PathBuf {
@@ -77,6 +81,8 @@ fn handlers_dir() -> PathBuf {
 fn parse_handlers(file: &str, source: &str) -> Vec<Handler> {
     let mut out = Vec::new();
     let mut current: Option<Handler> = None;
+    // Inside a guard call whose action literal has not been read yet.
+    let mut in_guard = false;
 
     for line in source.lines() {
         let starts_fn = line.starts_with("async fn ") || line.starts_with("pub async fn ");
@@ -98,7 +104,9 @@ fn parse_handlers(file: &str, source: &str) -> Vec<Handler> {
                 scope_guarded: false,
                 org_guard: false,
                 tenant_guard: false,
+                guard_actions: Vec::new(),
             });
+            in_guard = false;
             continue;
         }
 
@@ -125,6 +133,27 @@ fn parse_handlers(file: &str, source: &str) -> Vec<Handler> {
         }
         if line.contains("require_organization_principal_for_tenant(") {
             h.tenant_guard = true;
+        }
+        // C1: the action the guard re-asks where the act lands. Read from the
+        // call itself (after the function name, so the name's own text is not
+        // taken for it) through the line that awaits it.
+        let after_call = match line.split_once("require_organization_principal") {
+            Some((_, rest)) => {
+                in_guard = true;
+                h.guard_actions.push(None);
+                rest
+            }
+            None => line,
+        };
+        if in_guard {
+            if let Some(action) = after_call.split('"').nth(1) {
+                if let Some(slot) = h.guard_actions.last_mut() {
+                    *slot = Some(action.to_string());
+                }
+                in_guard = false;
+            } else if after_call.contains(".await") {
+                in_guard = false;
+            }
         }
     }
     if let Some(h) = current {
@@ -180,6 +209,106 @@ pub async fn guarded(user: AuthenticatedUser) -> Result<HttpResponse, AxiamApiEr
     assert!(
         guarded.scope_guarded && guarded.org_guard,
         "a call after a `//` inside a string was hidden: {guarded:?}"
+    );
+}
+
+/// The action scan reads the literal a guard call passes, on one line or
+/// across several, and reports a call that passes none.
+#[test]
+fn the_handler_scan_reads_the_action_each_guard_passes() {
+    let source = "\
+pub async fn one_line(user: AuthenticatedUser) -> Result<HttpResponse, AxiamApiError> {
+    RequirePermission::new(\"tenants:create\", Uuid::nil())
+    require_organization_principal(&user, s, a, \"tenants:create\").await?;
+}
+pub async fn split(user: AuthenticatedUser) -> Result<HttpResponse, AxiamApiError> {
+    RequirePermission::new(\"tenants:get\", Uuid::nil())
+    require_organization_principal_for_tenant(
+        &user,
+        state.get_ref(),
+        authz.get_ref().as_ref(),
+        path.tenant_id,
+        // a \"comment\" is not the action
+        \"tenants:get\",
+        TenantAction::Read,
+    )
+    .await?;
+}
+pub async fn mismatched(user: AuthenticatedUser) -> Result<HttpResponse, AxiamApiError> {
+    RequirePermission::new(\"tenants:create\", Uuid::nil())
+    require_organization_principal(&user, s, a, \"tenants:list\").await?;
+}
+pub async fn no_literal(user: AuthenticatedUser) -> Result<HttpResponse, AxiamApiError> {
+    RequirePermission::new(\"tenants:create\", Uuid::nil())
+    require_organization_principal(&user, s, a, action)
+        .await?;
+}
+";
+    let handlers = parse_handlers("probe.rs", source);
+    let get = |name: &str| handlers.iter().find(|h| h.name == name).unwrap();
+    assert_eq!(
+        get("one_line").guard_actions,
+        [Some("tenants:create".to_string())]
+    );
+    assert_eq!(
+        get("split").guard_actions,
+        [Some("tenants:get".to_string())]
+    );
+    assert_eq!(
+        get("mismatched").guard_actions,
+        [Some("tenants:list".to_string())]
+    );
+    assert_eq!(get("no_literal").guard_actions, [None]);
+    assert_eq!(
+        guard_action_mismatches(&handlers).len(),
+        2,
+        "the mismatched and the literal-less call must both be reported"
+    );
+}
+
+/// Every guard call whose action is not its handler's own, as a message.
+fn guard_action_mismatches(handlers: &[Handler]) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for h in handlers {
+        for passed in &h.guard_actions {
+            if passed.is_none() || *passed != h.action {
+                wrong.push(format!(
+                    "{}::{} checks {:?} with RequirePermission but its scope guard \
+                     re-asks {:?}",
+                    h.file.trim_end_matches(".rs"),
+                    h.name,
+                    h.action,
+                    passed
+                ));
+            }
+        }
+    }
+    wrong
+}
+
+/// C1 (#929): each scope guard re-asks the permission where the act lands —
+/// in the organization scope, or in the tenant the path names. It must re-ask
+/// the handler's **own** action: a different one (a weaker read, say) would
+/// leave the handler's permission answered only in the `X-Axiam-Tenant`
+/// tenant, where a grant restricted to that tenant applies — the hole C1 was.
+///
+/// The guard's action parameter is mandatory, so a call without one does not
+/// compile; this pins that the one passed is the right one, as a string
+/// literal a reviewer can read.
+#[test]
+fn every_scope_guard_re_asks_its_handlers_own_action() {
+    let handlers = all_handlers();
+    let calls: usize = handlers.iter().map(|h| h.guard_actions.len()).sum();
+    assert!(
+        calls >= 24,
+        "only {calls} scope-guard calls were read — the scan is broken, or a \
+         guard was removed"
+    );
+    let wrong = guard_action_mismatches(&handlers);
+    assert!(
+        wrong.is_empty(),
+        "scope guards that do not re-ask their handler's own action:\n  - {}",
+        wrong.join("\n  - ")
     );
 }
 

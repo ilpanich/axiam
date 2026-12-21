@@ -1,17 +1,20 @@
 import { useState } from "react";
-import { useParams } from "react-router";
+import { Link, useParams } from "react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   userService,
   type MfaMethod,
   type UpdateUserPayload,
 } from "@/services/users";
-import { roleService } from "@/services/roles";
+import { roleService, type UserRoleAssignment } from "@/services/roles";
+import { resourceService } from "@/services/resources";
+import { AssignmentScopeBadge } from "@/components/AssignmentScope";
 import {
   federationService,
   federationLinkService,
   type FederationLink,
 } from "@/services/federation";
+import { federationLinksService } from "@/services/federationLinks";
 import { usePermissions } from "@/hooks/usePermissions";
 import { FormDialog } from "@/components/FormDialog";
 import { AssignRoleDialog } from "@/components/AssignRoleDialog";
@@ -21,9 +24,10 @@ import { StatusBadge } from "@/components/StatusBadge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Loader2, Trash2, ShieldX, Unlink } from "lucide-react";
+import { Loader2, Trash2, ShieldX, Unlink, Mail } from "lucide-react";
 import { cn, formatDate } from "@/lib/utils";
-import { getApiErrorMessage } from "@/lib/apiError";
+import { getApiErrorMessage, getApiErrorStatus } from "@/lib/apiError";
+import { useAuthStore } from "@/stores/auth";
 import { SectionCard, ToggleField } from "@/components/shared";
 import { invalidateEntity } from "@/lib/queryInvalidation";
 
@@ -178,6 +182,51 @@ export function UserDetailPage() {
     },
   });
 
+  // ─── U-2b: invite the user to link a provider ────────────────────────────────
+  // The administrator chooses a provider; the user receives a single-use,
+  // seven-day mail link and links it themselves after signing in. No provider
+  // subject is ever entered here. `users:update`, as the endpoint enforces.
+  const canInviteToLink = can("users:update");
+  const invitableConfigs = federationConfigs.filter(
+    (c) =>
+      c.enabled &&
+      (c.protocol === "OAuth2" ||
+        (c.protocol === "OidcConnect" && c.provider_kind !== "apple")) &&
+      !federationLinks.some((l) => l.federation_config_id === c.id),
+  );
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [inviteConfigId, setInviteConfigId] = useState("");
+  const [inviteError, setInviteError] = useState("");
+  const [inviteNotice, setInviteNotice] = useState<string | null>(null);
+
+  const inviteMutation = useMutation({
+    mutationFn: (configId: string) => federationLinksService.invite(userId!, configId),
+    onSuccess: (invitation) => {
+      setInviteOpen(false);
+      setInviteNotice(
+        invitation.mail_sent
+          ? `Invitation sent. It expires ${formatDate(invitation.expires_at)}.`
+          : "The invitation was created, but no mail could be sent: check the email configuration.",
+      );
+    },
+    onError: (err: unknown) => {
+      setInviteError(
+        getApiErrorStatus(err) === 409
+          ? "This user already has that provider linked."
+          : getApiErrorMessage(err, "Could not send the invitation."),
+      );
+    },
+  });
+
+  // SB-08 wave-3 review (nit): on the administrator's OWN account the server
+  // treats these actions as self-service, which needs the current password
+  // (an email change, removing a method, resetting MFA). This page sends
+  // none, so it says where to make those changes instead.
+  const isSelf = useAuthStore((s) => s.user?.id) === userId;
+  const selfServiceNote =
+    "This is your own account. Changing its email or MFA methods needs your " +
+    "current password: use your profile page (Profile, or Profile → Manage MFA).";
+
   // ─── Edit state ───────────────────────────────────────────────────────────────
   const [editOpen, setEditOpen] = useState(false);
   const [editEmail, setEditEmail] = useState("");
@@ -261,6 +310,92 @@ export function UserDetailPage() {
   // The dialog owns the role list, both scope pickers and the error; this page
   // only says who is being granted the role and what to refresh afterwards.
   const [assignRoleOpen, setAssignRoleOpen] = useState(false);
+
+  // Direct and group-inherited assignments, one row each. A role held both ways
+  // is two rows: they are removed in different places.
+  const { data: userRoles = [], isLoading: userRolesLoading } = useQuery({
+    queryKey: ["user-roles", userId],
+    queryFn: () => roleService.listByUser(userId!),
+    enabled: !!userId,
+  });
+  const { data: resources = [] } = useQuery({
+    queryKey: ["resources"],
+    queryFn: () => resourceService.list(),
+  });
+  const resourceName = (id: string) =>
+    resources.find((r) => r.id === id)?.name ?? id;
+
+  const [unassignTarget, setUnassignTarget] =
+    useState<UserRoleAssignment | null>(null);
+  const unassignRoleMutation = useMutation({
+    mutationFn: (a: UserRoleAssignment) =>
+      roleService.unassignFromUser(a.role.id, userId!, a.resource_id),
+    onSuccess: () => {
+      invalidateEntity(queryClient, "role-users");
+      setUnassignTarget(null);
+    },
+  });
+
+  const userRoleColumns: Column<UserRoleAssignment>[] = [
+    {
+      key: "role",
+      header: "Role",
+      render: (row) => (
+        <span className="text-sm text-foreground/90">{row.role.name}</span>
+      ),
+    },
+    {
+      key: "scope",
+      header: "Scope",
+      render: (row) => (
+        <AssignmentScopeBadge
+          resourceId={row.resource_id}
+          nameFor={resourceName}
+          tenantScope={row.tenant_scope}
+          inherit={row.inherit}
+        />
+      ),
+    },
+    {
+      key: "source",
+      header: "Assigned",
+      render: (row) =>
+        row.source === "group" ? (
+          row.group_id ? (
+            <span className="text-sm text-muted-foreground">
+              via group{" "}
+              <Link
+                to={`/groups/${row.group_id}`}
+                className="text-primary"
+              >
+                {row.group_name ?? row.group_id}
+              </Link>
+            </span>
+          ) : (
+            // Without `groups:get` the server names no group (U-bundle
+            // review L2): the role still comes through one.
+            <span className="text-sm text-muted-foreground">via a group</span>
+          )
+        ) : (
+          <span className="text-sm text-muted-foreground">Directly</span>
+        ),
+    },
+    {
+      key: "actions",
+      header: "Actions",
+      width: "w-20",
+      render: (row) =>
+        row.source === "group" ? null : (
+          <button
+            aria-label={`Unassign ${row.role.name}`}
+            onClick={() => setUnassignTarget(row)}
+            className="p-1.5 rounded hover:bg-destructive/20 text-muted-foreground hover:text-destructive transition-colors"
+          >
+            <Unlink size={14} />
+          </button>
+        ),
+    },
+  ];
 
   // ─── MFA table columns ────────────────────────────────────────────────────────
   const mfaColumns: Column<MfaMethod>[] = [
@@ -449,7 +584,31 @@ export function UserDetailPage() {
           federation:list, the same permission the endpoint enforces, so an
           operator without it sees no perpetually-failing panel. */}
       {canListFederation && (
-        <SectionCard title="Federated Identities">
+        <SectionCard
+          title="Federated Identities"
+          action={
+            canInviteToLink && invitableConfigs.length > 0 ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setInviteConfigId(invitableConfigs[0]?.id ?? "");
+                  setInviteError("");
+                  setInviteNotice(null);
+                  setInviteOpen(true);
+                }}
+              >
+                <Mail size={14} className="mr-1" />
+                Invite to link
+              </Button>
+            ) : undefined
+          }
+        >
+          {inviteNotice && (
+            <p role="status" className="mb-3 text-sm text-muted-foreground">
+              {inviteNotice}
+            </p>
+          )}
           <DataTable
             columns={federationLinkColumns}
             data={federationLinks}
@@ -468,15 +627,59 @@ export function UserDetailPage() {
           </Button>
         }
       >
-        <p className="text-sm text-muted-foreground">
+        <p className="mb-3 text-sm text-muted-foreground">
           Use "Assign Role" above to grant this user a role, optionally confined
-          to one resource or to particular tenants. The assignments a role
-          already carries are listed on the{" "}
-          <span className="text-primary">Roles</span> page.
+          to one resource or to particular tenants. Roles inherited through a
+          group are listed too; change those on the group.
         </p>
+        <DataTable
+          columns={userRoleColumns}
+          data={userRoles}
+          getRowKey={(row) =>
+            `${row.source ?? "direct"}:${row.group_id ?? ""}:${row.role.id}:${row.resource_id ?? "global"}`
+          }
+          isLoading={userRolesLoading}
+          emptyMessage="No roles assigned to this user."
+        />
       </SectionCard>
 
       {/* Edit dialog */}
+      <FormDialog
+        open={inviteOpen}
+        onClose={() => setInviteOpen(false)}
+        title="Invite to link a sign-in provider"
+        onSubmit={(e) => {
+          e.preventDefault();
+          setInviteError("");
+          if (inviteConfigId) inviteMutation.mutate(inviteConfigId);
+        }}
+        isLoading={inviteMutation.isPending}
+        submitLabel="Send invitation"
+        error={inviteError}
+        errorId="user-detail-invite-error"
+      >
+        <p className="text-sm text-muted-foreground">
+          {user.username} receives an email with a single-use link, valid for seven days.
+          After signing in, they confirm with their password and sign in at the provider;
+          the identity is linked to their account only.
+        </p>
+        <div className="space-y-2">
+          <Label htmlFor="invite-provider">Provider</Label>
+          <select
+            id="invite-provider"
+            className="w-full rounded-md border border-white/10 bg-background px-3 py-2 text-sm"
+            value={inviteConfigId}
+            onChange={(e) => setInviteConfigId(e.target.value)}
+          >
+            {invitableConfigs.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.provider}
+              </option>
+            ))}
+          </select>
+        </div>
+      </FormDialog>
+
       <FormDialog
         open={editOpen}
         onClose={() => setEditOpen(false)}
@@ -487,6 +690,14 @@ export function UserDetailPage() {
         error={editError}
         errorId="user-detail-edit-error"
       >
+        {isSelf && (
+          <p role="note" className="text-sm text-muted-foreground">
+            {selfServiceNote}{" "}
+            <Link to="/profile" className="text-primary">
+              Open your profile
+            </Link>
+          </p>
+        )}
         <EditUserForm
           email={editEmail}
           displayName={editDisplayName}
@@ -505,8 +716,17 @@ export function UserDetailPage() {
           deleteMethod && deleteMethodMutation.mutate(deleteMethod.method_id)
         }
         title="Remove MFA Method"
-        description={`Are you sure you want to remove "${deleteMethod?.name}"?`}
+        description={
+          isSelf
+            ? selfServiceNote
+            : `Are you sure you want to remove "${deleteMethod?.name}"?`
+        }
         isLoading={deleteMethodMutation.isPending}
+        error={
+          deleteMethodMutation.isError
+            ? getApiErrorMessage(deleteMethodMutation.error)
+            : null
+        }
       />
 
       {/* Unlink federated identity confirm */}
@@ -528,11 +748,33 @@ export function UserDetailPage() {
         onClose={() => setResetMfaOpen(false)}
         onConfirm={() => resetMfaMutation.mutate()}
         title="Reset MFA"
-        description="This will remove ALL MFA methods and reset the MFA state for this user. They will need to re-enroll. Are you sure?"
+        description={
+          isSelf
+            ? selfServiceNote
+            : "This will remove ALL MFA methods and reset the MFA state for this user. They will need to re-enroll. Are you sure?"
+        }
         isLoading={resetMfaMutation.isPending}
         error={
           resetMfaMutation.isError
             ? getApiErrorMessage(resetMfaMutation.error)
+            : null
+        }
+      />
+
+      {/* Unassign a direct role confirm */}
+      <ConfirmDialog
+        open={unassignTarget !== null}
+        onClose={() => setUnassignTarget(null)}
+        onConfirm={() =>
+          unassignTarget && unassignRoleMutation.mutate(unassignTarget)
+        }
+        title="Unassign Role"
+        description={`Remove "${unassignTarget?.role.name}" from this user? Roles they hold through a group are not affected.`}
+        confirmLabel="Unassign"
+        isLoading={unassignRoleMutation.isPending}
+        error={
+          unassignRoleMutation.isError
+            ? getApiErrorMessage(unassignRoleMutation.error)
             : null
         }
       />

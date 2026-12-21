@@ -131,6 +131,7 @@ fn create_input(
         browser_sso: false,
         allowed_resources: Vec::new(),
         managed_by: ManagedBy::Admin,
+        registered_with_initial_access_token: false,
         ciba,
         default_idp: None,
     }

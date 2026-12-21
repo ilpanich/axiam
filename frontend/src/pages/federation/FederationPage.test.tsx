@@ -80,6 +80,66 @@ describe("FederationPage", () => {
 
   // ─── Create: field-level validation ────────────────────────────────────────
 
+  // ─── Create: the callback URL, before anything is saved (U-2a) ──────────────
+
+  const callbackUrls = {
+    spa_callback_urls: [
+      "https://iam.example.com/auth/sso/callback",
+      "https://spa.example.com/auth/sso/callback",
+    ],
+    oidc_form_post_url:
+      "https://iam.example.com/api/v1/auth/federation/oidc/callback/form",
+    saml_acs_url: "https://iam.example.com/api/v1/auth/federation/saml/acs/form",
+  };
+
+  function mockGets() {
+    apiMock.get.mockImplementation((url: string) =>
+      Promise.resolve(
+        url.endsWith("/callback-urls") ? res(callbackUrls) : res(configs),
+      ),
+    );
+  }
+
+  it("shows the server-built redirect URI in the create form, before save, and follows the provider", async () => {
+    mockGets();
+    renderWithProviders(<FederationPage />);
+    await userEvent.click(await screen.findByRole("button", { name: /New Config/ }));
+    const dialog = screen.getByRole("dialog");
+
+    // Default provider is an OIDC one: the SPA callback(s), one per origin.
+    expect(
+      await within(dialog).findByText("https://iam.example.com/auth/sso/callback"),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("https://spa.example.com/auth/sso/callback"),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getAllByRole("button", { name: "Copy redirect URI" }),
+    ).toHaveLength(2);
+    expect(apiMock.get).toHaveBeenCalledWith("/api/v1/federation-configs/callback-urls");
+    expect(apiMock.post).not.toHaveBeenCalled();
+
+    await userEvent.selectOptions(within(dialog).getByLabelText("Provider *"), "apple");
+    expect(
+      await within(dialog).findByText(
+        "https://iam.example.com/api/v1/auth/federation/oidc/callback/form",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).queryByText("https://iam.example.com/auth/sso/callback"),
+    ).not.toBeInTheDocument();
+
+    await userEvent.selectOptions(
+      within(dialog).getByLabelText("Provider *"),
+      "generic_saml",
+    );
+    expect(
+      await within(dialog).findByText(
+        "https://iam.example.com/api/v1/auth/federation/saml/acs/form",
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("requires a provider before creating", async () => {
     apiMock.get.mockResolvedValue(res(configs));
     renderWithProviders(<FederationPage />);
@@ -488,6 +548,25 @@ describe("FederationPage", () => {
         native_login: DEFAULT_NATIVE_LOGIN_TRUST,
       }),
     );
+  });
+
+  it("keeps the PKCE setting across an edit: the response's pkce_required comes back as require_pkce (U-4)", async () => {
+    for (const pkce of [true, false]) {
+      apiMock.get.mockResolvedValue(res([{ ...configs[0], pkce_required: pkce }]));
+      apiMock.put.mockResolvedValue(res({ ...configs[0], pkce_required: pkce }));
+      const { unmount } = renderWithProviders(<FederationPage />);
+      await userEvent.click(await screen.findByRole("button", { name: "Edit Okta" }));
+      const dialog = screen.getByRole("dialog");
+      await userEvent.click(within(dialog).getByRole("button", { name: "Save Changes" }));
+      await waitFor(() =>
+        expect(apiMock.put).toHaveBeenLastCalledWith(
+          "/api/v1/federation-configs/f1",
+          expect.objectContaining({ require_pkce: pkce }),
+        ),
+      );
+      unmount();
+      vi.clearAllMocks();
+    }
   });
 
   // ─── G-A: native app sign-in trust ─────────────────────────────────────────
@@ -1084,6 +1163,57 @@ describe("FederationPage — edit refusals and dialog dismissal", () => {
     );
 
     expect(await screen.findByText("Client ID is required.")).toBeInTheDocument();
+    expect(apiMock.put).not.toHaveBeenCalled();
+  });
+
+  it("refuses a moved discovery URL unless the secret is re-entered (N18)", async () => {
+    mockFederationGets({ configs });
+    renderWithProviders(<FederationPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Edit Okta" }));
+    const dialog = screen.getByRole("dialog");
+    const url = within(dialog).getByLabelText(/Discovery URL/);
+    await userEvent.clear(url);
+    await userEvent.type(url, "https://elsewhere.example.net/.well-known/openid-configuration");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save Changes" }));
+
+    expect(
+      await screen.findByText(/Changing the discovery URL requires re-entering the client secret/),
+    ).toBeInTheDocument();
+    expect(apiMock.put).not.toHaveBeenCalled();
+  });
+
+  it("refuses a moved userinfo endpoint unless the secret is re-entered (F6)", async () => {
+    mockFederationGets({
+      configs: [
+        {
+          id: "f3",
+          tenant_id: "t1",
+          provider: "GitHub",
+          provider_kind: "github",
+          protocol: "OAuth2",
+          metadata_url: null,
+          client_id: "gh-client-id",
+          authorization_endpoint: "https://github.com/login/oauth/authorize",
+          token_endpoint: "https://github.com/login/oauth/access_token",
+          userinfo_endpoint: "https://api.github.com/user",
+          attribute_map: {},
+          enabled: true,
+          created_at: "2026-01-03T00:00:00Z",
+          updated_at: "2026-01-03T00:00:00Z",
+        },
+      ],
+    });
+    renderWithProviders(<FederationPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Edit GitHub" }));
+    const dialog = screen.getByRole("dialog");
+    const url = within(dialog).getByLabelText("Userinfo endpoint *");
+    await userEvent.clear(url);
+    await userEvent.type(url, "https://elsewhere.example.net/user");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save Changes" }));
+
+    expect(
+      await screen.findByText(/Changing the userinfo endpoint requires re-entering the client secret/),
+    ).toBeInTheDocument();
     expect(apiMock.put).not.toHaveBeenCalled();
   });
 

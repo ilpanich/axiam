@@ -1754,6 +1754,215 @@ async fn rfc7592_an_update_cannot_widen_beyond_the_tenants_policy() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// SB-04 (C6) — an RFC 7592 update is bounded by the registration's provenance
+// ---------------------------------------------------------------------------
+
+const CIBA: &str = "urn:openid:params:grant-type:ciba";
+
+/// A confidential registration with nothing CIBA-shaped in it. The CIBA grant
+/// is refused to a public client, so the Inspector shape (`none`) would test
+/// the wrong refusal.
+fn confidential_registration() -> Value {
+    json!({
+        "client_name": "Call centre",
+        "redirect_uris": [INSPECTOR_CALLBACK],
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+        "token_endpoint_auth_method": "client_secret_basic",
+        "scope": "openid profile",
+    })
+}
+
+/// `confidential_registration` naming the CIBA grant, which D-62 admits only
+/// on a registration an administrator authorised with an initial access token.
+fn ciba_registration() -> Value {
+    let mut body = confidential_registration();
+    body["grant_types"] = json!(["authorization_code", "refresh_token", CIBA]);
+    body["backchannel_token_delivery_mode"] = json!("poll");
+    body
+}
+
+/// An administrator mints a single-use initial access token.
+macro_rules! mint_iat {
+    ($app:expr, $f:expr) => {{
+        let (status, minted) = admin!(
+            $app,
+            $f,
+            post,
+            "/api/v1/oauth2-clients/registration-tokens",
+            json!({ "name": "sb04", "expires_in_hours": 1 })
+        );
+        assert_eq!(status, 201, "{minted}");
+        minted["initial_access_token"].as_str().unwrap().to_owned()
+    }};
+}
+
+/// **C6.** A client registered while the tenant allowed anonymous registration
+/// keeps its management token after the operator tightens the tenant to
+/// `initial_access_token`. Its holder must not be able to add the CIBA grant
+/// with a `PUT`: D-62 admits that grant only on a registration an
+/// administrator authorised, and this one never presented an initial access
+/// token.
+#[actix_rt::test]
+async fn sb04_an_anonymous_registration_cannot_add_ciba_after_the_tenant_tightens() {
+    let f = setup().await;
+    set_org_settings(&f, anonymous_policy()).await.unwrap();
+    let app = test_app!(f);
+
+    let (status, registered) = register!(app, f, confidential_registration());
+    assert_eq!(status, 201, "{registered}");
+    let uri = config_path(&registered);
+    let token = rat(&registered);
+
+    // The operator tightens the mode. Nothing re-marks the existing row.
+    set_org_settings(&f, initial_access_token_policy())
+        .await
+        .unwrap();
+
+    let (status, _, read) = manage!(app, get, &uri, bearer(&token));
+    assert_eq!(status, 200, "{read}");
+    let mut body = update_from(&read);
+    body["grant_types"] = json!(["authorization_code", "refresh_token", CIBA]);
+    body["backchannel_token_delivery_mode"] = json!("poll");
+    let (status, _, refused) = manage!(app, put, &uri, bearer(&token), Some(body));
+    assert_eq!(
+        status, 400,
+        "an anonymously registered client must not add CIBA through a PUT: {refused}"
+    );
+    assert_eq!(refused["error"], "invalid_client_metadata", "{refused}");
+
+    // The refusal changed nothing and rotated nothing.
+    let (status, _, after) = manage!(app, get, &uri, bearer(&token));
+    assert_eq!(status, 200, "{after}");
+    assert_eq!(
+        after["grant_types"],
+        json!(["authorization_code", "refresh_token"])
+    );
+    assert!(after.get("backchannel_token_delivery_mode").is_none());
+}
+
+/// Control: the same `PUT` from a client that *was* registered with an initial
+/// access token is accepted, and the response never states the provenance.
+#[actix_rt::test]
+async fn sb04_a_registration_made_with_an_initial_access_token_may_add_ciba() {
+    let f = setup().await;
+    set_org_settings(&f, initial_access_token_policy())
+        .await
+        .unwrap();
+    let app = test_app!(f);
+
+    let handle = mint_iat!(app, f);
+    let (status, registered) = register!(app, f, confidential_registration(), Some(&handle));
+    assert_eq!(status, 201, "{registered}");
+    let uri = config_path(&registered);
+    let token = rat(&registered);
+    assert!(
+        registered
+            .to_string()
+            .find("initial_access_token")
+            .is_none(),
+        "the provenance flag is not part of the RFC 7591 response: {registered}"
+    );
+
+    let (_, _, read) = manage!(app, get, &uri, bearer(&token));
+    let mut body = update_from(&read);
+    body["grant_types"] = json!(["authorization_code", "refresh_token", CIBA]);
+    body["backchannel_token_delivery_mode"] = json!("poll");
+    let (status, _, updated) = manage!(app, put, &uri, bearer(&token), Some(body));
+    assert_eq!(status, 200, "{updated}");
+    assert_eq!(
+        updated["grant_types"],
+        json!(["authorization_code", "refresh_token", CIBA])
+    );
+    assert_eq!(updated["backchannel_token_delivery_mode"], "poll");
+    assert!(
+        updated.to_string().find("registered_with").is_none(),
+        "the provenance flag is not part of the RFC 7592 response: {updated}"
+    );
+}
+
+/// Control: a row that already holds CIBA is updated without losing it, and an
+/// update that keeps the grant is not "adding" it.
+#[actix_rt::test]
+async fn sb04_a_row_that_holds_ciba_is_updated_without_losing_it() {
+    let f = setup().await;
+    set_org_settings(&f, initial_access_token_policy())
+        .await
+        .unwrap();
+    let app = test_app!(f);
+
+    let handle = mint_iat!(app, f);
+    let (status, registered) = register!(app, f, ciba_registration(), Some(&handle));
+    assert_eq!(status, 201, "{registered}");
+    let uri = config_path(&registered);
+    let token = rat(&registered);
+
+    let (_, _, read) = manage!(app, get, &uri, bearer(&token));
+    let mut body = update_from(&read);
+    body["client_name"] = json!("Call centre, renamed");
+    let (status, _, updated) = manage!(app, put, &uri, bearer(&token), Some(body));
+    assert_eq!(status, 200, "{updated}");
+    assert_eq!(updated["client_name"], "Call centre, renamed");
+    assert_eq!(
+        updated["grant_types"],
+        json!(["authorization_code", "refresh_token", CIBA])
+    );
+    assert_eq!(updated["backchannel_token_delivery_mode"], "poll");
+}
+
+/// A row registered through an initial access token *before* the provenance
+/// column existed reads `false`. It keeps whatever CIBA grant it holds, and
+/// cannot newly add one by `PUT`; no backfill guesses at its history.
+#[actix_rt::test]
+async fn sb04_a_row_with_no_provenance_on_record_keeps_ciba_but_cannot_add_it() {
+    let f = setup().await;
+    set_org_settings(&f, initial_access_token_policy())
+        .await
+        .unwrap();
+    let app = test_app!(f);
+
+    let reset = |client_id: String| {
+        let db = f.db.clone();
+        async move {
+            db.query(
+                "UPDATE oauth2_client SET registered_with_initial_access_token = false \
+                 WHERE client_id = $c",
+            )
+            .bind(("c", client_id))
+            .await
+            .unwrap();
+        }
+    };
+
+    // Holds CIBA already: updated without losing it.
+    let handle = mint_iat!(app, f);
+    let (status, holder) = register!(app, f, ciba_registration(), Some(&handle));
+    assert_eq!(status, 201, "{holder}");
+    reset(holder["client_id"].as_str().unwrap().to_owned()).await;
+    let (uri, token) = (config_path(&holder), rat(&holder));
+    let (_, _, read) = manage!(app, get, &uri, bearer(&token));
+    let mut body = update_from(&read);
+    body["client_name"] = json!("renamed");
+    let (status, _, updated) = manage!(app, put, &uri, bearer(&token), Some(body));
+    assert_eq!(status, 200, "{updated}");
+    assert_eq!(updated["backchannel_token_delivery_mode"], "poll");
+
+    // Does not hold it: cannot add it.
+    let handle = mint_iat!(app, f);
+    let (status, plain) = register!(app, f, confidential_registration(), Some(&handle));
+    assert_eq!(status, 201, "{plain}");
+    reset(plain["client_id"].as_str().unwrap().to_owned()).await;
+    let (uri, token) = (config_path(&plain), rat(&plain));
+    let (_, _, read) = manage!(app, get, &uri, bearer(&token));
+    let mut body = update_from(&read);
+    body["grant_types"] = json!(["authorization_code", "refresh_token", CIBA]);
+    body["backchannel_token_delivery_mode"] = json!("poll");
+    let (status, _, refused) = manage!(app, put, &uri, bearer(&token), Some(body));
+    assert_eq!(status, 400, "{refused}");
+    assert_eq!(refused["error"], "invalid_client_metadata");
+}
+
 /// **#613 (T-289): a tenant's withdrawal reaches the clients already
 /// registered.** The `PUT` above refuses to *widen*; this is the other
 /// direction, which no client request drives. A `dcr` client registered with
@@ -2263,6 +2472,7 @@ async fn rfc7592_clients_without_a_management_token_are_refused() {
         browser_sso: false,
         allowed_resources: vec![MCP.into()],
         managed_by,
+        registered_with_initial_access_token: false,
         ciba: Default::default(),
         default_idp: None,
     };

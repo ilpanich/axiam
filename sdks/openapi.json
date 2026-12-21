@@ -10,7 +10,7 @@
       "name": "Apache-2.0"
     },
     "version": "1.6.0",
-    "x-axiam-spec-digest": "sha256:c3af9d0e651d5c3297e9329f5c6ccacebc849c79321a455e0558e30a69e4a419"
+    "x-axiam-spec-digest": "sha256:95142398490d0225c84cfb11467fd503f48a277a49866f651458c9795412a785"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -263,6 +263,323 @@
         }
       }
     },
+    "/api/v1/account-lock-reports": {
+      "get": {
+        "tags": [
+          "users"
+        ],
+        "summary": "`GET /api/v1/account-lock-reports`",
+        "operationId": "list",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Only reports in this status (`open` or `resolved`); all when absent.",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/AccountLockReportStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Rows to skip.",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Rows to return (at most 100; 50 when absent).",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The tenant's account-lock reports, newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "A paginated result set.",
+                  "required": [
+                    "items",
+                    "total",
+                    "offset",
+                    "limit"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "description": "A report filed by the owner of an old address through an email-change\nnotice: \"this change was not me, lock the account\".",
+                        "required": [
+                          "id",
+                          "tenant_id",
+                          "user_id",
+                          "change_id",
+                          "old_email",
+                          "new_email",
+                          "changed_at",
+                          "reported_at",
+                          "status",
+                          "previous_address_restored",
+                          "lock_incomplete"
+                        ],
+                        "properties": {
+                          "change_id": {
+                            "type": "string",
+                            "format": "uuid",
+                            "description": "The email change the report is about."
+                          },
+                          "changed_at": {
+                            "type": "string",
+                            "format": "date-time",
+                            "description": "When the email change was made."
+                          },
+                          "current_email": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "The account's address once the lock was done: `old_email` when it was\nrestored, the address the account had otherwise."
+                          },
+                          "id": {
+                            "type": "string",
+                            "format": "uuid",
+                            "description": "The report id."
+                          },
+                          "lock_incomplete": {
+                            "type": "boolean",
+                            "description": "`true` until every step of the lock finished: the password scramble,\nthe removal of every TOTP secret and WebAuthn credential, and the\nrevocation of every session and refresh token (O-7b, L2). The\nredemption files the report with it set; the handler clears it only\nonce all of those succeeded, so a crash or a failure part-way leaves it\nset, and the unlock completes the wipe before anything else."
+                          },
+                          "new_email": {
+                            "type": "string",
+                            "description": "The address the change wrote."
+                          },
+                          "old_email": {
+                            "type": "string",
+                            "description": "The address before the change; the account was put back on it."
+                          },
+                          "outcome": {
+                            "oneOf": [
+                              {
+                                "$ref": "#/components/schemas/UnlockOutcome",
+                                "description": "The reviewer's choice of where the reset mail went, once resolved."
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "previous_address_restored": {
+                            "type": "boolean",
+                            "description": "Whether the lock put the account back on `old_email` (O-7b, H2b).\n`false` when that address belonged to another account of the tenant:\nthe account then kept `current_email`, which the lock marked unverified."
+                          },
+                          "reported_at": {
+                            "type": "string",
+                            "format": "date-time",
+                            "description": "When the report was filed (the link was used)."
+                          },
+                          "resolution_note": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "The reviewer's note."
+                          },
+                          "resolved_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time",
+                            "description": "When a reviewer resolved it."
+                          },
+                          "resolved_by": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "uuid",
+                            "description": "The reviewer who resolved it."
+                          },
+                          "status": {
+                            "$ref": "#/components/schemas/AccountLockReportStatus",
+                            "description": "`open` until a reviewer resolves it."
+                          },
+                          "tenant_id": {
+                            "type": "string",
+                            "format": "uuid",
+                            "description": "The tenant of the account."
+                          },
+                          "user_id": {
+                            "type": "string",
+                            "format": "uuid",
+                            "description": "The locked account."
+                          }
+                        }
+                      }
+                    },
+                    "limit": {
+                      "type": "integer",
+                      "format": "int64",
+                      "minimum": 0
+                    },
+                    "offset": {
+                      "type": "integer",
+                      "format": "int64",
+                      "minimum": 0
+                    },
+                    "total": {
+                      "type": "integer",
+                      "format": "int64",
+                      "minimum": 0
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing `users:review_lock_reports`"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/account-lock-reports/{report_id}": {
+      "get": {
+        "tags": [
+          "users"
+        ],
+        "summary": "`GET /api/v1/account-lock-reports/{report_id}`",
+        "operationId": "get",
+        "parameters": [
+          {
+            "name": "report_id",
+            "in": "path",
+            "description": "Report ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountLockReport"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing `users:review_lock_reports`"
+          },
+          "404": {
+            "description": "No such report in the tenant"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/account-lock-reports/{report_id}/unlock": {
+      "post": {
+        "tags": [
+          "users"
+        ],
+        "summary": "`POST /api/v1/account-lock-reports/{report_id}/unlock`",
+        "description": "Unlocks the account of an open report, sending the password reset to the\naddress the reviewer chose (`outcome`, O-7b D-b): the report's `old_email`\n(`restore_previous`) or its `new_email` (`reject_report`), and no other.\nIn order: the lock's credential wipe is completed (every TOTP secret and\nWebAuthn credential, every session and refresh token); the account is put\non the chosen address, marked verified, its password replaced by an\nunusable one, and a `Locked` account made `Active`; the report is resolved\nLAST (L3), so an unlock that fails part-way leaves it open and can simply\nbe retried; then the reset mail is sent.",
+        "operationId": "unlock",
+        "parameters": [
+          {
+            "name": "report_id",
+            "in": "path",
+            "description": "Report ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnlockRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Account unlocked on the chosen address, report resolved, reset mail enqueued to that address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnlockResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`validation_error`: `outcome` is missing or not `restore_previous`/`reject_report`, or the note is longer than 2000 characters"
+          },
+          "403": {
+            "description": "Missing `users:review_lock_reports`, a token minted for an OAuth2 client, or the report is about the caller's own account"
+          },
+          "404": {
+            "description": "No such report in the tenant, or its account no longer exists"
+          },
+          "409": {
+            "description": "`conflict`: the report is already resolved, or the address `outcome` chose belongs to another account of the tenant (use the other outcome or resolve the conflict first); the report stays open"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/account/consents": {
       "get": {
         "tags": [
@@ -397,6 +714,9 @@
           },
           "403": {
             "description": "Forbidden: the token is not a console sign-in's (AXIAM minted it for an OAuth2 client), or the caller lacks the permission to act for another user"
+          },
+          "409": {
+            "description": "`conflict`: the account was deleted or anonymized; there is nothing left to erase, and nothing was written"
           }
         },
         "security": [
@@ -1034,6 +1354,41 @@
         }
       }
     },
+    "/api/v1/auth/email-change/report": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "`POST /api/v1/auth/email-change/report`",
+        "description": "**Public** (the link's secret is the credential). Locks the account an\nemail-change notice was sent for, puts its previous address back, ends its\nsessions and files a report for the tenant's reviewers. Answers\n`200 {\"received\": true}` whatever the link was — live, used, expired, wrong,\nanother tenant's — so the answer reveals neither the link's state nor\nwhether the account exists.",
+        "operationId": "report_email_change",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportEmailChangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Always `{\"received\": true}`. When the link was live, the account is locked, its previous address restored, its sessions and refresh tokens revoked, and a report filed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportEmailChangeResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited"
+          }
+        }
+      }
+    },
     "/api/v1/auth/federation/handoff": {
       "post": {
         "tags": [
@@ -1461,8 +1816,11 @@
               }
             }
           },
+          "400": {
+            "description": "`validation_error`: `current_password` is missing (required for every factor, the first included, unless the account's password is held by a directory)"
+          },
           "401": {
-            "description": "Unauthorized"
+            "description": "Unauthorized, a wrong TOTP code, or a wrong `current_password`"
           },
           "403": {
             "description": "`authorization_denied`: a console sign-in is required; this token was minted for an OAuth2 client"
@@ -2154,8 +2512,11 @@
               }
             }
           },
+          "400": {
+            "description": "`validation_error`: `current_password` is missing (required for every factor, the first included, unless the account's password is held by a directory)"
+          },
           "401": {
-            "description": "Unauthorized"
+            "description": "Unauthorized, or a wrong `current_password`"
           },
           "403": {
             "description": "Denied by the tenant's attestation policy (this security key model is not permitted by your organization), or `authorization_denied`: a console sign-in is required and this token was minted for an OAuth2 client"
@@ -3278,6 +3639,32 @@
         ]
       }
     },
+    "/api/v1/federation-configs/callback-urls": {
+      "get": {
+        "tags": [
+          "federation"
+        ],
+        "summary": "`GET /api/v1/federation-configs/callback-urls`",
+        "operationId": "federation_callback_urls",
+        "responses": {
+          "200": {
+            "description": "The redirect / callback URLs to register at an identity provider, built from this deployment's issuer and SPA origins",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FederationCallbackUrlsResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/federation-configs/{id}": {
       "get": {
         "tags": [
@@ -3356,6 +3743,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "`validation_error`: an invalid field, or a non-SAML config's `metadata_url`, `token_endpoint` or `userinfo_endpoint` moved to a new value without `client_secret` in the same request"
           },
           "404": {
             "description": "Federation config not found"
@@ -3447,6 +3837,7 @@
           "federation"
         ],
         "summary": "`DELETE /api/v1/federation-links/{id}`",
+        "description": "An administrator's unlink. It keeps no last-way-in rule — an administrator\nmay remove an account's only sign-in method, for instance to cut off a\ncompromised provider account — and its audit row\n(`federation.identity_unlinked`, `by_administrator: true`) records that the\nrule was not applied (U-bundle review L3).",
         "operationId": "delete_link",
         "parameters": [
           {
@@ -3481,7 +3872,7 @@
           "federation"
         ],
         "summary": "`POST /api/v1/federation/oidc/authorize`",
-        "description": "Builds the authorization URL for the external OIDC provider. The caller\nis responsible for generating and storing `state` and `nonce` values\nfor CSRF and replay protection.\n\nTODO(T19.9): This endpoint currently requires authentication, making it\nusable only for account-linking (already-authenticated users). Add\nseparate unauthenticated federation login endpoints that complete the\nexternal flow and return access/refresh tokens for first-time login.",
+        "description": "Start linking an OIDC provider to the **caller's own** account (U-2b).\n\nThe older, application-driven half of the browser link flow; the console\nuses `POST /api/v1/users/me/federation-links/start`. Both write the same\nsingle-use link row naming the signed-in caller, and the matching callback\nlinks the provider identity to that caller and nobody else. Requires the\ncaller's `current_password` (step-up), like every change to how an\naccount is signed into.\n\nTakes a console sign-in only: a token AXIAM minted for an OAuth2 client is\nrefused with `403` (U-bundle review H1), as on `/users/me/federation-links/*`.\nThe step-up is the link step-up (a directory account binds to its\ndirectory; an account without a password of its own is refused with\n`403`). `redirect_uri` must be on an origin this deployment's console is\nserved from. `state` in the body is ignored: the server generates one and\nreturns it (U-bundle review L4); `nonce` is ignored — a server nonce is\ngenerated and kept server-side (SECHRD-07). A PKCE pair is always added,\nand the provider is asked to authenticate the user again.",
         "operationId": "oidc_authorize",
         "requestBody": {
           "content": {
@@ -3503,6 +3894,15 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "Missing step-up or invalid request"
+          },
+          "401": {
+            "description": "Wrong current password, or provider not available"
+          },
+          "403": {
+            "description": "Not a console sign-in, or the account has no password of its own"
           }
         },
         "security": [
@@ -3518,7 +3918,7 @@
           "federation"
         ],
         "summary": "`POST /api/v1/federation/oidc/callback`",
-        "description": "Handles the callback from the external OIDC provider after user\nauthentication. Exchanges the authorization code for tokens,\nvalidates the ID token, and provisions or links the local user.",
+        "description": "Finish linking a provider to the **caller's own** account (U-2b).\n\nThe `state` must name a link row started by the signed-in caller through\n`oidc/authorize` (or the console's start), for `config_id`. The identity\nthe provider returns is linked to the caller: `409` if it is linked to\nanother account, success without a write if it is already the caller's.\nNothing is provisioned and no session is issued. `redirect_uri` and\n`nonce` in the body are ignored; the stored values are used.",
         "operationId": "oidc_callback",
         "requestBody": {
           "content": {
@@ -3532,7 +3932,7 @@
         },
         "responses": {
           "200": {
-            "description": "OIDC callback processed",
+            "description": "Identity linked to the caller",
             "content": {
               "application/json": {
                 "schema": {
@@ -3540,6 +3940,15 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Unknown, expired, used, or another account's link attempt"
+          },
+          "403": {
+            "description": "Not a console sign-in"
+          },
+          "409": {
+            "description": "The provider identity is linked to another account"
           }
         },
         "security": [
@@ -6534,10 +6943,13 @@
         ],
         "responses": {
           "204": {
-            "description": "Organization deleted"
+            "description": "Organization deleted: its own scope is ended as a deleted tenant is (its principals' sessions, refresh tokens and certificates), and its CAs are revoked and removed, so they leave the mTLS trust store"
           },
           "404": {
             "description": "Organization not found"
+          },
+          "409": {
+            "description": "The organization still has a tenant; delete its tenants first"
           }
         },
         "security": [
@@ -7521,6 +7933,9 @@
               }
             }
           },
+          "409": {
+            "description": "`conflict`: the organization is being deleted (its delete has started and not failed), so no tenant can be created in it; or the slug is taken"
+          },
           "422": {
             "description": "`reserved_metadata_key`: the metadata uses a key the server reserves"
           }
@@ -7684,7 +8099,7 @@
             "description": "Tenant not found"
           },
           "409": {
-            "description": "The tenant's audit trail was not exported first: no audit-export receipt less than 6 hours old exists, or the newest receipt claims to cover rows written after itself, which no export writes (R101W3-03). Nothing has changed; export again with POST /api/v1/organizations/{org_id}/tenants/{tenant_id}/audit-export and retry"
+            "description": "The tenant is the organization's own scope, which holds every organization principal and ends only with the organization (DELETE /api/v1/organizations/{org_id}); or its audit trail was not exported first: no audit-export receipt less than 6 hours old exists, or the newest receipt claims to cover rows written after itself, which no export writes (R101W3-03). Nothing has changed; export again with POST /api/v1/organizations/{org_id}/tenants/{tenant_id}/audit-export and retry"
           }
         },
         "security": [
@@ -13921,6 +14336,225 @@
         ]
       }
     },
+    "/api/v1/users/me/federation-links": {
+      "get": {
+        "tags": [
+          "federation"
+        ],
+        "summary": "`GET /api/v1/users/me/federation-links`",
+        "description": "The caller's own provider links, and the providers their tenant offers.",
+        "operationId": "list_my_links",
+        "responses": {
+          "200": {
+            "description": "The caller's links and the providers they could link",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyFederationLinksResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users/me/federation-links/complete": {
+      "post": {
+        "tags": [
+          "federation"
+        ],
+        "summary": "`POST /api/v1/users/me/federation-links/complete`",
+        "description": "Finish a link the caller started: the `state` must name a link row\nstarted by the signed-in account, in this browser.",
+        "operationId": "complete_link",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompleteFederationLinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Linked (or already linked to the caller)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FederationLinkResultResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unknown, expired, used, or another account's link attempt"
+          },
+          "409": {
+            "description": "The provider identity is linked to another account"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users/me/federation-links/native": {
+      "post": {
+        "tags": [
+          "federation"
+        ],
+        "summary": "`POST /api/v1/users/me/federation-links/native`",
+        "description": "Link the identity behind a provider ID token an app obtained from the\nprovider's mobile SDK. Requires the caller's current password. Verified\nexactly as native sign-in verifies (see `docs/api/native-sign-in.md`); the\ntoken is single-use across both.",
+        "operationId": "native_link",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NativeFederationLinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Linked (or already linked to the caller)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FederationLinkResultResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing step-up, or the ID token is not acceptable"
+          },
+          "401": {
+            "description": "Wrong current password"
+          },
+          "409": {
+            "description": "The provider identity is linked to another account"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users/me/federation-links/start": {
+      "post": {
+        "tags": [
+          "federation"
+        ],
+        "summary": "`POST /api/v1/users/me/federation-links/start`",
+        "description": "Start linking a provider to the caller's own account. Requires the\ncaller's current password. Sets the browser-binding cookie; the provider\nreturns the browser to `redirect_uri` with `code` and `state`, which the\nSPA posts to `/complete`.",
+        "operationId": "start_link",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartFederationLinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Authorization URL built",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartFederationLinkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing step-up, invalid redirect, provider disabled or not linkable in the browser, or invitation not valid"
+          },
+          "401": {
+            "description": "Wrong current password"
+          },
+          "404": {
+            "description": "No such provider for the caller's tenant"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users/me/federation-links/{link_id}": {
+      "delete": {
+        "tags": [
+          "federation"
+        ],
+        "summary": "`DELETE /api/v1/users/me/federation-links/{link_id}`",
+        "description": "Remove one of the caller's own provider links. Requires the caller's\ncurrent password, as a link does (U-bundle review L3), and mails the\naccount. Refused with `409` when it is the account's last way to sign in.",
+        "operationId": "unlink",
+        "parameters": [
+          {
+            "name": "link_id",
+            "in": "path",
+            "description": "Federation link ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnlinkFederationLinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Unlinked"
+          },
+          "400": {
+            "description": "Missing step-up"
+          },
+          "401": {
+            "description": "Wrong current password"
+          },
+          "403": {
+            "description": "The account has no password of its own to step up with"
+          },
+          "404": {
+            "description": "No such link on the caller's account"
+          },
+          "409": {
+            "description": "It is the account's last way to sign in"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/users/me/resend-verification": {
       "post": {
         "tags": [
@@ -14017,7 +14651,7 @@
         },
         "responses": {
           "200": {
-            "description": "User updated",
+            "description": "User updated. When the email changes (by the user or by an administrator) the new address is sent the verification mail and stays unverified (and receives no password reset) until its link is followed; the previous, verified address is sent an email-change notice",
             "content": {
               "application/json": {
                 "schema": {
@@ -14026,11 +14660,20 @@
               }
             }
           },
+          "400": {
+            "description": "`validation_error`, including a self-service email change without `current_password`"
+          },
+          "401": {
+            "description": "A self-service email change with a wrong `current_password`"
+          },
           "403": {
             "description": "Missing `users:update` on another user, or `authorization_denied`: a console sign-in is required and the caller is updating their own account with a token minted for an OAuth2 client"
           },
           "404": {
             "description": "User not found"
+          },
+          "409": {
+            "description": "`conflict`: `status: Active` was sent for an account with an open account-lock report (resolve the report instead), or the account was deleted or anonymized, which no write changes or reactivates"
           }
         },
         "security": [
@@ -14044,7 +14687,7 @@
           "users"
         ],
         "summary": "`DELETE /api/v1/users/{user_id}`",
-        "description": "Revokes the account's sessions and its still-active `User` certificates —\nthose issued for it (`user_id`), and, for a certificate issued without that\nbinding, those its `metadata.user_id` or subject common name ties to it —\nbefore the account is tombstoned. A revoked certificate goes on its\nissuer's revocation list, and on Vault's for a `vault_pki` issuer through\nthe cleanup job's sweep (#533).",
+        "description": "Ends every credential of the account before it is tombstoned (SB-14):\nsessions and refresh tokens, federation links, passkeys, password history,\nthe OPAQUE record, SCIM provisioning tokens, group memberships and role\nassignments, and its still-active `User` certificates — those issued for it\n(`user_id`), and, for a certificate issued without that binding, those its\n`metadata.user_id` or subject common name ties to it. A revoked certificate goes on its\nissuer's revocation list, and on Vault's for a `vault_pki` issuer through\nthe cleanup job's sweep (#533).",
         "operationId": "delete",
         "parameters": [
           {
@@ -14067,6 +14710,70 @@
           },
           "404": {
             "description": "User not found"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users/{user_id}/federation-link-invitations": {
+      "post": {
+        "tags": [
+          "users"
+        ],
+        "summary": "`POST /api/v1/users/{user_id}/federation-link-invitations`",
+        "description": "Mail a user a single-use, seven-day invitation to link one provider to\ntheir own account. Permission `users:update`, in the acting tenant. The\ninvitation grants nothing: the user signs in, confirms their password and\ncompletes the provider flow themselves. No subject is ever entered here.",
+        "operationId": "create_invitation",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "description": "User ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateFederationLinkInvitationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Invitation recorded and mailed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FederationLinkInvitationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Provider disabled, or not linkable in the browser"
+          },
+          "403": {
+            "description": "Missing users:update"
+          },
+          "404": {
+            "description": "No such user in the tenant"
+          },
+          "409": {
+            "description": "The user already has a link to this provider"
+          },
+          "429": {
+            "description": "The user was sent the day's cap of invitations"
           }
         },
         "security": [
@@ -14156,15 +14863,32 @@
             }
           }
         ],
+        "requestBody": {
+          "description": "On the caller's OWN account: the current password (SB-08). An administrator removing another user's method sends no body.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/StepUpRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
         "responses": {
           "204": {
             "description": "Method removed"
           },
           "400": {
-            "description": "Cannot remove last MFA method"
+            "description": "Cannot remove last MFA method, or `validation_error`: the caller is removing a method from their own account and `current_password` is missing"
           },
           "401": {
-            "description": "Unauthorized"
+            "description": "Unauthorized, or a wrong `current_password` on the caller's own account"
           },
           "403": {
             "description": "Cannot delete another user's MFA methods, or `authorization_denied`: a console sign-in is required and the caller is acting on their own account with a token minted for an OAuth2 client"
@@ -14200,12 +14924,32 @@
             }
           }
         ],
+        "requestBody": {
+          "description": "On the caller's OWN account: the current password (SB-08). An administrator resetting another user sends no body.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/StepUpRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
         "responses": {
           "204": {
             "description": "MFA reset successful"
           },
+          "400": {
+            "description": "`validation_error`: the caller is resetting their own account and `current_password` is missing"
+          },
           "401": {
-            "description": "Unauthorized"
+            "description": "Unauthorized, or a wrong `current_password` on the caller's own account"
           },
           "403": {
             "description": "Forbidden — cross-tenant access, `mfa_enforced`: the caller is resetting their own account and their tenant enforces MFA, so only an administrator may reset it, or `authorization_denied`: the caller is resetting their own account with a token minted for an OAuth2 client (a console sign-in is required)"
@@ -14230,7 +14974,7 @@
           "roles"
         ],
         "summary": "`GET /api/v1/users/{user_id}/roles`",
-        "description": "Lists a user's role assignments with the resource each is scoped to.\n\nIncludes roles reaching the user **through group membership**, not only the\nones assigned to them directly — that is what a user's effective role list\nis, and splitting the two would give a caller a list that disagrees with the\nauthorization decision. Anything the role detail page's members panel shows\nas a group assignment therefore also appears here for each member.",
+        "description": "Lists a user's role assignments with the resource each is scoped to.\n\nIncludes roles reaching the user **through group membership**, not only the\nones assigned to them directly — that is what a user's effective role list\nis, and splitting the two would give a caller a list that disagrees with the\nauthorization decision. Anything the role detail page's members panel shows\nas a group assignment therefore also appears here for each member.\n\nEach row carries `source` (`direct` or `group`) and, for group rows,\n`group_id` and `group_name`, so a caller can tell what it may unassign from\nthe user and what has to be changed on the group. The group's id and name\nare included only when the caller also holds `groups:get` (U-bundle review\nL2); without it a group row says `source: group` and nothing more.",
         "operationId": "list_user_roles",
         "parameters": [
           {
@@ -14246,13 +14990,13 @@
         ],
         "responses": {
           "200": {
-            "description": "Role assignments of this user",
+            "description": "Role assignments of this user, each with its source",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/RoleAssignment"
+                    "$ref": "#/components/schemas/UserRoleAssignment"
                   }
                 }
               }
@@ -14326,7 +15070,7 @@
           "users"
         ],
         "summary": "`POST /api/v1/users/{user_id}/unlock`",
-        "description": "Resets a locked user account: clears `locked_until`, resets\n`failed_login_attempts` to 0, and sets status back to `Active`.",
+        "description": "Resets a locked user account: clears `locked_until`, resets\n`failed_login_attempts` to 0, and sets status back to `Active`.\n\nRefused (`409`) while the account has an open account-lock report (O-7b,\nD-a): that lock is lifted only by the report's own unlock.\n\nRefused (`409`) for a deleted or anonymized account too (SB-14, audit lead\nN12): the repository refuses to write a status over a tombstone.",
         "operationId": "unlock",
         "parameters": [
           {
@@ -14353,6 +15097,9 @@
           },
           "404": {
             "description": "User not found"
+          },
+          "409": {
+            "description": "`conflict`: the account has an open account-lock report (resolve it with `POST /api/v1/account-lock-reports/{id}/unlock`), or the account was deleted or anonymized and cannot be reactivated"
           }
         },
         "security": [
@@ -16816,6 +17563,124 @@
   },
   "components": {
     "schemas": {
+      "AccountLockReport": {
+        "type": "object",
+        "description": "A report filed by the owner of an old address through an email-change\nnotice: \"this change was not me, lock the account\".",
+        "required": [
+          "id",
+          "tenant_id",
+          "user_id",
+          "change_id",
+          "old_email",
+          "new_email",
+          "changed_at",
+          "reported_at",
+          "status",
+          "previous_address_restored",
+          "lock_incomplete"
+        ],
+        "properties": {
+          "change_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The email change the report is about."
+          },
+          "changed_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the email change was made."
+          },
+          "current_email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The account's address once the lock was done: `old_email` when it was\nrestored, the address the account had otherwise."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The report id."
+          },
+          "lock_incomplete": {
+            "type": "boolean",
+            "description": "`true` until every step of the lock finished: the password scramble,\nthe removal of every TOTP secret and WebAuthn credential, and the\nrevocation of every session and refresh token (O-7b, L2). The\nredemption files the report with it set; the handler clears it only\nonce all of those succeeded, so a crash or a failure part-way leaves it\nset, and the unlock completes the wipe before anything else."
+          },
+          "new_email": {
+            "type": "string",
+            "description": "The address the change wrote."
+          },
+          "old_email": {
+            "type": "string",
+            "description": "The address before the change; the account was put back on it."
+          },
+          "outcome": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UnlockOutcome",
+                "description": "The reviewer's choice of where the reset mail went, once resolved."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "previous_address_restored": {
+            "type": "boolean",
+            "description": "Whether the lock put the account back on `old_email` (O-7b, H2b).\n`false` when that address belonged to another account of the tenant:\nthe account then kept `current_email`, which the lock marked unverified."
+          },
+          "reported_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the report was filed (the link was used)."
+          },
+          "resolution_note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The reviewer's note."
+          },
+          "resolved_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When a reviewer resolved it."
+          },
+          "resolved_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The reviewer who resolved it."
+          },
+          "status": {
+            "$ref": "#/components/schemas/AccountLockReportStatus",
+            "description": "`open` until a reviewer resolves it."
+          },
+          "tenant_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The tenant of the account."
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The locked account."
+          }
+        }
+      },
+      "AccountLockReportStatus": {
+        "type": "string",
+        "description": "Whether a report still waits for a reviewer.",
+        "enum": [
+          "open",
+          "resolved"
+        ]
+      },
       "AcsEndpoint": {
         "type": "object",
         "description": "One `AssertionConsumerService` endpoint of a service provider.\n\nThe list of these is an **allow-list**, checked the way OAuth2 redirect\nURIs are: an `AuthnRequest` naming an ACS URL is honoured only when the URL\nequals one registered here, byte for byte. No globs, no prefix match.",
@@ -18118,6 +18983,24 @@
           }
         }
       },
+      "CompleteFederationLinkRequest": {
+        "type": "object",
+        "description": "`POST /api/v1/users/me/federation-links/complete`.",
+        "required": [
+          "state",
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "The authorization code the provider returned."
+          },
+          "state": {
+            "type": "string",
+            "description": "The `state` the provider returned."
+          }
+        }
+      },
       "ComplianceReportEntry": {
         "type": "object",
         "description": "One credential's compliance outcome (D9).",
@@ -18598,6 +19481,20 @@
               "null"
             ],
             "description": "OAuth2-variant userinfo endpoint. Required for `OAuth2`."
+          }
+        }
+      },
+      "CreateFederationLinkInvitationRequest": {
+        "type": "object",
+        "description": "`POST /api/v1/users/{user_id}/federation-link-invitations`.",
+        "required": [
+          "federation_config_id"
+        ],
+        "properties": {
+          "federation_config_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The provider the user is invited to link."
           }
         }
       },
@@ -20182,6 +21079,36 @@
           "fail_open"
         ]
       },
+      "FederationCallbackUrlsResponse": {
+        "type": "object",
+        "description": "The URLs an operator registers at an identity provider (U-2a).\n\n`GET /api/v1/federation-configs/callback-urls`. Built by the server from the\nsame two values that decide where a sign-in may return —\n`AuthConfig::effective_issuer()` and `AXIAM__AUTH__SSO_SPA_ORIGINS` — so what\nthe admin UI shows is by construction what [`require_deployment_spa_origin`]\nwill accept. Contains no secret.",
+        "required": [
+          "spa_callback_urls"
+        ],
+        "properties": {
+          "oidc_form_post_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Sign in with Apple (`response_mode=form_post`): the server endpoint\nApple posts to. `null` when the issuer is not a usable HTTPS origin."
+          },
+          "saml_acs_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SAML providers: the assertion consumer service URL. `null` when the\nissuer is not a usable HTTPS origin, or this build has no SAML."
+          },
+          "spa_callback_urls": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "OIDC and OAuth2 providers (Google, Microsoft, GitHub, Facebook, generic):\nthe SPA callback route on the issuer's origin first, then on each\norigin in `AXIAM__AUTH__SSO_SPA_ORIGINS`. Register the one for the\naddress users sign in from."
+          }
+        }
+      },
       "FederationConfigResponse": {
         "type": "object",
         "description": "Federation config response -- omits client_secret.",
@@ -20362,6 +21289,43 @@
           }
         }
       },
+      "FederationLinkInvitationResponse": {
+        "type": "object",
+        "description": "An invitation that was mailed. The secret is never returned.",
+        "required": [
+          "id",
+          "user_id",
+          "federation_config_id",
+          "expires_at",
+          "mail_sent"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the mailed link stops working."
+          },
+          "federation_config_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The provider."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Invitation id."
+          },
+          "mail_sent": {
+            "type": "boolean",
+            "description": "Whether the mail was enqueued."
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The invited user."
+          }
+        }
+      },
       "FederationLinkResponse": {
         "type": "object",
         "required": [
@@ -20409,6 +21373,24 @@
           }
         }
       },
+      "FederationLinkResultResponse": {
+        "type": "object",
+        "description": "The outcome of a link.",
+        "required": [
+          "link",
+          "already_linked"
+        ],
+        "properties": {
+          "already_linked": {
+            "type": "boolean",
+            "description": "`true` when this identity was already linked to the caller and nothing\nwas written."
+          },
+          "link": {
+            "$ref": "#/components/schemas/LinkedProviderResponse",
+            "description": "The link."
+          }
+        }
+      },
       "FederationProtocol": {
         "type": "string",
         "enum": [
@@ -20442,6 +21424,13 @@
         "properties": {
           "credential_name": {
             "type": "string"
+          },
+          "current_password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The caller's current password. Required to register any passkey or\nsecurity key, the first included, so a signed-in session alone cannot\nplant one (SB-08). Not needed only by an account with no local password\n(a directory account) registering its first factor."
           },
           "response": {
             "type": "object"
@@ -21007,6 +21996,93 @@
           }
         }
       },
+      "LinkableProviderResponse": {
+        "type": "object",
+        "description": "A provider the caller could link.",
+        "required": [
+          "id",
+          "provider_name",
+          "provider_kind",
+          "protocol",
+          "linkable_in_browser",
+          "linkable_with_native_token"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Config id, for `start` (or `native`)."
+          },
+          "linkable_in_browser": {
+            "type": "boolean",
+            "description": "Whether the browser link flow supports it. `false` for SAML providers\nand for Sign in with Apple (whose browser return is a cross-site form\npost); Apple is linked from an app with a native ID token."
+          },
+          "linkable_with_native_token": {
+            "type": "boolean",
+            "description": "Whether an app may link it with a native ID token (the provider lists\nits app client IDs)."
+          },
+          "protocol": {
+            "type": "string",
+            "description": "`OidcConnect`, `OAuth2` or `Saml`."
+          },
+          "provider_kind": {
+            "type": "string",
+            "description": "Kind (`google`, `apple`, `github`, `generic_oidc`, …)."
+          },
+          "provider_name": {
+            "type": "string",
+            "description": "Display name."
+          }
+        }
+      },
+      "LinkedProviderResponse": {
+        "type": "object",
+        "description": "One provider identity linked to the caller's account.",
+        "required": [
+          "id",
+          "federation_config_id",
+          "provider_name",
+          "provider_kind",
+          "external_account",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the link was made."
+          },
+          "external_account": {
+            "type": "string",
+            "description": "The provider account that is linked, as its owner can recognise it:\nthe email the provider reported, or — when it reported none — the\nprovider's subject identifier, masked to its last four characters\n(U-bundle review M2)."
+          },
+          "external_email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The email the provider reported when the link was made, if any."
+          },
+          "federation_config_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The federation provider."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The link's id; `DELETE /api/v1/users/me/federation-links/{id}` removes it."
+          },
+          "provider_kind": {
+            "type": "string",
+            "description": "The provider's kind (`google`, `apple`, `github`, `generic_oidc`, …)."
+          },
+          "provider_name": {
+            "type": "string",
+            "description": "The provider's display name, as the sign-in page shows it."
+          }
+        }
+      },
       "LockoutPolicy": {
         "type": "object",
         "description": "Account lockout rules.",
@@ -21364,6 +22440,13 @@
           "totp_code"
         ],
         "properties": {
+          "current_password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The caller's current password. Required to enrol any factor, the\nfirst included, so a signed-in session alone cannot plant or replace\none (SB-08). Not needed only by an account with no local password (a\ndirectory account) enrolling its first factor."
+          },
           "totp_code": {
             "type": "string"
           }
@@ -21642,6 +22725,30 @@
           }
         }
       },
+      "MyFederationLinksResponse": {
+        "type": "object",
+        "description": "`GET /api/v1/users/me/federation-links`.",
+        "required": [
+          "links",
+          "providers"
+        ],
+        "properties": {
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LinkedProviderResponse"
+            },
+            "description": "The caller's links."
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LinkableProviderResponse"
+            },
+            "description": "The providers effective for the caller's tenant."
+          }
+        }
+      },
       "NameIdFormat": {
         "type": "string",
         "description": "How the assertion's `NameID` is formed (per service provider).",
@@ -21649,6 +22756,36 @@
           "persistent",
           "email_address"
         ]
+      },
+      "NativeFederationLinkRequest": {
+        "type": "object",
+        "description": "`POST /api/v1/users/me/federation-links/native`.",
+        "required": [
+          "provider",
+          "id_token",
+          "nonce"
+        ],
+        "properties": {
+          "current_password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The caller's current password (step-up). Required."
+          },
+          "id_token": {
+            "type": "string",
+            "description": "The ID token the provider's mobile SDK issued to the app."
+          },
+          "nonce": {
+            "type": "string",
+            "description": "The raw nonce the app generated (the SDK was given its SHA-256 hex)."
+          },
+          "provider": {
+            "type": "string",
+            "description": "The provider: its id or its `provider_slug`."
+          }
+        }
       },
       "NativeLoginTrustRequest": {
         "type": "object",
@@ -22633,7 +23770,6 @@
         "required": [
           "config_id",
           "redirect_uri",
-          "state",
           "nonce"
         ],
         "properties": {
@@ -22642,26 +23778,38 @@
             "format": "uuid",
             "description": "ID of the federation config to use."
           },
+          "current_password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "U-2b — the caller's current password (step-up). Required: linking a\nprovider adds a way to sign in to the caller's account."
+          },
           "nonce": {
             "type": "string",
-            "description": "Nonce for replay protection (generated by the caller)."
+            "description": "Nonce for replay protection (generated by the caller). Ignored: the\nserver generates and keeps its own."
           },
           "redirect_uri": {
             "type": "string",
-            "description": "Redirect URI the external IdP should return the user to."
+            "description": "Redirect URI the external IdP should return the user to: an origin this\ndeployment's console is served from (U-bundle review L4), as for\n`/users/me/federation-links/start`."
           },
           "state": {
             "type": "string",
-            "description": "CSRF state value (generated by the caller)."
+            "description": "Accepted for compatibility and **ignored** (U-bundle review L4): the\nserver generates the `state`, writes it into the authorization URL and\nreturns it in the response. A caller-chosen value would let whoever\nchose it plant a link attempt another session completes."
           }
         }
       },
       "OidcAuthorizeResponse": {
         "type": "object",
         "required": [
-          "url"
+          "url",
+          "state"
         ],
         "properties": {
+          "state": {
+            "type": "string",
+            "description": "The `state` the server generated and put in `url` (U-bundle review\nL4). The provider returns it; pass it to `oidc/callback`."
+          },
           "url": {
             "type": "string",
             "description": "The full authorization URL to redirect the user to."
@@ -22706,9 +23854,14 @@
         "required": [
           "user_id",
           "federation_link_id",
-          "newly_provisioned"
+          "newly_provisioned",
+          "external_account"
         ],
         "properties": {
+          "external_account": {
+            "type": "string",
+            "description": "The provider account that was linked, as its owner can recognise it:\nthe email the provider reported, or its subject masked to the last\nfour characters (U-bundle review M2)."
+          },
           "federation_link_id": {
             "type": "string",
             "format": "uuid"
@@ -22718,7 +23871,8 @@
           },
           "user_id": {
             "type": "string",
-            "format": "uuid"
+            "format": "uuid",
+            "description": "The caller, to whose account the identity is linked (U-2b)."
           }
         }
       },
@@ -24883,6 +26037,44 @@
           }
         },
         "additionalProperties": false
+      },
+      "ReportEmailChangeRequest": {
+        "type": "object",
+        "description": "Body of `POST /api/v1/auth/email-change/report`: the three values the\nnotice's link carries.",
+        "required": [
+          "tenant_id",
+          "change_id",
+          "token"
+        ],
+        "properties": {
+          "change_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The change the notice was sent for."
+          },
+          "tenant_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The tenant of the account."
+          },
+          "token": {
+            "type": "string",
+            "description": "The link's secret."
+          }
+        }
+      },
+      "ReportEmailChangeResponse": {
+        "type": "object",
+        "description": "The one answer of `POST /api/v1/auth/email-change/report`.",
+        "required": [
+          "received"
+        ],
+        "properties": {
+          "received": {
+            "type": "boolean",
+            "description": "Always `true`: the answer says nothing about the link or the account."
+          }
+        }
       },
       "RequestAuditHealth": {
         "type": "object",
@@ -27998,6 +29190,63 @@
           }
         }
       },
+      "StartFederationLinkRequest": {
+        "type": "object",
+        "description": "`POST /api/v1/users/me/federation-links/start`.",
+        "required": [
+          "federation_config_id",
+          "redirect_uri"
+        ],
+        "properties": {
+          "current_password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The caller's current password (step-up). Required."
+          },
+          "federation_config_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The provider to link."
+          },
+          "invitation_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The secret of an administrator's invitation for this provider, when\nthe flow was opened from one. Spent by this call."
+          },
+          "redirect_uri": {
+            "type": "string",
+            "description": "The SPA route the provider returns the browser to: the same callback\nroute a federated sign-in uses, on an origin this deployment owns."
+          }
+        }
+      },
+      "StartFederationLinkResponse": {
+        "type": "object",
+        "description": "Answer to `start`.",
+        "required": [
+          "authorize_url",
+          "state",
+          "expires_in_secs"
+        ],
+        "properties": {
+          "authorize_url": {
+            "type": "string",
+            "description": "The provider's authorization URL to send the browser to."
+          },
+          "expires_in_secs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds until the link attempt expires."
+          },
+          "state": {
+            "type": "string",
+            "description": "The `state` the provider will return; the SPA keeps it to recognise\nits own link at the callback."
+          }
+        }
+      },
       "StartRegistrationResponse": {
         "type": "object",
         "required": [
@@ -28010,6 +29259,19 @@
           },
           "state_token": {
             "type": "string"
+          }
+        }
+      },
+      "StepUpRequest": {
+        "type": "object",
+        "description": "Body of `DELETE /api/v1/users/{user_id}/mfa-methods/{method_id}` and\n`POST /api/v1/users/{user_id}/reset-mfa` when the caller acts on their OWN\naccount (SB-08): the step-up those two take. An administrator acting on\nanother user sends no body.",
+        "required": [
+          "current_password"
+        ],
+        "properties": {
+          "current_password": {
+            "type": "string",
+            "description": "The caller's current password, re-verified as\n`POST /api/v1/auth/password/change` re-verifies it."
           }
         }
       },
@@ -28877,6 +30139,70 @@
           "allow",
           "deny"
         ]
+      },
+      "UnlinkFederationLinkRequest": {
+        "type": "object",
+        "description": "`DELETE /api/v1/users/me/federation-links/{link_id}` (U-bundle review L3).",
+        "properties": {
+          "current_password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The caller's current password (step-up). Required."
+          }
+        }
+      },
+      "UnlockOutcome": {
+        "type": "string",
+        "description": "Where the unlock's password-reset mail goes: the reviewer's decision\n(O-7b, maintainer decision D-b), recorded on the report.",
+        "enum": [
+          "restore_previous",
+          "reject_report"
+        ]
+      },
+      "UnlockRequest": {
+        "type": "object",
+        "description": "Body of `POST /api/v1/account-lock-reports/{report_id}/unlock`.",
+        "required": [
+          "outcome"
+        ],
+        "properties": {
+          "outcome": {
+            "$ref": "#/components/schemas/UnlockOutcome",
+            "description": "Where the password-reset mail goes, and so which address the account\nis put on, verified: `restore_previous` (the report's `old_email`; the\nreport is genuine) or `reject_report` (the report's `new_email`; the\nchange was genuine). Required. Verify the person out of band, never\nthrough either mailbox."
+          },
+          "resolution_note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The reviewer's note: how the request was checked. Recorded on the\nreport; at most 2000 characters."
+          }
+        }
+      },
+      "UnlockResponse": {
+        "type": "object",
+        "description": "What the unlock did.",
+        "required": [
+          "report",
+          "account_status",
+          "password_reset_sent"
+        ],
+        "properties": {
+          "account_status": {
+            "$ref": "#/components/schemas/UserStatus",
+            "description": "The account's status after the unlock (`Active` unless it was in a\nstate other than `Locked`, which the unlock leaves alone)."
+          },
+          "password_reset_sent": {
+            "type": "boolean",
+            "description": "Whether a password-reset mail was enqueued to the address `outcome`\nchose. `false` for an account whose password is not AXIAM's (directory\nor federated) and when the daily reset limit refused it."
+          },
+          "report": {
+            "$ref": "#/components/schemas/AccountLockReport",
+            "description": "The resolved report."
+          }
+        }
       },
       "UpdateDirectoryConfig": {
         "type": "object",
@@ -29889,6 +31215,13 @@
       "UpdateUserRequest": {
         "type": "object",
         "properties": {
+          "current_password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The caller's current password. Required when a user changes their OWN\nemail address — the address a password reset is mailed to — as\n`POST /api/v1/auth/password/change` requires it (SB-08). Ignored on\nevery other update, and on an administrator's update of another user."
+          },
           "email": {
             "type": [
               "string",
@@ -30370,6 +31703,50 @@
             "type": "string"
           }
         }
+      },
+      "UserRoleAssignment": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/RoleAssignment",
+            "description": "The assignment and its scope."
+          },
+          {
+            "type": "object",
+            "required": [
+              "source"
+            ],
+            "properties": {
+              "group_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "uuid",
+                "description": "The group the role comes from; present only for `source: \"group\"`,\nand only when the caller also holds `groups:get` (U-bundle review L2)."
+              },
+              "group_name": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Name of that group, under the same condition as `group_id`."
+              },
+              "source": {
+                "$ref": "#/components/schemas/UserRoleSource",
+                "description": "Whether the role was assigned to the user or inherited from a group. A\nrole held both ways is listed twice, once per source."
+              }
+            }
+          }
+        ],
+        "description": "One row of `GET /users/{user_id}/roles`: the assignment plus its origin."
+      },
+      "UserRoleSource": {
+        "type": "string",
+        "description": "Where a user's role assignment comes from.",
+        "enum": [
+          "direct",
+          "group"
+        ]
       },
       "UserStatus": {
         "type": "string",

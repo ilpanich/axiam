@@ -243,6 +243,17 @@ provider until an operator lists the app's client IDs. Setup, the request and
 error tables, nonce rules, replay semantics and the audit record are in
 [`native-sign-in.md`](native-sign-in.md). It is not token exchange.
 
+## Linking a provider to the signed-in account
+
+A signed-in person links a provider identity to their **own** existing account:
+in a browser (`/api/v1/users/me/federation-links/start` and `/complete`, current
+password first, state bound to their session), from a native app with a
+provider ID token (`/api/v1/users/me/federation-links/native`), or after an
+administrator's mailed invitation
+(`POST /api/v1/users/{user_id}/federation-link-invitations`). Details, status
+codes and the changed legacy `/api/v1/federation/oidc/authorize` pair:
+[`federation-account-linking.md`](federation-account-linking.md).
+
 ## Choosing the sign-in provider on the authorization endpoint
 
 `GET /oauth2/authorize` and the body of `POST /oauth2/par` accept AXIAM's

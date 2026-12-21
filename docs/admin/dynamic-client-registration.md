@@ -119,7 +119,10 @@ From the admin console: Organizations → an organization → Settings →
 *Dynamic client registration*. That is the baseline, and it is the only surface
 that can raise the mode — the ladder is tighten-only, so a tenant may move down
 it and never up, and an organization left on `disabled` keeps every tenant
-there. A tenant states its own mode from Settings → *Dynamic Client
+there. Tightening does not widen what earlier registrants can obtain: a client
+registered while the mode was `anonymous` stays bound to what an anonymous
+registration could hold (see [An update is a registration
+again](#the-client-configuration-endpoint-rfc-7592)). A tenant states its own mode from Settings → *Dynamic Client
 Registration*, or an organization administrator states one on its behalf from
 Organizations → a tenant → *Override dynamic client registration*.
 
@@ -309,6 +312,19 @@ say](#what-a-registration-may-and-may-not-say), against the tenant's policy **as
 it is now** — so a `PUT` cannot keep a scope the tenant has since withdrawn,
 widen its grants, leave the redirect-host list, or name an audience; the
 audiences are reset to the tenant's current `external_client_allowed_resources`.
+**An update is also bounded by how the client was registered** (SB-04). The
+CIBA grant is allowed only on a registration an administrator authorised by
+minting an initial access token, so a `PUT` may add
+`urn:openid:params:grant-type:ciba` only to a client that spent one. The server
+records that fact on the client when `POST /oauth2/register` spends the token
+(it is never part of an RFC 7591/7592 response and no request can set it).
+Without it, a client registered while the tenant was in `anonymous` mode could
+keep its management token after the operator tightened the tenant to
+`initial_access_token` and then give itself the grant; that `PUT` is now
+`400 invalid_client_metadata`. A client that already holds the grant keeps it
+across updates. Clients registered before this check read as "no initial access
+token on record", whichever way they registered: they cannot newly add CIBA by
+`PUT`, and an administrator can still grant it through the admin API.
 Two further limits: `token_endpoint_auth_method` cannot change (register a new
 client instead), and a `client_secret` in the body must match the issued one —
 a client never chooses its own. Members a registration cannot set — the FAPI

@@ -174,7 +174,14 @@ invoked as a deliberate additional step rather than an always-on default.
   no longer references the original email, and — since W7 — `phone_number`,
   `phone_number_verified_at` and `address` are cleared).
 - `AuditLogRepository::pseudonymize_actor` rewrites every audit row where the
-  deleted user was the actor: `actor_id` becomes the **nil UUID**, an
+  deleted user was the actor, in **every tenant of the user's organization**
+  (an organization principal acting in a sibling tenant writes its rows there;
+  N15), tombstoned tenants and tenants the purge has already removed included
+  (their rows written after the audit export stay until the retention sweep;
+  a removed tenant is found through its `tenants.deleted` / `tenants.purged`
+  record in the system log), **and the organization's own rows in the system
+  log** (`tenant_id` nil, `organization_id` the organization), and in no other
+  organization: `actor_id` becomes the **nil UUID**, an
   `actor_pseudonym` metadata field is set to the pseudonym, the original
   user UUID no longer appears anywhere in the row, and `ip_address` is
   nulled, together with the request row's second client address,
@@ -188,6 +195,22 @@ invoked as a deliberate additional step rather than an always-on default.
   anonymized row's id as its actor and only the pseudonym and a certificate
   count in its metadata; the scrub never rewrites it, so a unit that runs late
   cannot strip the record of the account it is about (#784, 1.1.2).
+- Before any of that, every credential of the account ends, through
+  `axiam_core::subject_credentials::end_subject_credentials` — the one routine
+  the administrator's delete and SCIM `DELETE /Users/{id}` also run (SB-14,
+  2026-12-18): sessions and refresh tokens, federation links, passkeys,
+  password history, the **OPAQUE registration record** (a password
+  equivalent) and **SCIM provisioning tokens** (both survived an erasure
+  before SB-14, audit lead N13), group memberships and role assignments, and
+  the account's `User` certificates. Every step is fail-closed: the account
+  stays due and no proof is written while any of them remains. The
+  anonymization's own transaction deletes the OPAQUE record and SCIM tokens
+  again, so one written in between does not outlive it, together with
+  unconsumed password-reset and email-verification links and whatever a
+  sign-in that landed in between left (its session, refresh tokens, SSO
+  handoff code, a passkey or federation link). No write of any kind reaches an
+  `Anonymized` (or `Deleted`) row afterwards (`409`), and a reset link
+  confirmed later is answered as an invalid link and writes nothing.
 - An `erasure_proof` row (pseudonym, tenant_id, user_id, erased_at) is
   written durably, backed by a **`UNIQUE` index on `erasure_proof.user_id`**
   for idempotent-retry safety (Phase 25).
@@ -338,8 +361,21 @@ as the purge above, #533, and kept revoked on their issuers' lists; one
 `user_test.rs::deleting_a_user_revokes_their_user_certificates_and_no_one_elses`,
 and the name match's bounds by
 `user_test.rs::deleting_an_account_leaves_an_older_namesakes_certificate_alone`),
-then deletes the user's WebAuthn credentials, federation identity links and
-password history, and strips their group memberships and role assignments.
+then deletes the user's WebAuthn credentials, federation identity links,
+password history, OPAQUE registration record and SCIM provisioning tokens, and
+strips their group memberships and role assignments — all through the routine
+the Art. 17 pipeline and SCIM `DELETE /scim/v2/Users/{id}` run, before the row
+is touched, and fail-closed (SB-14, 2026-12-18: the OPAQUE record used to
+survive this path, audit lead N12, and the SCIM delete cleared only sessions,
+N14). The tombstone's transaction deletes the OPAQUE record and SCIM tokens
+again, with the account's unconsumed password-reset and email-verification
+links, sessions, refresh tokens (revoked), SSO handoff codes, passkeys and
+federation links, so a sign-in that raced the routine dies with it. No write
+reaches a `Deleted` row afterwards — `PUT /users/{id}` with or without a
+`status`, `POST /users/{id}/unlock`, SCIM, a cancelled erasure request, an
+erasure request filed for it (`POST /account/delete`, which would park it
+`Inactive`) — all answer `409 conflict` and change nothing. A reset link mailed
+before the delete is answered as an invalid link and writes nothing.
 
 The row itself survives, holding its id and nothing identifying. Audit entries
 are append-only and reference their actor by id; dropping the row would leave

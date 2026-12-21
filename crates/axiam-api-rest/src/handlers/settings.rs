@@ -394,7 +394,13 @@ pub async fn get_org_settings<C: Connection + Clone>(
     // tenant's seeded roles held it, and `org_id == user.org_id` below is
     // satisfied by every principal of the organization. The caller must live
     // in the organization scope. See `handlers::org_scope`.
-    crate::handlers::org_scope::require_organization_principal(&user, state.get_ref()).await?;
+    crate::handlers::org_scope::require_organization_principal(
+        &user,
+        state.get_ref(),
+        authz.get_ref().as_ref(),
+        "organizations:get_settings",
+    )
+    .await?;
     let org_id = path.into_inner();
 
     // Authorization: only allow reads for the authenticated user's own org.
@@ -451,7 +457,13 @@ pub async fn set_org_settings<C: Connection + Clone>(
     // `org_id == user.org_id` check below is passed by every principal of the
     // organization — so a tenant administrator could weaken the baseline its
     // sibling tenants inherit. See `handlers::org_scope`.
-    crate::handlers::org_scope::require_organization_principal(&user, state.get_ref()).await?;
+    crate::handlers::org_scope::require_organization_principal(
+        &user,
+        state.get_ref(),
+        authz.get_ref().as_ref(),
+        "organizations:update_settings",
+    )
+    .await?;
     let org_id = path.into_inner();
 
     // Authorization: only allow writes to the authenticated user's own org.

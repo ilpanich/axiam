@@ -33,13 +33,45 @@ use crate::record_cache::RecordCaches;
 /// logout runs (whose sessions ended) — and the SSF step-up record (T23.5.3,
 /// schema v78, D-53 (1)) that names the user and the session they held, and the
 /// CIBA requests (T23.7.1, schema v80) that name the user, their binding
-/// messages and the approval's evidence. Keyed on `$tenant_id` and `$id`, the
-/// user's record id, which every statement binds.
+/// messages and the approval's evidence, and the email-change notices and
+/// account-lock reports (O-7, schema v124) that name the person's addresses.
+///
+/// SB-14 (audit leads N12, N13): and the two credentials keyed on the user id
+/// that no other statement of either path removed — the OPAQUE registration
+/// record (a password equivalent: a status written back on the row would have
+/// let it authenticate the deleted person's password again) and the SCIM
+/// provisioning tokens that authenticate *as* the account. The callers end
+/// every credential before this transaction
+/// (`axiam_core::subject_credentials`); these two are repeated here so that a
+/// record or token written in between does not outlive the tombstone.
+///
+/// Wave-4 review of SB-14 (M2 c, L3): and, for the same reason, the mailed
+/// links (unconsumed password-reset and email-verification tokens: a reset
+/// mailed before the delete must not set a password on the tombstone), and
+/// what a sign-in that landed between the credential routine and this
+/// transaction would have left: its session, its refresh tokens (revoked, as
+/// the tenant tombstone revokes them), its SSO handoff code, and a passkey or
+/// federation link it enrolled.
+/// Keyed on `$tenant_id` and `$id`, the user's record id, which every statement
+/// binds.
 const SAML_ERASURE_STATEMENTS: &str = "\
     DELETE saml_sp_session WHERE tenant_id = $tenant_id AND user_id = $id; \
     DELETE saml_logout_run WHERE tenant_id = $tenant_id AND user_id = $id; \
     DELETE ssf_step_up WHERE tenant_id = $tenant_id AND user_id = $id; \
-    DELETE ciba_request WHERE tenant_id = $tenant_id AND user_id = $id; ";
+    DELETE ciba_request WHERE tenant_id = $tenant_id AND user_id = $id; \
+    DELETE email_change_notice WHERE tenant_id = $tenant_id AND user_id = $id; \
+    DELETE account_lock_report WHERE tenant_id = $tenant_id AND user_id = $id; \
+    DELETE opaque_credential WHERE tenant_id = $tenant_id AND user_id = $id; \
+    DELETE scim_token WHERE tenant_id = $tenant_id AND user_id = $id; \
+    DELETE password_reset_token WHERE tenant_id = $tenant_id AND user_id = $id; \
+    DELETE email_verification_token WHERE tenant_id = $tenant_id AND user_id = $id; \
+    DELETE session WHERE tenant_id = $tenant_id AND user_id = $id; \
+    UPDATE oauth2_refresh_token SET revoked = true \
+        WHERE tenant_id = $tenant_id AND user_id = $id AND revoked = false; \
+    DELETE sso_handoff_code WHERE tenant_id = $tenant_id AND user_id = $id; \
+    DELETE webauthn_credential WHERE tenant_id = $tenant_id AND user_id = $id; \
+    DELETE federation_link WHERE tenant_id = $tenant_id AND user_id = $id; \
+    DELETE federation_link_invitation WHERE tenant_id = $tenant_id AND user_id = $id; ";
 
 /// DB-side row struct for queries where the UUID is already known.
 ///
@@ -223,6 +255,31 @@ const DIRECTORY_ACCOUNT_CREDENTIAL: &str = "axiam:directory_account_credential";
 /// back as `NotFound`, the answer a write to a missing user already gave.
 const CREDENTIAL_TARGET_MISSING: &str = "axiam:credential_target_missing";
 
+/// What `update`'s transaction `THROW`s when it would write a `Deleted` or
+/// `Anonymized` row (SB-14, audit leads N12, N13). A tombstone holds no
+/// credential and no personal data, and the erasure proof of an anonymized
+/// account certifies it is gone; writing `Active` back would turn it into an
+/// account again, under names nobody chose. The wave-4 review (M2 a) widened
+/// it from status writes to every write: a password, an address or a name
+/// written onto a tombstone is the first half of the same revival. The
+/// tombstone, the anonymization and the purge write the row through their own
+/// statements, never through `update`. Read back as `409 conflict`.
+const TOMBSTONE_WRITE: &str = "axiam:tombstone_write";
+
+/// The reason of [`TOMBSTONE_WRITE`]'s `409`.
+const TOMBSTONE_WRITE_REASON: &str =
+    "the account was deleted; a deleted or anonymized account cannot be changed or reactivated";
+
+/// What `update`'s transaction `THROW`s when it would set `Active` on an
+/// account that has an open account-lock report (O-7c, wave-4 review L4).
+/// Decided on the rows the transaction reads, so a lock that lands after a
+/// caller's own check still refuses the write. Only the reviewed unlock
+/// (`UpdateUser::resolves_lock_report`) passes. Read back as `409 conflict`.
+const OPEN_LOCK_REPORT: &str = "axiam:open_lock_report";
+
+/// The statuses of a tombstone, as SurrealQL.
+const TOMBSTONE_STATUSES: &str = "['Deleted', 'Anonymized']";
+
 /// SR3-1 (N11): the statement every writer of a user's `status` runs in the
 /// same transaction as its write. It records the new status (`$status`) as the
 /// `prior_status` of the account's pending erasure request, if it has one, so
@@ -241,7 +298,9 @@ const PENDING_ERASURE_RECORDS_STATUS: &str = "UPDATE account_deletion SET prior_
 /// transaction" and the COMMIT "aborted due to a prior error". Those sibling reports are dropped when a real
 /// one is present, so a constraint is not retried as if it were contention; a
 /// commit-time conflict, which every slot reports alike, is kept and retried.
-fn tx_error_text(errors: std::collections::HashMap<usize, surrealdb::Error>) -> Option<String> {
+pub(crate) fn tx_error_text(
+    errors: std::collections::HashMap<usize, surrealdb::Error>,
+) -> Option<String> {
     if errors.is_empty() {
         return None;
     }
@@ -882,9 +941,14 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
             // account over. The comparison is against the value this
             // transaction read, not one the caller read earlier, so every
             // writer — self-service, an administrator, SCIM — inherits it.
+            //
+            // The wave-4 review (M2 a): and the row must not be a tombstone.
+            // A write outside a transaction (a login's bookkeeping) then
+            // matches nothing, and the probe below tells a tombstone (`409`)
+            // from a missing row (`404`).
             let update = format!(
                 "UPDATE type::record('user', $id) SET {} \
-             WHERE tenant_id = $tenant_id",
+             WHERE tenant_id = $tenant_id AND status NOT IN {TOMBSTONE_STATUSES}",
                 sets.join(", ")
             );
             // N7 / SA-06: a write of `password_hash` retires the user's OPAQUE
@@ -911,10 +975,36 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
             // the request already parked as `Inactive` unchanged — survives the
             // cancel instead of being replaced by the older status.
             let writes_status = input.status.is_some();
+            let reviewed_unlock = input.resolves_lock_report;
             let (query, update_slot) = if email_changes || rotates_hash || writes_status {
                 let mut q = String::from("BEGIN TRANSACTION; ");
                 // BEGIN occupies slot 0; each `LET` below shifts the UPDATE.
                 let mut slot = 1;
+                // SB-14 (N12, N13), widened by the wave-4 review (M2 a): no
+                // write reaches a deleted or anonymized account. Read in the
+                // transaction, so a concurrent delete conflicts with this
+                // write and is retried; a `THROW` writes nothing after it (the
+                // OPAQUE record and the token deletions included).
+                q.push_str(
+                    "LET $standing = (SELECT VALUE status FROM type::record('user', $id) \
+                         WHERE tenant_id = $tenant_id)[0]; ",
+                );
+                q.push_str(&format!(
+                    "IF $standing IN {TOMBSTONE_STATUSES} {{ THROW '{TOMBSTONE_WRITE}'; }}; "
+                ));
+                slot += 2;
+                if writes_status && !reviewed_unlock {
+                    // O-7c (wave-4 review, L4): `Active` is refused while the
+                    // account has an open account-lock report, decided on the
+                    // report rows this transaction reads.
+                    q.push_str(&format!(
+                        "IF $status = 'Active' AND array::len((SELECT VALUE meta::id(id) \
+                             FROM account_lock_report WHERE tenant_id = $tenant_id \
+                             AND user_id = $id AND status = 'open' LIMIT 1)) > 0 \
+                             {{ THROW '{OPEN_LOCK_REPORT}'; }}; "
+                    ));
+                    slot += 1;
+                }
                 if email_changes {
                     q.push_str(
                         "LET $previous_email = (SELECT VALUE email FROM type::record('user', $id) \
@@ -995,7 +1085,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
             let mut builder = db
                 .query(&query)
                 .bind(("id", id_str.clone()))
-                .bind(("tenant_id", tenant_id_str));
+                .bind(("tenant_id", tenant_id_str.clone()));
 
             if let Some(username) = input.username {
                 builder = builder.bind(("username", username));
@@ -1088,6 +1178,18 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                         axiam_auth::error::AuthError::DirectoryAccountPassword.into(),
                     ));
                 }
+                if thrown(&combined, TOMBSTONE_WRITE) {
+                    return Err(TxFail::Refused(AxiamError::Conflict {
+                        reason: TOMBSTONE_WRITE_REASON.into(),
+                    }));
+                }
+                if thrown(&combined, OPEN_LOCK_REPORT) {
+                    return Err(TxFail::Refused(AxiamError::Conflict {
+                        reason: "the account is locked by an open account-lock report; \
+                                 resolve it with POST /api/v1/account-lock-reports/{id}/unlock"
+                            .into(),
+                    }));
+                }
                 if thrown(&combined, CREDENTIAL_TARGET_MISSING) {
                     return Err(TxFail::Db(DbError::NotFound {
                         entity: "user".into(),
@@ -1103,10 +1205,32 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
             }
 
             let rows: Vec<UserRow> = result.take(update_slot).map_err(DbError::from)?;
-            let row = rows.into_iter().next().ok_or_else(|| DbError::NotFound {
-                entity: "user".into(),
-                id: id_str,
-            })?;
+            let Some(row) = rows.into_iter().next() else {
+                // Nothing matched: a tombstone (refused, M2 a) or no such
+                // account in the tenant (`NotFound`, as before).
+                let mut probe = db
+                    .query(
+                        "SELECT VALUE status FROM type::record('user', $id) \
+                         WHERE tenant_id = $tenant_id",
+                    )
+                    .bind(("id", id_str.clone()))
+                    .bind(("tenant_id", tenant_id_str))
+                    .await
+                    .map_err(DbError::from)?;
+                let standing: Vec<String> = probe.take(0).map_err(DbError::from)?;
+                if standing
+                    .first()
+                    .is_some_and(|s| s == "Deleted" || s == "Anonymized")
+                {
+                    return Err(TxFail::Refused(AxiamError::Conflict {
+                        reason: TOMBSTONE_WRITE_REASON.into(),
+                    }));
+                }
+                return Err(TxFail::Db(DbError::NotFound {
+                    entity: "user".into(),
+                    id: id_str,
+                }));
+            };
 
             Ok::<_, TxFail>(row.into_user(id)?)
         })
@@ -1274,6 +1398,32 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
         let user = row.into_user(user_id)?;
         self.notify_user_changed(tenant_id, user_id).await;
         Ok(user)
+    }
+
+    async fn mark_federation_provisioned(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<()> {
+        let _forget = RecordCaches::user_write(self.record_caches.as_deref(), tenant_id, user_id);
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "UPDATE type::record('user', $id) SET federation_provisioned_at = time::now() \
+                 WHERE tenant_id = $tenant_id RETURN VALUE meta::id(id)",
+            )
+            .bind(("id", user_id.to_string()))
+            .bind(("tenant_id", tenant_id.to_string()))
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(|e| classify_write_error(e.to_string(), "user"))?;
+        let ids: Vec<String> = result.take(0).map_err(DbError::from)?;
+        if ids.is_empty() {
+            return Err(DbError::NotFound {
+                entity: "user".into(),
+                id: user_id.to_string(),
+            }
+            .into());
+        }
+        Ok(())
     }
 
     async fn create_directory_account(&self, input: CreateDirectoryAccount) -> AxiamResult<User> {
@@ -1743,6 +1893,53 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
         Ok(!rows.is_empty())
     }
 
+    async fn refund_failed_login(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        charged: u32,
+    ) -> AxiamResult<bool> {
+        if charged == 0 {
+            return Ok(false);
+        }
+        let _forget = RecordCaches::user_write(self.record_caches.as_deref(), tenant_id, user_id);
+        // N5 (SB-10): the counter is compared inside the write. It must still
+        // read the value this exchange's own `login/start` charge produced:
+        // any failure, reset or refund since then moved it, and the refund is
+        // then not this exchange's to take. The UPDATE writes the user row,
+        // the row `increment_failed_logins` writes, so a failure landing
+        // concurrently conflicts with it and the loser is retried on a fresh
+        // snapshot (`retry_on_write_conflict`), where the count no longer
+        // matches.
+        const REFUND: &str = "SELECT meta::id(id) AS record_id FROM \
+             (UPDATE type::record('user', $id) SET \
+                 failed_login_attempts = $restored, \
+                 locked_until = NONE, \
+                 updated_at = time::now() \
+              WHERE tenant_id = $tenant_id \
+                AND failed_login_attempts = $charged)";
+        let (id, tenant) = (user_id.to_string(), tenant_id.to_string());
+        let rows = crate::helpers::retry_on_write_conflict(|| async {
+            let result = self
+                .db
+                .current()
+                .query(REFUND)
+                .bind(("id", id.clone()))
+                .bind(("tenant_id", tenant.clone()))
+                .bind(("charged", charged))
+                .bind(("restored", charged - 1))
+                .await
+                .map_err(DbError::from)?;
+            let mut result = result
+                .check()
+                .map_err(|e| classify_write_error(e.to_string(), "user"))?;
+            let rows: Vec<TotpStepCasRow> = result.take(0).map_err(DbError::from)?;
+            Ok::<_, DbError>(rows)
+        })
+        .await?;
+        Ok(!rows.is_empty())
+    }
+
     async fn redeem_email_verification(
         &self,
         tenant_id: Uuid,
@@ -2058,6 +2255,31 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
 }
 
 impl<C: Connection> SurrealUserRepository<C> {
+    /// Whether `user_id` was provisioned by a federated sign-in
+    /// ([`UserRepository::mark_federation_provisioned`], schema v128). Read
+    /// from the datastore, not from the user cache: it decides a step-up.
+    pub async fn is_federation_provisioned(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+    ) -> AxiamResult<bool> {
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "SELECT VALUE federation_provisioned_at != NONE \
+                 FROM type::record('user', $id) WHERE tenant_id = $tenant_id",
+            )
+            .bind(("id", user_id.to_string()))
+            .bind(("tenant_id", tenant_id.to_string()))
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(DbError::from)?;
+        let marked: Vec<bool> = result.take(0).map_err(DbError::from)?;
+        Ok(marked.first().copied().unwrap_or(false))
+    }
+
     /// The anonymization of [`UserRepository::anonymize_user`] and
     /// [`UserRepository::anonymize_user_marked`]: `true` when it wrote the
     /// row. With `only_pending` it writes only a row still deletion-pending,
@@ -2257,23 +2479,45 @@ impl<C: Connection> SurrealUserRepository<C> {
         scheduled_purge_at: DateTime<Utc>,
     ) -> AxiamResult<()> {
         let _forget = RecordCaches::user_write(self.record_caches.as_deref(), tenant_id, user_id);
-        self.db
+        // Wave-4 review of SB-14 (M2 b): a tombstone is not parked `Inactive`
+        // (from where a status write would make it `Active`): `409`.
+        let mut result = self
+            .db
             .current()
-            .query(
-                "UPDATE type::record('user', $id) SET \
+            .query(format!(
+                "BEGIN TRANSACTION; \
+                 LET $standing = (SELECT VALUE status FROM type::record('user', $id) \
+                     WHERE tenant_id = $tenant_id)[0]; \
+                 IF $standing IN {TOMBSTONE_STATUSES} {{ THROW '{TOMBSTONE_WRITE}'; }}; \
+                 UPDATE type::record('user', $id) SET \
                  deletion_pending = true, \
                  scheduled_purge_at = $purge_at, \
                  status = 'Inactive', \
                  updated_at = time::now() \
-                 WHERE tenant_id = $tenant_id",
-            )
+                 WHERE tenant_id = $tenant_id; \
+                 COMMIT TRANSACTION"
+            ))
             .bind(("id", user_id.to_string()))
             .bind(("purge_at", scheduled_purge_at))
             .bind(("tenant_id", tenant_id.to_string()))
             .await
-            .map_err(DbError::from)?
-            .check()
-            .map_err(|e| classify_write_error(e.to_string(), "user"))?;
+            .map_err(DbError::from)?;
+        let errors = result.take_errors();
+        if !errors.is_empty() {
+            let combined = errors
+                .values()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; ");
+            if thrown(&combined, TOMBSTONE_WRITE) {
+                return Err(AxiamError::Conflict {
+                    reason: TOMBSTONE_WRITE_REASON.into(),
+                });
+            }
+            if let Some(text) = tx_error_text(errors) {
+                return Err(classify_write_error(text, "user").into());
+            }
+        }
         // The account is set `Inactive` here: a provisioned field.
         self.notify_user_changed(tenant_id, user_id).await;
         Ok(())
@@ -2292,7 +2536,7 @@ impl<C: Connection> SurrealUserRepository<C> {
                 "UPDATE type::record('user', $id) SET \
                  deletion_pending = false, \
                  scheduled_purge_at = NONE, \
-                 status = 'Active', \
+                 status = IF status IN ['Deleted', 'Anonymized'] THEN status ELSE 'Active' END, \
                  updated_at = time::now() \
                  WHERE tenant_id = $tenant_id",
             )

@@ -774,6 +774,19 @@ impl<R: CaCertificateRepository> CaService<R> {
         Ok(parent)
     }
 
+    /// The organization's own CAs and the signing CAs of `visible_tenants` —
+    /// the list for a caller that may not read every tenant's (C2, #930).
+    pub async fn list_visible_to(
+        &self,
+        organization_id: Uuid,
+        visible_tenants: &[Uuid],
+        pagination: Pagination,
+    ) -> AxiamResult<PaginatedResult<CaCertificate>> {
+        self.repo
+            .list_visible_to(organization_id, visible_tenants, pagination)
+            .await
+    }
+
     /// The signing CAs belonging to one tenant.
     pub async fn list_by_tenant(
         &self,
@@ -1431,9 +1444,11 @@ pub(crate) struct CsrFacts {
     /// The names of the requested extensions AXIAM refuses to sign over, in
     /// the order they appear. Empty when the request asks for none of them.
     ///
-    /// Exactly `subjectAltName`, `keyUsage` and `extendedKeyUsage` — the three
-    /// a leaf caller can put in a CSR that would otherwise reach the
-    /// certificate, and the three that must be refused rather than dropped.
+    /// Every requested extension except `basicConstraints` and a
+    /// `subjectKeyIdentifier` naming the CSR's own key (an allow-list, SB-21):
+    /// `subjectAltName`, `keyUsage` and `extendedKeyUsage` are named, as are
+    /// the CRL distribution point, AIA and certificate policies extensions;
+    /// anything else is reported by OID. All are refused rather than dropped.
     ///
     /// Refused, and not silently stripped, for two reasons. A caller who put
     /// SANs in a leaf CSR meant them, and a certificate issued without them
@@ -1450,7 +1465,7 @@ pub(crate) struct CsrFacts {
     /// constraints outright (warning that it did). A CSR asking to be a CA is
     /// signed as a leaf on both, which is the test
     /// `a_csr_that_asked_to_be_a_ca_does_not_get_to_be_one` asserts.
-    pub(crate) refused_extensions: Vec<&'static str>,
+    pub(crate) refused_extensions: Vec<String>,
 }
 
 /// Read a CSR, refusing anything that does not prove possession of its own key.
@@ -1583,20 +1598,56 @@ pub(crate) fn inspect_csr(pem: &str) -> AxiamResult<CsrFacts> {
         }
     };
 
-    let mut refused_extensions = Vec::new();
-    if let Some(exts) = csr.requested_extensions() {
-        use x509_parser::extensions::ParsedExtension;
-        for ext in exts {
-            match ext {
-                ParsedExtension::SubjectAlternativeName(_) => {
-                    refused_extensions.push("subjectAltName")
+    // An allow-list, not a deny-list. Under `vault_pki` custody `sign-verbatim`
+    // copies the CSR's extensions into the leaf, so anything let through here
+    // (CRL distribution points, AIA/OCSP, certificate policies, a private
+    // identity-bearing OID, a Microsoft certificate template) is asserted by
+    // the caller under the tenant signing CA. A CSR may carry two extensions:
+    //
+    // - basicConstraints, which both custodians already neutralise (the
+    //   in-process signer overwrites it and Vault ignores it, so a
+    //   CA-requesting CSR comes back a leaf);
+    // - subjectKeyIdentifier (wave-5 review F3, maintainer decision), which
+    //   OpenSSL, Windows `certreq` and most BYOK tools add by default — but
+    //   only when its value is the key's own identifier
+    //   ([`is_key_identifier_of`]). The in-process signer discards the CSR's
+    //   extensions and computes its own; `sign-verbatim` may copy the CSR's
+    //   into the leaf (unmeasured against a real Vault), and binding the value
+    //   to the key means a copied one is still the key's identifier rather
+    //   than one the caller chose.
+    //
+    // Every extensionRequest attribute is read, not only the first: PKCS#9
+    // allows several and the Go X.509 parser Vault uses collects them all.
+    let mut refused_extensions: Vec<String> = Vec::new();
+    for attribute in csr.certification_request_info.iter_attributes() {
+        if let x509_parser::cri_attributes::ParsedCriAttribute::ExtensionRequest(requested) =
+            attribute.parsed_attribute()
+        {
+            for ext in &requested.extensions {
+                let oid = ext.oid.to_id_string();
+                let name = match oid.as_str() {
+                    OID_BASIC_CONSTRAINTS => continue,
+                    OID_SUBJECT_KEY_IDENTIFIER
+                        if is_key_identifier_of(ext.value, &spki.subject_public_key.data) =>
+                    {
+                        continue;
+                    }
+                    OID_SUBJECT_KEY_IDENTIFIER => {
+                        "subjectKeyIdentifier (its value is not this key's identifier)".to_owned()
+                    }
+                    "2.5.29.17" => "subjectAltName".to_owned(),
+                    "2.5.29.15" => "keyUsage".to_owned(),
+                    "2.5.29.37" => "extendedKeyUsage".to_owned(),
+                    "2.5.29.31" => "cRLDistributionPoints".to_owned(),
+                    "1.3.6.1.5.5.7.1.1" => "authorityInfoAccess".to_owned(),
+                    "2.5.29.32" => "certificatePolicies".to_owned(),
+                    _ => format!("the extension {oid}"),
+                };
+                if !refused_extensions.contains(&name) {
+                    refused_extensions.push(name);
                 }
-                ParsedExtension::KeyUsage(_) => refused_extensions.push("keyUsage"),
-                ParsedExtension::ExtendedKeyUsage(_) => refused_extensions.push("extendedKeyUsage"),
-                _ => {}
             }
         }
-        refused_extensions.dedup();
     }
 
     Ok(CsrFacts {
@@ -1641,6 +1692,34 @@ fn csr_common_name(pem: &str) -> AxiamResult<String> {
 
 /// RFC 5480 `id-ecPublicKey`.
 const OID_EC_PUBLIC_KEY: &str = "1.2.840.10045.2.1";
+const OID_BASIC_CONSTRAINTS: &str = "2.5.29.19";
+/// RFC 5280 §4.2.1.2 `id-ce-subjectKeyIdentifier`.
+const OID_SUBJECT_KEY_IDENTIFIER: &str = "2.5.29.14";
+
+/// Whether `extension_value` (a subjectKeyIdentifier extension's DER value, an
+/// `OCTET STRING`) is the key identifier of `subject_public_key` (the
+/// SubjectPublicKeyInfo's `subjectPublicKey` bits) by a method the common
+/// tools and both signers use: RFC 5280 §4.2.1.2 method 1 (SHA-1 — OpenSSL's
+/// `hash`, Windows, Vault) or RFC 7093 method 1 (SHA-256 truncated to 160 bits
+/// — Go since 1.25, rcgen). Any other value is the caller choosing an
+/// identifier for a certificate AXIAM signs.
+fn is_key_identifier_of(extension_value: &[u8], subject_public_key: &[u8]) -> bool {
+    use aws_lc_rs::digest::{SHA1_FOR_LEGACY_USE_ONLY, SHA256, digest};
+    use x509_parser::der_parser::der::parse_der_octetstring;
+
+    let Ok((rest, octets)) = parse_der_octetstring(extension_value) else {
+        return false;
+    };
+    if !rest.is_empty() {
+        return false;
+    }
+    let Ok(identifier) = octets.as_slice() else {
+        return false;
+    };
+    let sha1 = digest(&SHA1_FOR_LEGACY_USE_ONLY, subject_public_key);
+    let sha256 = digest(&SHA256, subject_public_key);
+    identifier == sha1.as_ref() || identifier == &sha256.as_ref()[..20]
+}
 /// RFC 5480 `secp384r1`.
 const OID_SECP384R1: &str = "1.3.132.0.34";
 /// RFC 5480 `secp521r1`.

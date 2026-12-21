@@ -6,7 +6,6 @@
 
 use actix_web::{HttpResponse, web};
 use axiam_core::error::AxiamError;
-use axiam_core::models::mail::{MailType, OutboundMailMessage};
 use axiam_core::repository::{TenantRepository, UserRepository};
 use chrono::Utc;
 use serde::Deserialize;
@@ -117,26 +116,15 @@ pub(crate) async fn send_verification_email<C: Connection + Clone>(
         }
     };
 
-    // Absolute: a mail client has no origin to resolve a relative link
-    // against, and rendered this one as `http:///auth/verify-email?…`.
-    let verify_url = state.auth_config.public_link(&format!(
-        "/auth/verify-email?token={raw_token}&tenant_id={tenant_id}"
-    ));
-
-    let msg = OutboundMailMessage {
-        mail_type: MailType::EmailVerification,
+    let msg = axiam_auth::verification::verification_mail(
+        &state.auth_config,
         tenant_id,
         org_id,
         user_id,
-        to_address: email.to_owned(),
-        template_context: serde_json::json!({
-            "token": raw_token,
-            "action_url": verify_url,
-            "expiry_time": expires_at.to_rfc3339(),
-        }),
-        attempt_count: 0,
-        enqueued_at: Utc::now(),
-    };
+        email,
+        raw_token,
+        expires_at,
+    );
 
     if let Err(e) = state.mail.mail_outbound_publisher.publish(msg).await {
         tracing::warn!(error = %e, "failed to enqueue activation mail; continuing");
@@ -341,7 +329,7 @@ pub async fn resend_own_verification<C: Connection + Clone>(
 mod tests {
     use super::*;
     use axiam_core::error::AxiamResult;
-    use axiam_core::models::mail::OutboundMailMessage;
+    use axiam_core::models::mail::{MailType, OutboundMailMessage};
     use axiam_core::repository::MailPublisher;
     use std::sync::{Arc, Mutex};
 

@@ -3280,3 +3280,87 @@ async fn a_handoff_redemption_for_a_suspended_tenant_is_refused() {
     assert_eq!(status, 403, "{body}");
     assert_eq!(body["error"], "tenant_suspended", "{body}");
 }
+
+// ---------------------------------------------------------------------------
+// U-4 — editing a saved provider
+// ---------------------------------------------------------------------------
+
+/// What the admin form sends on every save of an OIDC provider: the whole
+/// token-exchange block, `max_lifetime_secs` empty (`null`), the native-login
+/// block and the login-provider fields. Before U-4 the empty lifetime was bound
+/// to the database as a JSON `null`, which an `option<int>` field refuses, so
+/// every such edit answered 500.
+fn ui_edit_body(token_exchange_enabled: bool, max_lifetime: Value) -> Value {
+    json!({
+        "provider": "Acme SSO (edited)",
+        "client_id": "cid",
+        "metadata_url": "https://idp.example.com/.well-known/openid-configuration",
+        "enabled": true,
+        "token_exchange": {
+            "enabled": token_exchange_enabled,
+            "accepted_audiences": if token_exchange_enabled { json!(["axiam-api"]) } else { json!([]) },
+            "subject_mapping": "linked_only",
+            "scope_map": {},
+            "max_token_age_secs": 300,
+            "max_lifetime_secs": max_lifetime,
+        },
+        "native_login": { "enabled": false, "client_ids": [], "max_token_age_secs": 300 },
+        "scopes": [],
+        "allowed_issuer_tenants": [],
+        "require_pkce": false,
+    })
+}
+
+#[actix_rt::test]
+async fn u4_editing_a_saved_oidc_provider_with_an_empty_max_lifetime_succeeds() {
+    let f = setup("u4-edit").await;
+    let auth = test_auth_config();
+    let app = test_app!(f.db, auth);
+
+    // Once without a trust block ever having been saved, once with one.
+    for (idx, enabled) in [false, true].into_iter().enumerate() {
+        let (status, created) = create_config!(
+            app,
+            auth,
+            f.db,
+            f.org_id,
+            f.tenant_id,
+            &format!("u4-admin-{idx}"),
+            json!({
+                "provider": format!("Acme SSO {idx}"),
+                "provider_kind": "generic_oidc",
+                "provider_slug": format!("acme-{idx}"),
+                "protocol": "OidcConnect",
+                "metadata_url": "https://idp.example.com/.well-known/openid-configuration",
+                "client_id": "cid",
+                "client_secret": "secret",
+            })
+        );
+        assert_eq!(status, 201, "{created}");
+        let id = created["id"].as_str().unwrap();
+
+        // Empty lifetime sent as `null`, then set, then cleared again.
+        for (n, lifetime) in [Value::Null, json!(900), Value::Null]
+            .into_iter()
+            .enumerate()
+        {
+            let (status, body) = update_config!(
+                app,
+                auth,
+                f.db,
+                f.org_id,
+                f.tenant_id,
+                &format!("u4-editor-{idx}-{n}"),
+                id,
+                ui_edit_body(enabled, lifetime.clone())
+            );
+            assert_eq!(
+                status, 200,
+                "an edit with token_exchange.enabled={enabled}, max_lifetime_secs={lifetime} must succeed: {body}"
+            );
+            assert_eq!(body["provider"], "Acme SSO (edited)");
+            assert_eq!(body["token_exchange"]["enabled"], enabled);
+            assert_eq!(body["token_exchange"]["max_lifetime_secs"], lifetime);
+        }
+    }
+}

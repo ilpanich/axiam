@@ -205,6 +205,28 @@ describe("OrganizationsPage", () => {
     await waitFor(() => expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/organizations/o2"));
   });
 
+  it("shows the server's refusal when the organization still has tenants", async () => {
+    // SB-13 (N2, D-2): the delete is refused `409` while a tenant is left.
+    apiMock.get.mockResolvedValue(res(orgs));
+    apiMock.delete.mockRejectedValue({
+      response: {
+        status: 409,
+        data: {
+          error: "conflict",
+          message: "this organization still has tenants. Delete each tenant first",
+        },
+      },
+    });
+    renderWithProviders(<OrganizationsPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Delete Beta LLC" }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      /still has tenants/
+    );
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
   it("shows the empty state when there are no organizations", async () => {
     apiMock.get.mockResolvedValue(res([]));
     renderWithProviders(<OrganizationsPage />);
@@ -273,5 +295,40 @@ describe("OrganizationsPage", () => {
     expect(
       screen.queryByRole("button", { name: /new organization/i }),
     ).not.toBeInTheDocument();
+  });
+
+  it("refuses an edit with a blank name before sending anything", async () => {
+    apiMock.get.mockResolvedValue(res(orgs));
+    renderWithProviders(<OrganizationsPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Edit Acme Corp" }));
+    const dialog = screen.getByRole("dialog");
+    // Whitespace passes the native `required` check but trims to empty.
+    const name = within(dialog).getByLabelText("Name *");
+    await userEvent.clear(name);
+    await userEvent.type(name, "   ");
+    await userEvent.clear(within(dialog).getByLabelText("Slug *"));
+    await userEvent.type(within(dialog).getByLabelText("Slug *"), "   ");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save Changes" }));
+    expect(await within(dialog).findByText("Name and slug are required.")).toBeInTheDocument();
+    expect(apiMock.put).not.toHaveBeenCalled();
+  });
+
+  it("closes the create and edit dialogs on Cancel without sending", async () => {
+    apiMock.get.mockResolvedValue(res(orgs));
+    renderWithProviders(<OrganizationsPage />);
+    await userEvent.click(await screen.findByRole("button", { name: /New Organization/ }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    await userEvent.click(await screen.findByRole("button", { name: "Edit Acme Corp" }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    await userEvent.click(await screen.findByRole("button", { name: /Delete Acme Corp/ }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(apiMock.post).not.toHaveBeenCalled();
+    expect(apiMock.put).not.toHaveBeenCalled();
+    expect(apiMock.delete).not.toHaveBeenCalled();
   });
 });

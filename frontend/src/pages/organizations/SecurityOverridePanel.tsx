@@ -26,6 +26,7 @@ import {
 } from "@/services/organizations";
 import { readOpaquePolicy, type OpaquePolicy } from "@/services/opaquePolicy";
 import { OpaquePolicyFields } from "@/components/OpaquePolicyFields";
+import { TenantPanelLoadError } from "./TenantPanelLoadError";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { usePermissions } from "@/hooks/usePermissions";
 import { getApiErrorMessage, staleWriteMessage } from "@/lib/apiError";
@@ -378,8 +379,11 @@ function BoolField({
  */
 export function TenantSecurityOverridePanel({
   tenantId,
+  tenantName,
 }: {
   tenantId: string;
+  /** For the "no access" message and the switch action. */
+  tenantName?: string;
 }) {
   const queryClient = useQueryClient();
   const { can } = usePermissions();
@@ -392,13 +396,15 @@ export function TenantSecurityOverridePanel({
     error: loadError,
   } = useQuery({
     queryKey: ["tenant-settings-override", tenantId],
-    queryFn: () => settingsService.getTenantOverride(tenantId),
+    queryFn: () => settingsService.getTenantOverride(tenantId, tenantId),
   });
 
   // The merged view, used only to seed a group the operator has just opened.
   const { data: effective, isLoading: effectiveLoading } = useQuery({
-    queryKey: ["settings"],
-    queryFn: () => settingsService.getSettings(),
+    // The URL tenant's merged view, not the acting tenant's: keyed and fetched
+    // per tenant. Still under the ["settings"] prefix, so saves invalidate it.
+    queryKey: ["settings", tenantId],
+    queryFn: () => settingsService.getTenantEffectiveSettings(tenantId),
   });
 
   const [form, setForm] = useState<FormState | null>(null);
@@ -430,7 +436,7 @@ export function TenantSecurityOverridePanel({
 
   const saveMutation = useMutation({
     mutationFn: (payload: TenantSettingsOverride) =>
-      settingsService.setTenantOverride(tenantId, payload),
+      settingsService.setTenantOverride(tenantId, payload, tenantId),
     onSuccess: () => {
       void queryClient.invalidateQueries({
         queryKey: ["tenant-settings-override", tenantId],
@@ -447,7 +453,7 @@ export function TenantSecurityOverridePanel({
   });
 
   const clearMutation = useMutation({
-    mutationFn: () => settingsService.deleteTenantOverride(tenantId),
+    mutationFn: () => settingsService.deleteTenantOverride(tenantId, tenantId),
     onSuccess: () => {
       void queryClient.invalidateQueries({
         queryKey: ["tenant-settings-override", tenantId],
@@ -485,16 +491,15 @@ export function TenantSecurityOverridePanel({
   // so a sibling tenant 403s here rather than showing empty toggles.
   if (isError) {
     return (
-      <div className="glass-card max-w-2xl">
-        <p role="alert" className="text-sm text-destructive">
-          Could not load this tenant&rsquo;s security overrides
-          {loadError instanceof Error ? `: ${loadError.message}` : "."} Security
-          settings are editable only for your own tenant; sign in to a tenant to
-          change its policy.
-        </p>
-      </div>
+      <TenantPanelLoadError
+        error={loadError}
+        tenantId={tenantId}
+        tenantName={tenantName}
+        what="security overrides"
+      />
     );
   }
+
 
   // T21.5 — the card renders each refusal under the field it names; this is
   // what stops the form sending one. Only when the group is checked: an

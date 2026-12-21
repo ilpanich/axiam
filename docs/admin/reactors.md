@@ -61,6 +61,33 @@ event's allow-list. Seven events are interceptable (§22.5; the two `network.*` 
 | `network.pre_profile_write` | yes | no | `fail_closed` |
 | `network.pre_segment_write` | yes | no | `fail_closed` |
 
+**Where `token.pre_issue` and `login.post_auth` fire.** `token.pre_issue`
+runs on **every OAuth2 grant that mints an access token**: authorization code,
+refresh token, client credentials, device code, CIBA, token exchange (both the
+same-domain and the external-IdP path), the UMA ticket grant's RPT, and the
+native provider-ID-token grant. A veto is `invalid_grant`. `login.post_auth`
+runs on every sign-in door — password, SAML, OIDC callback, usernameless
+passkey, the native provider-ID-token grant and, since SB-18, the **external
+token exchange**, whose partner token is the credential. See CONTRACT §22.5.
+
+What is **not** hooked today, so a reactor must not be relied on there:
+
+- The first-party console endpoints `/auth/login` and `/auth/refresh` mint
+  access tokens outside the OAuth2 grants and do **not** fire
+  `token.pre_issue`. `/auth/login` runs `login.post_auth`; `/auth/refresh` is
+  not a sign-in and runs neither.
+- The mTLS certificate device sign-in runs **no reactor at all** — neither
+  `login.post_auth` nor `token.pre_issue`. A deny-list reactor does not stop a
+  device that presents a valid client certificate.
+- On the external token exchange, a just-in-time provisioned account is
+  created **before** `login.post_auth` runs, so a veto refuses the token but
+  leaves the new account in place.
+
+On both token-exchange paths the event's `ip_address` (and `user_agent`) is
+the **exchanging backend's** — the client that called `/oauth2/token` — not the
+end user's: an exchange is a server-to-server call, and AXIAM never sees the
+user's address on it.
+
 **What is deliberately absent:** `authz.check`, `authz.check_batch`, and
 `token.introspect`. These run at 1 000–12 000 req/s in the benchmark
 matrix; a reactor round trip is milliseconds. Hooking them would not

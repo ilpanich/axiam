@@ -547,6 +547,17 @@ pub struct OAuth2Client {
     /// `admin`, which is what they are.
     #[serde(default)]
     pub managed_by: ManagedBy,
+    /// SB-04 (C6) — whether this `dcr` registration spent an initial access
+    /// token. D-62 admits the CIBA grant only on such a registration, so an
+    /// RFC 7592 update that would *add* the grant to a row that does not hold
+    /// it is allowed only when this is `true`.
+    ///
+    /// `false` for every row written before schema v123 and for every row not
+    /// created through `POST /oauth2/register`: the claim is "an initial access
+    /// token is on record", and for those none is. Never part of an RFC
+    /// 7591/7592 response, and never settable by a request body.
+    #[serde(default)]
+    pub registered_with_initial_access_token: bool,
     /// T21.4 — when this client last had an authorization code issued to it,
     /// for the sweeper that deletes self-registered clients nobody uses.
     ///
@@ -848,6 +859,11 @@ pub struct CreateOAuth2Client {
     /// be edited to `admin` would be a field that launders one.
     #[serde(default)]
     pub managed_by: ManagedBy,
+    /// SB-04 (C6) — see [`OAuth2Client::registered_with_initial_access_token`].
+    /// Set by `POST /oauth2/register` once it has spent the initial access
+    /// token, by no other path, and never from a request body.
+    #[serde(default)]
+    pub registered_with_initial_access_token: bool,
     /// G-7 — see [`OAuth2Client::ciba`].
     #[serde(default)]
     pub ciba: crate::models::ciba::CibaClientMetadata,
@@ -1794,6 +1810,7 @@ mod tests {
             updated_at: Utc::now(),
             allowed_resources: Vec::new(),
             managed_by: ManagedBy::Admin,
+            registered_with_initial_access_token: false,
             last_authorized_at: None,
             ciba: Default::default(),
             default_idp: None,
@@ -1825,6 +1842,7 @@ mod tests {
             browser_sso: false,
             allowed_resources: Vec::new(),
             managed_by: ManagedBy::Admin,
+            registered_with_initial_access_token: false,
             ciba: Default::default(),
             default_idp: None,
         }

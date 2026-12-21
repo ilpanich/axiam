@@ -2240,10 +2240,31 @@ macro_rules! real_authz_app {
         test::init_service(
             App::new()
                 .app_data(web::Data::new($auth.clone()))
-                .app_data(web::Data::new(AppState::for_test(
-                    $db.clone(),
-                    $auth.clone(),
-                )))
+                .app_data(web::Data::new({
+                    let mut state = AppState::for_test($db.clone(), $auth.clone());
+                    // C1 (SB-01): a CA service that can sign, so the
+                    // signing-CA routes reach their outcome, and an
+                    // email-config repository, so the shared
+                    // `email_config:*` actions answer at both levels.
+                    state.pki.ca_service = axiam_pki::CaService::new(
+                        axiam_db::SurrealCaCertificateRepository::new($db.clone()),
+                        axiam_pki::PkiConfig {
+                            encryption_key: Some([0u8; 32]), // gitleaks:allow
+                            ..Default::default()
+                        },
+                        Arc::new(tokio::sync::Semaphore::new(4)),
+                        Arc::new(
+                            axiam_pki::custodians_from_env(Some([0u8; 32])) // gitleaks:allow
+                                .expect("test CA key custodians"),
+                        ),
+                    );
+                    state.mail.email_config_repo =
+                        Some(axiam_db::SurrealEmailConfigRepository::new(
+                            $db.clone(),
+                            [7u8; 32], // gitleaks:allow
+                        ));
+                    state
+                }))
                 .app_data(web::Data::new(real_authz(&$db)))
                 // The production tenant and reach resolvers, so
                 // `X-Axiam-Tenant` is decided as `main.rs` decides it.
@@ -2539,4 +2560,725 @@ async fn signing_cas_are_listed_only_for_a_tenant_the_caller_reaches() {
         403,
         "an organization principal restricted to tenant A must not list B's signing CAs"
     );
+}
+
+// ---------------------------------------------------------------------------
+// C1 (SB-01, #929): the organization permission is asked where the act lands
+// ---------------------------------------------------------------------------
+//
+// `RequirePermission` answers in the tenant `X-Axiam-Tenant` names. The scope
+// guards used to test only the *union* reach of every assignment the caller
+// holds, never which grant had answered the permission. So `super-admin`
+// restricted to tenant A, beside a read-only `viewer` that reaches tenant B (or
+// the whole organization), authorized acts on B — and on the organization —
+// with header A. The guards now re-ask the handler's own action where the act
+// lands: in the path tenant, or in the organization scope.
+
+/// An organization-level principal of `org_tenant` holding each seeded role in
+/// `grants`, restricted to the tenants given (`None` = no `tenant_scope`).
+///
+/// `org_tenant` must already be seeded (`seed_tenant`).
+async fn org_principal_holding(
+    db: &Surreal<TestDb>,
+    org_tenant: Uuid,
+    username: &str,
+    grants: &[(&str, Option<Vec<Uuid>>)],
+) -> Uuid {
+    use axiam_core::models::role::AssignmentScope;
+    use axiam_core::repository::RoleRepository;
+    use axiam_db::repository::SurrealRoleRepository;
+
+    let user = SurrealUserRepository::new(db.clone())
+        .create(CreateUser {
+            tenant_id: org_tenant,
+            username: username.into(),
+            email: format!("{username}@example.com"),
+            password: axiam_test_support::test_password(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    let role_repo = SurrealRoleRepository::new(db.clone());
+    let roles = role_repo
+        .list(
+            org_tenant,
+            Pagination {
+                offset: 0,
+                limit: 100,
+                search: None,
+            },
+        )
+        .await
+        .unwrap()
+        .items;
+    for (name, tenant_scope) in grants {
+        let role = roles
+            .iter()
+            .find(|r| r.name == *name)
+            .unwrap_or_else(|| panic!("default role `{name}` not seeded"));
+        role_repo
+            .assign_to_user(
+                org_tenant,
+                user.id,
+                role.id,
+                AssignmentScope {
+                    tenant_scope: tenant_scope.clone(),
+                    ..AssignmentScope::global()
+                },
+            )
+            .await
+            .unwrap();
+    }
+    user.id
+}
+
+/// One request through the app: `(status, body)`.
+async fn call_org_route(
+    app: &impl actix_web::dev::Service<
+        actix_http::Request,
+        Response = actix_web::dev::ServiceResponse,
+        Error = actix_web::Error,
+    >,
+    method: actix_web::http::Method,
+    uri: &str,
+    token: &str,
+    act_in: Option<Uuid>,
+    body: Option<serde_json::Value>,
+) -> (u16, String) {
+    let mut req = test::TestRequest::default()
+        .method(method)
+        .uri(uri)
+        .insert_header(("Authorization", format!("Bearer {token}")))
+        .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+        .insert_header(("X-CSRF-Token", CSRF_TOKEN));
+    if let Some(tenant) = act_in {
+        req = req.insert_header(("X-Axiam-Tenant", tenant.to_string()));
+    }
+    if let Some(body) = body {
+        req = req.set_json(body);
+    }
+    let resp = test::call_service(app, req.to_request()).await;
+    let status = resp.status().as_u16();
+    let body = String::from_utf8(test::read_body(resp).await.to_vec()).unwrap();
+    (status, body)
+}
+
+/// A complete `SetOrgSettings` body (the struct is a whole-row replace).
+fn org_settings_body() -> serde_json::Value {
+    serde_json::json!({
+        "min_length": 12,
+        "require_uppercase": true,
+        "require_lowercase": true,
+        "require_digits": true,
+        "require_symbols": false,
+        "password_history_count": 5,
+        "hibp_check_enabled": true,
+        "mfa_enforced": false,
+        "mfa_challenge_lifetime_secs": 300,
+        "max_failed_login_attempts": 5,
+        "lockout_duration_secs": 300,
+        "lockout_backoff_multiplier": 2.0,
+        "max_lockout_duration_secs": 3600,
+        "access_token_lifetime_secs": 900,
+        "refresh_token_lifetime_secs": 2592000,
+        "email_verification_required": true,
+        "email_verification_grace_period_hours": 24,
+        "default_cert_validity_days": 365,
+        "max_cert_validity_days": 730,
+        "admin_notifications_enabled": true
+    })
+}
+
+fn signing_ca_body(parent: &str) -> serde_json::Value {
+    serde_json::json!({
+        "parent_ca_id": parent,
+        "subject": "Tenant Signing CA",
+        "key_algorithm": "Ed25519",
+        "validity_days": 300
+    })
+}
+
+/// The CA certificates stored for `tenant_id`.
+async fn tenant_cas(db: &Surreal<TestDb>, tenant_id: Uuid) -> u64 {
+    let mut res = db
+        .query("SELECT count() AS total FROM ca_certificate WHERE tenant_id = $tenant GROUP ALL")
+        .bind(("tenant", tenant_id.to_string()))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    let rows: Vec<axiam_db::CountRow> = res.take(0).unwrap();
+    rows.first().map_or(0, |r| r.total)
+}
+
+/// Two tenants of the organization, the organization scope seeded, an
+/// unscoped `super-admin` there (the bootstrap operator), and an organization
+/// CA it minted. Returns `(db, org_id, org_tenant, tenant_a, tenant_b,
+/// bootstrap_admin, org_ca_id)`.
+async fn c1_fixture() -> (Surreal<TestDb>, Uuid, Uuid, Uuid, Uuid, Uuid, String) {
+    use actix_web::http::Method;
+
+    let (db, org_id, _tenant_id, _user_id, org_tenant) = setup_db().await;
+    let tenant_a = seeded_standard_tenant(&db, org_id, "tenant-a").await;
+    let tenant_b = seeded_standard_tenant(&db, org_id, "tenant-b").await;
+    seed_tenant(&db, org_tenant).await;
+    let bootstrap =
+        org_principal_holding(&db, org_tenant, "bootstrap", &[("super-admin", None)]).await;
+
+    let auth = test_auth_config();
+    let app = real_authz_app!(db, auth);
+    let token = mint_token(&auth, bootstrap, org_tenant, org_id);
+    let (status, body) = call_org_route(
+        &app,
+        Method::POST,
+        &format!("/api/v1/organizations/{org_id}/ca-certificates"),
+        &token,
+        None,
+        Some(serde_json::json!({
+            "subject": "C1 Org CA",
+            "key_algorithm": "Ed25519",
+            "validity_days": 365
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "the bootstrap super-admin mints the organization CA: {body}"
+    );
+    let org_ca = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    (
+        db, org_id, org_tenant, tenant_a, tenant_b, bootstrap, org_ca,
+    )
+}
+
+/// C1, per-tenant acts: `super-admin` restricted to tenant A plus `viewer`
+/// restricted to tenant B, sending `X-Axiam-Tenant: A`, must not export B's
+/// audit trail nor mint a signing CA for B. The permission is held only in A;
+/// the viewer reaches B but grants neither action there.
+#[actix_rt::test]
+async fn a_grant_restricted_to_tenant_a_does_not_act_on_tenant_b_through_the_header() {
+    use actix_web::http::Method;
+
+    let (db, org_id, org_tenant, tenant_a, tenant_b, _bootstrap, org_ca) = c1_fixture().await;
+    let mixed = org_principal_holding(
+        &db,
+        org_tenant,
+        "mixed-a-b",
+        &[
+            ("super-admin", Some(vec![tenant_a])),
+            ("viewer", Some(vec![tenant_b])),
+        ],
+    )
+    .await;
+    let auth = test_auth_config();
+    let app = real_authz_app!(db, auth);
+    let token = mint_token(&auth, mixed, org_tenant, org_id);
+
+    let (status, body) = call_org_route(
+        &app,
+        Method::POST,
+        &format!("/api/v1/organizations/{org_id}/tenants/{tenant_b}/audit-export"),
+        &token,
+        Some(tenant_a),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 403,
+        "super-admin[A] + viewer[B] with header A must not export tenant B: {body}"
+    );
+    assert_eq!(export_receipts(&db, tenant_b).await, 0);
+
+    let (status, body) = call_org_route(
+        &app,
+        Method::POST,
+        &format!("/api/v1/organizations/{org_id}/tenants/{tenant_b}/signing-cas"),
+        &token,
+        Some(tenant_a),
+        Some(signing_ca_body(&org_ca)),
+    )
+    .await;
+    assert_eq!(
+        status, 403,
+        "super-admin[A] + viewer[B] with header A must not mint a signing CA for B: {body}"
+    );
+    assert_eq!(tenant_cas(&db, tenant_b).await, 0, "no CA written for B");
+
+    // Still allowed where the grant does apply: tenant A, with header A.
+    let (status, body) = call_org_route(
+        &app,
+        Method::POST,
+        &format!("/api/v1/organizations/{org_id}/tenants/{tenant_a}/audit-export"),
+        &token,
+        Some(tenant_a),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "the same caller still exports tenant A: {body}"
+    );
+}
+
+/// C1, organization acts: `super-admin` restricted to tenant A plus an
+/// *unscoped* `viewer`, sending `X-Axiam-Tenant: A`, must not create a tenant
+/// (the tenant is named by the body — an organization act) nor rewrite the
+/// organization baseline, nor reach the organization's email configuration.
+/// The tenant-level email configuration of A, which shares the action, stays
+/// open to it (pinned).
+#[actix_rt::test]
+async fn a_grant_restricted_to_tenant_a_does_not_act_on_the_organization_through_the_header() {
+    use actix_web::http::Method;
+
+    let (db, org_id, org_tenant, tenant_a, _tenant_b, _bootstrap, _org_ca) = c1_fixture().await;
+    let mixed = org_principal_holding(
+        &db,
+        org_tenant,
+        "mixed-a-org",
+        &[("super-admin", Some(vec![tenant_a])), ("viewer", None)],
+    )
+    .await;
+    let auth = test_auth_config();
+    let app = real_authz_app!(db, auth);
+    let token = mint_token(&auth, mixed, org_tenant, org_id);
+
+    let (status, body) = call_org_route(
+        &app,
+        Method::POST,
+        &format!("/api/v1/organizations/{org_id}/tenants"),
+        &token,
+        Some(tenant_a),
+        Some(serde_json::json!({ "name": "Smuggled", "slug": "smuggled" })),
+    )
+    .await;
+    assert_eq!(
+        status, 403,
+        "super-admin[A] + unscoped viewer with header A must not create a tenant: {body}"
+    );
+    assert!(
+        SurrealTenantRepository::new(db.clone())
+            .get_by_slug(org_id, "smuggled")
+            .await
+            .is_err(),
+        "a refused create must write no tenant"
+    );
+
+    let (status, body) = call_org_route(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/organizations/{org_id}/settings"),
+        &token,
+        Some(tenant_a),
+        Some(org_settings_body()),
+    )
+    .await;
+    assert_eq!(
+        status, 403,
+        "super-admin[A] + unscoped viewer with header A must not rewrite the org baseline: {body}"
+    );
+
+    let (status, body) = call_org_route(
+        &app,
+        Method::GET,
+        &format!("/api/v1/organizations/{org_id}/email-config"),
+        &token,
+        Some(tenant_a),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 403,
+        "super-admin[A] + unscoped viewer with header A must not read the org email config: {body}"
+    );
+
+    // Pinned: `email_config:read` is shared with the tenant-level handler,
+    // which the guard does not cover. In tenant A, where the grant applies,
+    // it answers (404: no override set), not 403.
+    let (status, body) = call_org_route(
+        &app,
+        Method::GET,
+        &format!("/api/v1/tenants/{tenant_a}/email-config"),
+        &token,
+        Some(tenant_a),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 404,
+        "tenant A's own email configuration stays reachable to its restricted operator: {body}"
+    );
+}
+
+/// C1 controls: the bootstrap (unscoped) `super-admin` keeps every
+/// organization act, with and without the header; and `super-admin`
+/// restricted to tenant B keeps acting on B with header B.
+#[actix_rt::test]
+async fn organization_operators_keep_their_acts_after_the_c1_fix() {
+    use actix_web::http::Method;
+
+    let (db, org_id, org_tenant, tenant_a, tenant_b, bootstrap, org_ca) = c1_fixture().await;
+    let b_admin = org_principal_holding(
+        &db,
+        org_tenant,
+        "b-admin",
+        &[("super-admin", Some(vec![tenant_b]))],
+    )
+    .await;
+    let auth = test_auth_config();
+    let app = real_authz_app!(db, auth);
+    let boot = mint_token(&auth, bootstrap, org_tenant, org_id);
+
+    for (n, act_in) in [(1, None), (2, Some(tenant_a))] {
+        let (status, body) = call_org_route(
+            &app,
+            Method::POST,
+            &format!("/api/v1/organizations/{org_id}/tenants"),
+            &boot,
+            act_in,
+            Some(serde_json::json!({ "name": format!("Made {n}"), "slug": format!("made-{n}") })),
+        )
+        .await;
+        assert_eq!(
+            status, 201,
+            "bootstrap creates a tenant (header {act_in:?}): {body}"
+        );
+
+        let (status, body) = call_org_route(
+            &app,
+            Method::PUT,
+            &format!("/api/v1/organizations/{org_id}/settings"),
+            &boot,
+            act_in,
+            Some(org_settings_body()),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "bootstrap rewrites the baseline (header {act_in:?}): {body}"
+        );
+
+        let (status, body) = call_org_route(
+            &app,
+            Method::GET,
+            &format!("/api/v1/organizations/{org_id}/email-config"),
+            &boot,
+            act_in,
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 404,
+            "bootstrap reads the org email config (none set) (header {act_in:?}): {body}"
+        );
+
+        let (status, body) = call_org_route(
+            &app,
+            Method::POST,
+            &format!("/api/v1/organizations/{org_id}/tenants/{tenant_b}/audit-export"),
+            &boot,
+            act_in,
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "bootstrap exports tenant B (header {act_in:?}): {body}"
+        );
+
+        let (status, body) = call_org_route(
+            &app,
+            Method::POST,
+            &format!("/api/v1/organizations/{org_id}/tenants/{tenant_b}/signing-cas"),
+            &boot,
+            act_in,
+            Some(signing_ca_body(&org_ca)),
+        )
+        .await;
+        assert_eq!(
+            status, 201,
+            "bootstrap mints B's signing CA (header {act_in:?}): {body}"
+        );
+    }
+
+    let b_token = mint_token(&auth, b_admin, org_tenant, org_id);
+    let (status, body) = call_org_route(
+        &app,
+        Method::POST,
+        &format!("/api/v1/organizations/{org_id}/tenants/{tenant_b}/audit-export"),
+        &b_token,
+        Some(tenant_b),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "super-admin[B] with header B exports B: {body}"
+    );
+    let (status, body) = call_org_route(
+        &app,
+        Method::POST,
+        &format!("/api/v1/organizations/{org_id}/tenants/{tenant_b}/signing-cas"),
+        &b_token,
+        Some(tenant_b),
+        Some(signing_ca_body(&org_ca)),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "super-admin[B] with header B mints B's signing CA: {body}"
+    );
+    // Two by the bootstrap operator, one by super-admin[B]: the counter sees
+    // them, so the zero the refusal test asserts is not a blind spot.
+    assert_eq!(tenant_cas(&db, tenant_b).await, 3);
+}
+
+// ---------------------------------------------------------------------------
+// C2 (SB-02, #930): the organization-wide CA list and get are bound to the
+// caller's tenant
+// ---------------------------------------------------------------------------
+
+/// Stores a CA row directly: `tenant_id` `None` is an organization CA, `Some`
+/// a tenant's signing CA. Returns its id.
+async fn stored_ca(db: &Surreal<TestDb>, org_id: Uuid, tenant_id: Option<Uuid>, cn: &str) -> Uuid {
+    use axiam_core::models::certificate::{KeyAlgorithm, StoreCaCertificate};
+    use axiam_core::repository::CaCertificateRepository;
+
+    let id = Uuid::new_v4();
+    axiam_db::SurrealCaCertificateRepository::new(db.clone())
+        .create(StoreCaCertificate {
+            id,
+            organization_id: org_id,
+            tenant_id,
+            parent_ca_id: None,
+            subject: format!("CN={cn}"),
+            public_cert_pem: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----".into(),
+            chain_pem: None,
+            fingerprint: format!("sha256:{id}"),
+            key_algorithm: KeyAlgorithm::Ed25519,
+            not_before: Utc::now() - Duration::minutes(1),
+            not_after: Utc::now() + Duration::days(300),
+            encrypted_private_key: Some(vec![1, 2, 3]),
+            key_custody: axiam_core::ca_keys::CaKeyCustody::Database,
+            key_locator: None,
+        })
+        .await
+        .unwrap();
+    id
+}
+
+/// The ids in a paginated CA list body.
+fn listed_ca_ids(body: &str) -> Vec<String> {
+    let v: serde_json::Value = serde_json::from_str(body).unwrap();
+    v["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no items in {body}"))
+        .iter()
+        .map(|c| c["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// `GET /organizations/{org}/ca-certificates` and `…/{id}` answer an ordinary
+/// tenant principal with the organization's CAs and its own tenant's signing
+/// CAs only; a sibling tenant's signing CA is neither listed nor readable by
+/// id. An organization principal sees what it reaches.
+#[actix_rt::test]
+async fn organization_ca_list_and_get_are_bound_to_the_callers_tenant() {
+    use actix_web::http::Method;
+
+    let (db, org_id, _tenant_id, _user_id, org_tenant) = setup_db().await;
+    let tenant_a = seeded_standard_tenant(&db, org_id, "tenant-a").await;
+    let tenant_b = seeded_standard_tenant(&db, org_id, "tenant-b").await;
+    let org_ca = stored_ca(&db, org_id, None, "Org Root").await;
+    let a_ca = stored_ca(&db, org_id, Some(tenant_a), "A Signing").await;
+    let b_ca = stored_ca(&db, org_id, Some(tenant_b), "B Signing").await;
+
+    let a_viewer = tenant_user(&db, tenant_a, "a-viewer", Some("viewer"), None).await;
+    let restricted = restricted_org_principal(&db, org_tenant, tenant_a).await;
+    let unrestricted =
+        org_principal_holding(&db, org_tenant, "org-all", &[("super-admin", None)]).await;
+
+    let auth = test_auth_config();
+    let app = real_authz_app!(db, auth);
+    let list_uri = format!("/api/v1/organizations/{org_id}/ca-certificates");
+    let get_uri = |id: Uuid| format!("/api/v1/organizations/{org_id}/ca-certificates/{id}");
+
+    // Tenant A's viewer.
+    let a_token = mint_token(&auth, a_viewer, tenant_a, org_id);
+    let (status, body) = call_org_route(&app, Method::GET, &list_uri, &a_token, None, None).await;
+    assert_eq!(status, 200, "{body}");
+    let ids = listed_ca_ids(&body);
+    assert!(
+        !ids.contains(&b_ca.to_string()),
+        "tenant B's signing CA is visible to tenant A's viewer: {body}"
+    );
+    assert!(
+        !body.contains("B Signing"),
+        "tenant B's CA subject leaked: {body}"
+    );
+    assert!(
+        ids.contains(&org_ca.to_string()),
+        "the organization CA stays visible: {body}"
+    );
+    assert!(
+        ids.contains(&a_ca.to_string()),
+        "A's own signing CA stays visible: {body}"
+    );
+    assert_eq!(ids.len(), 2, "exactly the org CA and A's: {body}");
+    // The count follows the filter, not the unfiltered table.
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["total"], 2, "total must not count the hidden row: {body}");
+
+    let (status, body) =
+        call_org_route(&app, Method::GET, &get_uri(b_ca), &a_token, None, None).await;
+    assert_eq!(
+        status, 404,
+        "a sibling's signing CA is not readable by id: {body}"
+    );
+    assert!(!body.contains("B Signing"), "{body}");
+    for visible in [org_ca, a_ca] {
+        let (status, body) =
+            call_org_route(&app, Method::GET, &get_uri(visible), &a_token, None, None).await;
+        assert_eq!(status, 200, "{body}");
+    }
+
+    // An organization principal restricted to tenant A: org CA and A's.
+    let r_token = mint_token(&auth, restricted, org_tenant, org_id);
+    let (status, body) =
+        call_org_route(&app, Method::GET, &list_uri, &r_token, Some(tenant_a), None).await;
+    assert_eq!(status, 200, "{body}");
+    let mut ids = listed_ca_ids(&body);
+    ids.sort();
+    let mut want = vec![org_ca.to_string(), a_ca.to_string()];
+    want.sort();
+    assert_eq!(
+        ids, want,
+        "a restricted org principal reaches A only: {body}"
+    );
+    let (status, _) = call_org_route(
+        &app,
+        Method::GET,
+        &get_uri(b_ca),
+        &r_token,
+        Some(tenant_a),
+        None,
+    )
+    .await;
+    assert_eq!(status, 404, "B's CA is outside the restricted reach");
+
+    // An unrestricted organization principal sees every CA.
+    let u_token = mint_token(&auth, unrestricted, org_tenant, org_id);
+    let (status, body) = call_org_route(&app, Method::GET, &list_uri, &u_token, None, None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(listed_ca_ids(&body).len(), 3, "all three CAs: {body}");
+    let (status, body) =
+        call_org_route(&app, Method::GET, &get_uri(b_ca), &u_token, None, None).await;
+    assert_eq!(status, 200, "{body}");
+}
+
+/// SB-02 review (R1): the CA list and get derive what the caller sees from
+/// the grant that answers `ca_certificates:list` / `:get`, not from the union
+/// reach of every assignment.
+///
+/// Two organization principals hold `super-admin` restricted to tenant A, and
+/// beside it a custom role that grants nothing — unscoped in one case, scoped
+/// to tenant B in the other. Acting in A, the permission check passes on the
+/// restricted `super-admin`; the union reach is the whole organization in the
+/// first case and {A, B} in the second. Neither grant that holds the action
+/// reaches B, so B's signing CA must stay hidden — as the sibling route
+/// `GET …/tenants/B/signing-cas` already refuses it (SB-01).
+#[actix_rt::test]
+async fn organization_ca_visibility_follows_the_grant_that_answered() {
+    use actix_web::http::Method;
+    use axiam_core::models::role::CreateRole;
+    use axiam_core::repository::RoleRepository;
+    use axiam_db::repository::SurrealRoleRepository;
+
+    let (db, org_id, _tenant_id, _user_id, org_tenant) = setup_db().await;
+    let tenant_a = seeded_standard_tenant(&db, org_id, "tenant-a").await;
+    let tenant_b = seeded_standard_tenant(&db, org_id, "tenant-b").await;
+    let org_ca = stored_ca(&db, org_id, None, "Org Root").await;
+    let a_ca = stored_ca(&db, org_id, Some(tenant_a), "A Signing").await;
+    let b_ca = stored_ca(&db, org_id, Some(tenant_b), "B Signing").await;
+
+    seed_tenant(&db, org_tenant).await;
+    SurrealRoleRepository::new(db.clone())
+        .create(CreateRole {
+            tenant_id: org_tenant,
+            name: "no-ca-read".into(),
+            description: "holds no permission".into(),
+            is_global: true,
+        })
+        .await
+        .unwrap();
+    let with_unscoped = org_principal_holding(
+        &db,
+        org_tenant,
+        "sa-a-plus-unscoped",
+        &[("super-admin", Some(vec![tenant_a])), ("no-ca-read", None)],
+    )
+    .await;
+    let with_b_scoped = org_principal_holding(
+        &db,
+        org_tenant,
+        "sa-a-plus-b-scoped",
+        &[
+            ("super-admin", Some(vec![tenant_a])),
+            ("no-ca-read", Some(vec![tenant_b])),
+        ],
+    )
+    .await;
+
+    let auth = test_auth_config();
+    let app = real_authz_app!(db, auth);
+    let list_uri = format!("/api/v1/organizations/{org_id}/ca-certificates");
+    let get_uri = |id: Uuid| format!("/api/v1/organizations/{org_id}/ca-certificates/{id}");
+
+    for (who, principal) in [
+        ("unscoped grant-less role", with_unscoped),
+        ("B-scoped grant-less role", with_b_scoped),
+    ] {
+        let token = mint_token(&auth, principal, org_tenant, org_id);
+        let (status, body) =
+            call_org_route(&app, Method::GET, &list_uri, &token, Some(tenant_a), None).await;
+        assert_eq!(status, 200, "{who}: {body}");
+        let mut ids = listed_ca_ids(&body);
+        ids.sort();
+        let mut want = vec![org_ca.to_string(), a_ca.to_string()];
+        want.sort();
+        assert_eq!(
+            ids, want,
+            "{who}: only the org CA and A's signing CA may be listed: {body}"
+        );
+        assert!(!body.contains("B Signing"), "{who}: {body}");
+
+        let (status, body) = call_org_route(
+            &app,
+            Method::GET,
+            &get_uri(b_ca),
+            &token,
+            Some(tenant_a),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 404,
+            "{who}: B's signing CA must not be readable by id: {body}"
+        );
+        assert!(!body.contains("B Signing"), "{who}: {body}");
+        for visible in [org_ca, a_ca] {
+            let (status, body) = call_org_route(
+                &app,
+                Method::GET,
+                &get_uri(visible),
+                &token,
+                Some(tenant_a),
+                None,
+            )
+            .await;
+            assert_eq!(status, 200, "{who}: {body}");
+        }
+    }
 }

@@ -919,10 +919,14 @@ async fn a_device_grant_token_never_spends_its_users_bucket() {
     let x = Principal::new(Uuid::new_v4(), Uuid::new_v4());
     let device = x.device_token(&auth);
 
+    // Refused `403` since the U-bundle review (H1): the legacy link pair takes
+    // a console sign-in only, and a device-grant token names a client. Before
+    // it, the session extractor refused it `401`. Either way: refused, never
+    // limited, never keyed on X.
     for i in 0..=PER_MIN {
         let got = status(&app, oidc_authorize(&device, peer(160 + i as u8))).await;
         assert_eq!(
-            got, 401,
+            got, 403,
             "the device token's request {i} is refused, not limited"
         );
     }
@@ -990,9 +994,16 @@ async fn a_client_token_with_a_live_session_spends_its_users_bucket() {
     );
     let x = Principal::new(Uuid::new_v4(), Uuid::new_v4());
     let relayed = x.client_token(&auth, session);
+    // Since the U-bundle review (H1) the legacy link pair refuses a token
+    // minted for an OAuth2 client (`403`): a relying party cannot link an
+    // identity to X. The limiter still sees X acting through it, so the
+    // refusals spend X's bucket exactly as the served requests did.
     for i in 0..PER_MIN {
         let got = status(&app, oidc_authorize(&relayed, peer(200 + i as u8))).await;
-        assert_eq!(got, 400, "the relying party's request {i} for X is served");
+        assert_eq!(
+            got, 403,
+            "the relying party's request {i} for X is refused: not a console sign-in"
+        );
     }
     assert_eq!(
         status(

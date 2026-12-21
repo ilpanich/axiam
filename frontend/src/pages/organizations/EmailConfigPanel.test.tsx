@@ -252,7 +252,7 @@ describe("TenantEmailConfigPanel", () => {
           from_name: "Tenant Co",
           from_email: "hello@tenant.example",
           reply_to: null,
-        }
+        }, { headers: { "X-Axiam-Tenant": "t1" } }
       )
     );
   });
@@ -283,7 +283,7 @@ describe("TenantEmailConfigPanel", () => {
           from_name: "Tenant Co",
           from_email: "hello@tenant.example",
           reply_to: "support@tenant.example",
-        }
+        }, { headers: { "X-Axiam-Tenant": "t1" } }
       )
     );
   });
@@ -311,7 +311,7 @@ describe("TenantEmailConfigPanel", () => {
     renderWithProviders(<TenantEmailConfigPanel tenantId="t-other" />);
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      /Could not load this tenant's email overrides/
+      /Could not load this tenant.s email overrides/
     );
     expect(
       screen.queryByRole("button", { name: "Save Overrides" })
@@ -330,7 +330,7 @@ describe("TenantEmailConfigPanel", () => {
     await waitFor(() =>
       expect(apiMock.put).toHaveBeenCalledWith(
         "/api/v1/tenants/t1/email-config",
-        {}
+        {}, { headers: { "X-Axiam-Tenant": "t1" } }
       )
     );
   });
@@ -375,7 +375,7 @@ describe("TenantEmailConfigPanel", () => {
     );
 
     expect(apiMock.post).toHaveBeenCalledWith(
-      "/api/v1/tenants/t1/email-config/test"
+      "/api/v1/tenants/t1/email-config/test", undefined, { headers: { "X-Axiam-Tenant": "t1" } }
     );
     expect(await screen.findByRole("status")).toHaveTextContent(
       /resend accepted a message to admin@example.com/
@@ -632,7 +632,7 @@ describe("TenantEmailConfigPanel — provider override and failures", () => {
             password: "tenant-secret",
             starttls: true,
           },
-        }
+        }, { headers: { "X-Axiam-Tenant": "t1" } }
       )
     );
   });
@@ -686,7 +686,7 @@ describe("TenantEmailConfigPanel — provider override and failures", () => {
     await waitFor(() =>
       expect(apiMock.put).toHaveBeenCalledWith(
         "/api/v1/tenants/t1/email-config",
-        { provider: { kind: "postmark", api_key: "pm_token", api_url: null } }
+        { provider: { kind: "postmark", api_key: "pm_token", api_url: null } }, { headers: { "X-Axiam-Tenant": "t1" } }
       )
     );
   });
@@ -751,7 +751,7 @@ describe("TenantEmailConfigPanel — provider override and failures", () => {
     await waitFor(() =>
       expect(apiMock.put).toHaveBeenCalledWith(
         "/api/v1/tenants/t1/email-config",
-        { enabled: false }
+        { enabled: false }, { headers: { "X-Axiam-Tenant": "t1" } }
       )
     );
   });
@@ -771,7 +771,7 @@ describe("TenantEmailConfigPanel — provider override and failures", () => {
 
     await waitFor(() =>
       expect(apiMock.delete).toHaveBeenCalledWith(
-        "/api/v1/tenants/t1/email-config"
+        "/api/v1/tenants/t1/email-config", { headers: { "X-Axiam-Tenant": "t1" } }
       )
     );
     // The toggles re-arm: nothing is overridden any more.

@@ -1593,6 +1593,46 @@ mod tests {
         }
     }
 
+    /// C1 (#929): the organization scope guards re-ask a handler's action
+    /// where the act lands — in the tenant a path names, or in the
+    /// organization's own scope — after the handler asked it in the
+    /// `X-Axiam-Tenant` tenant. Each of those is a different question about
+    /// the same subject and action, and the cache must keep them apart: an
+    /// allow answered in tenant A must never be served for tenant B, nor for
+    /// the organization scope.
+    #[test]
+    fn the_acting_tenant_and_the_subject_scope_are_part_of_the_key() {
+        let cache = DecisionCache::new(cfg(Duration::from_secs(60), 100));
+        let (a, b, o) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let admin = Uuid::new_v4();
+        let mut in_a = org_req(a, o, admin, "tenants:export_audit");
+        in_a.resource_id = Uuid::nil();
+        cache.insert(&in_a, AccessDecision::Allow);
+
+        let in_b = AccessRequest {
+            tenant_id: b,
+            ..in_a.clone()
+        };
+        assert!(cache.get(&in_b).is_none(), "A's allow served for B");
+
+        // The organization-scope re-check: acting tenant O, grants read as
+        // an ordinary subject of O.
+        let in_org = AccessRequest {
+            tenant_id: o,
+            subject_scope: SubjectScope::Tenant,
+            ..in_a.clone()
+        };
+        assert!(cache.get(&in_org).is_none(), "A's allow served for O");
+        // Same acting tenant, different subject scope: still distinct.
+        let in_org_as_org = AccessRequest {
+            tenant_id: o,
+            ..in_a.clone()
+        };
+        cache.insert(&in_org_as_org, AccessDecision::Allow);
+        assert!(cache.get(&in_org).is_none(), "scope ignored by the key");
+        assert_eq!(cache.get(&in_a), Some(AccessDecision::Allow));
+    }
+
     /// The probe of R112-04: an organization principal's allow about member
     /// tenant X, whose grants live in the organization tenant O (another
     /// stripe), is dropped by a flush of O, and an insert read before it is

@@ -3538,7 +3538,11 @@ async fn totp_enrolment_and_an_mfa_reset_are_credential_changes() {
     let (status, text) = send(
         &app,
         request(Method::POST, "/api/v1/auth/mfa/confirm", Some(&token))
-            .set_json(json!({"totp_code": totp.generate_current().to_string()})),
+            // SB-08 / wave-3 H1: every self enrolment carries the step-up.
+            .set_json(json!({
+                "totp_code": totp.generate_current().to_string(),
+                "current_password": test_password(),
+            })),
     )
     .await;
     assert_eq!(status, 200, "{text}");
@@ -3611,7 +3615,9 @@ async fn deleting_a_passkey_reports_a_fido2_credential_change_with_its_aaguid() 
                 Method::DELETE,
                 &format!("/api/v1/users/{user}/mfa-methods/{id}"),
                 Some(&token),
-            ),
+            )
+            // A self-service delete carries the step-up (SB-08).
+            .set_json(json!({ "current_password": test_password() })),
         )
         .await;
         assert_eq!(status, 204);
@@ -3631,7 +3637,8 @@ async fn deleting_a_passkey_reports_a_fido2_credential_change_with_its_aaguid() 
             Method::DELETE,
             &format!("/api/v1/users/{user}/mfa-methods/{}", Uuid::new_v4()),
             Some(&token),
-        ),
+        )
+        .set_json(json!({ "current_password": test_password() })),
     )
     .await;
     assert_eq!(status, 404);

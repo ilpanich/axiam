@@ -11,7 +11,16 @@ use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::handle::DbHandle;
-use crate::helpers::{CountRow, paginate, take_first_or_not_found};
+use crate::helpers::{CountRow, classify_write_error, paginate, take_first_or_not_found};
+
+/// `THROW`n by the organization delete when no such organization is stored.
+const ORGANIZATION_GONE: &str = "organization not found";
+
+/// `THROW`n by the organization delete while a tenant of the organization is
+/// live (SB-13, N2, D-2); also the reason of the `409` it answers.
+pub const ORGANIZATION_HAS_TENANTS: &str = "this organization still has tenants. Delete each \
+     tenant first (DELETE /api/v1/organizations/{org_id}/tenants/{tenant_id}, after its \
+     audit export), then delete the organization";
 
 /// DB-side row struct for queries where the UUID is already known.
 #[derive(Debug, SurrealValue)]
@@ -59,6 +68,83 @@ impl<C: Connection> SurrealOrganizationRepository<C> {
     pub fn new(db: impl Into<DbHandle<C>>) -> Self {
         let db = db.into();
         Self { db }
+    }
+
+    /// Mark the organization as being deleted (wave-4 review of SB-13, L1),
+    /// before the delete revokes anything: from this commit on no tenant is
+    /// created in it ([`crate::repository::ORGANIZATION_BEING_DELETED`]).
+    ///
+    /// Refused as the delete itself is, in the same transaction as the mark:
+    /// [`AxiamError::Conflict`](axiam_core::error::AxiamError::Conflict) while a
+    /// tenant other than the scope is live, `NotFound` when no such
+    /// organization is stored. Idempotent: a retried delete marks again and
+    /// keeps the first stamp. A failed delete clears it with
+    /// [`Self::abort_delete`].
+    ///
+    /// # Errors
+    ///
+    /// The refusals above, or a datastore failure.
+    pub async fn begin_delete(&self, id: Uuid) -> AxiamResult<()> {
+        let query = format!(
+            "BEGIN TRANSACTION; \
+             LET $org = (SELECT VALUE meta::id(id) FROM type::record('organization', $id)); \
+             IF array::len($org) = 0 {{ THROW '{ORGANIZATION_GONE}'; }}; \
+             LET $live = (SELECT VALUE meta::id(id) FROM tenant \
+                 WHERE organization_id = $id AND deleted_at = NONE \
+                   AND (kind = NONE OR kind != 'organization') LIMIT 1); \
+             IF array::len($live) > 0 {{ THROW '{ORGANIZATION_HAS_TENANTS}'; }}; \
+             UPDATE type::record('organization', $id) \
+                 SET deleting_at = deleting_at ?? time::now(); \
+             COMMIT TRANSACTION;"
+        );
+        let mut result = self
+            .db
+            .current()
+            .query(query)
+            .bind(("id", id.to_string()))
+            .await
+            .map_err(DbError::from)?;
+        let errors = result.take_errors();
+        if errors.is_empty() {
+            return Ok(());
+        }
+        let combined = errors
+            .into_values()
+            .map(|e| e.to_string())
+            .collect::<Vec<_>>()
+            .join("; ");
+        if combined.contains(ORGANIZATION_GONE) {
+            return Err(DbError::NotFound {
+                entity: "organization".into(),
+                id: id.to_string(),
+            }
+            .into());
+        }
+        if combined.contains(ORGANIZATION_HAS_TENANTS) {
+            return Err(axiam_core::error::AxiamError::Conflict {
+                reason: ORGANIZATION_HAS_TENANTS.into(),
+            });
+        }
+        Err(classify_write_error(combined, "organization").into())
+    }
+
+    /// Clear the mark [`Self::begin_delete`] set, after a delete that failed
+    /// before it removed the organization, so tenants can be created again.
+    /// A no-op for an organization that is not marked or no longer stored.
+    ///
+    /// # Errors
+    ///
+    /// A datastore failure.
+    pub async fn abort_delete(&self, id: Uuid) -> AxiamResult<()> {
+        self.db
+            .current()
+            .query("UPDATE type::record('organization', $id) SET deleting_at = NONE")
+            .bind(("id", id.to_string()))
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(|e| classify_write_error(e, "organization"))?;
+        Ok(())
     }
 }
 
@@ -198,25 +284,104 @@ impl<C: Connection> OrganizationRepository for SurrealOrganizationRepository<C> 
         })
     }
 
+    /// Delete the organization (SB-13, N2, D-2): refused while any tenant of
+    /// it is live, and otherwise, in one transaction, the organization's own
+    /// scope is tombstoned as a tenant deletion tombstones a tenant
+    /// ([`super::tenant::TOMBSTONE_STATEMENTS`]), the organization-level CA
+    /// rows are deleted, and the organization row last.
+    ///
+    /// * The refusal is decided inside the transaction, so a tenant created
+    ///   after the caller's own check still holds the delete back:
+    ///   [`AxiamError::Conflict`](axiam_core::error::AxiamError::Conflict),
+    ///   with nothing written. A tombstoned tenant (deleted, awaiting its
+    ///   purge) is not live and does not count; neither does the scope.
+    /// * The scope holds every organization principal. Its tombstone ends
+    ///   their sessions and refresh tokens, revokes its SCIM tokens,
+    ///   certificates and signing CAs, and takes it out of every read, so
+    ///   every door refuses its credentials as a deleted tenant's (SB-03, C3).
+    ///   The cleanup job's `tenant_purge` sweep then removes its rows.
+    /// * An organization-level CA (no `tenant_id`) leaves the database, and so
+    ///   the mTLS trust store, with the organization. The handler revokes each
+    ///   one first through the CA service, which releases its key at its
+    ///   custodian. A tenant's signing CA rows are the tenant purge's: it
+    ///   keeps a revoked one until it expires.
+    /// * The organization's own configuration goes with it, as a tenant's goes
+    ///   with the tenant: its email configuration (which holds the credential
+    ///   of a mail provider outside AXIAM), email templates and security
+    ///   settings.
     async fn delete(&self, id: Uuid) -> AxiamResult<()> {
-        let result = self
+        // The organization's own scope, if it has one. It is created with the
+        // organization and never afterwards, so reading it outside the
+        // transaction races nothing.
+        let scope: Vec<String> = self
             .db
             .current()
-            .query("DELETE type::record('organization', $id) RETURN BEFORE")
+            .query(
+                "SELECT VALUE meta::id(id) FROM tenant \
+                 WHERE organization_id = $id AND kind = 'organization' \
+                   AND deleted_at = NONE",
+            )
             .bind(("id", id.to_string()))
             .await
-            .map_err(DbError::from)?;
-
-        let mut result = result
+            .map_err(DbError::from)?
             .check()
-            .map_err(|e| DbError::Migration(e.to_string()))?;
-        let rows: Vec<OrganizationRow> = result.take(0).map_err(DbError::from)?;
-        if rows.is_empty() {
-            return Err(DbError::NotFound {
-                entity: "organization".into(),
-                id: id.to_string(),
+            .map_err(DbError::from)?
+            .take(0)
+            .map_err(DbError::from)?;
+        let scope = scope.into_iter().next();
+        let tombstone = if scope.is_some() {
+            super::tenant::TOMBSTONE_STATEMENTS
+        } else {
+            ""
+        };
+
+        let query = format!(
+            "BEGIN TRANSACTION; \
+             LET $org = (SELECT VALUE meta::id(id) FROM type::record('organization', $id)); \
+             IF array::len($org) = 0 {{ THROW '{ORGANIZATION_GONE}'; }}; \
+             LET $live = (SELECT VALUE meta::id(id) FROM tenant \
+                 WHERE organization_id = $id AND deleted_at = NONE \
+                   AND (kind = NONE OR kind != 'organization') LIMIT 1); \
+             IF array::len($live) > 0 {{ THROW '{ORGANIZATION_HAS_TENANTS}'; }}; \
+             {tombstone} \
+             DELETE ca_certificate WHERE organization_id = $id AND tenant_id = NONE; \
+             DELETE email_config WHERE scope = 'org' AND scope_id = $id; \
+             DELETE email_template WHERE scope = 'org' AND scope_id = $id; \
+             DELETE security_settings WHERE scope = 'org' AND scope_id = $id; \
+             DELETE type::record('organization', $id); \
+             COMMIT TRANSACTION;"
+        );
+        let mut result = self
+            .db
+            .current()
+            .query(query)
+            .bind(("id", id.to_string()))
+            .bind(("tombstone_id", scope.unwrap_or_default()))
+            .await
+            .map_err(DbError::from)?;
+        let errors = result.take_errors();
+        if !errors.is_empty() {
+            let combined = errors
+                .into_values()
+                .map(|e| e.to_string())
+                .collect::<Vec<_>>()
+                .join("; ");
+            // The refusals first: the statements after a THROW report "not
+            // executed due to a failed transaction", which is also a
+            // write-conflict marker.
+            if combined.contains(ORGANIZATION_GONE) {
+                return Err(DbError::NotFound {
+                    entity: "organization".into(),
+                    id: id.to_string(),
+                }
+                .into());
             }
-            .into());
+            if combined.contains(ORGANIZATION_HAS_TENANTS) {
+                return Err(axiam_core::error::AxiamError::Conflict {
+                    reason: ORGANIZATION_HAS_TENANTS.into(),
+                });
+            }
+            return Err(classify_write_error(combined, "organization").into());
         }
         crate::repository::tenant::bump_tenant_generation();
         Ok(())

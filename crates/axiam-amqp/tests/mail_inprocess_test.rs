@@ -15,8 +15,9 @@ use axiam_core::repository::{
     AuditLogFilter, AuditLogRepository, EmailConfigRepository, MailPublisher, Pagination,
 };
 use axiam_db::{
-    SurrealAuditLogRepository, SurrealEmailConfigRepository, SurrealEmailTemplateRepository,
-    SurrealOrganizationRepository, SurrealTenantRepository, SurrealUserRepository,
+    SurrealAccountLockReportRepository, SurrealAuditLogRepository, SurrealEmailConfigRepository,
+    SurrealEmailTemplateRepository, SurrealOrganizationRepository, SurrealTenantRepository,
+    SurrealUserRepository,
 };
 use axiam_email::EmailEgress;
 use chrono::Utc;
@@ -110,6 +111,7 @@ async fn a_failing_message_is_retried_in_process_then_leaves_one_audit_row() {
         SurrealEmailTemplateRepository::new(db.clone()),
         SurrealTenantRepository::new(db.clone()),
         SurrealOrganizationRepository::new(db.clone()),
+        SurrealAccountLockReportRepository::new(db.clone()),
         // The production schedule is 10 s doubling; a millisecond here.
         |_attempt| Duration::from_millis(5),
     );

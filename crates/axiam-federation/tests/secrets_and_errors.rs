@@ -151,6 +151,19 @@ fn error_maps_to_expected_axiam_variants() {
         (FederationError::ProvisioningFailed("m".into()), |e| {
             matches!(e, AxiamError::Internal(_))
         }),
+        // U-2a: an existing local account is a 409 the person can act on.
+        (FederationError::ProvisioningConflict("m".into()), |e| {
+            matches!(e, AxiamError::Conflict { reason }
+                if reason == axiam_federation::error::UNLINKED_ACCOUNT_MESSAGE)
+        }),
+        (FederationError::TenantSuspended, |e| {
+            matches!(e, AxiamError::TenantSuspended)
+        }),
+        // SB-03 review: a tenant deleted mid-sign-in is the uniform 401.
+        (FederationError::TenantGone, |e| {
+            matches!(e, AxiamError::AuthenticationFailed { reason }
+                if reason == "invalid federation request")
+        }),
     ];
     for (fed_err, check) in cases {
         // Display must be non-empty.

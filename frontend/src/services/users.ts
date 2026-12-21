@@ -119,6 +119,12 @@ export interface CreateUserPayload {
 
 export interface UpdateUserPayload {
   email?: string;
+  /**
+   * Step-up (SB-08): required by the server when a user changes their OWN
+   * email address, as `change_password` requires it. An administrator editing
+   * another user sends none.
+   */
+  current_password?: string;
   /** UI-only convenience; routed into `metadata.display_name` by the service. */
   display_name?: string;
   /** Backend `UserStatus`, e.g. "Active" / "Inactive". */
@@ -213,13 +219,25 @@ export const userService = {
       .get<MfaMethod[] | { items: MfaMethod[] }>(`/api/v1/users/${userId}/mfa-methods`)
       .then((r) => unwrapList(r.data)),
 
-  deleteMfaMethod: (userId: string, methodId: string): Promise<void> =>
-    api
-      .delete(`/api/v1/users/${userId}/mfa-methods/${methodId}`)
-      .then(() => undefined),
+  /**
+   * `currentPassword` is the step-up (SB-08) the server requires when the
+   * caller removes a factor from their OWN account; an administrator acting on
+   * another user sends none.
+   */
+  deleteMfaMethod: (userId: string, methodId: string, currentPassword?: string): Promise<void> =>
+    (currentPassword
+      ? api.delete(`/api/v1/users/${userId}/mfa-methods/${methodId}`, {
+          data: { current_password: currentPassword },
+        })
+      : api.delete(`/api/v1/users/${userId}/mfa-methods/${methodId}`)
+    ).then(() => undefined),
 
-  resetMfa: (userId: string): Promise<void> =>
-    api.post(`/api/v1/users/${userId}/reset-mfa`).then(() => undefined),
+  /** `currentPassword`: as for {@link userService.deleteMfaMethod}. */
+  resetMfa: (userId: string, currentPassword?: string): Promise<void> =>
+    (currentPassword
+      ? api.post(`/api/v1/users/${userId}/reset-mfa`, { current_password: currentPassword })
+      : api.post(`/api/v1/users/${userId}/reset-mfa`)
+    ).then(() => undefined),
 
   /**
    * T-254 — the sessions a user holds, newest first, each carrying the

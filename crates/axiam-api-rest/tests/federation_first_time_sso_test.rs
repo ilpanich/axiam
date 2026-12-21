@@ -570,8 +570,9 @@ async fn start_mock_idp() -> (MockServer, TestKeys, &'static str) {
 /// Full happy path through the AUTHENTICATED (account-linking)
 /// `/api/v1/federation/oidc/authorize` + `/api/v1/federation/oidc/callback`
 /// endpoints: builds the authorize URL (persisting server-side state/nonce
-/// via `FederationLoginState`), then the callback consumes that state,
-/// round-trips the mock IdP, and provisions a new user.
+/// via `FederationLoginState`, bound to the caller), then the callback
+/// consumes that state, round-trips the mock IdP, and links the identity to
+/// the caller (U-2b) — it no longer provisions a new user.
 #[actix_rt::test]
 async fn oidc_authorize_and_callback_authenticated_happy_path() {
     let (db, org_id, tenant_id) = setup_db().await;
@@ -614,7 +615,8 @@ async fn oidc_authorize_and_callback_authenticated_happy_path() {
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(json!({
             "config_id": config_id,
-            "redirect_uri": "https://rp.example.com/cb",
+            "redirect_uri": "https://spa.example.com/auth/sso/callback",
+            "current_password": "password12345",
             "state": "client-state-1",
             "nonce": client_supplied_nonce,
         }))
@@ -626,6 +628,10 @@ async fn oidc_authorize_and_callback_authenticated_happy_path() {
         "authenticated oidc/authorize must succeed"
     );
     let authorize_body: serde_json::Value = test::read_body_json(authorize_resp).await;
+    // U-bundle review L4: the state is the server's, returned to the caller;
+    // the caller's own value is ignored.
+    let server_state = authorize_body["state"].as_str().unwrap().to_owned();
+    assert_ne!(server_state, "client-state-1");
     let authorize_url = authorize_body["url"].as_str().unwrap();
     let parsed = url::Url::parse(authorize_url).expect("valid authorize URL");
     // T-04-31: the client-supplied nonce is never used — a fresh server-side
@@ -668,8 +674,8 @@ async fn oidc_authorize_and_callback_authenticated_happy_path() {
         .set_json(json!({
             "config_id": config_id,
             "code": "auth-code",
-            "redirect_uri": "https://rp.example.com/cb",
-            "state": "client-state-1",
+            "redirect_uri": "https://spa.example.com/auth/sso/callback",
+            "state": server_state,
             "nonce": client_supplied_nonce,
         }))
         .to_request();
@@ -680,8 +686,16 @@ async fn oidc_authorize_and_callback_authenticated_happy_path() {
         "authenticated oidc/callback must succeed"
     );
     let callback_body: serde_json::Value = test::read_body_json(callback_resp).await;
-    assert_eq!(callback_body["newly_provisioned"].as_bool(), Some(true));
-    assert!(callback_body.get("user_id").is_some());
+    // U-2b: the authenticated pair links the provider identity to the
+    // CALLER. It used to provision a brand-new user for whoever the provider
+    // vouched for and hand back that user's id — an authenticated
+    // account-linking endpoint that linked to somebody else.
+    assert_eq!(callback_body["newly_provisioned"].as_bool(), Some(false));
+    assert_eq!(
+        callback_body["user_id"].as_str(),
+        Some(admin_user_id.to_string().as_str()),
+        "the identity is linked to the caller"
+    );
     assert!(callback_body.get("federation_link_id").is_some());
 }
 
@@ -771,13 +785,16 @@ async fn oidc_callback_authenticated_propagates_idp_token_error() {
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(json!({
             "config_id": config_id,
-            "redirect_uri": "https://rp.example.com/cb",
+            "redirect_uri": "https://spa.example.com/auth/sso/callback",
+            "current_password": "password12345",
             "state": "client-state-err",
             "nonce": Uuid::new_v4().to_string(),
         }))
         .to_request();
     let authorize_resp = test::call_service(&app, authorize_req).await;
     assert_eq!(authorize_resp.status().as_u16(), 200);
+    let authorize_body: serde_json::Value = test::read_body_json(authorize_resp).await;
+    let server_state = authorize_body["state"].as_str().unwrap().to_owned();
 
     let callback_req = test::TestRequest::post()
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
@@ -788,8 +805,8 @@ async fn oidc_callback_authenticated_propagates_idp_token_error() {
         .set_json(json!({
             "config_id": config_id,
             "code": "auth-code",
-            "redirect_uri": "https://rp.example.com/cb",
-            "state": "client-state-err",
+            "redirect_uri": "https://spa.example.com/auth/sso/callback",
+            "state": server_state,
             "nonce": Uuid::new_v4().to_string(),
         }))
         .to_request();
@@ -857,7 +874,8 @@ async fn oidc_authorize_authenticated_rejects_disabled_config() {
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(json!({
             "config_id": config_id,
-            "redirect_uri": "https://rp.example.com/cb",
+            "redirect_uri": "https://spa.example.com/auth/sso/callback",
+            "current_password": "password12345",
             "state": "some-state",
             "nonce": Uuid::new_v4().to_string(),
         }))
@@ -929,7 +947,8 @@ async fn oidc_authorize_authenticated_rejects_cross_tenant_config() {
         .insert_header(("X-CSRF-Token", CSRF_TOKEN))
         .set_json(json!({
             "config_id": config_id,
-            "redirect_uri": "https://rp.example.com/cb",
+            "redirect_uri": "https://spa.example.com/auth/sso/callback",
+            "current_password": "password12345",
             "state": "some-state",
             "nonce": Uuid::new_v4().to_string(),
         }))
@@ -1082,6 +1101,26 @@ enum IdTokenSigner {
 /// `/oidc/callback` — with the tenant suspended between start and callback
 /// when `suspended`.
 async fn run_oidc_callback(suspended: bool, signer: IdTokenSigner) -> CallbackOutcome {
+    run_oidc_callback_as(suspended, signer, "suspended-sso-user@example.com").await
+}
+
+/// [`run_oidc_callback`] for an IdP that asserts `email` for the subject.
+async fn run_oidc_callback_as(
+    suspended: bool,
+    signer: IdTokenSigner,
+    email: &str,
+) -> CallbackOutcome {
+    run_oidc_callback_with_local(suspended, signer, email, None).await
+}
+
+/// [`run_oidc_callback_as`], with one more local account `(username, email)`
+/// in the tenant before the sign-in.
+async fn run_oidc_callback_with_local(
+    suspended: bool,
+    signer: IdTokenSigner,
+    email: &str,
+    local: Option<(&str, &str)>,
+) -> CallbackOutcome {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
     let admin_token = mint_token(
@@ -1090,6 +1129,18 @@ async fn run_oidc_callback(suspended: bool, signer: IdTokenSigner) -> CallbackOu
         tenant_id,
         org_id,
     );
+    if let Some((username, local_email)) = local {
+        SurrealUserRepository::new(db.clone())
+            .create(CreateUser {
+                tenant_id,
+                username: username.into(),
+                email: local_email.into(),
+                password: "password12345".into(),
+                metadata: None,
+            })
+            .await
+            .unwrap();
+    }
 
     let idp = MockServer::start().await;
     let issuer = idp.uri();
@@ -1180,7 +1231,7 @@ async fn run_oidc_callback(suspended: bool, signer: IdTokenSigner) -> CallbackOu
             "exp": now + 3600,
             "iat": now,
             "nonce": nonce,
-            "email": "suspended-sso-user@example.com",
+            "email": email,
         }),
         &signing_key,
         "mock-idp-kid",
@@ -1471,4 +1522,112 @@ async fn an_unverified_social_callback_answers_alike_for_a_suspended_and_an_acti
             (0, 0, 0)
         );
     }
+}
+
+/// U-2a — a first sign-in through a provider whose verified email already
+/// belongs to a local account is a conflict the person can act on (409 with the
+/// reason), not a server error. It creates no user, no link and no session.
+#[actix_rt::test]
+async fn a_first_federated_sign_in_for_an_existing_local_email_is_a_409_not_a_500() {
+    // `admin@example.com` is the fixture's local administrator.
+    let out = run_oidc_callback_as(false, IdTokenSigner::Idp, "admin@example.com").await;
+
+    assert_eq!(out.status, 409, "body: {}", out.body);
+    assert_eq!(out.body["error"], "conflict");
+    let message = out.body["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("not linked") && message.contains("password"),
+        "the message must say what to do: {message}"
+    );
+    assert!(
+        !message.contains("admin@example.com"),
+        "the message must not echo the account: {message}"
+    );
+    assert!(!out.sets_session);
+    assert_eq!((out.users, out.federation_links), (0, 0));
+}
+
+/// Review L6 — a first sign-in whose mapped USERNAME is a local account's, but
+/// whose verified email is nobody's, is not the "already have an account"
+/// case: there is no account to link. It is provisioned under a unique
+/// fallback username instead of being told to sign in with a password it
+/// does not have.
+#[actix_rt::test]
+async fn a_first_sign_in_whose_username_alone_is_taken_is_provisioned_under_a_unique_name() {
+    // The default mapping takes the username from the email; the local account
+    // has that string as its USERNAME and a different email.
+    let out = run_oidc_callback_with_local(
+        false,
+        IdTokenSigner::Idp,
+        "newcomer@example.com",
+        Some(("newcomer@example.com", "someone-else@example.com")),
+    )
+    .await;
+
+    assert_eq!(out.status, 200, "body: {}", out.body);
+    assert!(out.sets_session);
+    // The local account and the newly provisioned one (the count leaves the
+    // fixture's administrator out).
+    assert_eq!((out.users, out.federation_links), (2, 1));
+}
+
+/// U-2a — the redirect / callback URLs an operator registers at a provider come
+/// from the server, built from the effective issuer and `SSO_SPA_ORIGINS`.
+#[actix_rt::test]
+async fn the_callback_urls_are_built_by_the_server_from_issuer_and_spa_origins() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = AuthConfig {
+        oauth2_issuer_url: "https://iam.example.com".into(),
+        ..test_auth_config()
+    };
+    let admin_token = mint_token(
+        &auth,
+        create_admin_user(&db, tenant_id).await,
+        tenant_id,
+        org_id,
+    );
+    let app = test_app!(db, auth, Arc::new(JwksCache::new_allow_private_networks()));
+
+    let resp = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri("/api/v1/federation-configs/callback-urls")
+            .insert_header(("Authorization", format!("Bearer {admin_token}")))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 200);
+    let body: serde_json::Value = test::read_body_json(resp).await;
+
+    assert_eq!(
+        body["spa_callback_urls"],
+        json!([
+            "https://iam.example.com/auth/sso/callback",
+            "https://spa.example.com/auth/sso/callback"
+        ])
+    );
+    assert_eq!(
+        body["oidc_form_post_url"],
+        "https://iam.example.com/api/v1/auth/federation/oidc/callback/form"
+    );
+    if cfg!(feature = "saml") {
+        assert_eq!(
+            body["saml_acs_url"],
+            "https://iam.example.com/api/v1/auth/federation/saml/acs/form"
+        );
+    } else {
+        assert!(body["saml_acs_url"].is_null());
+    }
+
+    // Not a config id: `/federation-configs/{id}` must not capture the path.
+    let anon = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri("/api/v1/federation-configs/callback-urls")
+            .to_request(),
+    )
+    .await;
+    assert_eq!(anon.status().as_u16(), 401);
 }

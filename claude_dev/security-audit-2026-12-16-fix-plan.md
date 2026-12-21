@@ -1,11 +1,54 @@
 # Fix plan — security audit of 2026-12-16
 
-> **Status: IN PROGRESS (started 2026-12-17).** Source report:
-> [`security-audit-2026-12-16.md`](security-audit-2026-12-16.md). As each task
-> lands, add an `EXECUTED` block at the head of its section (what shipped, which
-> tests went in, what the plan did not anticipate), in the form
+> **Status: EXECUTED (2026-12-21; started 2026-12-17).** Source report:
+> [`security-audit-2026-12-16.md`](security-audit-2026-12-16.md). Every task
+> has an `EXECUTED` block at the head of its section (what shipped, which tests
+> went in, what the plan did not anticipate), in the form
 > [`security-audit-2026-11-14-fix-plan.md`](security-audit-2026-11-14-fix-plan.md)
-> uses.
+> uses. The wrap-up (§6) is recorded at the end of §6; the work this round
+> deferred is in [`security-next-round-plan.md`](security-next-round-plan.md).
+
+### Lead outcomes
+
+One row per lead task. "Fixed" means the regression test was observed failing
+on the unfixed code and passing after the fix (§5.1), unless the row says the
+lead was confirmed by inspection (the workflow and documentation leads, which
+have no executable test). Issues in `ilpanich/axiam` unless another repository
+is named; commits are on this branch for `axiam` and on each SDK repository's
+remediation branch otherwise. Commits after the first are review-gate
+follow-ups.
+
+| Task | Lead | Outcome | Issue | Commits |
+|---|---|---|---|---|
+| SB-08 | N1 | Fixed (D-1: step-up and verified address); wave-3 H1 and O-7/O-7b/O-7c follow-ups | [#939](https://github.com/ilpanich/axiam/issues/939) | `1c3c6d7`, `4c82ca1`; O-7 `30c6f9b`, `be2fde8`, `c0c41f6` |
+| SB-09 | N4 | Fixed (D-5) | [#940](https://github.com/ilpanich/axiam/issues/940) | `212af81` |
+| SB-10 | N5 | Fixed | [#941](https://github.com/ilpanich/axiam/issues/941) | `a7618af`, `4c82ca1` |
+| SB-11 | N23 | Half (a) fixed; half (b) **blocked: directory matching rule** — whether AD or OpenLDAP treat ignorable, width-variant or combining spellings as the same name is decided outside the repository; the owner-side directory searches of the report's validation plan have not been run | [#942](https://github.com/ilpanich/axiam/issues/942) | `385083f`, `4c82ca1` |
+| SB-12 | N24 | Fixed | [#943](https://github.com/ilpanich/axiam/issues/943) | `ef2ffe7` |
+| SB-13 | N2 | Fixed (D-2: refuse with 409 while tenants exist) | [#947](https://github.com/ilpanich/axiam/issues/947) | `54bdb72`, `ba3d2dd` |
+| SB-14 | N12, N13, N14 | Fixed, all three reproduced separately | [#948](https://github.com/ilpanich/axiam/issues/948), [#949](https://github.com/ilpanich/axiam/issues/949), [#950](https://github.com/ilpanich/axiam/issues/950) | `64e3f35`, `ba3d2dd` |
+| SB-15 | N15 | Fixed | [#951](https://github.com/ilpanich/axiam/issues/951) | `5141e02`, `ba3d2dd` |
+| SB-16 | N3 | Fixed; wave-5 F1, F2 and F5 extend it | [#952](https://github.com/ilpanich/axiam/issues/952) | `e61fd71`, `5e43ea3` |
+| SB-17 | N16 | Fixed (validated at the extractor, not by an end-to-end HTTP replay) | [#953](https://github.com/ilpanich/axiam/issues/953) | `c6feec2` |
+| SB-18 | N17 | Fixed (D-3); first-party `/auth/*` and mTLS device sign-in carried to the next round | [#954](https://github.com/ilpanich/axiam/issues/954) | `6c0a70a`, `5e43ea3` |
+| SB-19 | N18 | Fixed; wave-5 F6 adds `userinfo_endpoint` | [#955](https://github.com/ilpanich/axiam/issues/955) | `cc25f76`, `5e43ea3` |
+| SB-20 | N19 | Fixed, both halves; wave-5 F4 follow-ups | [#956](https://github.com/ilpanich/axiam/issues/956) | `5ed892c`, `5e43ea3` |
+| SB-21 | N7 | Local half fixed; Vault half **blocked: no Vault binary** — no `vault` binary here, so whether Vault's `sign-verbatim` copies CSR extensions into the leaf, and whether real Vault output fits the inferred leaf-profile list, is unmeasured (owner-side, maintainer decision of 2026-12-20) | [#957](https://github.com/ilpanich/axiam/issues/957) | `1c940c1`, `5e43ea3` |
+| SB-22 | N25 | Fixed | [#958](https://github.com/ilpanich/axiam/issues/958) | `41aee5a`, `5e43ea3` |
+| SB-23 | N9 | Fixed (repository side, 18 gates in 12 repositories); hosted half: a tag ruleset forbidding `origin/*` names, the maintainer's | [#933](https://github.com/ilpanich/axiam/issues/933) | axiam `4e59e19` (cherry-pick of `6ab5990`), `49e1d19`; c `724eef4`, cplusplus `9806956`, csharp `5cb3c2c`, go `5739b65`, java `6b4139d`, kotlin `be0307a`, php `9c9c565`, python `f675055`, rust `ccc75c6`, swift `b4a3b8b`, typescript `4dd585c` |
+| SB-24 | N8 | Fixed (repository side, confirmed by inspection); hosted half: required reviewers and a `v*` rule on the `production` environment, `DOCKERHUB_TOKEN` moved into it, the maintainer's | [#934](https://github.com/ilpanich/axiam/issues/934) | axiam `2c956b2` (cherry-pick of `12363b0`), `49e1d19` |
+| SB-25 | N10 | Confirmed by inspection; fixed in the workflow comments only — publication on tag push is how the Go proxy, Packagist and SwiftPM work (by design), so the hosted `v*` tag ruleset is the control | [#935](https://github.com/ilpanich/axiam/issues/935) | go `c37557e`, php `1318f73`, swift `607b1cc` |
+| SB-26 | N11 | Fixed (repository side, confirmed by inspection); hosted half: the `v*` tag ruleset | [#936](https://github.com/ilpanich/axiam/issues/936) | java `663521d`, kotlin `d98a71a`; `49e1d19` (T-148) |
+| SB-27 | N20 | Fixed | [c-sdk #99](https://github.com/ilpanich/axiam-c-sdk/issues/99) | c `818f106` |
+| SB-28 | N21 | Fixed (doc-backed, CONTRACT §3a) | [swift-sdk #99](https://github.com/ilpanich/axiam-swift-sdk/issues/99) | swift `0a91214` |
+| SB-29 | N6 | Fixed | [php-sdk #101](https://github.com/ilpanich/axiam-php-sdk/issues/101) | php `d2e1315` |
+| SB-30 | N22 | Fixed (doc-backed, CONTRACT §8b); breaking signature kept by maintainer decision | [php-sdk #102](https://github.com/ilpanich/axiam-php-sdk/issues/102) | php `6e6d806`, `e383797` |
+| SB-31 | N26, N27 | macOS/Windows half **blocked: no macOS or Windows runner** (here or in any repository's CI), so the dyld and `LoadLibrary` working-directory resolution was not observed; fixed as hardening per D-4. A related relative-path case reproduced on Linux in six SDKs and is fixed | [#937](https://github.com/ilpanich/axiam/issues/937) | c `467b39f`, cplusplus `f9c64cc`, python `89afa53`, php `17ffea0`, swift `05e8275`, java `0651554`, kotlin `a8871a2`, csharp `7c6556d` |
+
+No lead was "not reproduced", and every lead task has an `EXECUTED` block. The
+confirmed findings C1–C6 (SB-01 … SB-07) are fixed: C1 `85814d8`; C2 `9266445`,
+`d313943`; C3 `0a2ffa6`, `d313943`; C4 go-sdk `054c2c8`; C5 go-sdk `a45a0e8`;
+C6 `bff6d26`; SB-05's contract correction `fee27d2` (contract 1.72).
 
 The audit produced **6 confirmed findings** (C1–C6), 27 leads that need
 validation (N1–N27) and 8 deferred coverage units. This plan covers both sets
@@ -804,7 +847,16 @@ The review gates of waves 6 and 7 found five items outside the plan. The maintai
 6. Set this document's status to `EXECUTED` and mark C1–C6 as fixed in the
    report's §3 by a dated note (do not rewrite the report).
 
+> **WRAP-UP EXECUTED (2026-12-21), items 3–6.**
+> - **Item 3, threat model (model 2.48.0).** T-530 … T-555 enter Mitigated, one per confirmed finding C2–C6, per server lead that reproduced (SB-08 … SB-22; SB-14 has one entry per lead, N12, N13 and N14) and per out-of-plan security item (O-7/O-7b/O-7c together, U-5, the U-bundle account linking, wave-5 F1 and F2). C1 is the amendment of T-204 made in `85814d8`; N5 amends T-178. Each entry names the fix, the test that failed on the unfixed code, and the residual. Written to `ThreatDragonModels/Axiam/Axiam.json`, `threat-model-stride.md` (sections, §7 coverage and a 2.48.0 pass paragraph) and `threat-modeling-and-security.md` (a dated note); `website/src/threatModel.ts` and `threatModelSummary.ts` regenerated: 555 threats, 524 mitigated, 21 open, 10 not applicable. The release-pipeline and SDK leads (N6, N8 to N11, N20 to N22, N26, N27) got no new entry; the wave-6 follow-up amended T-148 for N11.
+> - **Item 4, upgrade notes.** `docs/deployment/README.md` gains "Upgrading to the release with the 2026-12 security-audit fixes": the three notes listed above and every other behaviour-breaking change of the round, by area, among them the contract 1.74 items and the wave-5 notes (an RPT is `401` on `/api/v1`; exchange of a logged-out or locked user's token is refused; the sign-csr SKI rule; a refused `vault_pki` leaf is revoked; a `CLIENT_CA_PATH` at the default path is no longer overwritten; `required` with the last CA un-flagged refuses every client; moving `userinfo_endpoint` needs `client_secret`; the SCIM 413 has no `scimType`). No earlier executor had added a note to that section; the round's earlier edits to that file (Docker Hub credential, gRPC reload) stay where they were.
+> - **Item 5.** The lead outcome table is at the head of this document.
+> - **Item 6.** Status set to `EXECUTED`; the report's §3 carries a dated note marking C1–C6 fixed, with commits.
+> - **Item 2** is open at the time of this record: the `ilpanich/axiam` pull request closes #929 … #932, #933 … #937, #939 … #943 and #947 … #958; the Go SDK issues #125 and #126 and the SDK lead issues (c-sdk #99, swift-sdk #99, php-sdk #101, #102) are already closed by their repositories' merged pull requests.
+
 ## 7. Out of scope
+
+The hardening batches the maintainer approved on 2026-12-20, the contract items for the next contract version (1.75) and this round's residual gaps are planned in [`security-next-round-plan.md`](security-next-round-plan.md), a draft for the maintainer to review.
 
 - **The eight deferred coverage units** (report §6): audit work, not
   development.

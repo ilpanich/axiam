@@ -152,6 +152,19 @@ Each confirmed record has three things:
 
 Where a record title or text mentions C6, C7, N7 or N12 *of the first audit*, those are the 2026-11-14 identifiers (for example C4's title ends “login CSRF, C7”); this report's own numbering is C1–C6, N1–N27 and R1.
 
+> **Fixed (note added 2026-12-21; the records above are unchanged).** All six
+> confirmed findings are fixed, each with a regression test observed failing on
+> the unfixed code; the record per finding is the `EXECUTED` block in
+> [`security-audit-2026-12-16-fix-plan.md`](security-audit-2026-12-16-fix-plan.md).
+> - **C1** (ilpanich/axiam#929): `85814d8`.
+> - **C2** (#930): `9266445`, wave-1 review follow-up `d313943`.
+> - **C3** (#931): `0a2ffa6`, wave-1 review follow-up `d313943`.
+> - **C4** (ilpanich/axiam-go-sdk#125): go-sdk `054c2c8`, after the contract 1.72 correction of §12.8 in axiam `fee27d2`.
+> - **C5** (ilpanich/axiam-go-sdk#126): go-sdk `a45a0e8`.
+> - **C6** (#932): `bff6d26`.
+>
+> The lead outcomes (N1–N27) are tabulated at the head of the fix plan.
+
 ## 4. Needs validation (no severity)
 
 Each lead below has a source trace that was verified twice and an exact blocker. Most are blocked because the Rust workspace, SurrealDB or a third-party package cannot be built or run here, or because a hosted or deployment fact decides the outcome. The order is my suggested priority for you: how much the boundary is worth, and how much of the chain is already established. It is not a severity.

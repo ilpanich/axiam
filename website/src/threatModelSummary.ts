@@ -61,73 +61,73 @@ export interface ThreatModelSummary {
 }
 
 export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
- "version": "2.47.0",
+ "version": "2.48.0",
  "diagramCount": 10,
- "total": 529,
+ "total": 555,
  "open": 21,
- "mitigated": 498,
+ "mitigated": 524,
  "notApplicable": 10,
  "areas": [
   {
    "id": 0,
    "title": "System diagram",
-   "total": 37,
+   "total": 40,
    "open": 2,
    "notApplicable": 0
   },
   {
    "id": 1,
    "title": "Authentication & session management",
-   "total": 40,
+   "total": 47,
    "open": 0,
    "notApplicable": 0
   },
   {
    "id": 2,
    "title": "OAuth2 / OIDC authorization server",
-   "total": 94,
+   "total": 99,
    "open": 0,
    "notApplicable": 0
   },
   {
    "id": 3,
    "title": "Federation — SAML SP & OIDC relying party",
-   "total": 132,
+   "total": 134,
    "open": 3,
    "notApplicable": 0
   },
   {
    "id": 4,
    "title": "Authorization engine — RBAC, hierarchy & scopes",
-   "total": 31,
+   "total": 32,
    "open": 0,
    "notApplicable": 0
   },
   {
    "id": 5,
    "title": "PKI, certificates & IoT device identity",
-   "total": 33,
+   "total": 37,
    "open": 1,
    "notApplicable": 0
   },
   {
    "id": 6,
    "title": "Audit, webhooks, email & notifications",
-   "total": 59,
+   "total": 60,
    "open": 2,
    "notApplicable": 0
   },
   {
    "id": 7,
    "title": "Deployment & platform (Kubernetes)",
-   "total": 35,
+   "total": 36,
    "open": 6,
    "notApplicable": 0
   },
   {
    "id": 8,
    "title": "Client SDKs & admin UI integration surface",
-   "total": 37,
+   "total": 39,
    "open": 3,
    "notApplicable": 0
   },
@@ -142,7 +142,7 @@ export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
  "categories": [
   {
    "name": "Spoofing",
-   "total": 119,
+   "total": 128,
    "open": 4,
    "notApplicable": 2
   },
@@ -154,25 +154,25 @@ export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
   },
   {
    "name": "Repudiation",
-   "total": 17,
+   "total": 18,
    "open": 1,
    "notApplicable": 0
   },
   {
    "name": "Information disclosure",
-   "total": 120,
+   "total": 125,
    "open": 7,
    "notApplicable": 1
   },
   {
    "name": "Denial of service",
-   "total": 63,
+   "total": 64,
    "open": 4,
    "notApplicable": 4
   },
   {
    "name": "Elevation of privilege",
-   "total": 109,
+   "total": 119,
    "open": 4,
    "notApplicable": 1
   }
@@ -186,19 +186,19 @@ export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
   },
   {
    "name": "High",
-   "total": 207,
+   "total": 215,
    "open": 9,
    "notApplicable": 6
   },
   {
    "name": "Medium",
-   "total": 226,
+   "total": 238,
    "open": 8,
    "notApplicable": 3
   },
   {
    "name": "Low",
-   "total": 53,
+   "total": 59,
    "open": 2,
    "notApplicable": 1
   }

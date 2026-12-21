@@ -730,6 +730,31 @@
 > certificate does not fail a list in an SDK built before it. No threat id is
 > added; T-entries for certificate issuance remain accurate.
 >
+> **The 2026-12-16 audit remediation (model 2.48.0, 2026-12-21).** The model is
+> **555 threats, 524 mitigated / 21 open / 10 not applicable** (Critical 43, High
+> 215, Medium 238, Low 59), derived from `Axiam.json` by `npm run gen:threat-model`.
+> 26 entries enter Mitigated, **T-530 … T-555**, one per confirmed finding C2–C6
+> and per server lead that reproduced, plus the round's out-of-plan security items:
+> organization CA visibility, a deleted tenant's credentials, the Go login glue's
+> browser binding and `return_to`, RFC 7592 and CIBA, own-account step-up, the
+> email-change notice and lock report, enforced MFA on a linked account's local
+> sign-in, variant spellings of a locked name, reset timing, one answer for every
+> refused account status, organization delete, the three account-deletion paths,
+> the organization-wide audit scrub, account linking bound to the caller, the
+> uma-ticket `claim_token`, an RPT as a REST credential, the exchange subject's
+> liveness, DPoP `jti` on the UMA PAT and SSF receiver, reactor gates on every
+> OAuth2 grant, a moved federation endpoint, the trust-anchor reload, the CSR
+> extension allow-list and SCIM request bounds. **T-204** (C1) and **T-178** (N5)
+> are amended. No status of an existing entry changes. Each entry names its fix,
+> the test that failed on the unfixed code, and its residual; the record per task
+> is the `EXECUTED` block in
+> [`security-audit-2026-12-16-fix-plan.md`](security-audit-2026-12-16-fix-plan.md),
+> and the residuals carried forward are in
+> [`security-next-round-plan.md`](security-next-round-plan.md). As at 2.47.0, the
+> section bodies of this document were **not** brought up in the same pass; the
+> coverage tables below still state an earlier model, and the website's generated
+> counts are the current ones.
+>
 > **Website pass at `1.4.1` (2026-12-05; model 2.47.0).** The website's Security
 > section (`website/src/security.ts`) was brought up to `main` at `1.4.1` (version
 > prepared, untagged at the time of the pass) and its stamp moved. What the pass

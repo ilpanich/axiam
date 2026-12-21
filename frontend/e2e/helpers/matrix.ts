@@ -65,6 +65,16 @@ export interface NavDestination {
 export const NAV_DESTINATIONS: NavDestination[] = [
   { path: "/dashboard", label: "Dashboard", navPermission: null, routePermission: null },
   { path: "/users", label: "Users", navPermission: "users:list", routePermission: "users:list" },
+  // O-7: reports filed through an email-change notice's "this wasn't me" link,
+  // and the unlock. Nav (`navSections.tsx`), route (`router.tsx`) and the REST
+  // handler (`account_lock_reports::REVIEW_PERMISSION`) all gate on
+  // `users:review_lock_reports`.
+  {
+    path: "/account-lock-reports",
+    label: "Account-lock reports",
+    navPermission: "users:review_lock_reports",
+    routePermission: "users:review_lock_reports",
+  },
   { path: "/groups", label: "Groups", navPermission: "groups:list", routePermission: "groups:list" },
   { path: "/roles", label: "Roles", navPermission: "roles:list", routePermission: "roles:list" },
   { path: "/permissions", label: "Permissions", navPermission: "permissions:list", routePermission: "permissions:list" },

@@ -119,6 +119,27 @@ describe("ProfilePage", () => {
     ).toBeInTheDocument();
   });
 
+  it("keeps the profile in place when the linked providers fail to load", async () => {
+    // The section at the foot of the page (U-2b) has its own query. Its
+    // failure must stay inside it: no remount of the rest of the page, no
+    // refetch loop — the button above it is the same element afterwards.
+    mockGetByUrl({
+      "/api/v1/users/u1": { ...profile, email_verified: false },
+      "/api/v1/users/u1/mfa-methods": [],
+    });
+    renderWithProviders(<ProfilePage />);
+    const resend = await screen.findByRole("button", { name: "Resend verification email" });
+    expect(
+      await screen.findByText("Could not load your linked providers.")
+    ).toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByRole("button", { name: "Resend verification email" })).toBe(resend);
+    const linkFetches = apiMock.get.mock.calls.filter(
+      ([url]) => url === "/api/v1/users/me/federation-links",
+    );
+    expect(linkFetches).toHaveLength(1);
+  });
+
   it("resends the verification email through the authenticated endpoint", async () => {
     mockGetByUrl({
       "/api/v1/users/u1": { ...profile, email_verified: false },

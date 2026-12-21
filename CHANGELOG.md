@@ -74,7 +74,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`429`). A first federated sign-in whose mapped username (not email) is taken is provisioned
   under a unique variant instead of being told to sign in with a password. A user's role list
   keeps direct and group-inherited assignments apart at the source, and names the group only to a
-  caller holding `groups:get`. SDK contract §38 (pending 1.74) updated; no version bump.
+  caller holding `groups:get`. SDK contract §38 updated (made binding in contract 1.74).
 
 - **One generic answer for every refused account status at sign-in (U-5).** A correct
   credential for a locked, inactive, deleted, anonymised or pending-verification account
@@ -94,6 +94,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - SDK contract **1.72** (`sdks/CONTRACT.md` §34.16): §12.8 now binds the Go SDK, which
   ships login glue; no new rule.
+- SDK contract **1.74** (`sdks/CONTRACT.md` §34.18): this round's SDK-facing changes become
+  binding. Own-account step-up (`current_password` on `users.update`, `delete_mfa_method`,
+  `reset_mfa`, `mfa_confirm`, `webauthn_register_finish`; §5.2 rule 4); account-lock reports and
+  `invite_provider_link` join the `users` namespace (registry 202 → 206 operations, §27.1);
+  `users.list_roles` answers `UserRoleAssignment` with `source`, `group_id`, `group_name`; the
+  legacy OIDC link pair carries `current_password`, the server's `state` and `external_account`
+  (§27.16); linking a sign-in provider to an existing account (§38) is no longer pending, with a
+  naming map, required tests and a per-SDK posture table. UMA, token-exchange, reactor and
+  sign-in-refusal notes are informative (§20.4, §15.3, §22.5). The registry marks
+  `current_password` sensitive on `UpdateUserRequest` and `OidcAuthorizeRequest`. The eleven SDK
+  repositories must re-sync `CONTRACT.md`, `openapi.json` and `management-registry.json`
+  (`proto/` is unchanged).
 
 ## [1.6.0] - 2026-12-16
 

@@ -125,34 +125,34 @@ EXCLUDED_OPERATIONS: dict[tuple[str, str], str] = {
         "`network` namespace"
     ),
     ("GET", "/api/v1/users/me/federation-links"): (
-        "U-2b, CONTRACT §38 (pending 1.74) -- self-service on the caller's OWN "
+        "U-2b, CONTRACT §38 (contract 1.74) -- self-service on the caller's OWN "
         "account (link a sign-in provider), not administration of other "
-        "principals; the same class as POST /users/me/resend-verification"
+        "principals; a §38 operation with its own naming map, the same class "
+        "as POST /users/me/resend-verification"
     ),
     ("POST", "/api/v1/users/me/federation-links/start"): (
-        "U-2b, CONTRACT §38 (pending 1.74) -- self-service on the caller's OWN "
+        "U-2b, CONTRACT §38 (contract 1.74) -- self-service on the caller's OWN "
         "account (link a sign-in provider), not administration of other "
-        "principals; the same class as POST /users/me/resend-verification"
+        "principals; a §38 operation with its own naming map, the same class "
+        "as POST /users/me/resend-verification"
     ),
     ("POST", "/api/v1/users/me/federation-links/complete"): (
-        "U-2b, CONTRACT §38 (pending 1.74) -- self-service on the caller's OWN "
+        "U-2b, CONTRACT §38 (contract 1.74) -- self-service on the caller's OWN "
         "account (link a sign-in provider), not administration of other "
-        "principals; the same class as POST /users/me/resend-verification"
+        "principals; a §38 operation with its own naming map, the same class "
+        "as POST /users/me/resend-verification"
     ),
     ("POST", "/api/v1/users/me/federation-links/native"): (
-        "U-2b, CONTRACT §38 (pending 1.74) -- self-service on the caller's OWN "
+        "U-2b, CONTRACT §38 (contract 1.74) -- self-service on the caller's OWN "
         "account (link a sign-in provider), not administration of other "
-        "principals; the same class as POST /users/me/resend-verification"
+        "principals; a §38 operation with its own naming map, the same class "
+        "as POST /users/me/resend-verification"
     ),
     ("DELETE", "/api/v1/users/me/federation-links/{link_id}"): (
-        "U-2b, CONTRACT §38 (pending 1.74) -- self-service on the caller's OWN "
+        "U-2b, CONTRACT §38 (contract 1.74) -- self-service on the caller's OWN "
         "account (link a sign-in provider), not administration of other "
-        "principals; the same class as POST /users/me/resend-verification"
-    ),
-    ("POST", "/api/v1/users/{user_id}/federation-link-invitations"): (
-        "U-2b, CONTRACT §38 (pending 1.74) -- management, but not yet binding on "
-        "the SDKs: promoted into the `users` namespace as `invite_provider_link` "
-        "when contract 1.74 is cut, which is additive"
+        "principals; a §38 operation with its own naming map, the same class "
+        "as POST /users/me/resend-verification"
     ),
     ("POST", "/api/v1/users/me/resend-verification"): (
         "§25 account lifecycle, not §27 management -- this is self-service on "
@@ -224,6 +224,11 @@ NAMESPACES: dict[str, dict[str, Any]] = {
             ("list_lock_reports", "GET", "/api/v1/account-lock-reports"),
             ("get_lock_report", "GET", "/api/v1/account-lock-reports/{report_id}"),
             ("resolve_lock_report", "POST", "/api/v1/account-lock-reports/{report_id}/unlock"),
+            # U-2b, CONTRACT §38 (contract 1.74) -- an administrator invites a
+            # user to link a sign-in provider to their own account. The invitee
+            # completes it through §38's self-service link flow.
+            ("invite_provider_link", "POST",
+             "/api/v1/users/{user_id}/federation-link-invitations"),
         ],
     },
     "groups": {
@@ -672,6 +677,11 @@ SENSITIVE_FIELDS: frozenset[tuple[str, str]] = frozenset({
     # binding statement is CONTRACT §28.12.
     ("RegistrationResponse", "registration_access_token"),
     ("CreateUserRequest", "password"),
+    # SB-08 / CONTRACT §5.2 (contract 1.74). The caller's current password,
+    # re-verified when they change their own email; U-2b / §38.3 for the
+    # legacy OIDC link pair. Write-only and never on a response.
+    ("UpdateUserRequest", "current_password"),
+    ("OidcAuthorizeRequest", "current_password"),
     ("CreateWebhookRequest", "secret"),
     ("UpdateWebhookRequest", "secret"),
     # T23.3.8 / CONTRACT §30.5. The credential of the customer's directory

@@ -505,27 +505,14 @@ pub async fn update<C: Connection + Clone>(
         None => None,
     };
 
-    let updated = state.user_repo.update(scope, target_id, input).await?;
+    // H-025: asked of the status being written, not of a transition, so that
+    // repeating the request retries a revocation that failed.
+    let shuts_out = matches!(
+        input.status,
+        Some(UserStatus::Inactive | UserStatus::Locked)
+    );
 
-    if let Some(before) = status_before {
-        match (before, updated.status.clone()) {
-            (previous, UserStatus::Inactive) if previous != UserStatus::Inactive => {
-                state
-                    .ssf
-                    .emitter
-                    .account_disabled(updated.tenant_id, &updated)
-                    .await;
-            }
-            (UserStatus::Inactive, UserStatus::Active) => {
-                state
-                    .ssf
-                    .emitter
-                    .account_enabled(updated.tenant_id, &updated)
-                    .await;
-            }
-            _ => {}
-        }
-    }
+    let updated = state.user_repo.update(scope, target_id, input).await?;
 
     // A rename used to need work here: SRP derived `x` over
     // `username ":" password`, so this handler had to read the pre-update
@@ -549,6 +536,39 @@ pub async fn update<C: Connection + Clone>(
         .as_ref()
         .invalidate_subject(scope, target_id)
         .await?;
+
+    // H-025: a disabled or locked account keeps nothing it is signed in with,
+    // as after SCIM `active: false` and `DELETE`: sessions and both kinds of
+    // refresh token. G-5 (D-52): the change and the revocations are one cause.
+    with_cause(Some(InitiatingEntity::Admin), async {
+        if shuts_out {
+            state
+                .auth_service
+                .revoke_all_sessions(scope, target_id)
+                .await?;
+        }
+        if let Some(before) = status_before {
+            match (before, updated.status.clone()) {
+                (previous, UserStatus::Inactive) if previous != UserStatus::Inactive => {
+                    state
+                        .ssf
+                        .emitter
+                        .account_disabled(updated.tenant_id, &updated)
+                        .await;
+                }
+                (UserStatus::Inactive, UserStatus::Active) => {
+                    state
+                        .ssf
+                        .emitter
+                        .account_enabled(updated.tenant_id, &updated)
+                        .await;
+                }
+                _ => {}
+            }
+        }
+        Ok::<(), AxiamApiError>(())
+    })
+    .await?;
 
     // CQ-B22: dispatch the domain event to subscribed webhooks (best-effort).
     state

@@ -243,3 +243,69 @@ async fn the_invalidated_subject_is_the_target_not_the_caller() {
         "the caller's own cached decisions must be left alone"
     );
 }
+
+/// H-025: a status that shuts the account out ends what it is signed in with,
+/// as SCIM `active: false` and `DELETE` do. Any other edit leaves it alone.
+#[actix_web::test]
+async fn disabling_or_locking_a_user_ends_its_sessions() {
+    use axiam_core::models::session::CreateSession;
+    use axiam_core::models::user::UserStatus;
+    use axiam_core::repository::SessionRepository;
+
+    for (status, ends) in [
+        (Some(UserStatus::Inactive), true),
+        (Some(UserStatus::Locked), true),
+        (Some(UserStatus::Active), false),
+        (None, false),
+    ] {
+        let db = setup_db().await;
+        let tenant_id = Uuid::new_v4();
+        let state = web::Data::new(AppState::for_test(db, AuthConfig::default()));
+        let target = seed_target(&state, tenant_id).await;
+        let session = state
+            .session_repo
+            .create(CreateSession {
+                tenant_id,
+                user_id: target,
+                token_hash: Uuid::new_v4().to_string(),
+                ip_address: None,
+                user_agent: None,
+                expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+                authenticated_at: chrono::Utc::now(),
+                amr: Vec::new(),
+                browser_token_hash: None,
+                lineage_id: None,
+            })
+            .await
+            .expect("seed session");
+
+        let checker = Arc::new(RecordingChecker::default());
+        let authz: AuthzData = web::Data::new(checker as Arc<dyn AuthzChecker>);
+        update(
+            actix_web::test::TestRequest::default().to_http_request(),
+            make_admin(tenant_id),
+            authz,
+            state.clone(),
+            web::Path::from(target),
+            web::Json(UpdateUserRequest {
+                username: None,
+                email: None,
+                status: status.clone(),
+                metadata: None,
+                current_password: None,
+            }),
+        )
+        .await
+        .expect("update succeeds");
+
+        assert_eq!(
+            state
+                .session_repo
+                .get_by_id(tenant_id, session.id)
+                .await
+                .is_err(),
+            ends,
+            "status written: {status:?}"
+        );
+    }
+}

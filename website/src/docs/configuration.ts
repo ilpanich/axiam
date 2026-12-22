@@ -241,7 +241,7 @@ export const CONFIGURATION_PAGES: DocPage[] = [
           ],
           [
             "AXIAM__AUTH__PEPPER",
-            "Password pepper (string) prepended before Argon2id hashing.",
+            "Pepper (string) prepended before Argon2id password hashing; it also keys client and service-account secrets. **Changing it invalidates every stored password hash.** See [Rotating the pepper](https://github.com/ilpanich/axiam/blob/main/docs/deployment/README.md#-rotating-axiam__auth__pepper).",
             "<random string>",
           ],
           [

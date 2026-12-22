@@ -969,7 +969,9 @@ The only repair is to set each password again:
   first request `POST /auth/resend-verification`.
 - An account with a federation link cannot use password reset. A SCIM-managed
   account can get a new password from a SCIM `PATCH` (refused where OPAQUE is
-  required).
+  required). The `PATCH` does **not** clear a lockout: a locked user is still
+  refused until the lock expires, or until an administrator holding
+  `users:admin` calls `POST /api/v1/users/{user_id}/unlock`.
 
 Before rotating, confirm that at least one administrator can get back in without
 the old password hash, and that e-mail delivery works. If the pepper was changed

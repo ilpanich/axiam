@@ -1,6 +1,7 @@
 # AXIAM security work, next development round: DRAFT plan
 
-Status: DRAFT, written 2026-12-21 for the maintainer to review. Nothing here is executed. Maintainer
+Status: DRAFT, written 2026-12-21 for the maintainer to review; amended 2026-12-22 with batch B11
+(crypto-agility, section 4) and the H-009 note. Nothing here is executed. Maintainer
 decisions are quoted from the execution session's decision log ("HARDENING DECISIONS" and "ROUND CLOSE"
 entries; the log is a session scratchpad and is not committed);
 anything the log does not decide is marked **ask maintainer**. Model and test-tier assignments are
@@ -55,6 +56,12 @@ Recorded as logged:
    implements every SDK-facing change, Sonnet by default, Opus only for new auth-flow design; each SDK
    branch fresh from its main); GAPS-ASK (ask the maintainer about every residual, one decision each).
 
+8. CRYPTO-AGILITY (2026-12-22): the maintainer asked for a crypto-agility assessment, including the
+   WebAuthn COSE algorithms and the `argon2` crate's verification behaviour, and for the resulting
+   improvements to be added to this plan: batch B11, section 4. Open design points are marked
+   **ask maintainer** there.
+9. H-009 (2026-12-21): after the Keycloak CVE-2026-127227 review, "leave it for the next round".
+
 ## 3. Result of the re-triage against merged main
 
 Method: for each FIX NOW row and each promoted/contract row, the cited code was read or grepped on
@@ -75,7 +82,8 @@ Counts: FIX NOW rows 62 (B1 11, B2 7, B4 6, B5 8, B6 8, B7 13, B8 2, B9 5, B10 2
 H-119, H-120, H-151), one partial (H-049). Still open FIX NOW: **58** (B1 11, B2 7, B4 6, B5 8, B6 5,
 B7 12 including H-049's remainder, B8 2, B9 5, B10 2). Plus open promoted or approved-by-decision
 items: **9** (H-085, H-105, H-135, H-140, H-099, H-056, H-003, H-009, H-092) and open contract items
-**5** (H-131, H-034, H-059, H-134, H-136). Total open work items: **72**. H-051 is a promoted item
+**5** (H-131, H-034, H-059, H-134, H-136). Total open work items: **72**, plus the 12 crypto-agility items of B11 (added 2026-12-22, not part of
+the re-triage). H-051 is a promoted item
 that is DONE.
 
 Evidence for the DONE rows:
@@ -215,6 +223,28 @@ hardening). The executor's first step for each is a one-line confirmation on a f
 | H-152 | First-party `/auth/login`, `/auth/refresh` and mTLS device sign-in mint tokens without `token.pre_issue`; device sign-in runs no reactor; refresh continues after a `login.post_auth` veto | `handlers/auth.rs`, device-auth handler, `axiam-auth`; SB-18 `6c0a70a` covered OAuth2 grants and external exchange only | O | FULL | C: CONTRACT reactor table, `docs/admin/reactors.md`; do before the contract bump |
 | H-153 | External exchange: JIT provisioning (and the `user.pre_create` bypass) runs before the `login.post_auth` veto | `axiam-federation/src/token_exchange.rs` | O | FULL | with H-152; pairs with H-092 |
 
+### B11 Crypto-agility (added 2026-12-22 at the maintainer's request)
+
+Source: [`crypto-agility-assessment.md`](crypto-agility-assessment.md) (inventory, verified WebAuthn and
+`argon2` behaviour, maturity per area, ranked gaps). Ordered by impact if the primitive breaks × cost to
+migrate today. CA-01 to CA-06 touch the server only and need no SDK release; CA-07 and CA-08 ride the
+next contract version with the other contract items.
+
+| ID | Item | Files | Model | Tier | Dep / notes |
+|---|---|---|---|---|---|
+| CA-01 | **Wrong documentation, harmful if followed**: the pepper-rotation procedure says "Password hashes are unaffected"; they are peppered with the same `AXIAM__AUTH__PEPPER` and verified with the current pepper only, so following it locks out every password account | `docs/deployment/README.md` (pepper rotation section) | S | n/a (doc) | do first; text must match CA-02 once it lands |
+| CA-02 | Password migration: verify with current pepper then `pepper_previous`; rehash after a successful login when pepper, Argon2 parameters or algorithm differ from current; refuse hashes below a policy floor (the verifier accepts any `argon2i`/`argon2d` and any parameters it is given) | `axiam-auth/src/password.rs:85-150`, `service.rs:655-676`, `config.rs:295-304` | O | FULL (auth) | **ask maintainer**: keep concatenation or move the pepper into Argon2's `secret` input under a new tagged format |
+| CA-03 | JWT signing keyring (pending / active / retired), JWKS publishes the next key ahead of use and retired keys until the longest token lifetime; verification by `kid`; `kid` on purpose tokens; rollover runbook | `axiam-auth/src/token.rs`, `axiam-oauth2/src/jwks_cache.rs`, `oidc.rs:547,720-737`, config, `docs/deployment/README.md` | O | FULL (auth, oauth2, server) | no contract change: SDKs already re-fetch on unknown `kid` (CONTRACT §12.4 rule 2) |
+| CA-04 | Versioned at-rest envelope `axe1:<kid>:<alg>:b64(nonce‖ct)` with AAD (table, record id, field); keyring with previous keys; re-encrypt on read plus a background `rekey` job; one implementation in `axiam-core` replacing the three copies | `axiam-auth/src/crypto.rs`, `axiam-db/.../email_config.rs:34`, `axiam-pki/src/crypto.rs:166`, `axiam-federation/src/secrets.rs:26`, every caller | O | FULL (each touched crate) | additive migration (legacy blobs still read); **ask maintainer** whether AAD may be added on rewrite only |
+| CA-05 | Central `CryptoPolicy` registry in `axiam-core` (allowed and current algorithm per use, deprecation flags), a test failing on direct primitive use outside it, CycloneDX CBOM generated in CI | `axiam-core`, new CI step | O | FULL (core) + workflow | after CA-03/CA-04 so it registers their keyrings |
+| CA-06 | Algorithm-break runbook | `docs/security/algorithm-break.md` | S | n/a (doc) | after CA-02..CA-05 |
+| CA-07 | JWT algorithm allow-list in CONTRACT §12.4 (algorithm taken from the matching JWK, checked against a compile-time SDK list, never from the header); ML-DSA-65 allowed but unused; later dual-publish and per-client `id_token_signed_response_alg` | `sdks/CONTRACT.md` §12.4, `oidc.rs`, all 11 SDK verifiers | O (contract), S (SDKs) | FULL + SDK tests | C: next contract version; needs CA-03 |
+| CA-08 | Webhooks: `v2=` signature beside `v1=`; several `v1=` values during a secret-rotation grace window | `axiam-api-rest/src/webhook.rs:429-439`, CONTRACT §13, SDK verifiers | S | FULL + SDK tests | C: additive; pairs with H-131 (same header, same fan-out) |
+| CA-09 | WebAuthn: store each credential's COSE algorithm in a queryable column; per-tenant allowed-algorithm policy for new registrations; track upstream EdDSA / ML-DSA. `webauthn-rs` 0.6.3 has no setter for the list (default ES384, RS256, ES256) | `axiam-auth/src/webauthn.rs:200-205`, db migration (additive) | O | FULL (auth) | the policy half needs an upstream setter or a patch: **ask maintainer** |
+| CA-10 | OPAQUE second suite and automatic re-registration at the next successful login when the record's suite is deprecated | `axiam-opaque`, `axiam-auth/src/opaque.rs` | O | FULL | additive suite name; later round unless promoted |
+| CA-11 | PKI post-quantum: `MlDsa65` / composite `KeyAlgorithm` behind a feature, schema migration on the `key_algorithm` assertion, ML-DSA in the TLS signature set | `axiam-core/src/models/certificate.rs:41`, `axiam-pki`, `axiam-core/src/tls.rs` | O | FULL | **gated on the ecosystem** (rcgen / aws-lc, browsers); not this round |
+| CA-12 | Smaller: TOTP algorithm per enrolment; PGP v6 keys with SEIPDv2 / AEAD; LDAP TLS 1.3 option | `totp.rs:50`, `axiam-pki/src/pgp.rs`, `axiam-directory/src/tls.rs:82` | S | LIGHT | later round unless promoted |
+
 ### Promoted and decision-driven items (approved 2026-12-20)
 
 | ID | Item | Decision | Files | Model | Tier | Open design point |
@@ -227,7 +257,7 @@ hardening). The executor's first step for each is a one-line confirmation on a f
 | H-056 | vault_pki writes CSR O/OU/C verbatim (local path drops them) | promoted | `axiam-pki/src/ca.rs` (:1541-1562) | S | FULL | triage: refusing breaks `openssl -subj /O=...` CSRs; behaviour change needs an upgrade note |
 | ~~H-051~~ | ~~C SDK TLS floor 1.2~~ | promoted | | | | **DONE by main** (CONTRACT §6.3, C SDK `transport_curl.c:290`) |
 | H-003 | Wrong `current_password` on /auth/password/change not counted toward lockout | promoted (with H-009, H-092) | `axiam-auth/src/service.rs` (~:2251) | S | FULL (auth) | the SB-08 self-DoS trade-off the triage cited: count with the per-IP limiter, or other; confirm |
-| H-009 | `axiam_login_hop` unbound (P23W1-08) | promoted | `axiam-oauth2`, `handlers/oauth2.rs` | O | FULL | SAML-style first-leg record |
+| H-009 | `axiam_login_hop` unbound (P23W1-08) | promoted; kept for this round by the maintainer on 2026-12-21 after the Keycloak CVE-2026-127227 review | `axiam-oauth2`, `handlers/oauth2.rs` | O | FULL | SAML-style first-leg record: a single-use row for the first leg, bound by a cookie, and admission only if `authenticated_at > row.created_at`; invert `oauth2_honour_lane_test.rs::d14_a_forged_marker_on_max_age_zero_cannot_make_an_old_session_look_reauthenticated` so it expects refusal. Context: the CVE class (a completion flag not bound to the subject) does not affect AXIAM, whose every step re-reads the user from the live session; H-009 only lets a holder of a live session skip `prompt=login` / `max_age=0` |
 | H-092 | No subject-token `jti` single-use; no client-to-provider binding | promoted | `axiam-federation/src/token_exchange.rs`, provider config | O | FULL | possible config field (contract impact "maybe") |
 
 ### Contract items for the next contract version (approved)
@@ -311,6 +341,10 @@ contract changes batched into ONE contract version (1.75) with ONE SDK fan-out.
    H-134/H-136 link flows), the B7 ride-along items for that SDK, and H-053's header re-vendor for the
    eight OPAQUE binding SDKs. Sonnet by default; Opus for the link-flow design (Swift, Kotlin, TS) and
    the webhook signature format.
+   Crypto-agility (B11): CA-01 at once (documentation only, may go in Track P); CA-02 with S3 (same
+   `axiam-auth` files as H-003); CA-03 and CA-04 as a new step S6 after S5, then CA-05 and CA-06;
+   CA-07 and CA-08 join the contract bump (step 3) and the SDK fan-out (step 4); CA-09 after its
+   decision; CA-10 to CA-12 stay for a later round unless promoted.
 5. Wrap-up: upgrade notes (H-034 reply queues, H-056 behaviour, H-104 `0` now 400, sign-csr changes),
    threat-model entries, one axiam pull request plus SDK pull requests, per D-PR and section 6 of the
    fix plan.

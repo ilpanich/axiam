@@ -188,20 +188,24 @@ jobs:
       # to the server leg only (the frontend image has no such ARG and must
       # not receive it). See claude_dev/memory-retention-experiment.md §6 and
       # crates/axiam-server/Cargo.toml's `jemalloc` feature comment.
-      # D-06 Step 1: build locally (load: true, no push) for scanning. The
-      # runner is native for this arch, so `load` works — no QEMU needed.
-      - name: Build image (scan target)
+      # D-06 Step 1: build ONCE and push by digest (no tag). Nothing is built a
+      # second time: the manifest scanned below and the manifest merge-images
+      # tags, signs and attests are the same bytes, addressed by one digest.
+      # An untagged manifest is not a release — a leg whose scan fails never
+      # exports its digest, so nothing ever points a tag or a signature at it.
+      - name: Build and push by digest
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:
           context: .
           file: docker/Dockerfile.${{ matrix.image }}
           platforms: ${{ matrix.platform }}
-          load: true
-          tags: axiam-${{ matrix.image }}:scan-${{ github.sha }}
           cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.arch }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ github.repository }}/${{ matrix.image }},push-by-digest=true,name-canonical=true,push=true
 
-      # D-06 Step 2: scan — block on HIGH/CRITICAL fixable vulns before push.
+      # D-06 Step 2: scan the pushed digest — block on HIGH/CRITICAL fixable vulns
+      # before it can be promoted.
       # Runs per architecture: an arm64 image can carry different package
       # versions (and therefore different CVEs) than its amd64 sibling.
       #
@@ -227,9 +231,15 @@ jobs:
       - name: Trivy image scan
         id: trivy
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        # Read the image from the registry, not from a local daemon: it was
+        # never loaded here. The GHCR login above (~/.docker/config.json) is
+        # the credential Trivy uses.
+        env:
+          TRIVY_IMAGE_SRC: remote
+          TRIVY_PLATFORM: ${{ matrix.platform }}
         with:
           scan-type: image
-          image-ref: axiam-${{ matrix.image }}:scan-${{ github.sha }}
+          image-ref: ${{ env.REGISTRY }}/${{ github.repository }}/${{ matrix.image }}@${{ steps.build.outputs.digest }}
           severity: HIGH,CRITICAL
           limit-severities-for-sarif: true
           ignore-unfixed: true
@@ -244,7 +254,9 @@ jobs:
         if: failure() && steps.trivy.outcome == 'failure'
         env:
           TRIVY_CACHE_DIR: ${{ github.workspace }}/.cache/trivy
-          IMAGE: axiam-${{ matrix.image }}:scan-${{ github.sha }}
+          TRIVY_IMAGE_SRC: remote
+          TRIVY_PLATFORM: ${{ matrix.platform }}
+          IMAGE: ${{ env.REGISTRY }}/${{ github.repository }}/${{ matrix.image }}@${{ steps.build.outputs.digest }}
         run: |
           trivy image --quiet --skip-db-update --severity HIGH,CRITICAL \
             --ignore-unfixed --format table "$IMAGE"
@@ -258,19 +270,9 @@ jobs:
           sarif_file: trivy-image-${{ matrix.image }}-${{ matrix.arch }}.sarif
           category: trivy-image-${{ matrix.image }}-${{ matrix.arch }}
 
-      # D-06 Step 3: push by digest (no tag). Same GHA cache scope as the scan
-      # build → same layers → the digest published here is the image that was
-      # just scanned.
-      - name: Build and push by digest
-        id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
-        with:
-          context: .
-          file: docker/Dockerfile.${{ matrix.image }}
-          platforms: ${{ matrix.platform }}
-          cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
-          outputs: type=image,name=${{ env.REGISTRY }}/${{ github.repository }}/${{ matrix.image }},push-by-digest=true,name-canonical=true,push=true
-
+      # D-06 Step 3: hand the digest to merge-images. Deliberately no `if:` — the
+      # default `success()` is what keeps a digest that failed the scan from
+      # being promoted.
       - name: Export digest
         run: |
           set -euo pipefail

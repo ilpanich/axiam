@@ -1,7 +1,8 @@
-# AXIAM security work, next development round: DRAFT plan
+# AXIAM security work, next development round: plan
 
-Status: DRAFT, written 2026-12-21 for the maintainer to review; amended 2026-12-22 with batch B11
-(crypto-agility, section 4) and the H-009 note. Nothing here is executed. Maintainer
+Status: IN EXECUTION since 2026-12-22 (decisions of that date: section 2.1; progress: section 9).
+Written 2026-12-21; amended 2026-12-22 with batch B11 (crypto-agility, section 4) and the H-009
+note. Maintainer
 decisions are quoted from the execution session's decision log ("HARDENING DECISIONS" and "ROUND CLOSE"
 entries; the log is a session scratchpad and is not committed);
 anything the log does not decide is marked **ask maintainer**. Model and test-tier assignments are
@@ -61,6 +62,48 @@ Recorded as logged:
    improvements to be added to this plan: batch B11, section 4. Open design points are marked
    **ask maintainer** there.
 9. H-009 (2026-12-21): after the Keycloak CVE-2026-127227 review, "leave it for the next round".
+
+### 2.1 Decisions at the start of execution (maintainer, 2026-12-22)
+
+Asked one by one with the multiple-choice tool; every question was answered, so no default was
+applied. These replace every "ask maintainer" mark in sections 4 and 5.
+
+| Item | Decision |
+|---|---|
+| Release state | Contract 1.74 is released (axiam v1.7.1, all eleven SDKs tagged v1.7.1). The next contract version is **1.75** |
+| Step 0 | Run all the tiers not run last round: SAML-on clippy, the full api-rest and server tiers with SAML on, Playwright e2e |
+| Executor models | The subagent tool takes only the family names `sonnet` and `opus`; the 5.5 versions cannot be pinned. Accepted |
+| H-105 | A deployment operator is a user id listed in server configuration, or the account created at bootstrap. No API grants it. Upgrade note |
+| H-135 | Links of an Inactive directory account cannot sign in (suspended); they are deleted when the entry has vanished from the directory |
+| H-140 | Signed AMQP control message on the cache-invalidation pattern that only says "reload" (each replica re-reads the database), plus a periodic re-read |
+| H-099 | `cimd.allow_http` needs a server-level environment flag, **off** by default. Upgrade note |
+| H-056 | Keep C on both custody paths. Keep O and OU only when they equal the AXIAM organization and tenant name; any other O/OU is 400 through Vault and dropped by local signing, as today. Reason: relying parties authorize on them (Kubernetes reads O as a group). Upgrade note |
+| H-003 | A wrong current password counts toward the account lockout, as on the step-up routes (SB-08), with the per-IP limiter |
+| H-059 | Guards **refuse to start** when no expected audience is configured, with an explicit, clearly named opt-out ("accept any audience of this tenant"). Breaking for SDK users: upgrade note |
+| H-092 | Optional per-provider list of allowed clients (empty means any, as today) and a per-provider single-use switch, off by default. Additive fields |
+| CA-02 | Move the pepper into Argon2's `secret` input under a new tagged format that names the pepper version. Old hashes verify and are upgraded at the next login. Upgrade note: 1.7 cannot read upgraded hashes |
+| CA-04 | Old values stay readable; AAD is added on rewrite or by an operator-started rekey job. Additive migration only |
+| CA-09 | Record each credential's COSE algorithm in a queryable column. No policy until upstream has a setter; no fork |
+| RPT as `claim_token` / `subject_token` | Refuse both with `invalid_grant`. Upgrade note |
+| F1 on gRPC and AMQP | Examine read-only first; fix this round with a regression test if an RPT is accepted |
+| H-132 | ACCEPT, by design |
+| SKI rule on sign-csr | Keep (key-derived values only) |
+| H-039 | ACCEPT the 5-second window |
+| H-142 | Correct the response message (OpenAPI text only); document the re-read and the refusal to boot |
+| H-145 | Compare the caps with the limits Okta and Entra publish; raise ours only if theirs are higher; document them |
+| H-137 | Additive migration backfills the protected field from `metadata.provisioned_by`, then only that field counts. The legacy `state` field stays accepted, deprecated |
+| H-138 | **Fix this round** (the signed-in SAML pair resolves inherited provider configs) |
+| H-139 | Clear a stale `deleting_at` in the cleanup job; document the audit limit for tenants without a record |
+| H-141 | DEFER to the next round |
+| H-148 | **Fix the double count** (one typo counts once in optional mode) |
+| H-146 | ACCEPT |
+| H-149 | **Add an optional client IP** a backend may pass on a token exchange, marked unverified in audit and reactor events. Contract item |
+
+Placement of the items these decisions add to the wave order (section 6): H-142 with S4 (H-140, same
+files); H-137, H-138 and the RPT refusal with S2; the F1 examination in Track P and its fix, if any,
+with S2; H-145 with S3 (H-085, SCIM); H-139 with S3 (cleanup job); H-148 with S3 (H-003, lockout);
+H-149's server half with S5 and its SDK half in the fan-out; CA-09 in S6. The admin UI tenant
+indicator (maintainer request of 2026-12-22, item UI-1) is in Track P.
 
 ## 3. Result of the re-triage against merged main
 
@@ -368,3 +411,8 @@ contract changes batched into ONE contract version (1.75) with ONE SDK fan-out.
 None. Two classifications rest on partial evidence and are flagged inline: B7 items marked "not
 individually re-read on main" (H-046, H-054, H-058, H-047), and H-049 (partial). The triage's
 H-151 "open" status was wrong; it is corrected above.
+
+## 9. Execution record
+
+One `EXECUTED` block per task, in order of completion: what shipped, which tests went in, what the
+plan did not anticipate.

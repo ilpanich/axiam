@@ -11,15 +11,18 @@ use axiam_core::models::oauth2_client::{
     AuthnRequestParamsMode, ClientAuthMethod, ClientProfile, CreateOAuth2Client, ManagedBy,
     UpdateOAuth2Client,
 };
+use axiam_core::models::opaque::{CreateOpaqueCredential, OpaqueKsf, OpaqueKsfParams, OpaqueSuite};
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::tenant::{CreateTenant, TenantKind, TenantStatus, UpdateTenant};
 use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
 use axiam_core::repository::{
-    OAuth2ClientRepository, OrganizationRepository, TenantRepository, UserRepository,
+    OAuth2ClientRepository, OpaqueCredentialRepository, OrganizationRepository, TenantRepository,
+    UserRepository,
 };
 use axiam_db::RecordCaches;
 use axiam_db::repository::{
-    SurrealOAuth2ClientRepository, SurrealOrganizationRepository, SurrealTenantRepository,
+    SurrealAccountDeletionRepository, SurrealOAuth2ClientRepository,
+    SurrealOpaqueCredentialRepository, SurrealOrganizationRepository, SurrealTenantRepository,
     SurrealUserRepository,
 };
 use axiam_test_support::test_password;
@@ -33,6 +36,7 @@ struct Repos {
     users: SurrealUserRepository<Db>,
     clients: SurrealOAuth2ClientRepository<Db>,
     tenant: Uuid,
+    caches: Arc<RecordCaches>,
 }
 
 async fn repos(ttl: Duration) -> Repos {
@@ -63,11 +67,38 @@ async fn repos(ttl: Duration) -> Repos {
         .id;
     Repos {
         users: SurrealUserRepository::new(db.clone()).with_record_caches(caches.clone()),
-        clients: SurrealOAuth2ClientRepository::new(db.clone()).with_record_caches(caches),
+        clients: SurrealOAuth2ClientRepository::new(db.clone()).with_record_caches(caches.clone()),
         tenants,
         db,
         tenant,
+        caches,
     }
+}
+
+async fn active_user(r: &Repos, name: &str) -> Uuid {
+    let user = r
+        .users
+        .create(CreateUser {
+            tenant_id: r.tenant,
+            username: name.into(),
+            email: format!("{name}@example.test"),
+            password: test_password(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    r.users
+        .update(
+            r.tenant,
+            user.id,
+            UpdateUser {
+                status: Some(UserStatus::Active),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    user.id
 }
 
 async fn out_of_band(db: &Surreal<Db>, sql: &str, id: Uuid) {
@@ -270,4 +301,67 @@ async fn the_client_lookup_is_served_from_the_caches_and_dropped_by_a_client_wri
             .await,
         Err(AxiamError::NotFound { .. })
     ));
+}
+
+/// H-040: a deletion request and its cancellation write the user row from
+/// their own repository, and still drop the cached account.
+#[tokio::test]
+async fn a_deletion_request_and_its_cancel_drop_the_cached_account() {
+    let r = repos(Duration::from_secs(60)).await;
+    let id = active_user(&r, "leaving").await;
+    let deletions =
+        SurrealAccountDeletionRepository::new(r.db.clone()).with_record_caches(r.caches.clone());
+    let cached = || r.users.get_by_id_cached(r.tenant, id);
+
+    assert_eq!(cached().await.unwrap().status, UserStatus::Active);
+    let request = deletions
+        .create_with_pending_flag(
+            r.tenant,
+            id,
+            chrono::Utc::now() + chrono::Duration::days(30),
+            "cancel-hash".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cached().await.unwrap().status, UserStatus::Inactive);
+    deletions
+        .cancel_pending(r.tenant, request.id)
+        .await
+        .unwrap();
+    assert_eq!(cached().await.unwrap().status, UserStatus::Active);
+}
+
+/// H-040: an OPAQUE record written or removed moves the account's credential
+/// stamp, and the cached account shows it at once.
+#[tokio::test]
+async fn an_opaque_record_write_drops_the_cached_account() {
+    let r = repos(Duration::from_secs(60)).await;
+    let id = active_user(&r, "opaque").await;
+    let records =
+        SurrealOpaqueCredentialRepository::new(r.db.clone()).with_record_caches(r.caches.clone());
+    let record = |byte: &str| CreateOpaqueCredential {
+        tenant_id: r.tenant,
+        user_id: id,
+        credential_identifier: byte.repeat(32),
+        suite: OpaqueSuite::Ristretto255Sha512,
+        ksf_params: OpaqueKsfParams::defaults_for(OpaqueKsf::Argon2id),
+        record: byte.repeat(64),
+    };
+    let stamp = || async {
+        r.users
+            .get_by_id_cached(r.tenant, id)
+            .await
+            .unwrap()
+            .credential_changed_at
+    };
+
+    let before = stamp().await;
+    records.upsert(record("ab")).await.unwrap();
+    let created = stamp().await;
+    assert_ne!(created, before, "first enrolment");
+    records.upsert(record("cd")).await.unwrap();
+    let replaced = stamp().await;
+    assert_ne!(replaced, created, "replacement");
+    records.delete_for_user(r.tenant, id).await.unwrap();
+    assert_ne!(stamp().await, replaced, "removal");
 }

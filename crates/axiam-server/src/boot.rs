@@ -1040,6 +1040,10 @@ where
     // so this repository reports it (D-57).
     let account_deletion_repo = SurrealAccountDeletionRepository::new(pool.handle_for_repo())
         .with_provisioning_sink(provisioning_sink.clone());
+    let account_deletion_repo = match &record_caches {
+        Some(c) => account_deletion_repo.with_record_caches(Arc::clone(c)),
+        None => account_deletion_repo,
+    };
     let export_job_repo = SurrealExportJobRepository::new(pool.handle_for_repo());
     let erasure_proof_repo = SurrealErasureProofRepository::new(pool.handle_for_repo());
 
@@ -1274,8 +1278,13 @@ where
         webhook_delivery
     };
     let settings_repo = SurrealSettingsRepository::new(pool.handle_for_repo());
-    let opaque_credential_repo =
-        axiam_db::SurrealOpaqueCredentialRepository::new(pool.handle_for_repo());
+    let opaque_credential_repo = {
+        let repo = axiam_db::SurrealOpaqueCredentialRepository::new(pool.handle_for_repo());
+        match &record_caches {
+            Some(c) => repo.with_record_caches(Arc::clone(c)),
+            None => repo,
+        }
+    };
     let opaque_setup_repo =
         axiam_db::SurrealOpaqueServerSetupRepository::new(pool.handle_for_repo());
     // Notification-rule repository — required by the notification_rules handlers'

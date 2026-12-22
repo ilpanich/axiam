@@ -16,6 +16,7 @@ use crate::handle::DbHandle;
 use crate::helpers::{
     CountRow, TxFail, classify_write_error, parse_uuid, retry_hot_row, retry_on_write_conflict,
 };
+use crate::record_cache::RecordCaches;
 
 // ---------------------------------------------------------------------------
 // Row structs
@@ -78,6 +79,8 @@ pub struct SurrealAccountDeletionRepository<C: Connection> {
     db: DbHandle<C>,
     /// Told when a deletion request disables the account (G-6, D-57).
     provisioning_sink: Option<Arc<dyn ProvisioningSink>>,
+    /// The record caches a write to a user row drops from.
+    record_caches: Option<Arc<RecordCaches>>,
 }
 
 impl<C: Connection> Clone for SurrealAccountDeletionRepository<C> {
@@ -85,6 +88,7 @@ impl<C: Connection> Clone for SurrealAccountDeletionRepository<C> {
         Self {
             db: self.db.clone(),
             provisioning_sink: self.provisioning_sink.clone(),
+            record_caches: self.record_caches.clone(),
         }
     }
 }
@@ -95,6 +99,7 @@ impl<C: Connection> SurrealAccountDeletionRepository<C> {
         Self {
             db,
             provisioning_sink: None,
+            record_caches: None,
         }
     }
 
@@ -106,6 +111,14 @@ impl<C: Connection> SurrealAccountDeletionRepository<C> {
     #[must_use]
     pub fn with_provisioning_sink(mut self, sink: Arc<dyn ProvisioningSink>) -> Self {
         self.provisioning_sink = Some(sink);
+        self
+    }
+
+    /// Share the process's record caches, so a write to a user row drops the
+    /// cached account.
+    #[must_use]
+    pub fn with_record_caches(mut self, caches: Arc<RecordCaches>) -> Self {
+        self.record_caches = Some(caches);
         self
     }
 
@@ -218,6 +231,7 @@ impl<C: Connection> SurrealAccountDeletionRepository<C> {
         scheduled_purge_at: DateTime<Utc>,
         cancel_token_hash: String,
     ) -> AxiamResult<AccountDeletion> {
+        let _forget = RecordCaches::user_write(self.record_caches.as_deref(), tenant_id, user_id);
         let id = new_id();
         let created_at = Utc::now();
 
@@ -379,6 +393,8 @@ impl<C: Connection> SurrealAccountDeletionRepository<C> {
     /// checks and both writes are one transaction. `NotFound` when there is no
     /// such request in the tenant.
     pub async fn cancel_pending(&self, tenant_id: Uuid, id: Uuid) -> AxiamResult<CancelOutcome> {
+        // The request is named by its own id, so the account is not known here.
+        let _forget = RecordCaches::users_of_tenant_write(self.record_caches.as_deref(), tenant_id);
         let outcome = retry_on_write_conflict(|| self.cancel_tx(tenant_id, id))
             .await
             .map_err(AxiamError::from)?;

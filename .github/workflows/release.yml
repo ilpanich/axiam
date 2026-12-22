@@ -532,12 +532,12 @@ jobs:
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
-          tags="${version}"
+          moving_tags=""
           if [[ "${version}" != *-* ]]; then
-            tags="${tags} ${version%.*} latest"
+            moving_tags="${version%.*} latest"
           fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
-          echo "tags=${tags}" >> "$GITHUB_OUTPUT"
+          echo "moving_tags=${moving_tags}" >> "$GITHUB_OUTPUT"
 
       - name: Log in to GitHub Container Registry
         if: steps.cfg.outputs.enabled == 'true'
@@ -577,14 +577,19 @@ jobs:
         if: steps.cfg.outputs.enabled == 'true'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
-      # Values reach the script through `env:`, never `${{ }}` inside it: the
+      # Three steps, in this order: copy under the exact version tag, verify the
+      # signature by digest, and only then move `major.minor` and `latest`. A
+      # copy that fails verification stays under its own version tag, and the
+      # tags people follow keep pointing at the previous release.
+      #
+      # Values reach the scripts through `env:`, never `${{ }}` inside them: the
       # version is derived from the tag name.
       - name: Copy the signed index to Docker Hub
         if: steps.cfg.outputs.enabled == 'true'
         env:
           SOURCE: ${{ env.REGISTRY }}/${{ github.repository }}/${{ matrix.image }}
           TARGET: ${{ steps.cfg.outputs.target }}
-          TAGS: ${{ steps.rel.outputs.tags }}
+          VERSION: ${{ steps.rel.outputs.version }}
           # What merge-images created and signed — not what the GHCR version
           # tag points at by the time this job is approved and runs.
           SOURCE_DIGEST: ${{ needs.merge-images.outputs[format('{0}-digest', matrix.image)] }}
@@ -595,35 +600,54 @@ jobs:
             exit 1
           fi
           echo "Copying GHCR ${SOURCE}@${SOURCE_DIGEST}"
-          # The first tag carries the graph (index, platform manifests, the
-          # signature and attestation referrers); the rest only point at it.
-          read -r first_tag other_tags <<< "${TAGS}"
-          oras copy -r "${SOURCE}@${SOURCE_DIGEST}" "${TARGET}:${first_tag}"
-          if [[ -n "${other_tags}" ]]; then
-            # shellcheck disable=SC2086  # one argument per tag
-            oras tag "${TARGET}:${first_tag}" ${other_tags}
+          # This copy carries the graph (index, platform manifests, the
+          # signature and attestation referrers).
+          oras copy -r "${SOURCE}@${SOURCE_DIGEST}" "${TARGET}:${VERSION}"
+          copied="$(docker buildx imagetools inspect "${TARGET}:${VERSION}" --format '{{json .Manifest}}' | jq -r .digest)"
+          if [[ "${copied}" != "${SOURCE_DIGEST}" ]]; then
+            echo "::error::${TARGET}:${VERSION} is ${copied}, not the GHCR index ${SOURCE_DIGEST}."
+            exit 1
           fi
-          for tag in ${TAGS}; do
-            copied="$(docker buildx imagetools inspect "${TARGET}:${tag}" --format '{{json .Manifest}}' | jq -r .digest)"
-            if [[ "${copied}" != "${SOURCE_DIGEST}" ]]; then
-              echo "::error::${TARGET}:${tag} is ${copied}, not the GHCR index ${SOURCE_DIGEST}."
-              exit 1
-            fi
-            echo "${TARGET}:${tag} -> ${copied}"
-          done
+          echo "${TARGET}:${VERSION} -> ${copied}"
 
       - name: Verify the signature travelled with the image
         if: steps.cfg.outputs.enabled == 'true'
         env:
           TARGET: ${{ steps.cfg.outputs.target }}
-          VERSION: ${{ steps.rel.outputs.version }}
+          SOURCE_DIGEST: ${{ needs.merge-images.outputs[format('{0}-digest', matrix.image)] }}
           IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}
         run: |
           set -euo pipefail
-          cosign verify "${TARGET}:${VERSION}" \
+          cosign verify "${TARGET}@${SOURCE_DIGEST}" \
             --certificate-identity "${IDENTITY}" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
-          echo "cosign signature verified on ${TARGET}:${VERSION}"
+          echo "cosign signature verified on ${TARGET}@${SOURCE_DIGEST}"
+
+      # No `if:` beyond `enabled`: the implicit `success()` is what keeps this
+      # from running when the verification above failed. A pre-release has no
+      # moving tags, so there is nothing to do.
+      - name: Move the Docker Hub moving tags
+        if: steps.cfg.outputs.enabled == 'true'
+        env:
+          TARGET: ${{ steps.cfg.outputs.target }}
+          MOVING_TAGS: ${{ steps.rel.outputs.moving_tags }}
+          SOURCE_DIGEST: ${{ needs.merge-images.outputs[format('{0}-digest', matrix.image)] }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${MOVING_TAGS}" ]]; then
+            echo "Pre-release: the exact version tag only."
+            exit 0
+          fi
+          # shellcheck disable=SC2086  # one argument per tag
+          oras tag "${TARGET}@${SOURCE_DIGEST}" ${MOVING_TAGS}
+          for tag in ${MOVING_TAGS}; do
+            tagged="$(docker buildx imagetools inspect "${TARGET}:${tag}" --format '{{json .Manifest}}' | jq -r .digest)"
+            if [[ "${tagged}" != "${SOURCE_DIGEST}" ]]; then
+              echo "::error::${TARGET}:${tag} is ${tagged}, not the verified index ${SOURCE_DIGEST}."
+              exit 1
+            fi
+            echo "${TARGET}:${tag} -> ${tagged}"
+          done
 
   # Standalone binary tarballs, one per architecture, built natively (same
   # rationale as the images: no QEMU). Keeps the bare-metal install path in

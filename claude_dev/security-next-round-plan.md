@@ -98,6 +98,7 @@ applied. These replace every "ask maintainer" mark in sections 4 and 5.
 | H-148 | **Fix the double count** (one typo counts once in optional mode) |
 | H-146 | ACCEPT |
 | H-149 | **Add an optional client IP** a backend may pass on a token exchange, marked unverified in audit and reactor events. Contract item |
+| UI-1 | The tenant's display name is not available to a tenant user without `tenants:list`. Approved: an optional `tenant_name` on `LoginUserInfo` (`/auth/me` and login), additive, in contract 1.75. Server half with S1; the UI falls back to the slug on an older server |
 
 Placement of the items these decisions add to the wave order (section 6): H-142 with S4 (H-140, same
 files); H-137, H-138 and the RPT refusal with S2; the F1 examination in Track P and its fix, if any,

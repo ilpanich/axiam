@@ -6046,3 +6046,80 @@ async fn verified_email<U: axiam_core::repository::UserRepository>(
         .unwrap()
         .email
 }
+
+// -----------------------------------------------------------------------
+// H-001 — a setup token does not outlive the account's status or lock
+// -----------------------------------------------------------------------
+
+/// An account disabled or locked out inside the setup token's lifetime gets
+/// no session and no factor: not through the TOTP confirm, and not through
+/// the token spend the WebAuthn setup finish starts with.
+#[tokio::test]
+async fn setup_token_completion_refuses_a_disabled_or_locked_account() {
+    let refusals = [
+        UpdateUser {
+            status: Some(UserStatus::Inactive),
+            ..Default::default()
+        },
+        UpdateUser {
+            status: Some(UserStatus::Locked),
+            ..Default::default()
+        },
+        UpdateUser {
+            locked_until: Some(Some(Utc::now() + chrono::Duration::hours(1))),
+            ..Default::default()
+        },
+    ];
+
+    for change in refusals {
+        let (user_repo, session_repo, fed_repo, refresh_token_repo, org_id, tenant_id, user_id, db) =
+            setup().await;
+        let svc = AuthService::new(
+            user_repo,
+            session_repo,
+            fed_repo,
+            refresh_token_repo,
+            test_config(),
+            Arc::new(tokio::sync::Semaphore::new(4)),
+        );
+        let setup_token = match svc
+            .login(LoginInput {
+                tenant_id,
+                org_id,
+                username_or_email: "alice".into(),
+                password: test_password(),
+                ip_address: None,
+                user_agent: None,
+                mfa_policy: mfa_enforced_policy(),
+                lockout_policy: None,
+            })
+            .await
+            .unwrap()
+        {
+            LoginResult::MfaSetupRequired(s) => s.setup_token,
+            _ => panic!("expected MfaSetupRequired, got another variant"),
+        };
+        let enrollment = svc.enroll_mfa_with_setup_token(&setup_token).await.unwrap();
+        let code = totp_from_secret(&enrollment.secret_base32, "alice@example.com")
+            .generate_current()
+            .to_string();
+
+        let repo = SurrealUserRepository::new(db.clone());
+        repo.update(tenant_id, user_id, change.clone())
+            .await
+            .unwrap();
+
+        assert!(
+            svc.confirm_mfa_with_setup_token(&setup_token, &code, None, None)
+                .await
+                .is_err(),
+            "TOTP confirm completed a sign-in after {change:?}"
+        );
+        assert!(
+            svc.spend_setup_token(&setup_token).await.is_err(),
+            "WebAuthn setup finish would proceed after {change:?}"
+        );
+        let stored = repo.get_by_id(tenant_id, user_id).await.unwrap();
+        assert!(!stored.mfa_enabled, "a factor was stored after {change:?}");
+    }
+}

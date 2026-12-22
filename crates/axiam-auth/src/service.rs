@@ -2651,6 +2651,16 @@ impl<
         let jti = ids.jti.as_deref().ok_or(AuthError::MfaSetupTokenInvalid)?;
         let expires_at =
             DateTime::from_timestamp(ids.exp, 0).ok_or(AuthError::MfaSetupTokenInvalid)?;
+        // H-001: the account may have been disabled or locked out since the
+        // password step that issued the token. Asked here, the one door both
+        // setup completions pass, before anything is stored or issued.
+        let user = self
+            .user_repo
+            .get_by_id(ids.tenant_id, ids.user_id)
+            .await
+            .map_err(|_| AuthError::MfaSetupTokenInvalid)?;
+        self.admit_account_to_sign_in(&user, "mfa_setup", None)
+            .await?;
         self.user_repo
             .consume_mfa_setup_token(ids.tenant_id, jti, expires_at)
             .await

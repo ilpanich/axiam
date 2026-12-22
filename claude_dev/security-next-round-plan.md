@@ -85,12 +85,12 @@ applied. These replace every "ask maintainer" mark in sections 4 and 5.
 | CA-04 | Old values stay readable; AAD is added on rewrite or by an operator-started rekey job. Additive migration only |
 | CA-09 | Record each credential's COSE algorithm in a queryable column. No policy until upstream has a setter; no fork |
 | RPT as `claim_token` / `subject_token` | Refuse both with `invalid_grant`. Upgrade note |
-| F1 on gRPC and AMQP | Examine read-only first; fix this round with a regression test if an RPT is accepted |
+| F1 on gRPC and AMQP | Examine read-only first; fix this round with a regression test if an RPT is accepted. *Examined the same day:* every authenticated gRPC service accepts an RPT (`AuthInterceptor` never reads `permissions`); AMQP carries no token and is clean. Fix in S2 |
 | H-132 | ACCEPT, by design |
 | SKI rule on sign-csr | Keep (key-derived values only) |
 | H-039 | ACCEPT the 5-second window |
 | H-142 | Correct the response message (OpenAPI text only); document the re-read and the refusal to boot |
-| H-145 | Compare the caps with the limits Okta and Entra publish; raise ours only if theirs are higher; document them |
+| H-145 | Compare the caps with the limits Okta and Entra publish; raise ours only if theirs are higher; document them. *Follow-up the same day:* neither vendor publishes an official figure; unofficially Okta sends 1,000 members per request, which with display names exceeds 64 KiB. Decision: raise the `/scim/v2` body limit to 256 KiB and the operation cap to 1,000, keep the 1,000-member cap, document |
 | H-137 | Additive migration backfills the protected field from `metadata.provisioned_by`, then only that field counts. The legacy `state` field stays accepted, deprecated |
 | H-138 | **Fix this round** (the signed-in SAML pair resolves inherited provider configs) |
 | H-139 | Clear a stale `deleting_at` in the cleanup job; document the audit limit for tenants without a record |

@@ -976,6 +976,14 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
             // cancel instead of being replaced by the older status.
             let writes_status = input.status.is_some();
             let reviewed_unlock = input.resolves_lock_report;
+            // H-147: a status that shuts the account out takes its pending
+            // password-reset link with it, for every writer of the status. A
+            // failed-login lockout is `locked_until`, not a status, and keeps
+            // the reset as its way out.
+            let shuts_out = matches!(
+                input.status,
+                Some(UserStatus::Locked | UserStatus::Inactive)
+            );
             let (query, update_slot) = if email_changes || rotates_hash || writes_status {
                 let mut q = String::from("BEGIN TRANSACTION; ");
                 // BEGIN occupies slot 0; each `LET` below shifts the UPDATE.
@@ -1057,6 +1065,12 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 }
                 if writes_status {
                     q.push_str(PENDING_ERASURE_RECORDS_STATUS);
+                }
+                if shuts_out {
+                    q.push_str(
+                        "DELETE password_reset_token WHERE tenant_id = $tenant_id \
+                             AND user_id = $id AND consumed_at IS NONE; ",
+                    );
                 }
                 if writes_record {
                     q.push_str(

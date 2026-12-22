@@ -964,6 +964,8 @@ The pepper has two uses, and they behave differently:
 The only repair is to set each password again:
 
 - The user completes a password reset by e-mail. This also clears the lockout.
+  It does not work for an account whose status is `Locked` or `Inactive`;
+  reactivate that account first.
   It needs working e-mail delivery and a **verified** address. An unverified
   account, such as the bootstrap administrator's until it is verified, must
   first request `POST /auth/resend-verification`.

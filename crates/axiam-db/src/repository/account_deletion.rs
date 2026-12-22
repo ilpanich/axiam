@@ -202,9 +202,11 @@ impl<C: Connection> SurrealAccountDeletionRepository<C> {
     /// let a later status write make it `Active`, and its erasure is already
     /// done.
     ///
+    /// H-147: a pending password-reset link goes with the status.
+    ///
     /// Result slots: BEGIN=0, LET $prior=1, IF/THROW=2, UPDATE user=3,
-    /// LET $existing=4, IF/THROW=5, CREATE account_deletion=6, COMMIT=7. Every
-    /// field of the returned
+    /// DELETE reset tokens=4, LET $existing=5, IF/THROW=6,
+    /// CREATE account_deletion=7, COMMIT=8. Every field of the returned
     /// `AccountDeletion` is already known client-side (the id is generated
     /// here, everything else is an input or a literal), so we don't
     /// `.take()` any statement result — `.check()` alone proves the whole
@@ -231,6 +233,8 @@ impl<C: Connection> SurrealAccountDeletionRepository<C> {
                 status = 'Inactive', \
                 updated_at = time::now() \
                 WHERE tenant_id = $tenant_id; \
+            DELETE password_reset_token WHERE tenant_id = $tenant_id \
+                AND user_id = $user_id AND consumed_at IS NONE; \
             LET $existing = (SELECT id FROM account_deletion \
                 WHERE tenant_id = $tenant_id AND user_id = $user_id \
                 AND status = 'pending'); \

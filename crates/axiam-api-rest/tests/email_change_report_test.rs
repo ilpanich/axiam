@@ -667,8 +667,8 @@ async fn a_locked_user_cannot_sign_in_or_unlock_through_a_password_reset() {
         "a locked account cannot sign in"
     );
 
-    // Self-service reset: even when the mail arrives and the reset completes,
-    // the account stays locked.
+    // Self-service reset: the mail still arrives, and its link is refused on a
+    // locked account (H-147), as an invalid one is.
     recorder.sent.lock().unwrap().clear();
     let resp = test::call_service(
         &app,
@@ -697,12 +697,14 @@ async fn a_locked_user_cannot_sign_in_or_unlock_through_a_password_reset() {
             .to_request(),
     )
     .await;
-    assert_eq!(resp.status().as_u16(), 200, "the reset itself completes");
+    assert_eq!(resp.status().as_u16(), 400, "the reset is refused");
     let after = SurrealUserRepository::new(f.db.clone())
         .get_by_id(f.tenant_id, f.user_id)
         .await
         .unwrap();
     assert_eq!(after.status, UserStatus::Locked, "a reset does not unlock");
+    let resp = login(&app, &f, VICTIM_PASSWORD).await;
+    assert_ne!(resp.status().as_u16(), 200, "and the account stays locked");
     let resp = login(&app, &f, ATTACKER_PASSWORD).await;
     assert_ne!(
         resp.status().as_u16(),

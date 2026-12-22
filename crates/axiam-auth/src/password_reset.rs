@@ -365,13 +365,17 @@ where
         // Wave-4 review of SB-14 (M2 d): a link mailed before the account was
         // deleted or anonymized writes nothing onto the tombstone (no hash, no
         // OPAQUE record, no history row), and is answered as an invalid link,
-        // before anything is written. Only the tombstones: a locked or
-        // inactive account keeps the reset as its way back in (a reset does
-        // not change the status).
+        // before anything is written.
+        //
+        // H-147: nor on an account a status shuts out. A failed-login lockout
+        // is `locked_until` on an `Active` account, so the reset stays its way
+        // back in.
         if matches!(
             user.status,
             axiam_core::models::user::UserStatus::Deleted
                 | axiam_core::models::user::UserStatus::Anonymized
+                | axiam_core::models::user::UserStatus::Locked
+                | axiam_core::models::user::UserStatus::Inactive
         ) {
             return Err(AuthError::ResetTokenInvalid.into());
         }
@@ -1105,6 +1109,68 @@ mod tests {
         assert_eq!(updated.failed_login_attempts, 0);
         assert!(updated.locked_until.is_none());
         assert!(updated.last_failed_login_at.is_none());
+    }
+
+    /// H-147: a link does not set a password on an account that is disabled or
+    /// locked by status, even one requested after the status was written.
+    #[tokio::test]
+    async fn confirm_reset_refuses_a_locked_or_inactive_account() {
+        for status in [
+            axiam_core::models::user::UserStatus::Locked,
+            axiam_core::models::user::UserStatus::Inactive,
+        ] {
+            let (
+                user_repo,
+                token_repo,
+                fed_repo,
+                hist_repo,
+                session_repo,
+                refresh_token_repo,
+                tid,
+                user,
+            ) = full_setup().await;
+            user_repo
+                .update(
+                    tid,
+                    user.id,
+                    UpdateUser {
+                        status: Some(status.clone()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            let before = user_repo.get_by_id(tid, user.id).await.unwrap();
+            let svc = PasswordResetService::new(
+                user_repo.clone(),
+                token_repo,
+                fed_repo,
+                hist_repo,
+                session_repo,
+                refresh_token_repo,
+                Arc::new(Semaphore::new(4)),
+                5,
+            );
+            let (raw_token, _uid, _exp) = svc
+                .initiate_reset(tid, &user.email, 1, None)
+                .await
+                .unwrap()
+                .unwrap();
+
+            let result = svc
+                .confirm_reset(
+                    tid,
+                    &raw_token,
+                    "NewStr0ngPassword",
+                    &relaxed_policy(),
+                    None,
+                    None,
+                )
+                .await;
+            assert!(result.is_err(), "{status:?} account accepted a reset");
+            let after = user_repo.get_by_id(tid, user.id).await.unwrap();
+            assert_eq!(after.password_hash, before.password_hash);
+        }
     }
 
     #[tokio::test]

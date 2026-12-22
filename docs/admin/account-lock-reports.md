@@ -130,7 +130,10 @@ A report can be resolved once; a second unlock answers `409`.
 While a report is open the account is unlocked **only** this way: the older
 `POST /api/v1/users/{id}/unlock` and a `PUT /api/v1/users/{id}` that sets
 `status: Active` answer `409` with `conflict`. The user's own password reset
-does not unlock a locked account either.
+does not help either: its link is refused on an account whose status is
+`Locked` or `Inactive`. The same holds for the link the unlock mails when the
+account is `Inactive` for another reason, which the unlock leaves as it is:
+reactivate the account first.
 
 ## What the lock does not undo (residuals)
 

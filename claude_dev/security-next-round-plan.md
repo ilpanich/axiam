@@ -98,6 +98,9 @@ applied. These replace every "ask maintainer" mark in sections 4 and 5.
 | H-148 | **Fix the double count** (one typo counts once in optional mode) |
 | H-146 | ACCEPT |
 | H-149 | **Add an optional client IP** a backend may pass on a token exchange, marked unverified in audit and reactor events. Contract item |
+| E2E-1 | Approved (outside the original plan): a throwaway PKI encryption key for the e2e stack, so that the four PKI e2e tests run in CI. Generated per run like the stack's other keys, so nothing is committed |
+| E2E-2 | Approved (outside the original plan): a per-run MFA encryption key in the e2e stack, and the e2e setup fails in CI when a fixture could not be created, instead of letting the specs skip |
+| PQ-1 | Approved (added to the plan): two more hybrid key-exchange groups, `SecP256r1MLKEM768` and `SecP384r1MLKEM1024` (RFC 10024), beside `X25519MLKEM768`. Reason: a peer limited to NIST curves falls back to classical P-256/P-384 today. Server (S4, Opus, FULL: core, api-grpc, server): order `X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`, X25519, P-256, P-384 in `axiam-core/src/tls.rs`; raise the rustls floor to a version that has both (0.23.49 does, 0.23.46 lacks the P-384 one); handshake tests per group on the REST and gRPC listeners. Contract 1.75 §6.2: `X25519MLKEM768` stays MUST and first, the two new groups are SHOULD where the TLS library supports them. SDKs in the fan-out. Pure `MLKEM768` / `MLKEM1024` stay out (no classical half) |
 | UI-1 | The tenant's display name is not available to a tenant user without `tenants:list`. Approved: an optional `tenant_name` on `LoginUserInfo` (`/auth/me` and login), additive, in contract 1.75. Server half with S1; the UI falls back to the slug on an older server |
 
 Placement of the items these decisions add to the wave order (section 6): H-142 with S4 (H-140, same
@@ -463,3 +466,27 @@ plan did not anticipate.
 > **TRACK P REVIEW GATE (2026-12-22).** Independent review of the B6 and CA-01 diffs: nothing above
 > low; five low findings, all fixed (GHCR tag order, re-run safety, artifact retention, SCIM lockout
 > text, website text).
+
+> **S1a EXECUTED (2026-12-22/23): B1 account items, all reproduced and fixed.** H-001 `7418ff0`
+> ([#969](https://github.com/ilpanich/axiam/issues/969)): setup-token completion re-checks the account.
+> H-104 `1bdb085` ([#970](https://github.com/ilpanich/axiam/issues/970)): writing 0 is 400; a stored 0
+> counts as 1 for known and unknown names alike. H-025 `8344c65`
+> ([#971](https://github.com/ilpanich/axiam/issues/971)): disabling or locking over REST ends sessions
+> and refresh tokens. H-147 `ae45d67` ([#972](https://github.com/ilpanich/axiam/issues/972)): Locked and
+> Inactive accounts lose their pending reset and cannot confirm one. H-040 `a4cff14`
+> ([#973](https://github.com/ilpanich/axiam/issues/973)): the record cache is dropped by every user
+> write. H-102 `6c190ef` ([#974](https://github.com/ilpanich/axiam/issues/974)): a tenant outside the
+> organization is 404. UI-1 server half `e1efe82`: `tenant_name` on `LoginUserInfo`. **Before:** each new
+> test failed on unfixed code. **After:** FULL tier over core, db, auth, api-rest and server, 5272 pass;
+> the one failure was a test pinning the old behaviour, rewritten and re-run alone (17/17), the whole
+> tier not repeated after it. **Rewritten tests:** `success_clears_and_a_zero_threshold_never_locks`
+> (split in two), `a_locked_user_cannot_sign_in_or_unlock_through_a_password_reset`. **Residuals for the
+> wave gate:** an organization with a stored 0 must save at least 1 before a tenant can set 1; unlocking an
+> Inactive account through a lock report still answers `password_reset_sent: true`; `/auth/reset` still
+> mails a link to a Locked or Inactive account. For S2: does directory deactivation end sessions?
+
+> **E2E-1 and E2E-2 EXECUTED (2026-12-22).** Per-run PKI and MFA keys in both CI jobs that start the e2e
+> stack (an unset key boots, an empty one does not); the matrix setup and every fixture-dependent skip now
+> fail under CI and still skip locally. Local run with `CI=true`: 227 passed, 1 deliberate skip (223 and 5
+> before); without the keys the setup fails and lists ten steps. Not run: `examples-smoke`, and the run
+> had no OPAQUE WebAssembly client.

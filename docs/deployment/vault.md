@@ -621,7 +621,7 @@ splits them rather than using one key for everything.
 |---|---|---|
 | `opaque_session_key` | Invalidates in-flight exchanges (≤120 s). | Write the new value, restart. Do it whenever you like. |
 | `jwt_private_key_pem` | All existing access tokens become invalid. | Write, restart, accept one wave of re-authentication. Consider doing it during a maintenance window. |
-| `auth_pepper` | **Invalidates every stored password hash.** | Effectively a password reset for everyone. Treat as an incident response measure, not maintenance. |
+| `auth_pepper` | **Invalidates every stored password hash.** | Effectively a password reset for everyone. Treat as an incident response measure, not maintenance, and read [Rotating `AXIAM__AUTH__PEPPER`](README.md#-rotating-axiam__auth__pepper) first: client secrets need `AXIAM__AUTH__PEPPER_PREVIOUS`. |
 | `opaque_setup_key` | **Every OPAQUE record in every tenant becomes unopenable.** | Same. There is no re-encryption path, because the server cannot decrypt what it never had. |
 | `mfa`/`federation`/`email`/`pki` keys | Existing ciphertext becomes undecryptable. | Requires re-encrypting the affected rows; no tooling ships for this today. |
 

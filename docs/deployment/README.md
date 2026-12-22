@@ -532,8 +532,8 @@ never in git):
 | `AXIAM__AUTH__DIRECTORY_ENCRYPTION_KEY` | **Optional.** AES-256-GCM key (32 bytes, hex) encrypting each tenant's LDAP / Active Directory bind secret at rest. Without it the directory feature is unavailable: a directory write that carries a bind secret (every create, every move of the connection) is refused with `503`, the log line — not the response — names this key, reads, `DELETE` and the sync status still answer, and the server still starts. Generate with `openssl rand -hex 32`. |
 | `AXIAM__AUTH__SAML_PAIRWISE_KEY` | **Optional, and must never change once set.** HMAC-SHA256 key (32 bytes, hex) deriving the persistent, pairwise SAML `NameID` the SAML identity provider gives each user at each service provider (D-22). Without it a sign-on to a service provider whose `NameID` policy is the persistent default is refused (`Responder`); an `emailAddress` service provider still works, and the server still starts. **Rotating or losing it gives every user a new, unknown account at every such service provider** — treat it like a database you cannot rebuild, and back it up with the secret store. Independent of the SAML signing credential, so rotating the credential changes no identifier. Generate with `openssl rand -hex 32`. |
 | `AXIAM__AUTH__GDPR_PSEUDONYM_PEPPER` | HMAC-SHA256 pepper (32 bytes, hex) used to pseudonymize audit-log actor identities on GDPR erasure. Generate with `openssl rand -hex 32`. |
-| `AXIAM__AUTH__PEPPER` | Server pepper (plain string). Prepended before Argon2id password hashing, **and** keys client-secret hashing (OBS-1). **Mandatory in a release build** — the server refuses to start without it. Generate a long random string, e.g. `openssl rand -base64 32`. |
-| `AXIAM__AUTH__PEPPER_PREVIOUS` | Outgoing pepper, **verify-only**, set for the duration of a pepper rotation. Unset outside a rotation. See below. |
+| `AXIAM__AUTH__PEPPER` | Server pepper (plain string). Prepended before Argon2id password hashing, **and** keys client-secret hashing (OBS-1). **Mandatory in a release build** — the server refuses to start without it. **Changing it invalidates every stored password hash** — read [Rotating `AXIAM__AUTH__PEPPER`](#-rotating-axiam__auth__pepper) first. Generate a long random string, e.g. `openssl rand -base64 32`. |
+| `AXIAM__AUTH__PEPPER_PREVIOUS` | Outgoing pepper, **verify-only**, for client and service-account secrets (**not** passwords), set for the duration of a pepper rotation. Unset outside a rotation. See below. |
 
 Set every value to a placeholder such as `<set-in-secret-manager>` in any
 example or template you author — never commit real key material, and never
@@ -929,29 +929,71 @@ read-only against the directory and **cannot grant anything**.
 
 ### ⚠ Rotating `AXIAM__AUTH__PEPPER`
 
-**Read this before rotating.** The pepper is not only a password pepper: it
-**keys the hash of every client secret** — every OAuth2 client and every service
-account. Rotating it changes the key those hashes were computed under, so
-without the procedure below, **every client secret in the deployment stops
-verifying at once** and every one of them has to be re-issued.
+**Changing the pepper invalidates every stored password hash.** There is no
+previous-pepper fallback for passwords, and no procedure that keeps them
+working. Do not rotate it as routine maintenance. Treat a rotation as incident
+response for a leaked pepper, and plan it as a password reset for everyone.
 
-`AXIAM__AUTH__PEPPER_PREVIOUS` makes the rotation drainable:
+The pepper has two uses, and they behave differently:
+
+| Credential | Effect of a new pepper |
+|---|---|
+| Passwords (Argon2id) | **Stop verifying at once.** Only the current pepper is tried. |
+| OAuth2 client and service-account secrets | Keep verifying while `AXIAM__AUTH__PEPPER_PREVIOUS` holds the old value (procedure below). |
+
+#### Passwords
+
+`AXIAM__AUTH__PEPPER_PREVIOUS` does **not** apply to passwords. After a change:
+
+- Password sign-in fails for every account with a local password, organization
+  operators and the bootstrap administrator included. So does gRPC
+  `ValidateCredentials`.
+- **OPAQUE** sign-in keeps working, because it does not use the pepper. The same
+  account still has a peppered password hash, so every request that asks for the
+  current password (password change, e-mail change, MFA and passkey changes)
+  fails until the password is set again.
+- Failed attempts count towards **account lockout**, including those from users
+  retrying a correct password. A locked account cannot use OPAQUE sign-in either.
+- **Password history** entries written under the old pepper no longer match, so
+  users can reuse an earlier password, including the current one, without
+  being refused.
+- Directory (LDAP / Active Directory) passwords, federated sign-in and passkey
+  sign-in do not depend on the pepper.
+
+The only repair is to set each password again:
+
+- The user completes a password reset by e-mail. This also clears the lockout.
+  It needs working e-mail delivery and a **verified** address. An unverified
+  account, such as the bootstrap administrator's until it is verified, must
+  first request `POST /auth/resend-verification`.
+- An account with a federation link cannot use password reset. A SCIM-managed
+  account can get a new password from a SCIM `PATCH` (refused where OPAQUE is
+  required).
+
+Before rotating, confirm that at least one administrator can get back in without
+the old password hash, and that e-mail delivery works. If the pepper was changed
+by mistake, **restore the old value**: the old hashes verify again. Set the
+mistaken value as `AXIAM__AUTH__PEPPER_PREVIOUS` so client secrets rewritten in
+the meantime still verify. Passwords set in the meantime need a reset.
+
+#### Client and service-account secrets
+
+The pepper **keys the hash of every client secret**. Without the steps below,
+every OAuth2 client secret and service-account secret stops verifying at once.
 
 1. **Set** `AXIAM__AUTH__PEPPER` to the new value and `AXIAM__AUTH__PEPPER_PREVIOUS`
-   to the outgoing one. Roll the fleet. Both are now accepted for verification;
-   only the new one is ever written.
+   to the outgoing one. Roll the fleet. Both are accepted for client secrets;
+   only the new one is ever written. If the pepper comes from the secret
+   provider (`auth_pepper`), change it there; `PEPPER_PREVIOUS` is still set as
+   an environment variable.
 2. **Wait.** Each client secret is silently rewritten under the new pepper the
-   first time its owner authenticates. Nothing has to be re-issued, and no
-   downtime window is needed.
+   first time its owner authenticates. Nothing has to be re-issued.
 3. **Unset** `AXIAM__AUTH__PEPPER_PREVIOUS` once every client has authenticated
    at least once. Any client that has not will need its secret rotated normally.
 
-Do **not** skip step 1 by rotating the value in place: there is no way to
-recover a hash written under a pepper you no longer hold — only the digest was
-ever stored, never the secret.
-
-Password hashes are unaffected by this procedure: an Argon2id hash records its
-own parameters and is verified against the presented password directly.
+Do **not** rotate the value in place without step 1: there is no way to recover a
+hash written under a pepper you no longer hold — only the digest was ever
+stored, never the secret.
 
 The AMQP connection string is not itself a `secret.yml` key; it is assembled
 from `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` (see

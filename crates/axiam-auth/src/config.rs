@@ -300,8 +300,9 @@ pub struct AuthConfig {
     /// rotation drains itself. Unset it once the fleet has drained; nothing is
     /// ever *written* under this key.
     ///
-    /// It does **not** apply to Argon2id password peppering, which has its own
-    /// migration story — only to client-secret hashing.
+    /// It applies to client-secret hashing only, **not** to Argon2id password
+    /// peppering: passwords are verified with the current `pepper` alone, so
+    /// changing it invalidates every stored password hash.
     pub pepper_previous: Option<SecretString>,
     /// Minimum password length for policy enforcement.
     pub min_password_length: usize,

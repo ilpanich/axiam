@@ -64,6 +64,15 @@ The released Windows `axiam_opaque_ffi.dll` is built with a static C runtime
 job fails if it imports `VCRUNTIME*.dll` or the UCRT, so loading it never
 resolves a runtime DLL from the working directory.
 
+Released libraries carry a GitHub build-provenance attestation (releases cut
+before the `attest` job was added do not):
+
+```bash
+gh attestation verify <file> --repo ilpanich/axiam \
+  --signer-workflow ilpanich/axiam/.github/workflows/release-opaque.yml \
+  --source-ref refs/tags/axiam-opaque-vX.Y.Z
+```
+
 ## Related
 
 - [`axiam-opaque`](../axiam-opaque) — the implementation this exposes

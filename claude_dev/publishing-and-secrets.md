@@ -204,7 +204,7 @@ gh attestation verify axiam-server-x86_64-linux.tar.gz --repo ilpanich/axiam \
 **Hosted half (not enforceable from the repository).** `release.yml` runs the jobs that hold
 a production write secret or mint signatures/attestations (`merge-images`, `publish-dockerhub`,
 `attest-artifacts`) under `environment: production`; one release therefore needs approval for
-those three jobs. The environment must exist with required reviewers and a deployment-ref
+those three jobs. `release-opaque.yml`'s `attest` job is under it too. The environment must exist with required reviewers and a deployment-ref
 rule allowing **both** `v*` and `axiam-opaque-v*` tags: `release-opaque.yml` (`publish-crate`,
 `publish-wasm`) uses the same `production` environment, and the crates.io and npm Trusted
 Publishing bindings name it. Do not rename it. The environment protects secrets and adds
@@ -513,6 +513,18 @@ The C ABI binaries are built for five targets and attached with a `SHA256SUMS` f
 vendoring one can pin what it vendored. They are **not** on any package registry: there is no
 cross-language one to put them on, which is precisely why the C-ABI SDKs report
 `opaqueAvailable() == false` rather than failing at login when the library is absent.
+
+The libraries and `opaque.h` carry a GitHub build-provenance attestation (`SHA256SUMS` alone
+sits next to the files it describes and says nothing about their origin). Verify before
+vendoring, pinning the workflow and tag:
+
+```bash
+gh attestation verify x86_64-unknown-linux-gnu-libaxiam_opaque_ffi.so --repo ilpanich/axiam \
+  --signer-workflow ilpanich/axiam/.github/workflows/release-opaque.yml \
+  --source-ref refs/tags/axiam-opaque-v1.0.0
+```
+
+The `attest` job does not gate `release`: check that it is green on the tag run.
 
 Everything except the two publishing jobs also runs on pull requests, in dry-run mode — a
 manifest that cannot be packaged, a wasm build that cannot be produced or a C ABI that will not

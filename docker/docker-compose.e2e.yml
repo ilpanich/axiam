@@ -207,6 +207,9 @@ services:
       # No value on purpose: unset on the host stays unset in the container,
       # whereas "" is refused at boot (not 64 hex characters).
       AXIAM__AUTH__PKI_ENCRYPTION_KEY:
+      # E2E-2: seals MFA secrets; without it enrolment answers 500. Same rules
+      # as the PKI key above, the missing value included.
+      AXIAM__AUTH__MFA_ENCRYPTION_KEY:
       # OIDC discovery (/.well-known/openid-configuration) returns 500
       # "OIDC issuer is not configured as a valid URL" unless this is a real
       # URL: effective_issuer() falls back to jwt_issuer, which is a bare name

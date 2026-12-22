@@ -1,5 +1,10 @@
 import { test, expect } from "@playwright/test";
-import { ensureOnApp, effectivePermissions, readFixture } from "../helpers/matrix";
+import {
+  ensureOnApp,
+  effectivePermissions,
+  readFixture,
+  blocked,
+} from "../helpers/matrix";
 import { storageStateFor } from "../helpers/matrix-fixture";
 
 /**
@@ -27,13 +32,10 @@ import { storageStateFor } from "../helpers/matrix-fixture";
 
 const fx = readFixture();
 
-/** Skip with a reason rather than fail when the fixture could not build it. */
+/** `false`, after {@link blocked}, when the fixture could not build it. */
 function requireFixture(): boolean {
   if (fx.users["org-a-admin"] && fx.tenantA && fx.tenantB) return true;
-  test.skip(
-    true,
-    `unverified — blocked: ${fx.problems.join("; ") || "mx-org-a-admin fixture missing"}`,
-  );
+  blocked(`${fx.problems.join("; ") || "mx-org-a-admin fixture missing"}`);
   return false;
 }
 
@@ -202,7 +204,7 @@ test.describe("a tenant administrator", () => {
 
   test("sees only its own tenant in the tenant list", async ({ page }) => {
     if (!fx.tenantB) {
-      test.skip(true, `unverified — blocked: ${fx.problems.join("; ") || "tenant B missing"}`);
+      blocked(`${fx.problems.join("; ") || "tenant B missing"}`);
       return;
     }
     await page.goto("/tenants", { waitUntil: "networkidle" });

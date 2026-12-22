@@ -635,6 +635,53 @@ async fn an_org_admin_still_reads_a_child_tenant_user_through_the_header() {
     );
 }
 
+/// H-102: a tenant of another organization, named under the caller's own
+/// organization in the path, is answered as one that does not exist — also to
+/// an operator whose unrestricted reach "covers" any id.
+#[actix_rt::test]
+async fn an_org_admin_cannot_name_another_organizations_tenant_in_the_path() {
+    let f = setup().await;
+    let other_org = SurrealOrganizationRepository::new(f.db.clone())
+        .create(CreateOrganization {
+            name: "Other".into(),
+            slug: "other".into(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    let foreign = SurrealTenantRepository::new(f.db.clone())
+        .create(CreateTenant {
+            organization_id: other_org.id,
+            kind: TenantKind::Standard,
+            name: "Foreign".into(),
+            slug: "foreign".into(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    let auth = test_auth_config();
+    let state = AppState::for_test(f.db.clone(), auth.clone());
+    let app = test_app!(f, auth, state);
+    let (access, _) = login_at_org_scope(&app, ADMIN_PASSWORD.as_str()).await;
+
+    for (tenant_id, expected) in [
+        (f.child_tenant_id, 200),
+        (foreign.id, 404),
+        (Uuid::new_v4(), 404),
+    ] {
+        let req = test::TestRequest::get()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri(&format!(
+                "/api/v1/organizations/{}/tenants/{tenant_id}/signing-cas",
+                f.org_id
+            ))
+            .insert_header(("Cookie", format!("axiam_access={access}")))
+            .to_request();
+        let status = test::call_service(&app, req).await.status().as_u16();
+        assert_eq!(status, expected, "tenant {tenant_id}");
+    }
+}
+
 /// `PUT /api/v1/users/{id}` for the caller's own id — the profile edit form.
 #[actix_rt::test]
 async fn an_org_admin_can_edit_their_own_profile_while_acting_on_a_child_tenant() {

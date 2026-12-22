@@ -417,3 +417,49 @@ H-151 "open" status was wrong; it is corrected above.
 
 One `EXECUTED` block per task, in order of completion: what shipped, which tests went in, what the
 plan did not anticipate.
+
+> **STEP 0 EXECUTED (2026-12-22): baseline green.** On unmodified code: clippy `-D warnings` for
+> axiam-api-rest and axiam-server with SAML on, clean; axiam-api-rest 2432 passed, 0 failed, 14
+> ignored; axiam-server 399 passed; Playwright e2e 223 passed, 5 skipped; vitest 2594 passed.
+> **Found, not caused by this round:** (a) the `#[ignore]`d
+> `webhook_consumer_retries_then_dlqs_and_audits_end_to_end` fails against a live broker: it reads the
+> dead-letter message as a bare `WebhookMessage`, but the publisher sends a sealed `InternalEnvelope`;
+> CI never runs it (repaired with H-131, which touches the same message). (b) Four PKI e2e tests skip
+> themselves because `docker/docker-compose.e2e.yml` sets no `AXIAM__AUTH__PKI_ENCRYPTION_KEY`; with
+> the key they pass. (c) `crates/axiam-opaque-wasm/Cargo.lock` is stale (1.2.5). Differences from CI:
+> debug build of the server, Chromium 1243 instead of the pinned 1260. Not run: the other crates and
+> the SAML-off build.
+
+> **B6 EXECUTED (2026-12-22): H-027, H-028, H-029, H-030, H-032 fixed**, issue
+> [#968](https://github.com/ilpanich/axiam/issues/968). Confirmed by inspection (tag workflows cannot
+> run outside a release). Each architecture is built once, pushed by digest, and that digest is what
+> Trivy scans, `merge-images` assembles and cosign signs; the index digest comes from the `create`
+> call and travels as an artifact; moving tags, on GHCR as well as Docker Hub, change only after
+> `cosign verify`; the OPAQUE C ABI assets get build provenance; checkout is pinned. Checks:
+> actionlint, YAML parse, the repository's own checks, and the create/move scripts against a local
+> registry; GHCR's real answer for a missing tag matches the script. **Not anticipated:** the Windows
+> leg could ship `opaque.h` with CRLF (normalised); a "Re-run all jobs" would have moved a published
+> version tag, and is now refused. **Unverified until the next release:** the Trivy remote scan with
+> GHCR credentials, cosign by digest, the attestation. **Residual:** an image that fails its scan stays
+> in GHCR untagged; re-running an old release's image jobs moves `latest` back (documented).
+
+> **CA-01 EXECUTED (2026-12-22).** `docs/deployment/README.md`, `vault.md`, the k8s secret comment, a
+> doc comment in `config.rs` and the website now say that changing the pepper invalidates every
+> password hash. **Not anticipated:** the k8s comment told operators to re-issue client secrets
+> *before* the change, which would have broken them; OPAQUE accounts keep signing in but fail every
+> current-password check, so assessment section 5 gap 2 understates the impact; password history stops
+> matching; a SCIM password write does not clear a lockout. CA-02 revises this text.
+
+> **UI-1 EXECUTED, frontend half (2026-12-22).** A tenant-level session with one tenant shows
+> `org / tenant` as a non-focusable label with screen-reader text; several tenants and
+> organization-level users keep the drop-down. Six vitest cases; 2598 pass; line coverage unchanged at
+> 96.77 %. **Not anticipated:** the name was unavailable to users without `tenants:list`, hence
+> `tenant_name` (section 2.1; server half in S1, until then the slug shows). Changed but not run:
+> `mfa-setup.spec.ts` (needs a backend).
+
+> **F1 EXAMINED (2026-12-22, read-only).** See section 2.1. Also to confirm with a test in S2: gRPC
+> `strict_revocation` looks up `jti` as a session id and may refuse valid code-grant and machine tokens.
+
+> **TRACK P REVIEW GATE (2026-12-22).** Independent review of the B6 and CA-01 diffs: nothing above
+> low; five low findings, all fixed (GHCR tag order, re-run safety, artifact retention, SCIM lockout
+> text, website text).

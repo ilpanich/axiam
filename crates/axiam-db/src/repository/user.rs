@@ -2173,7 +2173,9 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 // may run more than once, so it cannot move these out.
                 .bind(("id", user_id_str.clone()))
                 .bind(("tenant_id", tenant_id_str.clone()))
-                .bind(("threshold", lockout_threshold))
+                // H-104: a 0 stored before it was refused reads as 1, as for
+                // a name with no account (`axiam-auth`'s unknown-name lockout).
+                .bind(("threshold", lockout_threshold.max(1)))
                 .bind(("base_secs", base_lockout_secs))
                 .bind(("mult", backoff_multiplier))
                 .bind(("max_secs", max_lockout_secs))

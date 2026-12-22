@@ -345,3 +345,31 @@ async fn update_sets_and_clears_mfa_secret_and_metadata() {
         .unwrap();
     assert!(cleared.mfa_secret.is_none());
 }
+
+/// H-104: a threshold of 0 is one of 1 — the lock, and how long it lasts, are
+/// what a name with no account earns.
+#[tokio::test]
+async fn a_zero_lockout_threshold_backs_off_as_a_threshold_of_one() {
+    let (db, tenant_id) = setup().await;
+    let repo = SurrealUserRepository::new(db);
+    let user = repo
+        .create(CreateUser {
+            tenant_id,
+            username: "zero-threshold".into(),
+            email: "zero-threshold@example.com".into(),
+            password: test_password(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+
+    repo.increment_failed_logins(tenant_id, user.id, 0, 600, 2.0, 36_000)
+        .await
+        .unwrap();
+    let locked = repo.get_by_id(tenant_id, user.id).await.unwrap();
+    let secs = (locked.locked_until.unwrap() - locked.last_failed_login_at.unwrap()).num_seconds();
+    assert!(
+        (599..=601).contains(&secs),
+        "locked for {secs} s, not the base 600 s"
+    );
+}

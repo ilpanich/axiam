@@ -1545,6 +1545,11 @@ pub fn validate_org_settings(input: &SetOrgSettings) -> AxiamResult<()> {
         ));
     }
 
+    // H-104: 0 is not "no lockout": it locked on the first failure.
+    if input.max_failed_login_attempts == 0 {
+        violations.push("max_failed_login_attempts must be > 0".into());
+    }
+
     if input.access_token_lifetime_secs == 0 {
         violations.push("access_token_lifetime_secs must be > 0".into());
     }
@@ -2101,6 +2106,12 @@ pub fn validate_tenant_override(
                 }
             }
         };
+    }
+
+    // H-104, as in `validate_org_settings`: 0 is below every baseline, so the
+    // tighten-only check alone would accept it.
+    if overrides.max_failed_login_attempts == Some(0) {
+        violations.push("max_failed_login_attempts must be > 0".into());
     }
 
     check_min!(min_length, org.password.min_length, "min_length");
@@ -3272,6 +3283,29 @@ mod tests {
             mutate(&mut s);
             assert!(validate_org_settings(&s).is_err());
         }
+    }
+
+    /// H-104: 0 is not "no lockout" — it locked an account on its first
+    /// failure — so it cannot be written.
+    #[test]
+    fn a_zero_lockout_threshold_is_refused() {
+        let mut s = system_defaults();
+        s.max_failed_login_attempts = 0;
+        let err = validate_org_settings(&s).unwrap_err();
+        assert!(
+            err.to_string().contains("max_failed_login_attempts"),
+            "{err}"
+        );
+
+        let zero = TenantSettingsOverride {
+            max_failed_login_attempts: Some(0),
+            ..Default::default()
+        };
+        let err = validate_tenant_override(&org_settings(), &zero).unwrap_err();
+        assert!(
+            err.to_string().contains("max_failed_login_attempts"),
+            "{err}"
+        );
     }
 
     #[test]

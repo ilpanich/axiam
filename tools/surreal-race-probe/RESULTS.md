@@ -21,6 +21,33 @@ failure: a row consumed but claimable by nobody is a burned credential.
 
 ---
 
+## surrealdb 4.1.2 / surrealdb-core 4.1.2 / surrealkv 1.4.0
+
+**Taken:** 2026-12-22, for the Dependabot minor-patch update in PR #965. It moved
+`surrealdb` and `surrealdb-core` from 4.1.0 to 4.1.2; `surrealkv` is unchanged at 1.4.0.
+**Host:** Linux x86_64, **4 cores** (a cloud sandbox VM, not otherwise controlled for
+load), embedded engine, multi-threaded tokio, release build, a fresh `PROBE_DIR` per run.
+**Probe commit:** the one that re-pinned this lockfile to `=4.1.2`.
+
+| Datastore      | Mechanism | Rounds × racers | Rounds with >1 winner | Rounds with 0 winners | Attempts the engine aborted | Wall time |
+|----------------|-----------|-----------------|-----------------------|-----------------------|-----------------------------|-----------|
+| `kv-surrealkv` | `tx`      | 5000 × 8        | **0**                 | 0                     | 34 573 / 40 000 (86%)       | 31 s      |
+| `kv-surrealkv` | `nonce`   | 5000 × 8        | **0**                 | 0                     | 0 / 40 000                  | 60 s      |
+
+No unexpected errors in either run.
+
+### What changed against 4.0.2
+
+Nothing measurable. The property holds in both shapes, and the `tx` abort rate (86.4%) is
+within two points of the 4.0.2 figure (85.0%) on the same class of host, so the 4.0
+contention regression recorded below is still present.
+
+The comparison is with 4.0.2 because **4.1.0 was never measured**: the workspace moved to
+`surrealdb` 4.1.0 and `surrealkv` 1.4.0 on 2026-12-10 without re-pinning this probe. This
+section is therefore also the first measurement of `surrealkv` 1.4.0.
+
+---
+
 ## surrealdb 4.0.2 / surrealdb-core 4.0.2 / surrealkv 1.3.0
 
 **Taken:** 2026-12-08, for the Dependabot minor-patch update in PR #914. It moved

@@ -14,6 +14,11 @@ export interface AuthUser {
    */
   tenant_id: string;
   /**
+   * Display name of `tenant_id`, from /auth/me. Absent from an older server, or
+   * when the lookup fails; show the slug then, never the id.
+   */
+  tenant_name?: string;
+  /**
    * The tenant this principal **lives in**, where `tenant_id` is the one it is
    * currently **acting on**.
    *

@@ -682,6 +682,54 @@ async fn an_org_admin_cannot_name_another_organizations_tenant_in_the_path() {
     }
 }
 
+/// UI-1: login and `/auth/me` name the tenant `tenant_id` designates — the one
+/// being acted on, which for an organization-level principal may be a child.
+#[actix_rt::test]
+async fn login_and_me_carry_the_name_of_the_tenant_they_report() {
+    let f = setup().await;
+    let auth = test_auth_config();
+    let state = AppState::for_test(f.db.clone(), auth.clone());
+    let app = test_app!(f, auth, state);
+
+    let req = test::TestRequest::post()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri("/api/v1/auth/login")
+        .set_json(json!({
+            "org_slug": ORG_SLUG,
+            "username_or_email": ADMIN_USERNAME,
+            "password": ADMIN_PASSWORD.as_str(),
+        }))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status().as_u16(), 200);
+    let access = resp
+        .response()
+        .cookies_0_18()
+        .find(|c| c.name() == "axiam_access")
+        .map(|c| c.value().to_string())
+        .expect("access cookie");
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(
+        body["user"]["tenant_name"],
+        json!("Org Scope Gaps (organization)")
+    );
+
+    for (acting, name) in [
+        (None, "Org Scope Gaps (organization)"),
+        (Some(f.child_tenant_id), "Child Tenant"),
+    ] {
+        let mut req = test::TestRequest::get()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri("/api/v1/auth/me")
+            .insert_header(("Cookie", format!("axiam_access={access}")));
+        if let Some(tenant) = acting {
+            req = req.insert_header((ACTIVE_TENANT_HEADER, tenant.to_string()));
+        }
+        let body: Value = test::call_and_read_body_json(&app, req.to_request()).await;
+        assert_eq!(body["user"]["tenant_name"], json!(name), "{body}");
+    }
+}
+
 /// `PUT /api/v1/users/{id}` for the caller's own id — the profile edit form.
 #[actix_rt::test]
 async fn an_org_admin_can_edit_their_own_profile_while_acting_on_a_child_tenant() {

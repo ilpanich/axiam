@@ -84,6 +84,10 @@ pub struct LoginUserInfo {
     /// and omitted (not an error) when the lookup fails (D-15).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tenant_slug: Option<String>,
+    /// UI-1: display name of the tenant `tenant_id` designates. Read from the
+    /// same record as `tenant_slug`, and omitted when that lookup fails.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tenant_name: Option<String>,
     /// 26-05 (D-14): same contract as `tenant_slug`, resolved via the
     /// tenant's `organization_id`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -580,6 +584,7 @@ pub async fn cookie_response_from_output<C: Connection + Clone>(
                 email: user.email,
                 tenant_id,
                 tenant_slug: tenant_slug.clone(),
+                tenant_name: tenant.map(|t| t.name),
                 org_slug,
                 organization_level,
                 // A login carries no `X-Axiam-Tenant`: the credentials were
@@ -1600,6 +1605,7 @@ pub async fn me<C: Connection + Clone>(
             email: u.email,
             tenant_id: user.tenant_id,
             tenant_slug,
+            tenant_name: tenant.as_ref().map(|t| t.name.clone()),
             org_slug,
             organization_level: principal_tenant
                 .as_ref()
@@ -1927,6 +1933,7 @@ mod tests {
             email: "alice@example.com".into(),
             tenant_id: Uuid::nil(),
             tenant_slug: tenant_slug.clone(),
+            tenant_name: tenant_slug.clone(),
             org_slug,
             organization_level: false,
             principal_tenant_id: Uuid::nil(),
@@ -1962,6 +1969,10 @@ mod tests {
         assert!(
             !obj.contains_key("tenant_slug"),
             "tenant_slug should be omitted, not null"
+        );
+        assert!(
+            !obj.contains_key("tenant_name"),
+            "tenant_name should be omitted, not null"
         );
         assert!(
             !obj.contains_key("org_slug"),

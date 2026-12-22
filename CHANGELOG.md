@@ -9,10 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Monthly dependency refresh (2026-12): `Cargo.lock` semver-compatible updates (63 packages, among them
+- Monthly dependency refresh (2026-12): `Cargo.lock` semver-compatible updates (among them
   actix-web 4.24, tonic 0.14.11, tracing 0.1.45); frontend, website and example lockfiles (Vite 8.4.5,
-  TypeScript 7.1.2, React Router 8.5.5). SurrealDB engine crates held at 4.1.0 / surrealkv 1.4.0 pending a
-  race-probe re-pin. MSRV unchanged (1.95; `axiam-opaque` 1.89).
+  TypeScript 7.1.2, React Router 8.5.5). SurrealDB crates move to 4.1.2 (surrealkv stays 1.4.0), with the
+  race probe re-pinned and re-measured. MSRV unchanged (1.95; `axiam-opaque` 1.89).
 
 ## [1.7.0] - 2026-12-21
 

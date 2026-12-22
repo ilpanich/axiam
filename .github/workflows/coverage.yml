@@ -150,7 +150,7 @@ jobs:
       # samael build script fails ("xmlsec1-config not found").
       - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libxmlsec1-dev libxml2-dev
 
-      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579  # v2.91.0
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df  # v2.91.4
         with:
           tool: cargo-llvm-cov
 

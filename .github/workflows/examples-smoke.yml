@@ -218,6 +218,9 @@ jobs:
           export AXIAM__AMQP__SIGNING_KEY
           AXIAM__AUTH__PEPPER="$(openssl rand -hex 32)"
           export AXIAM__AUTH__PEPPER
+          # E2E-1: throwaway 32-byte key (hex) so the stack can create CAs.
+          AXIAM__AUTH__PKI_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+          export AXIAM__AUTH__PKI_ENCRYPTION_KEY
           # A6: AMQP is TLS-only — mint the broker's throwaway CA and
           # certificate before compose starts, the same as ci.yml's E2E job.
           bash scripts/gen-broker-tls.sh

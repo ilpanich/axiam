@@ -201,6 +201,12 @@ services:
       # committed. A fresh pepper per run is correct here: E2E starts from an
       # empty database, so there are no v2 hashes to carry across runs.
       AXIAM__AUTH__PEPPER: "${AXIAM__AUTH__PEPPER:-}"
+      # E2E-1: seals CA private keys; without it CA creation answers 500 and the
+      # PKI specs skip. A throwaway test key for the e2e stack only, generated
+      # per run by the CI jobs, never committed and never for a deployment.
+      # No value on purpose: unset on the host stays unset in the container,
+      # whereas "" is refused at boot (not 64 hex characters).
+      AXIAM__AUTH__PKI_ENCRYPTION_KEY:
       # OIDC discovery (/.well-known/openid-configuration) returns 500
       # "OIDC issuer is not configured as a valid URL" unless this is a real
       # URL: effective_issuer() falls back to jwt_issuer, which is a bare name

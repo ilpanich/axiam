@@ -1076,6 +1076,9 @@ jobs:
           # starts from an empty database, so no v2 hash outlives the run.
           AXIAM__AUTH__PEPPER="$(openssl rand -hex 32)"
           export AXIAM__AUTH__PEPPER
+          # E2E-1: throwaway 32-byte key (hex) so the stack can create CAs.
+          AXIAM__AUTH__PKI_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+          export AXIAM__AUTH__PKI_ENCRYPTION_KEY
           # A6: AMQP is TLS-only, so the broker needs a certificate before it
           # can serve anyone — there is no plaintext listener and no flag that
           # brings one back. A throwaway CA per run is correct here for the same

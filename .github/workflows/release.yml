@@ -313,6 +313,11 @@ jobs:
       packages: write
       id-token: write
       attestations: write
+    # One output per matrix leg: each leg writes only its own name, so neither
+    # overwrites the other's. publish-dockerhub reads these.
+    outputs:
+      server-digest: ${{ steps.index.outputs.digest_server }}
+      frontend-digest: ${{ steps.index.outputs.digest_frontend }}
     strategy:
       fail-fast: false
       matrix:
@@ -393,10 +398,15 @@ jobs:
           flavor: |
             latest=${{ steps.rel.outputs.stable == 'true' }}
 
+      # The index digest comes from the `create` call that produced it. It is
+      # never looked up by tag afterwards: tags are mutable, and whatever a tag
+      # pointed at by then is what would get signed, attested and mirrored.
       - name: Create multi-arch manifest list
+        id: index
         working-directory: /tmp/digests
         env:
           IMAGE: ${{ env.REGISTRY }}/${{ github.repository }}/${{ matrix.image }}
+          NAME: ${{ matrix.image }}
         run: |
           set -euo pipefail
           # One -t per tag and one --annotation per index annotation from
@@ -420,25 +430,18 @@ jobs:
           for digest in *; do
             args+=("${IMAGE}@sha256:${digest}")
           done
-          docker buildx imagetools create "${args[@]}"
-
-      # Inspect the exact-version tag (`1.0.0`, `1.0.0-beta19`), which every
-      # release carries. metadata-action's `version` output is the
-      # highest-priority tag instead — `1.0` on a stable release, because
-      # type=match outranks type=raw — which points at the same index but reads
-      # as the wrong thing in the log. The version comes in through `env:`, not
-      # `${{ }}` inside the script: it is derived from the tag name.
-      - name: Resolve manifest-list digest
-        id: index
-        env:
-          IMAGE: ${{ env.REGISTRY }}/${{ github.repository }}/${{ matrix.image }}
-          VERSION: ${{ steps.rel.outputs.version }}
-        run: |
-          set -euo pipefail
-          digest="$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" --format '{{json .Manifest}}' | jq -r .digest)"
+          # Outside this directory: every file in it is a source digest.
+          metadata="${RUNNER_TEMP}/index-metadata.json"
+          docker buildx imagetools create --metadata-file "${metadata}" "${args[@]}"
+          digest="$(jq -r '."containerimage.descriptor".digest' "${metadata}")"
+          if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::imagetools create reported no index digest (got '${digest}')."
+            exit 1
+          fi
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          echo "digest_${NAME}=${digest}" >> "$GITHUB_OUTPUT"
           echo "Multi-arch index digest: ${digest}"
-          docker buildx imagetools inspect "${IMAGE}:${VERSION}" | grep -E "Name|MediaType|Platform"
+          docker buildx imagetools inspect "${IMAGE}@${digest}" | grep -E "Name|MediaType|Platform"
 
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
@@ -581,24 +584,29 @@ jobs:
         env:
           SOURCE: ${{ env.REGISTRY }}/${{ github.repository }}/${{ matrix.image }}
           TARGET: ${{ steps.cfg.outputs.target }}
-          VERSION: ${{ steps.rel.outputs.version }}
           TAGS: ${{ steps.rel.outputs.tags }}
+          # What merge-images created and signed — not what the GHCR version
+          # tag points at by the time this job is approved and runs.
+          SOURCE_DIGEST: ${{ needs.merge-images.outputs[format('{0}-digest', matrix.image)] }}
         run: |
           set -euo pipefail
-          source_digest="$(docker buildx imagetools inspect "${SOURCE}:${VERSION}" --format '{{json .Manifest}}' | jq -r .digest)"
-          echo "GHCR ${SOURCE}:${VERSION} is ${source_digest}"
+          if [[ ! "${SOURCE_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::No index digest from merge-images; re-run all of its jobs."
+            exit 1
+          fi
+          echo "Copying GHCR ${SOURCE}@${SOURCE_DIGEST}"
           # The first tag carries the graph (index, platform manifests, the
           # signature and attestation referrers); the rest only point at it.
           read -r first_tag other_tags <<< "${TAGS}"
-          oras copy -r "${SOURCE}@${source_digest}" "${TARGET}:${first_tag}"
+          oras copy -r "${SOURCE}@${SOURCE_DIGEST}" "${TARGET}:${first_tag}"
           if [[ -n "${other_tags}" ]]; then
             # shellcheck disable=SC2086  # one argument per tag
             oras tag "${TARGET}:${first_tag}" ${other_tags}
           fi
           for tag in ${TAGS}; do
             copied="$(docker buildx imagetools inspect "${TARGET}:${tag}" --format '{{json .Manifest}}' | jq -r .digest)"
-            if [[ "${copied}" != "${source_digest}" ]]; then
-              echo "::error::${TARGET}:${tag} is ${copied}, not the GHCR index ${source_digest}."
+            if [[ "${copied}" != "${SOURCE_DIGEST}" ]]; then
+              echo "::error::${TARGET}:${tag} is ${copied}, not the GHCR index ${SOURCE_DIGEST}."
               exit 1
             fi
             echo "${TARGET}:${tag} -> ${copied}"

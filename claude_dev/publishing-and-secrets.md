@@ -191,6 +191,8 @@ Each architecture is built **once**: `build-images` pushes it to GHCR untagged, 
 digest with Trivy, and only a digest that passed reaches `merge-images`, which tags and signs
 it. The image you pull is the image that was scanned. A leg that fails the scan leaves an
 untagged, unsigned manifest in the package; delete it from the package page if unwanted.
+The index digest that `merge-images` creates is what it signs and attests, and what
+`publish-dockerhub` copies (a job output); no job looks it up again by tag.
 
 Release tarballs and SBOMs carry a GitHub build-provenance attestation; pin the workflow and
 ref as well, because `--repo` alone accepts an attestation from any workflow of the repository:

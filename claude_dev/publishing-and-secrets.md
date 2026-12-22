@@ -192,7 +192,15 @@ digest with Trivy, and only a digest that passed reaches `merge-images`, which t
 it. The image you pull is the image that was scanned. A leg that fails the scan leaves an
 untagged, unsigned manifest in the package; delete it from the package page if unwanted.
 The index digest that `merge-images` creates is what it signs and attests, and what
-`publish-dockerhub` copies (a job output); no job looks it up again by tag.
+`publish-dockerhub` copies (an `index-digest-<image>` artifact); no job looks it up again by
+tag. On both registries `major.minor` and `latest` move only after `cosign verify` succeeds.
+
+**Re-running a release.** Use **Re-run failed jobs**: it reuses the per-arch digests, so the
+index is the same (its `created` annotation is the commit date). **Re-run all jobs** rebuilds
+the images; once the version tag exists on GHCR, `merge-images` refuses to move it and the run
+fails there. If the version tag was pushed but never signed and the images must be rebuilt,
+cut a new version. Re-running the image jobs of an **older** release moves `major.minor` and
+`latest` back to it; do not.
 
 Release tarballs and SBOMs carry a GitHub build-provenance attestation; pin the workflow and
 ref as well, because `--repo` alone accepts an attestation from any workflow of the repository:

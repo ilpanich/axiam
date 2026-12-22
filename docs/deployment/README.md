@@ -85,8 +85,8 @@ environment, not as a repository secret), and optionally `DOCKERHUB_NAMESPACE` (
 secret). CI jobs use a separate read-only `DOCKERHUB_PULL_TOKEN` repository secret for
 rate-limit login on pulls; it is optional and never falls back to the write token.
 `release.yml`'s `publish-dockerhub` job copies the signed GHCR manifest list by
-digest with `oras copy -r` (the image together with its signature referrer) rather than rebuilding, and moves Docker Hub's
-`major.minor` and `latest` tags only after `cosign verify` succeeds on the copy, so the Docker Hub tag has the
+digest with `oras copy -r` (the image together with its signature referrer) rather than rebuilding, and moves
+`major.minor` and `latest` only after `cosign verify` succeeds (GHCR does the same), so the Docker Hub tag has the
 same digest and the same cosign signature as the GHCR one — verify either with
 the same `cosign verify` command, with the exact identity
 `--certificate-identity https://github.com/ilpanich/axiam/.github/workflows/release.yml@refs/tags/v<version>`

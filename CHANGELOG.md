@@ -7,12 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-12-22
+
 ### Changed
 
 - Monthly dependency refresh (2026-12): `Cargo.lock` semver-compatible updates (among them
   actix-web 4.24, tonic 0.14.11, tracing 0.1.45); frontend, website and example lockfiles (Vite 8.4.5,
   TypeScript 7.1.2, React Router 8.5.5). SurrealDB crates move to 4.1.2 (surrealkv stays 1.4.0), with the
   race probe re-pinned and re-measured. MSRV unchanged (1.95; `axiam-opaque` 1.89).
+
+- Record surreal-race-probe results for surrealdb 4.1.2
+
+- re-pin surreal-race-probe to surrealdb 4.1.2
+
+- Monthly dependency and toolchain update (2026-12)
+
+- Bump the minor-patch group in /frontend with 12 updates
+
+- Bump the minor-patch group with 12 updates
+
+- Bump node in /docker in the base-images group
+
+- Bump taiki-e/install-action from 2.91.0 to 2.91.4
+
+- Bump softprops/action-gh-release from 3.0.5 to 3.0.6
+
+- Bump oras-project/setup-oras from 2.0.4 to 2.0.5
+
+- Bump github/codeql-action/upload-sarif
 
 ## [1.7.0] - 2026-12-21
 

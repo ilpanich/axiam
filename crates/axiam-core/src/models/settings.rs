@@ -1865,9 +1865,10 @@ pub fn clamp_overrides_to_org(
             }
         };
     }
+    // A stored 0 is enforced as 1.
     clamp_max!(
         max_failed_login_attempts,
-        org.lockout.max_failed_login_attempts,
+        org.lockout.max_failed_login_attempts.max(1),
         "max_failed_login_attempts"
     );
     clamp_max!(
@@ -2158,9 +2159,10 @@ pub fn validate_tenant_override(
         };
     }
 
+    // A stored 0 is enforced as 1.
     check_max!(
         max_failed_login_attempts,
-        org.lockout.max_failed_login_attempts,
+        org.lockout.max_failed_login_attempts.max(1),
         "max_failed_login_attempts"
     );
     check_max!(
@@ -3307,6 +3309,30 @@ mod tests {
             err.to_string().contains("max_failed_login_attempts"),
             "{err}"
         );
+    }
+
+    /// S1 gate 1: an organization's stored 0 is enforced as 1, so a tenant's 1
+    /// is not weaker than it, and its 2 is.
+    #[test]
+    fn a_stored_org_threshold_of_zero_is_compared_as_one() {
+        let mut org = org_settings();
+        org.lockout.max_failed_login_attempts = 0;
+        for (value, allowed) in [(1, true), (2, false)] {
+            let mut overrides = TenantSettingsOverride {
+                max_failed_login_attempts: Some(value),
+                ..Default::default()
+            };
+            assert_eq!(
+                validate_tenant_override(&org, &overrides).is_ok(),
+                allowed,
+                "validate {value}"
+            );
+            assert_eq!(
+                clamp_overrides_to_org(&org, &mut overrides).is_empty(),
+                allowed,
+                "clamp {value}"
+            );
+        }
     }
 
     #[test]

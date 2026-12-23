@@ -225,6 +225,15 @@ struct SettingsRowWithId {
     updated_at: DateTime<Utc>,
 }
 
+/// A tenant's stored sparse override. A lockout threshold of 0, stored before
+/// it was refused on write, is read as the 1 it is enforced as, like the
+/// organization's.
+fn decode_overrides(json: &str) -> Result<TenantSettingsOverride, serde_json::Error> {
+    let mut overrides: TenantSettingsOverride = serde_json::from_str(json)?;
+    overrides.max_failed_login_attempts = overrides.max_failed_login_attempts.map(|n| n.max(1));
+    Ok(overrides)
+}
+
 /// Decode the three OPAQUE columns, tolerating rows written before the V42
 /// migration.
 ///
@@ -415,7 +424,9 @@ impl SettingsRowWithId {
                 mfa_challenge_lifetime_secs: self.mfa_challenge_lifetime,
             },
             lockout: LockoutPolicy {
-                max_failed_login_attempts: self.lockout_max_attempts,
+                // A 0 stored before it was refused on write is enforced as 1,
+                // and read as what is enforced.
+                max_failed_login_attempts: self.lockout_max_attempts.max(1),
                 lockout_duration_secs: self.lockout_duration,
                 lockout_backoff_multiplier: self.lockout_backoff,
                 max_lockout_duration_secs: self.lockout_max_duration,
@@ -930,7 +941,7 @@ impl<C: Connection> SurrealSettingsRepository<C> {
                 mfa_challenge_lifetime_secs: row.mfa_challenge_lifetime,
             },
             lockout: LockoutPolicy {
-                max_failed_login_attempts: row.lockout_max_attempts,
+                max_failed_login_attempts: row.lockout_max_attempts.max(1),
                 lockout_duration_secs: row.lockout_duration,
                 lockout_backoff_multiplier: row.lockout_backoff,
                 max_lockout_duration_secs: row.lockout_max_duration,
@@ -1050,7 +1061,7 @@ impl<C: Connection> SettingsRepository for SurrealSettingsRepository<C> {
             Some((tenant_settings, overrides_json_opt)) => {
                 let overrides = if let Some(ref json) = overrides_json_opt {
                     // V16+ row: return the stored sparse mask directly.
-                    serde_json::from_str::<TenantSettingsOverride>(json)
+                    decode_overrides(json)
                         .unwrap_or_else(|_| diff_against_org(&org, &tenant_settings))
                 } else {
                     // Pre-V16 row: compute from diff.
@@ -1150,7 +1161,7 @@ impl<C: Connection> SettingsRepository for SurrealSettingsRepository<C> {
                 // V16+ row: use the stored sparse override mask directly so
                 // that fields the tenant did NOT override pick up the current
                 // org baseline (CQ-B03).
-                serde_json::from_str(json).unwrap_or_else(|_| diff_against_org(&org, &tenant_row))
+                decode_overrides(json).unwrap_or_else(|_| diff_against_org(&org, &tenant_row))
             } else {
                 // Pre-V16 row: fall back to diff-against-org.  This may
                 // produce stale results until the row is next written through

@@ -38,14 +38,19 @@ use axiam_authz::AuthorizationEngine;
 use axiam_core::ca_keys::CaKeyCustody;
 use axiam_core::models::certificate::{KeyAlgorithm, StoreCaCertificate};
 use axiam_core::models::organization::CreateOrganization;
+use axiam_core::models::service_account::{CreateServiceAccount, UpdateServiceAccount};
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
+use axiam_core::models::user::UserStatus;
 use axiam_core::repository::CaCertificateRepository as _;
-use axiam_core::repository::{OrganizationRepository as _, TenantRepository as _};
+use axiam_core::repository::{
+    OrganizationRepository as _, ServiceAccountRepository as _, TenantRepository as _,
+};
 use axiam_db::SurrealCaCertificateRepository;
 use axiam_db::repository::{
     SurrealAuditLogRepository, SurrealGroupRepository, SurrealOrganizationRepository,
     SurrealPermissionRepository, SurrealReactorRepository, SurrealResourceRepository,
-    SurrealRoleRepository, SurrealScopeRepository, SurrealTenantRepository, SurrealUserRepository,
+    SurrealRoleRepository, SurrealScopeRepository, SurrealServiceAccountRepository,
+    SurrealTenantRepository, SurrealUserRepository,
 };
 use axiam_server::mtls_anchors::TrustAnchorReload;
 use axiam_server::tls::{
@@ -338,6 +343,8 @@ fn engine(db: &Surreal<Db>) -> TestEngine {
 struct Tenancy {
     org: Uuid,
     tenant: Uuid,
+    /// The service account the device tokens name (H-026: it must exist).
+    account: Uuid,
 }
 
 /// A migrated in-memory datastore holding one organization and one tenant.
@@ -369,7 +376,24 @@ async fn database() -> (Surreal<Db>, Tenancy) {
         .await
         .unwrap()
         .id;
-    (db, Tenancy { org, tenant })
+    let account = SurrealServiceAccountRepository::new(db.clone())
+        .create(CreateServiceAccount {
+            tenant_id: tenant,
+            name: "device".into(),
+            description: None,
+        })
+        .await
+        .unwrap()
+        .0
+        .id;
+    (
+        db,
+        Tenancy {
+            org,
+            tenant,
+            account,
+        },
+    )
 }
 
 /// A throwaway Ed25519 signing pair — test material only.
@@ -417,6 +441,10 @@ async fn serve(db: &Surreal<Db>, auth: &AuthConfig, tls: ServerConfig) -> Socket
             Arc::new(tokio::sync::Semaphore::new(4)),
             Arc::new(lockout),
             engine(&db),
+            std::sync::Arc::new(axiam_auth::machine::MachinePrincipals::new(
+                SurrealServiceAccountRepository::new(db.clone()),
+                axiam_db::repository::SurrealOAuth2ClientRepository::new(db.clone()),
+            )),
             GrpcTls::Rustls(Arc::new(tls)),
             axiam_core::models::deployment::DeploymentProfile::Full,
             std::future::pending(),
@@ -445,7 +473,7 @@ fn thumbprint(der: &[u8]) -> String {
 /// bound to `presented`'s thumbprint when given.
 fn device_token(auth: &AuthConfig, at: Tenancy, bound_to: Option<&Leaf>) -> String {
     issue_service_account_token(
-        Uuid::new_v4(),
+        at.account,
         at.tenant,
         at.org,
         Uuid::new_v4().to_string(),
@@ -725,6 +753,25 @@ async fn optional_accepts_both_and_exposes_the_certificate_when_present() {
         introspect_self(&pki, addr, &device_token(&auth, at, None), None).await,
         Ok(String::new()),
         "an anonymous client with an unbound token is served as before"
+    );
+
+    // H-026: the production listener asks the account on every call, so
+    // disabling it ends the token it holds.
+    let token = device_token(&auth, at, None);
+    SurrealServiceAccountRepository::new(db.clone())
+        .update(
+            at.tenant,
+            at.account,
+            UpdateServiceAccount {
+                status: Some(UserStatus::Inactive),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_unauthenticated(
+        introspect_self(&pki, addr, &token, None).await,
+        "a disabled account's token",
     );
 }
 

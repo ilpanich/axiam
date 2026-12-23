@@ -1851,7 +1851,7 @@ What the cache stores and does not store:
 > in a multi-replica deployment that needs a logout to reach every replica on
 > the next request, and never set it longer than the decision cache's TTL.
 
-## Record caches (tenant, client, user — v1.4)
+## Record caches (tenant, client, user, service account — v1.4)
 
 The token endpoints, UserInfo and session refresh re-read the same three
 records on every request: the client's tenant (is it still live?), the OAuth2
@@ -1870,11 +1870,16 @@ What it does and does not do:
   checked by UserInfo, introspection, refresh and the OAuth2 grants. The
   general `get_by_id` that read-modify-write code relies on (failed-login
   counters, TOTP replay steps, settings) is **never** cached.
+* The service account or OAuth2 client behind a machine token is checked through
+  it on every request, on REST and gRPC, so that disabling or deleting one ends
+  the tokens it holds. With the caches off that is one datastore read per
+  machine request.
 * A cached account carries **no credential material**: its password hash and
-  MFA secret are blanked before it is stored.
+  MFA secret, or a service account's secret hash, are blanked before it is
+  stored.
 * Every write through the owning repository — suspending or deleting a tenant,
   updating, deleting or re-keying a client, changing, locking or deleting an
-  account — drops the entry in the same call, so on a **single replica** it
+  account, disabling or deleting a service account — drops the entry in the same call, so on a **single replica** it
   takes effect on the next request.
 
 > **⚠ Multi-replica caveat — the same 5 s as the other caches.** A change made

@@ -3927,6 +3927,28 @@ where
                 });
             }
 
+            // H-026 — the same for a machine token, which names no session: one
+            // whose service account is disabled or gone, or whose client is
+            // deleted, is inactive at once. `Ok` for a user token.
+            match axiam_auth::machine::machine_may_act(
+                &self.service_account_repo,
+                &self.client_repo,
+                tenant_id,
+                claims.sub_kind,
+                &claims.sub,
+            )
+            .await
+            {
+                Ok(()) => {}
+                Err(AxiamError::AuthenticationFailed { .. }) => {
+                    return Ok(IntrospectionResponse {
+                        active: false,
+                        ..Default::default()
+                    });
+                }
+                Err(e) => return Err(OAuth2Error::ServerError(e.to_string())),
+            }
+
             return Ok(IntrospectionResponse {
                 active: true,
                 scope: claims.scope.clone(),

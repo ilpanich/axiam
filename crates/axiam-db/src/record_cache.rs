@@ -1,5 +1,6 @@
 //! Short-TTL, process-local caches of the records a token endpoint re-reads on
-//! every request: a tenant's liveness, an OAuth2 client, a user account.
+//! every request: a tenant's liveness, an OAuth2 client, a user account, a
+//! service account.
 //!
 //! # What is cached, and for whom
 //!
@@ -11,14 +12,18 @@
 //!   token endpoint authenticates, with its tenant and the token's account;
 //! - `UserRepository::get_by_id_cached` — the account an already authenticated
 //!   principal's request is checked against (`account_may_act`) or describes
-//!   (UserInfo claims).
+//!   (UserInfo claims);
+//! - `ServiceAccountRepository::get_by_id_cached` and
+//!   `OAuth2ClientRepository::get_by_client_id_cached` — the principal behind a
+//!   machine token, checked on every request (`axiam_auth::machine`, H-026).
 //!
 //! The plain `get_by_id`, which read-modify-write code relies on (lockout
 //! counters, TOTP replay steps, settings updates), is never served from here.
 //!
 //! A cached user never carries credential material: its `password_hash` and
 //! `mfa_secret` are blanked before it is stored, so a cached read can never be
-//! the input to a credential check, whatever a future caller does with it.
+//! the input to a credential check, whatever a future caller does with it. A
+//! cached service account's `client_secret_hash` is blanked the same way.
 //!
 //! # The staleness bound
 //!
@@ -38,6 +43,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use axiam_core::models::oauth2_client::OAuth2Client;
+use axiam_core::models::service_account::ServiceAccount;
 use axiam_core::models::tenant::Tenant;
 use axiam_core::models::user::User;
 use uuid::Uuid;
@@ -111,15 +117,16 @@ impl<K: Hash + Eq + Clone, V: Clone> TtlMap<K, V> {
     }
 }
 
-/// The record caches one process shares between its tenant, OAuth2 client and
-/// user repositories. Build one at the composition root and attach the same
-/// `Arc` to each (`with_record_caches`), so a write through any of them drops
-/// the entry every reader would have served.
+/// The record caches one process shares between its tenant, OAuth2 client,
+/// user and service-account repositories. Build one at the composition root and
+/// attach the same `Arc` to each (`with_record_caches`), so a write through any
+/// of them drops the entry every reader would have served.
 pub struct RecordCaches {
     ttl: Duration,
     tenants: TtlMap<Uuid, Tenant>,
     clients: TtlMap<(Uuid, String), OAuth2Client>,
     users: TtlMap<(Uuid, Uuid), User>,
+    service_accounts: TtlMap<(Uuid, Uuid), ServiceAccount>,
 }
 
 impl std::fmt::Debug for RecordCaches {
@@ -140,6 +147,7 @@ impl RecordCaches {
             tenants: TtlMap::new(ttl, max_entries),
             clients: TtlMap::new(ttl, max_entries),
             users: TtlMap::new(ttl, max_entries),
+            service_accounts: TtlMap::new(ttl, max_entries),
         }
     }
 
@@ -191,6 +199,20 @@ impl RecordCaches {
 
     pub(crate) fn forget_user(&self, tenant_id: Uuid, id: Uuid) {
         self.users.remove(&(tenant_id, id));
+    }
+
+    pub(crate) fn service_account(&self, tenant_id: Uuid, id: Uuid) -> Option<ServiceAccount> {
+        self.service_accounts.get(&(tenant_id, id))
+    }
+
+    /// Cache `account`, whose secret hash the caller has blanked.
+    pub(crate) fn put_service_account(&self, account: &ServiceAccount) {
+        self.service_accounts
+            .insert((account.tenant_id, account.id), account.clone());
+    }
+
+    pub(crate) fn forget_service_account(&self, tenant_id: Uuid, id: Uuid) {
+        self.service_accounts.remove(&(tenant_id, id));
     }
 
     /// Drop every cached account of `tenant_id` — a write whose subject is not
@@ -277,6 +299,15 @@ impl RecordCaches {
         id: Uuid,
     ) -> ForgetGuard<'_> {
         ForgetGuard::new(caches, RecordCaches::forget_user, tenant_id, id)
+    }
+
+    /// Guard for a write to service account `id` of `tenant_id`.
+    pub(crate) fn service_account_write(
+        caches: Option<&RecordCaches>,
+        tenant_id: Uuid,
+        id: Uuid,
+    ) -> ForgetGuard<'_> {
+        ForgetGuard::new(caches, RecordCaches::forget_service_account, tenant_id, id)
     }
 
     /// Guard for a write to some user of `tenant_id` not known by id.

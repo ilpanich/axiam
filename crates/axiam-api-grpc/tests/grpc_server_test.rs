@@ -256,6 +256,11 @@ async fn boot_with(
         )),
         // SA-12: `UserService`'s own engine (the type is not `Clone`).
         make_engine(&db),
+        // H-026.
+        std::sync::Arc::new(axiam_auth::machine::MachinePrincipals::new(
+            axiam_db::repository::SurrealServiceAccountRepository::new(db.clone()),
+            axiam_db::repository::SurrealOAuth2ClientRepository::new(db.clone()),
+        )),
         tls,
         axiam_core::models::deployment::DeploymentProfile::Full,
         shutdown,

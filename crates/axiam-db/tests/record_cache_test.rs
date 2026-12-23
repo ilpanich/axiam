@@ -13,17 +13,18 @@ use axiam_core::models::oauth2_client::{
 };
 use axiam_core::models::opaque::{CreateOpaqueCredential, OpaqueKsf, OpaqueKsfParams, OpaqueSuite};
 use axiam_core::models::organization::CreateOrganization;
+use axiam_core::models::service_account::{CreateServiceAccount, UpdateServiceAccount};
 use axiam_core::models::tenant::{CreateTenant, TenantKind, TenantStatus, UpdateTenant};
 use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
 use axiam_core::repository::{
-    OAuth2ClientRepository, OpaqueCredentialRepository, OrganizationRepository, TenantRepository,
-    UserRepository,
+    OAuth2ClientRepository, OpaqueCredentialRepository, OrganizationRepository,
+    ServiceAccountRepository, TenantRepository, UserRepository,
 };
 use axiam_db::RecordCaches;
 use axiam_db::repository::{
     SurrealAccountDeletionRepository, SurrealOAuth2ClientRepository,
-    SurrealOpaqueCredentialRepository, SurrealOrganizationRepository, SurrealTenantRepository,
-    SurrealUserRepository,
+    SurrealOpaqueCredentialRepository, SurrealOrganizationRepository,
+    SurrealServiceAccountRepository, SurrealTenantRepository, SurrealUserRepository,
 };
 use axiam_test_support::test_password;
 use surrealdb::Surreal;
@@ -35,6 +36,7 @@ struct Repos {
     tenants: SurrealTenantRepository<Db>,
     users: SurrealUserRepository<Db>,
     clients: SurrealOAuth2ClientRepository<Db>,
+    accounts: SurrealServiceAccountRepository<Db>,
     tenant: Uuid,
     caches: Arc<RecordCaches>,
 }
@@ -68,6 +70,8 @@ async fn repos(ttl: Duration) -> Repos {
     Repos {
         users: SurrealUserRepository::new(db.clone()).with_record_caches(caches.clone()),
         clients: SurrealOAuth2ClientRepository::new(db.clone()).with_record_caches(caches.clone()),
+        accounts: SurrealServiceAccountRepository::new(db.clone())
+            .with_record_caches(caches.clone()),
         tenants,
         db,
         tenant,
@@ -364,4 +368,120 @@ async fn an_opaque_record_write_drops_the_cached_account() {
     assert_ne!(replaced, created, "replacement");
     records.delete_for_user(r.tenant, id).await.unwrap();
     assert_ne!(stamp().await, replaced, "removal");
+}
+
+fn status_of(status: UserStatus) -> UpdateServiceAccount {
+    UpdateServiceAccount {
+        status: Some(status),
+        ..Default::default()
+    }
+}
+
+/// H-026: the cached service account a machine token is checked against follows
+/// every write through the repository at once, carries no secret hash, and is
+/// scoped to its tenant.
+#[tokio::test]
+async fn a_cached_service_account_follows_writes_and_carries_no_secret() {
+    let r = repos(Duration::from_secs(60)).await;
+    let (account, _secret) = r
+        .accounts
+        .create(CreateServiceAccount {
+            tenant_id: r.tenant,
+            name: "worker".into(),
+            description: None,
+        })
+        .await
+        .unwrap();
+    let cached = || r.accounts.get_by_id_cached(r.tenant, account.id);
+
+    for _ in 0..2 {
+        let read = cached().await.unwrap();
+        assert_eq!(read.status, UserStatus::Active);
+        assert!(read.client_secret_hash.is_empty(), "no credential material");
+    }
+    assert!(matches!(
+        r.accounts
+            .get_by_id_cached(Uuid::new_v4(), account.id)
+            .await,
+        Err(AxiamError::NotFound { .. })
+    ));
+
+    // The second read is the cache's: a change made elsewhere is not seen yet.
+    out_of_band(
+        &r.db,
+        "UPDATE type::record('service_account', $id) SET status = 'Inactive'",
+        account.id,
+    )
+    .await;
+    assert_eq!(cached().await.unwrap().status, UserStatus::Active);
+
+    r.accounts
+        .update(r.tenant, account.id, status_of(UserStatus::Inactive))
+        .await
+        .unwrap();
+    assert_eq!(cached().await.unwrap().status, UserStatus::Inactive);
+    r.accounts.delete(r.tenant, account.id).await.unwrap();
+    assert!(matches!(cached().await, Err(AxiamError::NotFound { .. })));
+}
+
+/// H-026: a disable made on another replica is seen within the TTL.
+#[tokio::test]
+async fn a_service_account_disabled_elsewhere_is_seen_within_the_ttl() {
+    let r = repos(Duration::from_millis(100)).await;
+    let (account, _secret) = r
+        .accounts
+        .create(CreateServiceAccount {
+            tenant_id: r.tenant,
+            name: "worker".into(),
+            description: None,
+        })
+        .await
+        .unwrap();
+    assert!(
+        r.accounts
+            .get_by_id_cached(r.tenant, account.id)
+            .await
+            .is_ok()
+    );
+    out_of_band(
+        &r.db,
+        "UPDATE type::record('service_account', $id) SET status = 'Inactive'",
+        account.id,
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let read = r
+        .accounts
+        .get_by_id_cached(r.tenant, account.id)
+        .await
+        .unwrap();
+    assert_eq!(read.status, UserStatus::Inactive);
+}
+
+/// H-026: deleting a client drops the cached record its tokens are checked
+/// against.
+#[tokio::test]
+async fn a_deleted_client_is_not_served_from_the_cached_lookup() {
+    let r = repos(Duration::from_secs(60)).await;
+    let (client, _secret) = r
+        .clients
+        .create(
+            serde_json::from_value(serde_json::json!({
+                "tenant_id": r.tenant,
+                "name": "machine",
+                "redirect_uris": [],
+                "grant_types": ["client_credentials"],
+                "scopes": [],
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let cached = || {
+        r.clients
+            .get_by_client_id_cached(r.tenant, &client.client_id)
+    };
+    assert_eq!(cached().await.unwrap().id, client.id);
+    r.clients.delete(r.tenant, client.id).await.unwrap();
+    assert!(matches!(cached().await, Err(AxiamError::NotFound { .. })));
 }

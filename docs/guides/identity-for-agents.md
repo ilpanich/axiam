@@ -415,10 +415,10 @@ the table; the last column is the honest one.
 
 | The agent holds… | Ended by | Stops working |
 | --- | --- | --- |
-| A service account's secret | `rotate-secret`, disabling the account (`PUT /api/v1/service-accounts/{sa_id}` with a non-active status), or deleting it | No new token is issued; a token already in hand lives to its `exp` |
+| A service account's secret | `rotate-secret`, disabling the account (`PUT /api/v1/service-accounts/{sa_id}` with a non-active status), or deleting it | No new token is issued. A token already in hand: after a disable or delete AXIAM refuses it on the next request (within `AXIAM__DB__RECORD_CACHE_TTL_SECS`, 5 s by default, on the other replicas), but a resource server that only verifies its signature accepts it until its `exp`. `rotate-secret` alone does not end it |
 | A bound certificate | `POST /api/v1/certificates/{id}/revoke` | See [PKI](../pki/README.md) for what certificate revocation covers |
 | A refresh token (user-authorized agent) | RFC 7009 `POST /oauth2/revoke?tenant_id=<uuid>` by the confidential client that owns it | The refresh token, immediately. **An access token is not revoked** (the endpoint treats it as a no-op) and expires on its own |
-| A dynamically registered client's registration | The client itself, `DELETE` on its `registration_client_uri` with its registration access token (RFC 7592); or an administrator, through `/api/v1/oauth2-clients` | The client and its refresh tokens, immediately. Access tokens already issued live to their `exp` |
+| A dynamically registered client's registration | The client itself, `DELETE` on its `registration_client_uri` with its registration access token (RFC 7592); or an administrator, through `/api/v1/oauth2-clients` | The client and its refresh tokens, immediately. AXIAM also refuses the client's own (`client_credentials`) access tokens; a resource server that only verifies signatures accepts them until their `exp`, and access tokens issued to a user through the client live to their `exp` |
 | A user's consent to a DCR or CIMD client | The user, `DELETE /api/v1/account/consents/oidc-scopes/{client_id}` | The next authorization asks again. This guide does not claim it recalls tokens already issued |
 | An access token carrying `sid` (issued by the code and refresh grants) | The user's session ending | At the next poll of the revocation feed, if the resource server polls it; otherwise at `exp` |
 | An **exchanged** token | Nothing: it is short-lived by construction | At `exp`, which is never later than the subject token's |

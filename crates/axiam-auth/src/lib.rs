@@ -10,6 +10,7 @@ pub mod crypto_gate;
 pub mod error;
 pub mod hibp_breaker;
 pub mod lockout;
+pub mod machine;
 pub mod mfa_methods;
 pub mod opaque;
 pub mod password;

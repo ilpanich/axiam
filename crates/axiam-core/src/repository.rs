@@ -1433,6 +1433,23 @@ pub trait ServiceAccountRepository: Send + Sync {
         tenant_id: Uuid,
         id: Uuid,
     ) -> impl Future<Output = AxiamResult<ServiceAccount>> + Send;
+
+    /// [`Self::get_by_id`], possibly answered from a short-TTL record cache:
+    /// for a status check on every request of a machine token (H-026), never
+    /// for a read whose result is written back. The answer carries **no
+    /// credential material**: `client_secret_hash` is blank.
+    fn get_by_id_cached(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+    ) -> impl Future<Output = AxiamResult<ServiceAccount>> + Send {
+        async move {
+            let mut account = self.get_by_id(tenant_id, id).await?;
+            account.client_secret_hash = String::new();
+            Ok(account)
+        }
+    }
+
     fn get_by_client_id(
         &self,
         tenant_id: Uuid,
@@ -2124,6 +2141,17 @@ pub trait OAuth2ClientRepository: Send + Sync {
         tenant_id: Uuid,
         client_id: &str,
     ) -> impl Future<Output = AxiamResult<OAuth2Client>> + Send;
+
+    /// [`Self::get_by_client_id`], possibly answered from a short-TTL record
+    /// cache: for checking on every request of a client's token that the
+    /// client is still registered (H-026).
+    fn get_by_client_id_cached(
+        &self,
+        tenant_id: Uuid,
+        client_id: &str,
+    ) -> impl Future<Output = AxiamResult<OAuth2Client>> + Send {
+        self.get_by_client_id(tenant_id, client_id)
+    }
 
     /// [`Self::get_by_client_id`], with the reads a token endpoint makes right
     /// after it — the tenant's liveness and, when the caller names one, the

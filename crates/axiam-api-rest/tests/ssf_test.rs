@@ -21,6 +21,7 @@ use axiam_api_rest::permissions::PERMISSION_REGISTRY;
 use axiam_api_rest::state::AppState;
 use axiam_api_rest::{RateLimitConfig, RouteOptions, register_api_v1_routes_with};
 use axiam_auth::config::AuthConfig;
+use axiam_auth::machine::{MachineAdmission, MachinePrincipals};
 use axiam_auth::token::{
     AUD_USER, issue_access_token, issue_client_credentials_token, issue_service_account_token,
 };
@@ -498,6 +499,14 @@ fn permissive_limits() -> RateLimitConfig {
     }
 }
 
+/// The machine-principal check the composition root registers (H-026).
+fn machine_admission(db: &Surreal<TestDb>) -> Arc<dyn MachineAdmission> {
+    Arc::new(MachinePrincipals::new(
+        SurrealServiceAccountRepository::new(db.clone()),
+        SurrealOAuth2ClientRepository::new(db.clone()),
+    ))
+}
+
 macro_rules! app {
     ($state:expr, $w:expr) => {
         app!($state, $w, permissive_limits(), $w.auth.tenant_issuer_paths)
@@ -507,6 +516,7 @@ macro_rules! app {
             App::new()
                 .app_data(web::Data::new($w.auth.clone()))
                 .app_data(web::Data::new($w.authz.clone()))
+                .app_data(web::Data::new(machine_admission(&$w.db)))
                 .app_data(web::Data::new($state))
                 .configure(|cfg| {
                     register_api_v1_routes_with::<TestDb>(
@@ -741,6 +751,7 @@ fn replacement_of(stream: &SsfStream, read: &Value) -> Value {
 #[actix_rt::test]
 async fn a_receiver_write_between_the_read_and_the_save_makes_the_put_409() {
     let w = world().await;
+    named_client(&w, w.tenant_id, RECEIVER, &["ssf.manage"]).await;
     let stream = w
         .stream(
             w.tenant_id,
@@ -1814,6 +1825,7 @@ async fn with_ssf_off_for_the_tenant_no_step_up_record_is_written() {
 #[actix_rt::test]
 async fn the_receiver_api_needs_a_client_token_with_the_scope() {
     let w = world().await;
+    named_client(&w, w.tenant_id, RECEIVER, &["ssf.manage"]).await;
     let stream = w
         .stream(
             w.tenant_id,
@@ -1850,6 +1862,7 @@ async fn the_receiver_api_needs_a_client_token_with_the_scope() {
 async fn another_receivers_or_another_tenants_stream_is_not_found() {
     // Two tenants need their own issuers for SSF to run (D-55).
     let w = world_with(true).await;
+    named_client(&w, w.tenant_id, RECEIVER, &["ssf.manage"]).await;
     let mine = w
         .stream(
             w.tenant_id,
@@ -1945,9 +1958,31 @@ async fn another_receivers_or_another_tenants_stream_is_not_found() {
     assert_eq!(status, 403);
 }
 
+/// H-026: a receiver token ends with the client it was issued to, instead of
+/// staying good until its `exp`.
+#[actix_rt::test]
+async fn a_deleted_clients_receiver_token_is_refused() {
+    let w = world().await;
+    let client_id = client_in(&w.db, w.tenant_id, "leaver", &["ssf.manage"]).await;
+    let token = w.client_token(&client_id, w.tenant_id, &["ssf.manage"]);
+    let app = app!(w.state(), w);
+    let streams = || request(Method::GET, "/ssf/v1/stream", Some(&token));
+    assert_eq!(send(&app, streams()).await.0, 200, "a live client");
+
+    let clients = SurrealOAuth2ClientRepository::new(w.db.clone());
+    let client = clients
+        .get_by_client_id(w.tenant_id, &client_id)
+        .await
+        .unwrap();
+    clients.delete(w.tenant_id, client.id).await.unwrap();
+    let (status, body) = send(&app, streams()).await;
+    assert_eq!(status, 401, "a deleted client: {body}");
+}
+
 #[actix_rt::test]
 async fn a_receiver_narrows_its_events_and_cannot_widen_them() {
     let w = world().await;
+    named_client(&w, w.tenant_id, RECEIVER, &["ssf.manage"]).await;
     let stream = w
         .stream(
             w.tenant_id,
@@ -2008,6 +2043,7 @@ async fn a_receiver_narrows_its_events_and_cannot_widen_them() {
 #[actix_rt::test]
 async fn a_receiver_cannot_repoint_its_endpoint_to_a_refused_address() {
     let w = world().await;
+    named_client(&w, w.tenant_id, RECEIVER, &["ssf.manage"]).await;
     let stream = w
         .stream(
             w.tenant_id,
@@ -2084,6 +2120,7 @@ async fn a_receiver_cannot_repoint_its_endpoint_to_a_refused_address() {
 #[actix_rt::test]
 async fn the_receiver_sets_its_status_unless_an_administrator_stopped_the_stream() {
     let w = world().await;
+    named_client(&w, w.tenant_id, RECEIVER, &["ssf.manage"]).await;
     let running = w
         .stream(
             w.tenant_id,
@@ -2158,6 +2195,7 @@ async fn the_receiver_sets_its_status_unless_an_administrator_stopped_the_stream
 #[actix_rt::test]
 async fn the_verification_event_is_submitted_signed_on_delivery_and_rate_limited_per_stream() {
     let w = world().await;
+    named_client(&w, w.tenant_id, RECEIVER, &["ssf.manage"]).await;
     let stream = w
         .stream(
             w.tenant_id,
@@ -2224,6 +2262,7 @@ async fn the_verification_event_is_submitted_signed_on_delivery_and_rate_limited
 #[actix_rt::test]
 async fn verification_needs_a_live_stream_and_a_wired_outbox() {
     let w = world().await;
+    named_client(&w, w.tenant_id, RECEIVER, &["ssf.manage"]).await;
     let disabled = w
         .stream(
             w.tenant_id,
@@ -2265,6 +2304,7 @@ async fn verification_needs_a_live_stream_and_a_wired_outbox() {
 #[actix_rt::test]
 async fn with_the_transmitter_off_the_receiver_sees_no_stream() {
     let w = world().await;
+    named_client(&w, w.tenant_id, RECEIVER, &["ssf.manage"]).await;
     let stream = w
         .stream(
             w.tenant_id,

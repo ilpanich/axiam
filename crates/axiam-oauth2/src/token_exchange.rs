@@ -473,9 +473,10 @@ fn pre_issue_subject_kind(kind: SubjectKind) -> &'static str {
     }
 }
 
-/// Whether the user a same-domain subject or actor token names is still live
-/// (wave-5 review F2, the N3 rule the uma-ticket grant applies to its
-/// `claim_token`): the session the token names, then the account.
+/// Whether the principal a same-domain subject or actor token names is still
+/// live. For a user (wave-5 review F2, the N3 rule the uma-ticket grant applies
+/// to its `claim_token`): the session the token names, then the account. For a
+/// service account or an OAuth2 client (H-026): the principal itself.
 ///
 /// A seam rather than repositories in this crate: the session check is the
 /// one the REST extractor and introspection use
@@ -503,6 +504,16 @@ pub trait SubjectLiveness: Send + Sync {
                 + 'a,
         >,
     >;
+
+    /// Whether the machine principal `subject` may still act
+    /// (`axiam_auth::machine::machine_may_act`): `Err(AuthenticationFailed)`
+    /// when it may not, any other error when it could not be read.
+    fn machine<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        kind: SubjectKind,
+        subject: &'a str,
+    ) -> Pin<Box<dyn Future<Output = axiam_core::error::AxiamResult<()>> + Send + 'a>>;
 }
 
 /// The one `error_description` every liveness refusal answers: whether the
@@ -541,8 +552,8 @@ pub struct TokenExchangeService<TR> {
     /// `TokenService::reactor_gate` is: a deployment without reactors holds the
     /// no-op gate, so every exchange runs the same code.
     reactor_gate: axiam_core::models::reactor::SharedReactorGate,
-    /// Wave-5 review F2 — the session and account check a user subject or
-    /// actor token faces. `None` refuses every user subject (`server_error`),
+    /// Wave-5 review F2, H-026 — the liveness check a same-domain subject or
+    /// actor token faces. `None` refuses every such token (`server_error`),
     /// as an unwired role source refuses `roles`: a deployment that forgot to
     /// wire it fails closed rather than exchanging a logged-out user's token.
     liveness: Option<std::sync::Arc<dyn SubjectLiveness>>,
@@ -566,7 +577,7 @@ where
     }
 
     /// Install the subject liveness check (wave-5 review F2). Until one is
-    /// installed a user subject or actor token is refused with
+    /// installed a same-domain subject or actor token is refused with
     /// `server_error`.
     #[must_use]
     pub fn with_subject_liveness(mut self, liveness: std::sync::Arc<dyn SubjectLiveness>) -> Self {
@@ -574,25 +585,22 @@ where
         self
     }
 
-    /// The N3 rule for a same-domain user token (wave-5 review F2): it names a
-    /// live session of an account that may still act. Answers the session id
-    /// the exchanged token is stamped with; `None` for a token that is not a
-    /// user's (a client's or a service account's names no session and is
-    /// unchanged).
+    /// The liveness rule for a same-domain token. A user's (the N3 rule, wave-5
+    /// review F2) names a live session of an account that may still act; the
+    /// answer is the session id the exchanged token is stamped with. A client's
+    /// or a service account's names no session (`None`), and its principal must
+    /// still exist and be active (H-026).
     ///
     /// Every refusal is the same `invalid_grant`; the reason is logged for the
     /// audit trail. A datastore failure is a generic `server_error`, its
     /// detail logged and never sent.
-    async fn live_user_session(
+    async fn live_principal_session(
         &self,
         tenant_id: Uuid,
         client_id: &str,
         role: &'static str,
         claims: &axiam_auth::token::AccessTokenClaims,
     ) -> Result<Option<Uuid>, OAuth2Error> {
-        if claims.sub_kind != SubjectKind::User {
-            return Ok(None);
-        }
         let refuse = |reason: &str| {
             tracing::info!(
                 target: "axiam::audit",
@@ -602,16 +610,35 @@ where
                 token = role,
                 subject = %claims.sub,
                 reason = %reason,
-                "token exchange refused: the user token is not live"
+                "token exchange refused: the token's principal is not live"
             );
             OAuth2Error::InvalidGrant(SUBJECT_NOT_LIVE.into())
         };
         let Some(liveness) = self.liveness.as_ref() else {
             tracing::error!(
-                "token exchange: no subject liveness check is wired; refusing a user token"
+                "token exchange: no subject liveness check is wired; refusing the token"
             );
             return Err(OAuth2Error::ServerError("server error".into()));
         };
+        if claims.sub_kind != SubjectKind::User {
+            return match liveness
+                .machine(tenant_id, claims.sub_kind, &claims.sub)
+                .await
+            {
+                Ok(()) => Ok(None),
+                Err(axiam_core::error::AxiamError::AuthenticationFailed { .. }) => {
+                    Err(refuse("the machine principal may not act"))
+                }
+                Err(e) => {
+                    tracing::error!(
+                        tenant_id = %tenant_id,
+                        error = %e,
+                        "token exchange: the subject's machine principal could not be read"
+                    );
+                    Err(OAuth2Error::ServerError("server error".into()))
+                }
+            };
+        }
         let Ok(user_id) = Uuid::parse_str(&claims.sub) else {
             return Err(refuse("the subject is not a user id"));
         };
@@ -912,7 +939,7 @@ where
         // user subject must name a live session of an account that may act,
         // and the exchanged token names that session, so it ends with it.
         let subject_session = self
-            .live_user_session(tenant_id, &client.client_id, "subject", &subject)
+            .live_principal_session(tenant_id, &client.client_id, "subject", &subject)
             .await?;
 
         // No unbounded re-exchange. A token already carrying a full `act`
@@ -956,7 +983,7 @@ where
                 }
                 // F2: a user actor (a code-grant token of this client) is held
                 // to the same rule as a user subject.
-                self.live_user_session(tenant_id, &client.client_id, "actor", &actor)
+                self.live_principal_session(tenant_id, &client.client_id, "actor", &actor)
                     .await?;
                 (ExchangeKind::Delegation, Some(actor.sub))
             }
@@ -1894,7 +1921,7 @@ mod tests {
             .with_subject_liveness(Arc::new(LiveSubjects))
         }
 
-        /// Every user session live and every account active (wave-5 review
+        /// Every session live and every principal active (wave-5 review
         /// F2): these tests are about the external path and the actor rule,
         /// which a user subject reaches only past the liveness check.
         struct LiveSubjects;
@@ -1944,6 +1971,15 @@ mod tests {
                     updated_at: now,
                 };
                 Box::pin(async move { Ok(user) })
+            }
+
+            fn machine<'a>(
+                &'a self,
+                _tenant_id: Uuid,
+                _kind: SubjectKind,
+                _subject: &'a str,
+            ) -> Pin<Box<dyn Future<Output = AxiamResult<()>> + Send + 'a>> {
+                Box::pin(async { Ok(()) })
             }
         }
 

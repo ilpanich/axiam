@@ -21,16 +21,17 @@ use axiam_auth::token::{
 use axiam_core::models::oauth2_client::AuthnRequestParamsMode;
 use axiam_core::models::oauth2_client::CreateOAuth2Client;
 use axiam_core::models::organization::CreateOrganization;
+use axiam_core::models::service_account::{CreateServiceAccount, UpdateServiceAccount};
 use axiam_core::models::session::CreateSession;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
 use axiam_core::repository::{
-    OAuth2ClientRepository, OrganizationRepository, SessionRepository, TenantRepository,
-    UserRepository,
+    OAuth2ClientRepository, OrganizationRepository, ServiceAccountRepository, SessionRepository,
+    TenantRepository, UserRepository,
 };
 use axiam_db::repository::{
-    SurrealOAuth2ClientRepository, SurrealOrganizationRepository, SurrealSessionRepository,
-    SurrealTenantRepository, SurrealUserRepository,
+    SurrealOAuth2ClientRepository, SurrealOrganizationRepository, SurrealServiceAccountRepository,
+    SurrealSessionRepository, SurrealTenantRepository, SurrealUserRepository,
 };
 use axiam_oauth2::token_exchange::{
     MAY_IMPERSONATE_GRANT, TOKEN_EXCHANGE_GRANT_TYPE, TOKEN_TYPE_ACCESS_TOKEN,
@@ -1448,6 +1449,86 @@ async fn a_locked_subject_is_refused() {
         "a locked account's token was exchanged: {body}"
     );
     assert_eq!(body["error"], "invalid_grant", "{body}");
+}
+
+/// H-026: a machine subject is held to the same rule. A disabled service
+/// account's token, and a deleted client's, buy no new token, and introspection
+/// reports each inactive at once rather than at its `exp`.
+#[actix_web::test]
+async fn a_disabled_accounts_and_a_deleted_clients_tokens_are_not_live() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let accounts = SurrealServiceAccountRepository::new(f.db.clone());
+    let clients = SurrealOAuth2ClientRepository::new(f.db.clone());
+    let (account, _secret) = accounts
+        .create(CreateServiceAccount {
+            tenant_id: f.tenant_id,
+            name: "worker".into(),
+            description: None,
+        })
+        .await
+        .unwrap();
+    let scopes = ["read".to_owned()];
+    let account_token = issue_service_account_client_credentials_token(
+        account.id,
+        f.tenant_id,
+        f.org_id,
+        &scopes,
+        &f.auth,
+    )
+    .unwrap();
+    let client_token =
+        issue_client_credentials_token(&f.imp_client_id, f.tenant_id, f.org_id, &scopes, &f.auth)
+            .unwrap();
+    let params = |subject: &str| {
+        format!(
+            "&subject_token={}&subject_token_type={}&actor_token={}&actor_token_type={}&scope=read",
+            subject,
+            enc(TOKEN_TYPE_ACCESS_TOKEN),
+            own_actor_token(&f),
+            enc(TOKEN_TYPE_ACCESS_TOKEN)
+        )
+    };
+    let subjects = [
+        ("service account", &account_token),
+        ("client", &client_token),
+    ];
+    for (what, token) in subjects {
+        let (status, body) = exchange!(app, f, f.client_id, f.client_secret, params(token));
+        assert_eq!(status, 200, "a live {what}'s token: {body}");
+        let state = introspect!(app, f, f.client_id, f.client_secret, token);
+        assert_eq!(state["active"], true, "a live {what}'s token");
+    }
+
+    accounts
+        .update(
+            f.tenant_id,
+            account.id,
+            UpdateServiceAccount {
+                status: Some(UserStatus::Inactive),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let client = clients
+        .get_by_client_id(f.tenant_id, &f.imp_client_id)
+        .await
+        .unwrap();
+    clients.delete(f.tenant_id, client.id).await.unwrap();
+
+    let mut admitted = Vec::new();
+    for (what, token) in subjects {
+        let (status, body) = exchange!(app, f, f.client_id, f.client_secret, params(token));
+        if status != 400 || body["error"] != "invalid_grant" {
+            admitted.push(format!("{what}: exchange answered {status}"));
+        }
+        let state = introspect!(app, f, f.client_id, f.client_secret, token);
+        if state["active"] != false {
+            admitted.push(format!("{what}: introspected active"));
+        }
+    }
+    assert!(admitted.is_empty(), "{admitted:?}");
 }
 
 /// A client's user token that names no session (the device grant's shape)

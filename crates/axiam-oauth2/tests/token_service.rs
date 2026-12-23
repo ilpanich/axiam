@@ -165,13 +165,13 @@ impl ServiceAccountRepository for MockSaRepo {
         unimplemented!()
     }
     async fn get_by_id(&self, _t: Uuid, _i: Uuid) -> AxiamResult<ServiceAccount> {
-        unimplemented!()
-    }
-    async fn get_by_client_id(&self, _t: Uuid, _c: &str) -> AxiamResult<ServiceAccount> {
         match &self.0 {
             SaOutcome::Found(sa) => Ok((**sa).clone()),
             SaOutcome::NotFound => Err(not_found()),
         }
+    }
+    async fn get_by_client_id(&self, t: Uuid, _c: &str) -> AxiamResult<ServiceAccount> {
+        self.get_by_id(t, Uuid::nil()).await
     }
     async fn update(
         &self,
@@ -7537,7 +7537,15 @@ async fn qr1_1_introspection_reads_a_sign_in_tokens_session_from_jti() {
                 ClientOutcome::Found(make_client(&["refresh_token"], &[])),
                 upgrade.clone(),
             ),
-            MockSaRepo(SaOutcome::NotFound, upgrade.clone()),
+            // H-026: the account behind the token is live.
+            MockSaRepo(
+                SaOutcome::Found(Box::new(make_service_account(
+                    tenant_id,
+                    String::new(),
+                    UserStatus::Active,
+                ))),
+                upgrade.clone(),
+            ),
             dummy_code_repo(),
             MockTenantRepo::new(TenantOutcome::Found),
             MockRefreshRepo::new(),

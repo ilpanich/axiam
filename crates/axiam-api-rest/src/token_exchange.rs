@@ -17,6 +17,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use axiam_auth::machine::MachineAdmission;
+use axiam_auth::token::SubjectKind;
 use axiam_core::models::permission::PermissionEffect;
 use axiam_core::repository::{PermissionRepository, RoleRepository};
 use axiam_federation::oidc::OidcFederationService;
@@ -31,17 +33,27 @@ use crate::extractors::auth::SessionValidator;
 
 /// Wave-5 review F2 — the same-domain exchange's session and account check,
 /// over the [`SessionValidator`] the REST extractor and introspection use and
-/// the cached account read every grant makes. Pure delegation: the rule
-/// (user tokens only, `sid` else `jti`, then `account_may_act`) lives in
+/// the cached account read every grant makes, and (H-026) the
+/// [`MachineAdmission`] the machine extractors use. Pure delegation: the rule
+/// (`sid` else `jti`, then `account_may_act`, for a user's token) lives in
 /// `axiam_oauth2::token_exchange`, where its refusals are decided.
 pub struct SessionAndAccountLiveness<UR> {
     sessions: Arc<dyn SessionValidator>,
     users: UR,
+    machines: Arc<dyn MachineAdmission>,
 }
 
 impl<UR> SessionAndAccountLiveness<UR> {
-    pub fn new(sessions: Arc<dyn SessionValidator>, users: UR) -> Self {
-        Self { sessions, users }
+    pub fn new(
+        sessions: Arc<dyn SessionValidator>,
+        users: UR,
+        machines: Arc<dyn MachineAdmission>,
+    ) -> Self {
+        Self {
+            sessions,
+            users,
+            machines,
+        }
     }
 }
 
@@ -69,6 +81,15 @@ where
         >,
     > {
         Box::pin(self.users.get_by_id_cached(tenant_id, user_id))
+    }
+
+    fn machine<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        kind: SubjectKind,
+        subject: &'a str,
+    ) -> Pin<Box<dyn Future<Output = axiam_core::error::AxiamResult<()>> + Send + 'a>> {
+        self.machines.admit(tenant_id, kind, subject)
     }
 }
 

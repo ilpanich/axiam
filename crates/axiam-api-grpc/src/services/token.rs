@@ -2,6 +2,7 @@
 
 use axiam_auth::config::AuthConfig;
 use axiam_auth::error::AuthError;
+use axiam_auth::machine::MachineAdmission;
 use axiam_auth::token::validate_access_token;
 use axiam_core::error::AxiamError;
 use axiam_core::repository::UserRepository;
@@ -51,6 +52,10 @@ pub struct TokenServiceImpl<U: UserRepository> {
     /// Read by `IntrospectToken` only (SA-41): a token whose `sid` session is
     /// no longer live reports `active: false`. `None` skips the check.
     session_check: Option<Arc<dyn SessionRevocationCheck>>,
+    /// Read by `IntrospectToken` only (H-026): the token of a disabled or
+    /// deleted service account, or of a deleted client, reports
+    /// `active: false`. `None` skips the check.
+    machine_admission: Option<Arc<dyn MachineAdmission>>,
 }
 
 impl<U: UserRepository> TokenServiceImpl<U> {
@@ -59,7 +64,16 @@ impl<U: UserRepository> TokenServiceImpl<U> {
             config,
             user_repo,
             session_check: None,
+            machine_admission: None,
         }
+    }
+
+    /// Have `IntrospectToken` report a machine token inactive once its
+    /// principal may no longer act (H-026).
+    #[must_use]
+    pub fn with_machine_admission(mut self, admission: Arc<dyn MachineAdmission>) -> Self {
+        self.machine_admission = Some(admission);
+        self
     }
 
     /// Have `IntrospectToken` report a token inactive once the session its
@@ -101,16 +115,30 @@ impl<U: UserRepository> TokenServiceImpl<U> {
     /// Whether the account a user token names may still act (#520,
     /// P23W1-12) — `axiam_auth::service::account_may_act`, the rule REST
     /// introspection, UserInfo, every OAuth2 grant and `/oauth2/authorize`
-    /// apply. `Ok(true)` for a token that names no account (a service account
-    /// or an OAuth2 client, whose `sub` is not a user id). A subject that no
-    /// longer exists may not act; any other read failure is INTERNAL rather
-    /// than a guess in either direction.
+    /// apply. A machine token names a service account or an OAuth2 client
+    /// instead, which is asked by the rule every door that admits such a token
+    /// applies (H-026, `axiam_auth::machine`). A subject that no longer exists
+    /// may not act; any other read failure is INTERNAL rather than a guess in
+    /// either direction.
     async fn subject_may_act(
         &self,
         claims: &axiam_auth::token::AccessTokenClaims,
     ) -> Result<bool, Status> {
         if claims.sub_kind != axiam_auth::token::SubjectKind::User {
-            return Ok(true);
+            let Some(machines) = &self.machine_admission else {
+                return Ok(true);
+            };
+            let Ok(tenant_id) = claims.tenant_id.parse::<Uuid>() else {
+                return Ok(false);
+            };
+            return match machines
+                .admit(tenant_id, claims.sub_kind, &claims.sub)
+                .await
+            {
+                Ok(()) => Ok(true),
+                Err(AxiamError::AuthenticationFailed { .. }) => Ok(false),
+                Err(_) => Err(Status::internal("failed to read the token's subject")),
+            };
         }
         let (Ok(tenant_id), Ok(user_id)) =
             (claims.tenant_id.parse::<Uuid>(), claims.sub.parse::<Uuid>())

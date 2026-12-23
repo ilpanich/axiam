@@ -1,5 +1,5 @@
-//! Per-request tenant lifecycle enforcement for the gRPC listener (SA-13, N16,
-//! D-3).
+//! Per-request tenant and machine-principal lifecycle enforcement for the gRPC
+//! listener (SA-13, N16, D-3; H-026).
 //!
 //! A suspended tenant's principals are refused at every authentication door,
 //! and this listener is one: a token a suspended tenant's user or service
@@ -8,6 +8,15 @@
 //! nothing else. Unlike the session check (`middleware::strict_revocation`,
 //! opt-in for latency), this one is **always on** — D-3 makes suspension
 //! refuse API requests, with no transport excepted.
+//!
+//! # Machine principals (H-026)
+//!
+//! A machine token names no session, so not even strict revocation can end it
+//! early. The same layer therefore also asks whether the service account behind
+//! the token is still active, or its OAuth2 client still registered
+//! (`axiam_auth::machine`), and answers `UNAUTHENTICATED`, in the same words as
+//! below, when it is not. One layer rather than two, so the token is decoded
+//! once. A user token costs nothing here.
 //!
 //! # Why a `tower::Layer` and not the interceptor
 //!
@@ -33,7 +42,7 @@
 //! # A datastore error refuses
 //!
 //! Unlike `strict_revocation`, this layer **fails closed**: when the tenant
-//! cannot be read the call is answered `UNAVAILABLE` with a generic message
+//! or the machine principal cannot be read the call is answered `UNAVAILABLE` with a generic message
 //! (the error itself is logged). No service behind the listener re-checks the
 //! tenant's status, so passing the call on would admit a possibly suspended
 //! tenant's token whenever the read failed. This matches the REST extractor
@@ -44,7 +53,9 @@
 //! One tenant read per authenticated call. There is no tenant-status cache to
 //! reuse (`tenant_org_cache` caches the organization mapping, which never
 //! changes; status does), and none is added: a suspension takes effect at the
-//! next call, on every replica.
+//! next call, on every replica. A machine token adds one lookup in the process's
+//! record caches, and one read per principal per TTL (5 s by default); a
+//! disable made on another replica is seen within that TTL.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -52,7 +63,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use axiam_auth::config::AuthConfig;
-use axiam_auth::token::decode_access_token;
+use axiam_auth::machine::MachineAdmission;
+use axiam_auth::token::{AccessTokenClaims, decode_access_token};
 use axiam_core::error::AxiamError;
 use axiam_core::models::tenant::TenantAdmission;
 use http::{Request, Response};
@@ -70,29 +82,32 @@ fn suspended_response() -> Response<tonic::body::Body> {
 }
 
 /// The status a call is answered with when its token names a tenant that is
-/// not stored (SB-03, C3).
+/// not stored (SB-03, C3), or a machine principal that may not act (H-026).
 ///
 /// The interceptor's answer to a token it cannot verify, word for word
 /// (`middleware::auth`). The claims this layer reads have had their signature,
 /// expiry and audience verified (`decode_access_token`), but are not yet
 /// checked for revocation or a live session; the answer does not tell a tenant
 /// that never existed from one that was deleted.
-fn unknown_tenant_response() -> Response<tonic::body::Body> {
+fn refused_token_response() -> Response<tonic::body::Body> {
     tonic::Status::unauthenticated("invalid or expired token").into_http()
 }
 
-/// The status a call is answered with when its tenant cannot be read.
+/// The status a call is answered with when its tenant or its machine principal
+/// cannot be read.
 ///
 /// `UNAVAILABLE` — transient server state, which a client retries — with a
 /// generic message: the datastore's own words belong in the log.
 fn unavailable_response() -> Response<tonic::body::Body> {
-    tonic::Status::unavailable("the tenant could not be checked; retry this call").into_http()
+    tonic::Status::unavailable("the caller could not be checked; retry this call").into_http()
 }
 
-/// `tower::Layer` refusing calls whose token names a suspended tenant.
+/// `tower::Layer` refusing calls whose token names a suspended tenant, or a
+/// machine principal that may no longer act.
 #[derive(Clone)]
 pub struct GrpcTenantAdmissionLayer {
     tenants: Arc<dyn TenantAdmission>,
+    machines: Option<Arc<dyn MachineAdmission>>,
     auth_config: AuthConfig,
 }
 
@@ -102,8 +117,17 @@ impl GrpcTenantAdmissionLayer {
     pub fn new(tenants: Arc<dyn TenantAdmission>, auth_config: AuthConfig) -> Self {
         Self {
             tenants,
+            machines: None,
             auth_config,
         }
+    }
+
+    /// Also refuse the token of a disabled or deleted service account, or of a
+    /// deleted OAuth2 client (H-026). The production listener always sets it.
+    #[must_use]
+    pub fn with_machine_admission(mut self, machines: Arc<dyn MachineAdmission>) -> Self {
+        self.machines = Some(machines);
+        self
     }
 }
 
@@ -114,6 +138,7 @@ impl<S> Layer<S> for GrpcTenantAdmissionLayer {
         GrpcTenantAdmissionService {
             inner,
             tenants: Arc::clone(&self.tenants),
+            machines: self.machines.clone(),
             auth_config: self.auth_config.clone(),
         }
     }
@@ -124,19 +149,24 @@ impl<S> Layer<S> for GrpcTenantAdmissionLayer {
 pub struct GrpcTenantAdmissionService<S> {
     inner: S,
     tenants: Arc<dyn TenantAdmission>,
+    machines: Option<Arc<dyn MachineAdmission>>,
     auth_config: AuthConfig,
 }
 
-/// The tenant a request's bearer token names, or `None` when there is nothing
-/// to check (no header, no `Bearer ` prefix, undecodable token or claim).
-pub(crate) fn tenant_of_request<T>(req: &Request<T>, auth_config: &AuthConfig) -> Option<Uuid> {
+/// The tenant a request's bearer token names and the token's claims, or `None`
+/// when there is nothing to check (no header, no `Bearer ` prefix, undecodable
+/// token or claim).
+fn caller_of_request<T>(
+    req: &Request<T>,
+    auth_config: &AuthConfig,
+) -> Option<(Uuid, AccessTokenClaims)> {
     let token = req
         .headers()
         .get("authorization")
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))?;
     let claims = decode_access_token(token, auth_config).ok()?;
-    Uuid::parse_str(&claims.tenant_id).ok()
+    Some((Uuid::parse_str(&claims.tenant_id).ok()?, claims))
 }
 
 impl<S> Service<Request<tonic::body::Body>> for GrpcTenantAdmissionService<S>
@@ -160,13 +190,14 @@ where
         let clone = self.inner.clone();
         let mut inner = std::mem::replace(&mut self.inner, clone);
 
-        let tenant = tenant_of_request(&req, &self.auth_config);
+        let caller = caller_of_request(&req, &self.auth_config);
         let tenants = Arc::clone(&self.tenants);
+        let machines = self.machines.clone();
 
         Box::pin(async move {
             // Admitted: passed on. Suspended or not stored: refused. Not
             // readable: refused too (see the module docs).
-            if let Some(tenant_id) = tenant {
+            if let Some((tenant_id, claims)) = caller {
                 match tenants.admit(tenant_id).await {
                     Ok(()) => {}
                     Err(AxiamError::AuthenticationFailed { .. }) => {
@@ -174,7 +205,7 @@ where
                             %tenant_id,
                             "grpc: denying a call naming a tenant that no longer exists (SB-03)"
                         );
-                        return Ok(unknown_tenant_response());
+                        return Ok(refused_token_response());
                     }
                     Err(AxiamError::TenantSuspended) => {
                         tracing::debug!(
@@ -190,6 +221,29 @@ where
                             "grpc: the tenant of a call could not be read; refusing it (SA-13)"
                         );
                         return Ok(unavailable_response());
+                    }
+                }
+                if let Some(machines) = machines {
+                    match machines
+                        .admit(tenant_id, claims.sub_kind, &claims.sub)
+                        .await
+                    {
+                        Ok(()) => {}
+                        Err(AxiamError::AuthenticationFailed { .. }) => {
+                            tracing::debug!(
+                                %tenant_id,
+                                "grpc: denying a machine principal that may no longer act (H-026)"
+                            );
+                            return Ok(refused_token_response());
+                        }
+                        Err(error) => {
+                            tracing::error!(
+                                %tenant_id,
+                                %error,
+                                "grpc: a call's machine principal could not be read; refusing it (H-026)"
+                            );
+                            return Ok(unavailable_response());
+                        }
                     }
                 }
             }

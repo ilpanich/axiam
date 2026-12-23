@@ -13,8 +13,10 @@ use actix_web::dev::Payload;
 use actix_web::web;
 use actix_web::{HttpMessage, HttpRequest};
 use axiam_auth::config::AuthConfig;
+use axiam_auth::machine::MachineAdmission;
 use axiam_auth::token::{
-    AUD_M2M, AUD_USER, CachedUserIdentity, ValidatedClaims, validate_access_token,
+    AUD_M2M, AUD_USER, AccessTokenClaims, CachedUserIdentity, SubjectKind, ValidatedClaims,
+    validate_access_token,
 };
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::role::{TenantReach, tenant_reach_of};
@@ -414,19 +416,54 @@ pub(crate) async fn admit_principal_tenant(
     }
 }
 
-/// SA-13 / SR1-7: [`admit_principal_tenant`] for an extractor that holds only
-/// the request — the UMA Protection API's and the SSF receiver's, whose OAuth2
-/// client tokens no session backs, so the session check never refuses them.
-/// The resolver is the one the composition root registers for
-/// `AuthenticatedUser`; without one nothing is asked, as there.
-pub(crate) async fn admit_token_tenant(
+/// The registered [`MachineAdmission`], if any.
+fn machine_admission_of(req: &HttpRequest) -> Option<Arc<dyn MachineAdmission>> {
+    req.app_data::<web::Data<Arc<dyn MachineAdmission>>>()
+        .map(|d| d.get_ref().clone())
+}
+
+/// H-026: refuse a machine token whose service account is disabled or gone, or
+/// whose OAuth2 client is deleted ([`axiam_auth::machine`]).
+///
+/// The machine counterpart of the session check: no session backs these tokens,
+/// so without it one stays good until its `exp`. A datastore error refuses too.
+/// Without a registered check nothing is asked, as the session check is skipped
+/// without a validator; the composition root registers both.
+async fn admit_machine_principal(
+    machines: Option<&Arc<dyn MachineAdmission>>,
+    tenant_id: Uuid,
+    claims: &AccessTokenClaims,
+) -> Result<(), AxiamApiError> {
+    match machines {
+        Some(machines) => Ok(machines
+            .admit(tenant_id, claims.sub_kind, &claims.sub)
+            .await?),
+        None => Ok(()),
+    }
+}
+
+/// SA-13 / SR1-7, H-026: what the machine branch asks about a token's tenant
+/// and principal, for an extractor that holds only the request — the UMA
+/// Protection API's and the SSF receiver's, whose OAuth2 client tokens no
+/// session backs, so the session check never refuses them. Both checks are the
+/// ones the composition root registers for the principal extractors; without
+/// one nothing is asked, as there.
+pub(crate) async fn admit_client_token(
     req: &HttpRequest,
     tenant_id: Uuid,
+    client_id: &str,
 ) -> Result<(), AxiamApiError> {
     let tenants = req
         .app_data::<web::Data<Arc<dyn TenantScopeResolver>>>()
         .map(|d| d.get_ref().clone());
-    admit_principal_tenant(tenants.as_ref(), tenant_id).await
+    let machines = machine_admission_of(req);
+    admit_principal_tenant(tenants.as_ref(), tenant_id).await?;
+    if let Some(machines) = machines {
+        machines
+            .admit(tenant_id, SubjectKind::OAuth2Client, client_id)
+            .await?;
+    }
+    Ok(())
 }
 
 /// Object-safe lookup of how far a principal's roles reach across the tenants
@@ -985,6 +1022,7 @@ impl actix_web::FromRequest for AuthenticatedServiceAccount {
         let tenants = req
             .app_data::<web::Data<Arc<dyn TenantScopeResolver>>>()
             .map(|d| d.get_ref().clone());
+        let machines = machine_admission_of(req);
         Box::pin(async move {
             let account = account?;
             record_verified_proof(dpop, replay_guard)
@@ -992,6 +1030,9 @@ impl actix_web::FromRequest for AuthenticatedServiceAccount {
                 .map_err(|e| mark_refused(&request, e))?;
             // SA-13 (N16, D-3): a suspended tenant's machine token is refused.
             admit_principal_tenant(tenants.as_ref(), account.tenant_id)
+                .await
+                .map_err(|e| mark_refused(&request, e))?;
+            admit_machine_principal(machines.as_ref(), account.tenant_id, &account.claims.0)
                 .await
                 .map_err(|e| mark_refused(&request, e))?;
             Ok(account)
@@ -1939,8 +1980,6 @@ enum PrincipalStart {
 }
 
 fn extract_principal(req: &HttpRequest) -> Result<PrincipalStart, AxiamApiError> {
-    use axiam_auth::token::SubjectKind;
-
     let config = req
         .app_data::<web::Data<AuthConfig>>()
         .ok_or(AxiamError::Internal("missing auth config".into()))?;
@@ -2009,6 +2048,7 @@ impl actix_web::FromRequest for AuthenticatedPrincipal {
         // Read after `extract_principal` has run, which is the order the user
         // extractor establishes: the DPoP stash does not exist before it.
         let handles = RequestScopeHandles::read(req);
+        let machines = machine_admission_of(req);
 
         Box::pin(async move {
             match start? {
@@ -2026,14 +2066,19 @@ impl actix_web::FromRequest for AuthenticatedPrincipal {
                         .await
                         .map_err(|e| mark_refused(&request, e))?;
                     // No session check: a service-account token has no session
-                    // row. Revoking a machine is disabling the account, which
-                    // the token-issuing paths check.
-                    //
-                    // SA-13 (N16, D-3): suspending its tenant is the other way,
-                    // and it is checked here, on every request.
+                    // row. Revoking a machine is suspending its tenant (SA-13,
+                    // N16, D-3) or disabling the account (H-026), and both are
+                    // checked here, on every request.
                     admit_principal_tenant(handles.tenants.as_ref(), principal.principal_tenant_id)
                         .await
                         .map_err(|e| mark_refused(&request, e))?;
+                    admit_machine_principal(
+                        machines.as_ref(),
+                        principal.principal_tenant_id,
+                        &principal.claims.0,
+                    )
+                    .await
+                    .map_err(|e| mark_refused(&request, e))?;
                     if let Some(target) = act_on_requested_tenant(
                         principal.principal_tenant_id,
                         principal.subject_id,

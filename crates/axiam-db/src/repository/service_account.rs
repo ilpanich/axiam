@@ -1,5 +1,7 @@
 //! SurrealDB implementation of [`ServiceAccountRepository`].
 
+use std::sync::Arc;
+
 use axiam_auth::client_secret;
 use axiam_core::error::AxiamResult;
 use axiam_core::id::new_id;
@@ -17,6 +19,7 @@ use uuid::Uuid;
 use crate::error::DbError;
 use crate::handle::DbHandle;
 use crate::helpers::{CountRow, paginate, search_bind, search_filter, take_first_or_not_found};
+use crate::record_cache::RecordCaches;
 
 /// Generate a random client ID with the `sa_` prefix (32 hex chars).
 fn generate_client_id() -> String {
@@ -122,12 +125,26 @@ impl ServiceAccountRowWithId {
 #[derive(Clone)]
 pub struct SurrealServiceAccountRepository<C: Connection> {
     db: DbHandle<C>,
+    /// Serves `get_by_id_cached`; `update`, `delete` and `rotate_secret` drop
+    /// the entry. The secret-hash upgrade does not: a cached account carries no
+    /// hash.
+    record_caches: Option<Arc<RecordCaches>>,
 }
 
 impl<C: Connection> SurrealServiceAccountRepository<C> {
     pub fn new(db: impl Into<DbHandle<C>>) -> Self {
         let db = db.into();
-        Self { db }
+        Self {
+            db,
+            record_caches: None,
+        }
+    }
+
+    /// Serve `get_by_id_cached` from `caches` (see [`crate::record_cache`]).
+    #[must_use]
+    pub fn with_record_caches(mut self, caches: Arc<RecordCaches>) -> Self {
+        self.record_caches = Some(caches);
+        self
     }
 }
 
@@ -221,6 +238,19 @@ impl<C: Connection> ServiceAccountRepository for SurrealServiceAccountRepository
         })
     }
 
+    async fn get_by_id_cached(&self, tenant_id: Uuid, id: Uuid) -> AxiamResult<ServiceAccount> {
+        let caches = self.record_caches.as_deref();
+        if let Some(account) = caches.and_then(|c| c.service_account(tenant_id, id)) {
+            return Ok(account);
+        }
+        let mut account = self.get_by_id(tenant_id, id).await?;
+        account.client_secret_hash = String::new();
+        if let Some(caches) = caches {
+            caches.put_service_account(&account);
+        }
+        Ok(account)
+    }
+
     async fn get_by_client_id(
         &self,
         tenant_id: Uuid,
@@ -256,6 +286,8 @@ impl<C: Connection> ServiceAccountRepository for SurrealServiceAccountRepository
         id: Uuid,
         input: UpdateServiceAccount,
     ) -> AxiamResult<ServiceAccount> {
+        let _forget =
+            RecordCaches::service_account_write(self.record_caches.as_deref(), tenant_id, id);
         let id_str = id.to_string();
         let tenant_id_str = tenant_id.to_string();
 
@@ -318,6 +350,8 @@ impl<C: Connection> ServiceAccountRepository for SurrealServiceAccountRepository
     }
 
     async fn delete(&self, tenant_id: Uuid, id: Uuid) -> AxiamResult<()> {
+        let _forget =
+            RecordCaches::service_account_write(self.record_caches.as_deref(), tenant_id, id);
         let id_str = id.to_string();
 
         // Delete the has_role edges then the record inside one transaction so
@@ -407,6 +441,8 @@ impl<C: Connection> ServiceAccountRepository for SurrealServiceAccountRepository
     }
 
     async fn rotate_secret(&self, tenant_id: Uuid, id: Uuid) -> AxiamResult<String> {
+        let _forget =
+            RecordCaches::service_account_write(self.record_caches.as_deref(), tenant_id, id);
         let id_str = id.to_string();
 
         let raw_secret = generate_client_secret();

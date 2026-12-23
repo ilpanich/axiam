@@ -1825,6 +1825,61 @@ impl axiam_api_grpc::middleware::strict_revocation::SessionRevocationCheck for O
     }
 }
 
+/// H-026: `IntrospectToken` reports a machine token inactive once its principal
+/// may no longer act, and answers INTERNAL, not a guess, when it cannot tell.
+#[tokio::test]
+async fn introspection_reports_a_refused_machine_principals_token_inactive() {
+    use axiam_core::error::{AxiamError, AxiamResult};
+
+    struct Answering(fn() -> AxiamResult<()>);
+    impl axiam_auth::machine::MachineAdmission for Answering {
+        fn admit<'a>(
+            &'a self,
+            _tenant_id: Uuid,
+            _kind: axiam_auth::token::SubjectKind,
+            _subject: &'a str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = AxiamResult<()>> + Send + 'a>>
+        {
+            Box::pin(std::future::ready((self.0)()))
+        }
+    }
+
+    let tenant = Uuid::new_v4();
+    let token = axiam_auth::token::AccessTokenSpec::service_account(
+        Uuid::new_v4(),
+        tenant,
+        Uuid::new_v4(),
+        Uuid::new_v4().to_string(),
+    )
+    .issue(&auth_config())
+    .unwrap();
+    let ask = |answer: fn() -> AxiamResult<()>| {
+        let mut req = Request::new(IntrospectTokenRequest {
+            access_token: token.clone(),
+        });
+        req.extensions_mut().insert(claims_for(tenant));
+        async move {
+            token_service()
+                .with_machine_admission(Arc::new(Answering(answer)))
+                .introspect_token(req)
+                .await
+        }
+    };
+    let live = ask(|| Ok(())).await.unwrap().into_inner();
+    assert!(live.active);
+    let refused = ask(|| {
+        Err(AxiamError::AuthenticationFailed {
+            reason: "disabled".into(),
+        })
+    })
+    .await
+    .unwrap()
+    .into_inner();
+    assert!(!refused.active, "a refused principal's token is inactive");
+    let unknown = ask(|| Err(AxiamError::Database("down".into()))).await;
+    assert_eq!(unknown.unwrap_err().code(), tonic::Code::Internal);
+}
+
 /// QR1-1: gRPC introspection reads the session by the REST extractor's rule
 /// (`sid`, else `jti`, unless the token comes from a session-less grant).
 ///

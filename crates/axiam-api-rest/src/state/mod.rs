@@ -878,6 +878,10 @@ impl<C: Connection + Clone> AppState<C> {
             crate::token_exchange::SessionAndAccountLiveness::new(
                 Arc::new(SurrealSessionRepository::new(db.clone())),
                 user_repo.clone(),
+                Arc::new(axiam_auth::machine::MachinePrincipals::new(
+                    service_account_repo.clone(),
+                    oauth2_client_repo.clone(),
+                )),
             ),
         ));
         let password_reset_service = PasswordResetService::new(

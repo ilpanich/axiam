@@ -30,16 +30,20 @@ use axiam_api_rest::state::AppState;
 use axiam_api_rest::{RateLimitConfig, RouteOptions, SessionValidator, SurrealScimTokenResolver};
 use axiam_audit::AuditMiddleware;
 use axiam_auth::config::AuthConfig;
-use axiam_auth::token::{AUD_USER, issue_access_token};
+use axiam_auth::token::{
+    AUD_USER, issue_access_token, issue_service_account_client_credentials_token,
+};
 use axiam_core::models::organization::CreateOrganization;
+use axiam_core::models::service_account::CreateServiceAccount;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::repository::{
-    AuditLogFilter, AuditLogRepository, OrganizationRepository, Pagination, TenantRepository,
+    AuditLogFilter, AuditLogRepository, OrganizationRepository, Pagination,
+    ServiceAccountRepository, TenantRepository,
 };
 use axiam_db::{
     SurrealAuditLogRepository, SurrealOrganizationRepository, SurrealProofReplayRepository,
-    SurrealRoleRepository, SurrealScimTokenRepository, SurrealTenantRepository,
-    SurrealUserRepository,
+    SurrealRoleRepository, SurrealScimTokenRepository, SurrealServiceAccountRepository,
+    SurrealTenantRepository, SurrealUserRepository,
 };
 use axiam_server::boot::{AppDeps, compose_app};
 use surrealdb::Surreal;
@@ -107,6 +111,61 @@ fn authorize_from(token: &str, from: SocketAddr) -> actix_http::Request {
         .to_request()
 }
 
+/// H-026: the composed app asks a machine token's account on every request. The
+/// extractor skips the check when none is registered, so this is what proves
+/// `compose_app` registers it: an account that does not exist is refused.
+async fn assert_machine_tokens_are_checked<S, B>(app: &S, db: &Surreal<Db>, auth: &AuthConfig)
+where
+    S: actix_web::dev::Service<
+            actix_http::Request,
+            Response = actix_web::dev::ServiceResponse<B>,
+            Error = actix_web::Error,
+        >,
+    B: actix_web::body::MessageBody,
+{
+    let org = SurrealOrganizationRepository::new(db.clone())
+        .create(CreateOrganization {
+            name: "Machine Org".into(),
+            slug: format!("machine-org-{}", Uuid::new_v4()),
+            metadata: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let tenant = SurrealTenantRepository::new(db.clone())
+        .create(CreateTenant {
+            organization_id: org,
+            kind: TenantKind::Standard,
+            name: "Machine Tenant".into(),
+            slug: format!("machine-tenant-{}", Uuid::new_v4()),
+            metadata: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let account = SurrealServiceAccountRepository::new(db.clone())
+        .create(CreateServiceAccount {
+            tenant_id: tenant,
+            name: "worker".into(),
+            description: None,
+        })
+        .await
+        .unwrap()
+        .0
+        .id;
+    // The deny-all checker answers an admitted principal 403.
+    for (subject, expected) in [(account, 403), (Uuid::new_v4(), 401)] {
+        let token = issue_service_account_client_credentials_token(subject, tenant, org, &[], auth)
+            .unwrap();
+        let req = TestRequest::get()
+            .uri("/api/v1/roles")
+            .peer_addr("198.51.100.7:4000".parse().unwrap())
+            .insert_header(("Authorization", format!("Bearer {token}")))
+            .to_request();
+        assert_eq!(call_service(app, req).await.status().as_u16(), expected);
+    }
+}
+
 #[actix_web::test]
 async fn a_request_to_a_federation_route_is_audited_and_keyed_on_its_principal() {
     let db: Surreal<Db> = Surreal::new::<Mem>(()).await.unwrap();
@@ -122,6 +181,10 @@ async fn a_request_to_a_federation_route_is_audited_and_keyed_on_its_principal()
         rest_authz: Arc::new(DenyAllAuthzChecker),
         auth_config: auth.clone(),
         session_validator: Arc::new(LiveSessions),
+        machine_admission: std::sync::Arc::new(axiam_auth::machine::MachinePrincipals::new(
+            SurrealServiceAccountRepository::new(db.clone()),
+            axiam_db::repository::SurrealOAuth2ClientRepository::new(db.clone()),
+        )),
         dpop_replay_guard: Arc::new(SurrealProofReplayRepository::new(db.clone())),
         tenant_scope_resolver: Arc::new(SurrealTenantRepository::new(db.clone())),
         principal_reach_resolver: Arc::new(SurrealRoleRepository::new(db.clone())),
@@ -139,6 +202,7 @@ async fn a_request_to_a_federation_route_is_audited_and_keyed_on_its_principal()
         request_deadline: None,
     };
     let app = init_service(compose_app(deps.clone())).await;
+    assert_machine_tokens_are_checked(&app, &db, &auth).await;
 
     // The token's tenant must exist: since SB-03 (C3) a credential naming a
     // tenant with no row is refused `401` before any route runs, and that

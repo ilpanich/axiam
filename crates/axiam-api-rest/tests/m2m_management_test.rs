@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex};
 use actix_web::http::Method;
 use actix_web::{App, HttpResponse, test, web};
 use axiam_api_rest::authz::{AllowAllAuthzChecker, AuthzChecker};
+use axiam_api_rest::extractors::auth::AuthenticatedServiceAccount;
 use axiam_api_rest::handlers::network_decide::CERTIFICATE_BOUND_REFUSAL;
 use axiam_api_rest::permissions::{
     CERTIFICATE_BOUND_MACHINE_ROUTES, HUMAN_ONLY_FAMILIES, M2M_MANAGEMENT_FAMILIES,
@@ -34,26 +35,27 @@ use axiam_api_rest::{
     SessionValidator, TenantScopeResolver, register_api_v1_routes,
 };
 use axiam_auth::config::AuthConfig;
+use axiam_auth::machine::{MachineAdmission, MachinePrincipals};
 use axiam_auth::token::{
     AUD_M2M, AUD_USER, AccessTokenSpec, CnfClaim, SubjectKind, issue_access_token,
-    issue_service_account_token,
+    issue_client_credentials_token, issue_service_account_token,
 };
 use axiam_authz::AuthorizationEngine;
 use axiam_core::models::audit::ActorType;
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::role::AssignmentScope;
-use axiam_core::models::service_account::CreateServiceAccount;
+use axiam_core::models::service_account::{CreateServiceAccount, UpdateServiceAccount};
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
-use axiam_core::models::user::CreateUser;
+use axiam_core::models::user::{CreateUser, UserStatus};
 use axiam_core::repository::{
-    AuditLogFilter, AuditLogRepository, OrganizationRepository, Pagination, RoleRepository,
-    ServiceAccountRepository, TenantRepository, UserRepository,
+    AuditLogFilter, AuditLogRepository, OAuth2ClientRepository, OrganizationRepository, Pagination,
+    RoleRepository, ServiceAccountRepository, TenantRepository, UserRepository,
 };
 use axiam_db::repository::{
-    SurrealAuditLogRepository, SurrealGroupRepository, SurrealOrganizationRepository,
-    SurrealPermissionRepository, SurrealResourceRepository, SurrealRoleRepository,
-    SurrealScopeRepository, SurrealServiceAccountRepository, SurrealTenantRepository,
-    SurrealUserRepository,
+    SurrealAuditLogRepository, SurrealGroupRepository, SurrealOAuth2ClientRepository,
+    SurrealOrganizationRepository, SurrealPermissionRepository, SurrealResourceRepository,
+    SurrealRoleRepository, SurrealScopeRepository, SurrealServiceAccountRepository,
+    SurrealTenantRepository, SurrealUserRepository,
 };
 use axiam_db::{
     SharedRateLimitConfig, SharedRateLimitCounter, SurrealCaCertificateRepository,
@@ -266,6 +268,14 @@ fn engine(db: &Surreal<TestDb>) -> Arc<dyn AuthzChecker> {
     ))
 }
 
+/// The machine-principal check the composition root registers (H-026).
+fn machine_admission(db: &Surreal<TestDb>) -> Arc<dyn MachineAdmission> {
+    Arc::new(MachinePrincipals::new(
+        SurrealServiceAccountRepository::new(db.clone()),
+        SurrealOAuth2ClientRepository::new(db.clone()),
+    ))
+}
+
 /// The production route table with the real RBAC engine and the real tenant
 /// and reach resolvers (`main.rs` registers both), so `X-Axiam-Tenant` is
 /// decided as it is in production.
@@ -283,6 +293,7 @@ macro_rules! app {
                     Arc::new(SurrealRoleRepository::new($db.clone()))
                         as Arc<dyn PrincipalReachResolver>,
                 ))
+                .app_data(web::Data::new(machine_admission(&$db)))
                 .app_data(web::Data::new(sweep_state(&$db, &$auth)))
                 .configure(|cfg| {
                     register_api_v1_routes::<TestDb>(cfg, &RateLimitConfig::default())
@@ -943,6 +954,158 @@ async fn a_service_account_with_no_role_still_reaches_only_the_authorization_che
     .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["allowed"], false, "{body}");
+}
+
+/// H-026: disabling or deleting a service account takes effect on the token it
+/// already holds, on a §27 management route and on the authorization check —
+/// before this it was good until its `exp`. Re-enabling restores it. The two
+/// refusals are one answer, so it does not say which happened.
+#[actix_rt::test]
+async fn a_disabled_or_deleted_service_accounts_token_is_refused() {
+    let w = world().await;
+    let auth = test_auth_config();
+    let authz = engine(&w.db);
+    let accounts = SurrealServiceAccountRepository::new(w.db.clone());
+    let sa = service_account(&w.db, w.tenant_id, Some("admin")).await;
+    let token = service_account_token(&auth, sa, w.tenant_id, w.org_id);
+    let app = app!(w.db, auth, authz);
+    let status_of = |status| UpdateServiceAccount {
+        status: Some(status),
+        ..Default::default()
+    };
+
+    let roles = || bearer(&Method::GET, "/api/v1/roles", &token);
+    let check = || {
+        bearer(&Method::POST, "/api/v1/authz/check", &token)
+            .set_json(serde_json::json!({"action": "roles:list", "resource_id": Uuid::nil()}))
+    };
+    assert_eq!(call(&app, roles()).await.0, 200, "an active account");
+    assert_eq!(call(&app, check()).await.0, 200, "an active account");
+
+    accounts
+        .update(w.tenant_id, sa, status_of(UserStatus::Inactive))
+        .await
+        .unwrap();
+    let (status, disabled) = call(&app, roles()).await;
+    assert_eq!(status, 401, "a disabled account's token: {disabled}");
+    let (status, body) = call(&app, check()).await;
+    assert_eq!(status, 401, "a disabled account's token: {body}");
+
+    accounts
+        .update(w.tenant_id, sa, status_of(UserStatus::Active))
+        .await
+        .unwrap();
+    assert_eq!(call(&app, roles()).await.0, 200, "re-enabled");
+
+    accounts.delete(w.tenant_id, sa).await.unwrap();
+    let (status, deleted) = call(&app, roles()).await;
+    assert_eq!(status, 401, "a deleted account's token: {deleted}");
+    assert_eq!(deleted, disabled, "one answer for both");
+}
+
+/// H-026 on [`AuthenticatedServiceAccount`], which admits every
+/// `aud = axiam:m2m` token: a disabled service account's and a deleted OAuth2
+/// client's are refused.
+#[actix_rt::test]
+async fn the_machine_extractor_refuses_a_disabled_account_and_a_deleted_client() {
+    let w = world().await;
+    let auth = test_auth_config();
+    let accounts = SurrealServiceAccountRepository::new(w.db.clone());
+    let clients = SurrealOAuth2ClientRepository::new(w.db.clone());
+    let sa = service_account(&w.db, w.tenant_id, None).await;
+    let (client, _secret) = clients
+        .create(
+            serde_json::from_value(serde_json::json!({
+                "tenant_id": w.tenant_id,
+                "name": "machine",
+                "redirect_uris": [],
+                "grant_types": ["client_credentials"],
+                "scopes": [],
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let sa_token = service_account_token(&auth, sa, w.tenant_id, w.org_id);
+    let client_token =
+        issue_client_credentials_token(&client.client_id, w.tenant_id, w.org_id, &[], &auth)
+            .unwrap();
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(auth.clone()))
+            .app_data(web::Data::new(machine_admission(&w.db)))
+            .route(
+                "/machine",
+                web::get().to(|a: AuthenticatedServiceAccount| async move { a.subject }),
+            ),
+    )
+    .await;
+
+    for token in [&sa_token, &client_token] {
+        let resp =
+            test::call_service(&app, bearer(&Method::GET, "/machine", token).to_request()).await;
+        assert_eq!(resp.status().as_u16(), 200, "a live machine principal");
+    }
+
+    accounts
+        .update(
+            w.tenant_id,
+            sa,
+            UpdateServiceAccount {
+                status: Some(UserStatus::Inactive),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    clients.delete(w.tenant_id, client.id).await.unwrap();
+    for (what, token) in [
+        ("disabled account", &sa_token),
+        ("deleted client", &client_token),
+    ] {
+        let (status, body) = call(&app, bearer(&Method::GET, "/machine", token)).await;
+        assert_eq!(status, 401, "{what}: {body}");
+    }
+}
+
+/// A repository that cannot be read.
+struct Unreadable;
+
+impl MachineAdmission for Unreadable {
+    fn admit<'a>(
+        &'a self,
+        _tenant_id: Uuid,
+        _kind: SubjectKind,
+        _subject: &'a str,
+    ) -> Pin<Box<dyn Future<Output = axiam_core::error::AxiamResult<()>> + Send + 'a>> {
+        Box::pin(async { Err(axiam_core::error::AxiamError::Database("down".into())) })
+    }
+}
+
+/// H-026 fails closed: when the account cannot be read the request is refused,
+/// as it is when the tenant cannot be, and the handler does not run.
+#[actix_rt::test]
+async fn an_unreadable_service_account_is_not_admitted() {
+    let auth = test_auth_config();
+    let token = service_account_token(&auth, Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(auth.clone()))
+            .app_data(web::Data::new(
+                Arc::new(Unreadable) as Arc<dyn MachineAdmission>
+            ))
+            .route(
+                "/principal",
+                web::get().to(|_: AuthenticatedPrincipal| async { HttpResponse::Ok().finish() }),
+            ),
+    )
+    .await;
+    let resp = test::call_service(
+        &app,
+        bearer(&Method::GET, "/principal", &token).to_request(),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 500);
 }
 
 // --- The I1, as a differential ------------------------------------------

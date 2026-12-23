@@ -7,22 +7,25 @@
 //! Run with: cargo test -p axiam-api-grpc --features client --test grpc_authz_test
 
 use axiam_auth::config::AuthConfig;
+use axiam_auth::machine::MachinePrincipals;
 use axiam_auth::token::issue_access_token;
 use axiam_authz::AuthorizationEngine;
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::permission::{CreatePermission, PermissionEffect};
 use axiam_core::models::resource::CreateResource;
 use axiam_core::models::role::{AssignmentScope, CreateRole};
+use axiam_core::models::service_account::{CreateServiceAccount, UpdateServiceAccount};
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
-use axiam_core::models::user::CreateUser;
+use axiam_core::models::user::{CreateUser, UserStatus};
 use axiam_core::repository::{
-    OrganizationRepository, PermissionRepository, ResourceRepository, RoleRepository,
-    TenantRepository, UserRepository,
+    OAuth2ClientRepository, OrganizationRepository, PermissionRepository, ResourceRepository,
+    RoleRepository, ServiceAccountRepository, TenantRepository, UserRepository,
 };
 use axiam_db::repository::{
-    SurrealGroupRepository, SurrealOrganizationRepository, SurrealPermissionRepository,
-    SurrealResourceRepository, SurrealRoleRepository, SurrealScopeRepository,
-    SurrealTenantRepository, SurrealUserRepository,
+    SurrealGroupRepository, SurrealOAuth2ClientRepository, SurrealOrganizationRepository,
+    SurrealPermissionRepository, SurrealResourceRepository, SurrealRoleRepository,
+    SurrealScopeRepository, SurrealServiceAccountRepository, SurrealTenantRepository,
+    SurrealUserRepository,
 };
 use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
@@ -941,7 +944,7 @@ async fn check_access_row_11_the_node_itself_is_always_in_scope() {
 // SB-03 (C3): a deleted tenant's tokens are refused on this listener
 // ---------------------------------------------------------------------------
 
-/// [`start_test_server`] with the tenant admission layer the production
+/// [`start_test_server`] with the admission layer the production
 /// listener puts in front of every service (`server.rs`), over the same
 /// datastore.
 async fn start_admitting_test_server(
@@ -962,7 +965,11 @@ async fn start_admitting_test_server(
     let admission = GrpcTenantAdmissionLayer::new(
         std::sync::Arc::new(SurrealTenantRepository::new(db.clone())),
         auth_config,
-    );
+    )
+    .with_machine_admission(std::sync::Arc::new(MachinePrincipals::new(
+        SurrealServiceAccountRepository::new(db.clone()),
+        SurrealOAuth2ClientRepository::new(db.clone()),
+    )));
     tokio::spawn(
         Server::builder()
             .layer(admission)
@@ -1020,7 +1027,7 @@ async fn check_access_refuses_a_deleted_tenants_tokens() {
     let auth_config = test_auth_config();
     let user_token = mint_test_token(tenant_id, user_id, &auth_config);
     let machine_token = issue_service_account_client_credentials_token(
-        Uuid::new_v4(),
+        create_service_account(&db, tenant_id).await,
         tenant_id,
         Uuid::nil(),
         &[],
@@ -1082,7 +1089,7 @@ async fn check_access_refuses_a_suspended_then_deleted_tenants_machine_token() {
     let resource_id = create_resource(&db, tenant_id, "svc-read").await;
     let auth_config = test_auth_config();
     let machine_token = issue_service_account_client_credentials_token(
-        Uuid::new_v4(),
+        create_service_account(&db, tenant_id).await,
         tenant_id,
         Uuid::nil(),
         &[],
@@ -1116,4 +1123,147 @@ async fn check_access_refuses_a_suspended_then_deleted_tenants_machine_token() {
         .await
         .expect_err("deleting the suspended tenant must not re-admit its token");
     assert_eq!(refused.code(), tonic::Code::Unauthenticated, "{refused:?}");
+}
+
+async fn create_service_account(db: &Surreal<TestDb>, tenant_id: Uuid) -> Uuid {
+    SurrealServiceAccountRepository::new(db.clone())
+        .create(CreateServiceAccount {
+            tenant_id,
+            name: "worker".into(),
+            description: None,
+        })
+        .await
+        .unwrap()
+        .0
+        .id
+}
+
+/// H-026: disabling a service account, or deleting an OAuth2 client, ends the
+/// token it holds on this listener too, `UNAUTHENTICATED` in the words of any
+/// other invalid token. Before, no gRPC path read either record.
+#[tokio::test]
+async fn check_access_refuses_a_disabled_accounts_and_a_deleted_clients_token() {
+    use axiam_auth::token::{
+        issue_client_credentials_token, issue_service_account_client_credentials_token,
+    };
+
+    let (db, tenant_id, _user_id) = setup().await;
+    let resource_id = create_resource(&db, tenant_id, "svc-read").await;
+    let auth_config = test_auth_config();
+    let accounts = SurrealServiceAccountRepository::new(db.clone());
+    let clients = SurrealOAuth2ClientRepository::new(db.clone());
+    let account = create_service_account(&db, tenant_id).await;
+    let (client, _secret) = clients
+        .create(
+            serde_json::from_value(serde_json::json!({
+                "tenant_id": tenant_id,
+                "name": "machine",
+                "redirect_uris": [],
+                "grant_types": ["client_credentials"],
+                "scopes": [],
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let account_token = issue_service_account_client_credentials_token(
+        account,
+        tenant_id,
+        Uuid::nil(),
+        &[],
+        &auth_config,
+    )
+    .unwrap();
+    let client_token = issue_client_credentials_token(
+        &client.client_id,
+        tenant_id,
+        Uuid::nil(),
+        &[],
+        &auth_config,
+    )
+    .unwrap();
+    let (endpoint, _shutdown) = start_admitting_test_server(&db, auth_config).await;
+
+    check_own_access(&endpoint, &account_token, tenant_id, resource_id)
+        .await
+        .expect("an active account's token is answered");
+    // A client's `sub` is no UUID, so whatever the service answers, the
+    // admission layer must not be what refuses a live client.
+    if let Err(status) = check_own_access(&endpoint, &client_token, tenant_id, resource_id).await {
+        assert_ne!(status.message(), "invalid or expired token", "{status:?}");
+    }
+
+    accounts
+        .update(
+            tenant_id,
+            account,
+            UpdateServiceAccount {
+                status: Some(UserStatus::Inactive),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    clients.delete(tenant_id, client.id).await.unwrap();
+    let mut admitted = Vec::new();
+    for (what, token) in [("account", &account_token), ("client", &client_token)] {
+        match check_own_access(&endpoint, token, tenant_id, resource_id).await {
+            Err(status)
+                if status.code() == tonic::Code::Unauthenticated
+                    && status.message() == "invalid or expired token" => {}
+            other => admitted.push(format!("{what}: {other:?}")),
+        }
+    }
+    assert!(admitted.is_empty(), "{admitted:?}");
+}
+
+/// H-026 fails closed: a principal that cannot be read is not admitted, and the
+/// answer is retryable.
+#[tokio::test]
+async fn an_unreadable_machine_principal_is_unavailable() {
+    use axiam_api_grpc::middleware::tenant_admission::GrpcTenantAdmissionLayer;
+    use axiam_auth::token::issue_service_account_client_credentials_token;
+    use tower::{Layer, ServiceExt};
+
+    struct Unreadable;
+    impl axiam_auth::machine::MachineAdmission for Unreadable {
+        fn admit<'a>(
+            &'a self,
+            _tenant_id: Uuid,
+            _kind: axiam_auth::token::SubjectKind,
+            _subject: &'a str,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = axiam_core::error::AxiamResult<()>> + Send + 'a>,
+        > {
+            Box::pin(async { Err(axiam_core::error::AxiamError::Database("down".into())) })
+        }
+    }
+
+    let (db, tenant_id, _user_id) = setup().await;
+    let auth_config = test_auth_config();
+    let token = issue_service_account_client_credentials_token(
+        Uuid::new_v4(),
+        tenant_id,
+        Uuid::nil(),
+        &[],
+        &auth_config,
+    )
+    .unwrap();
+    let service = GrpcTenantAdmissionLayer::new(
+        std::sync::Arc::new(SurrealTenantRepository::new(db)),
+        auth_config,
+    )
+    .with_machine_admission(std::sync::Arc::new(Unreadable))
+    .layer(tower::service_fn(
+        |_req: http::Request<tonic::body::Body>| async {
+            Ok::<_, std::convert::Infallible>(http::Response::new(tonic::body::Body::empty()))
+        },
+    ));
+    let request = http::Request::builder()
+        .header("authorization", format!("Bearer {token}"))
+        .body(tonic::body::Body::empty())
+        .unwrap();
+    let response = service.oneshot(request).await.unwrap();
+    let status = tonic::Status::from_header_map(response.headers()).expect("a refusal");
+    assert_eq!(status.code(), tonic::Code::Unavailable, "{status:?}");
 }

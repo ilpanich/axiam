@@ -357,6 +357,8 @@ pub struct AppDeps<C: Connection + Clone + 'static> {
     pub auth_config: AuthConfig,
     /// Whether a session is still live.
     pub session_validator: Arc<dyn axiam_api_rest::SessionValidator>,
+    /// Whether a machine token's service account or client may still act (H-026).
+    pub machine_admission: Arc<dyn axiam_auth::machine::MachineAdmission>,
     /// DPoP proof replay guard.
     pub dpop_replay_guard: Arc<dyn axiam_api_rest::DpopReplayGuard>,
     /// Resolves the tenants a principal may act in.
@@ -427,6 +429,7 @@ where
         .app_data(web::Data::new(deps.rest_authz))
         .app_data(web::Data::new(deps.auth_config))
         .app_data(web::Data::new(deps.session_validator))
+        .app_data(web::Data::new(deps.machine_admission))
         .app_data(web::Data::new(deps.dpop_replay_guard))
         .app_data(web::Data::new(deps.tenant_scope_resolver))
         .app_data(web::Data::new(deps.principal_reach_resolver))
@@ -614,14 +617,14 @@ where
     let db_handle = pool.handle_for_repo();
     let org_repo = SurrealOrganizationRepository::new(pool.handle_for_repo());
     // Record caches (`axiam_db::record_cache`): one set per process, shared by
-    // the tenant, OAuth2 client and user repositories below so a write through
+    // the tenant, OAuth2 client, user and service-account repositories below so a write through
     // any of them drops what every reader would have served. 5 s by default,
     // the bound decided for the session-validation and decision caches;
     // `AXIAM__DB__RECORD_CACHE_TTL_SECS=0` turns them off.
     let record_caches = match config.db.record_cache_ttl_secs {
         0 => {
             tracing::info!(
-                "record caches disabled (tenant, client and user lookups read the \
+                "record caches disabled (tenant, client, user and service-account lookups read the \
                  datastore every time; AXIAM__DB__RECORD_CACHE_TTL_SECS=0)"
             );
             None
@@ -630,7 +633,7 @@ where
             tracing::info!(
                 ttl_secs,
                 max_entries = config.db.record_cache_max_entries,
-                "record caches enabled — a tenant, client or account changed on \
+                "record caches enabled — a tenant, client, user or service account changed on \
                  another replica is seen here within ttl_secs; set \
                  AXIAM__DB__RECORD_CACHE_TTL_SECS=0 to disable"
             );
@@ -677,7 +680,13 @@ where
     let resource_repo = SurrealResourceRepository::new(pool.handle_for_repo());
     let scope_repo = SurrealScopeRepository::new(pool.handle_for_repo());
     let scim_token_repo = SurrealScimTokenRepository::new(pool.handle_for_repo());
-    let service_account_repo = SurrealServiceAccountRepository::new(pool.handle_for_repo());
+    let service_account_repo = {
+        let repo = SurrealServiceAccountRepository::new(pool.handle_for_repo());
+        match &record_caches {
+            Some(c) => repo.with_record_caches(Arc::clone(c)),
+            None => repo,
+        }
+    };
 
     // §15.2 / §16.6 — legacy service-account secret hashes.
     //
@@ -1407,6 +1416,15 @@ where
             None => repo,
         }
     };
+    // H-026: what refuses the token of a disabled or deleted service account, and
+    // of a deleted OAuth2 client, on every request — REST, UMA, SSF, gRPC and the
+    // token exchange. Over clones of the two repositories the admin API writes
+    // through, so that a disable or delete here drops the cached record at once.
+    let machine_admission: Arc<dyn axiam_auth::machine::MachineAdmission> =
+        Arc::new(axiam_auth::machine::MachinePrincipals::new(
+            service_account_repo.clone(),
+            oauth2_client_repo.clone(),
+        ));
     // R110W3-02 (#675): once per process, beside boot, counts only — see the module.
     let _ = crate::device_grant_scan::spawn_boot_scan(oauth2_client_repo.clone());
     // T21.4 — RFC 7591 initial access tokens. Read by the unauthenticated
@@ -1619,6 +1637,7 @@ where
         axiam_api_rest::token_exchange::SessionAndAccountLiveness::new(
             Arc::clone(&session_validator),
             user_repo.clone(),
+            Arc::clone(&machine_admission),
         ),
     ));
 
@@ -3000,6 +3019,7 @@ where
     // dropping the sender, on an early return, resolves it too.
     let (grpc_stop, grpc_stopped) = tokio::sync::oneshot::channel::<()>();
     let died = fatal_stop.clone();
+    let grpc_machine_admission = Arc::clone(&machine_admission);
     let grpc_task = tokio::spawn(async move {
         if let Err(e) = start_grpc_server(
             grpc_addr,
@@ -3018,6 +3038,7 @@ where
             grpc_crypto_semaphore,
             grpc_lockout_policy,
             grpc_user_engine,
+            grpc_machine_admission,
             grpc_tls,
             deployment_profile,
             async move {
@@ -3552,6 +3573,7 @@ where
         rest_authz,
         auth_config,
         session_validator,
+        machine_admission,
         dpop_replay_guard,
         tenant_scope_resolver,
         principal_reach_resolver,

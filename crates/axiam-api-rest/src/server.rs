@@ -2033,7 +2033,6 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
             // behind one address keep a bucket each.
             .service(
                 web::resource("/network/decide")
-                    .app_data(handlers::network_decide::json_config())
                     .route(
                         web::post()
                             .to(handlers::network_decide::decide::<C>)

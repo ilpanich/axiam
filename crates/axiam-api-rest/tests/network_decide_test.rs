@@ -1085,6 +1085,91 @@ async fn the_body_is_closed() {
     srv.stop().await;
 }
 
+/// The caller is judged before its body: whatever is wrong with the request, a
+/// caller that is not admitted is `401`, and one without `network:decide` on a
+/// readable site is `403`. An admitted caller is told what is wrong.
+#[actix_rt::test]
+async fn the_caller_is_judged_before_its_body() {
+    let w = World::new().await;
+    site(&w, "hq").await;
+    let caller = w.caller_at(network_root_id(w.tenant)).await;
+    let elsewhere = w
+        .caller_at(site_node_id(w.tenant, NetworkSegmentKind::Access, "branch"))
+        .await;
+    let srv = serve(&w, Some(&caller), RateLimitConfig::default(), w.engine());
+    let srv_elsewhere = serve(&w, Some(&elsewhere), RateLimitConfig::default(), w.engine());
+    let post = async |token: &str, content_type: &str, body: &'static str| {
+        let resp = srv
+            .client
+            .post(format!("{}{DECIDE}", srv.base))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", content_type)
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        resp.status().as_u16()
+    };
+    let unreadable = [
+        ("application/json", ""),
+        ("application/json", "{"),
+        ("application/json", r#"{"site":"hq","mac":"x"}"#),
+        ("application/json", r#"{"site":"h q","fingerprint":"00"}"#),
+        ("application/json", r#"{"site":"hq","fingerprint":"00"}"#),
+        ("text/plain", "{}"),
+    ];
+
+    let bound = w.bound_token(&caller);
+    for (content_type, body) in unreadable {
+        assert_eq!(post(&bound, content_type, body).await, 400, "{body}");
+    }
+    let oversized: &'static str = " ".repeat(32_769).leak();
+    assert_eq!(post(&bound, "application/json", oversized).await, 400);
+
+    // An unbound token, a person's, and a bound token whose certificate was
+    // revoked since: `401`, whatever they post.
+    let bearer = issue_service_account_token(
+        caller.account,
+        w.tenant,
+        w.org,
+        Uuid::new_v4().to_string(),
+        None,
+        &w.auth,
+    )
+    .unwrap();
+    let person = w.netadmin().await;
+    SurrealCertificateRepository::new(w.db.clone())
+        .revoke(w.tenant, caller.certificate)
+        .await
+        .unwrap();
+    for (who, token) in [
+        ("revoked", &bound),
+        ("person", &person),
+        ("unbound", &bearer),
+    ] {
+        for (content_type, body) in unreadable {
+            assert_eq!(
+                post(token, content_type, body).await,
+                401,
+                "{who}: {content_type} {body}"
+            );
+        }
+    }
+
+    // No permission on `hq`: told so, not what is wrong with its certificate.
+    let token = w.bound_token(&elsewhere);
+    for body in [
+        json!({"site": "hq"}),
+        json!({"site": "hq", "fingerprint": "abc"}),
+        json!({"site": "hq", "certificate": "not base64!"}),
+    ] {
+        let (status, answer) = srv_elsewhere.decide(&token, body.clone()).await;
+        assert_eq!(status, 403, "{body}: {answer}");
+    }
+    srv.stop().await;
+    srv_elsewhere.stop().await;
+}
+
 // ---------------------------------------------------------------------------
 // A stored profile that no longer validates
 // ---------------------------------------------------------------------------

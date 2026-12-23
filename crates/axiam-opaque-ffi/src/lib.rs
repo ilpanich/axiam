@@ -224,8 +224,9 @@ pub unsafe extern "C" fn axiam_opaque_registration_start(
 /// object. `out_export_key` may be `NULL` if the caller does not want the
 /// export key; when non-NULL it receives a string the caller must release.
 ///
-/// `state` is consumed whether this succeeds or fails, so the caller must not
-/// free it afterwards.
+/// `state` is consumed whether this succeeds or fails, a `NULL` among the other
+/// arguments included, so the caller must not free it afterwards. A `NULL`
+/// `state` is refused, and there is then nothing to consume.
 ///
 /// # Safety
 /// `state` must be a handle from [`axiam_opaque_registration_start`] that has
@@ -242,13 +243,13 @@ pub unsafe extern "C" fn axiam_opaque_registration_finish(
         if state.is_null() {
             return Err("state must not be null".into());
         }
+        // Taken before anything else can fail: the state is single-use and must
+        // not survive a failed finish, or a caller could retry with a different
+        // password and reuse one blind across two exchanges.
+        let state = unsafe { Box::from_raw(state) };
         if ksf.is_null() {
             return Err("ksf must not be null".into());
         }
-        // Taken unconditionally: the state is single-use and must not survive a
-        // failed finish, or a caller could retry with a different password and
-        // reuse one blind across two exchanges.
-        let state = unsafe { Box::from_raw(state) };
         let password = unsafe { read_str(password, "password") }?;
         let response = unsafe { read_str(registration_response, "registration_response") }?;
         let ksf = unsafe { &*ksf };
@@ -306,6 +307,9 @@ pub unsafe extern "C" fn axiam_opaque_login_start(
 
 /// Complete a login, **consuming** `state`. Returns the hex `KE3`.
 ///
+/// `state` is consumed whether this succeeds or fails, as in
+/// [`axiam_opaque_registration_finish`].
+///
 /// A `NULL` return is the whole of the client's authentication check, and it
 /// covers both halves of the mutual authentication: the envelope only opens
 /// under the right password, and `KE2`'s MAC only verifies if the server
@@ -330,10 +334,11 @@ pub unsafe extern "C" fn axiam_opaque_login_finish(
         if state.is_null() {
             return Err("state must not be null".into());
         }
+        // As in registration: consumed whatever fails from here on.
+        let state = unsafe { Box::from_raw(state) };
         if ksf.is_null() {
             return Err("ksf must not be null".into());
         }
-        let state = unsafe { Box::from_raw(state) };
         let password = unsafe { read_str(password, "password") }?;
         let ke2 = unsafe { read_str(ke2, "ke2") }?;
         let ksf = unsafe { &*ksf };

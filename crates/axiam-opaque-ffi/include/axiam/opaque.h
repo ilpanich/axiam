@@ -14,8 +14,9 @@
  *   1. Every non-NULL char* this library returns must be released with
  *      axiam_opaque_string_free(). It was allocated by Rust.
  *   2. Every state handle must be released: either by passing it to its
- *      *_finish() function, which consumes it whether it succeeds or fails, or
- *      by calling the matching *_free(). A handle is single-use.
+ *      *_finish() function, which consumes it whether it succeeds or fails (a
+ *      NULL among the other arguments included), or by calling the matching
+ *      *_free(). A handle is single-use.
  *   3. A NULL return means failure. axiam_opaque_last_error() describes it for
  *      the calling thread; that pointer is owned by the library, is valid only
  *      until the next call on this thread, and must NOT be freed.
@@ -87,7 +88,8 @@ AxiamOpaqueRegistration *axiam_opaque_registration_start(const char *password,
                                                          char **out_request);
 
 /*
- * Complete an enrolment, CONSUMING `state` whether it succeeds or fails.
+ * Complete an enrolment, CONSUMING `state` whether it succeeds or fails, so it
+ * must not be freed afterwards, even when another argument was NULL.
  * Returns the hex RegistrationRecord to embed in the request body's `opaque`
  * object. `out_export_key` may be NULL.
  */
@@ -106,7 +108,8 @@ void axiam_opaque_registration_free(AxiamOpaqueRegistration *ptr);
 AxiamOpaqueLogin *axiam_opaque_login_start(const char *password, char **out_ke1);
 
 /*
- * Complete a login, CONSUMING `state`. Returns the hex KE3.
+ * Complete a login, CONSUMING `state` whether it succeeds or fails, as in
+ * axiam_opaque_registration_finish(). Returns the hex KE3.
  *
  * A NULL return is the WHOLE of the client's authentication check, and it
  * covers both halves of the mutual authentication: the envelope only opens

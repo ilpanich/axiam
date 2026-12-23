@@ -561,3 +561,21 @@ plan did not anticipate.
 > takes `country`, `organization` and `ou`), a matching O/OU on the Vault leaf path, a repeated OU, the
 > organization-scope rule. **Finding, unchanged:** the Vault leaf path still copies the other subject
 > attributes (L, ST, serialNumber, UID, emailAddress, DC); local signing drops them.
+
+> **S1 GATE (2026-12-23): two independent reviews of `7418ff0^..7780375`, no high finding, no cross-tenant
+> hole. Part A (accounts, sessions, gRPC, AMQP, FFI) fixed, every finding confirmed first.** `0922443`
+> ([#991](https://github.com/ilpanich/axiam/issues/991), medium): gRPC strict revocation looked every
+> token's `jti` up as a session and so refused machine, code-grant, CIBA and exchanged tokens; it now uses
+> `session_reference()` as REST does (device-grant tokens stay refused, as on REST). `e43ed3c`
+> ([#992](https://github.com/ilpanich/axiam/issues/992)): the account is re-read after a session commits, so
+> a concurrent disable wins; directory deactivation revokes again after the status change; MFA enrolment
+> checks the account. `498f9d0` ([#993](https://github.com/ilpanich/axiam/issues/993)): a failed revocation
+> no longer loses the events; SCIM answers an error so the IdP retries; Deleted and Anonymized also end
+> sessions. `e0ba791` ([#994](https://github.com/ilpanich/axiam/issues/994)): no reset link for a locked or
+> disabled account, and the hash write re-checks the status. `b0b3fd3`: a stored threshold of 0 reads as 1,
+> so tenants can set 1 without the organization re-saving. `4a74666`: tenant before nonce in the audit
+> consumer. `23c1f28`: C ABI out-parameters are NULL on failure. `849997f`: the gRPC machine check is a
+> constructor argument. `8403884`: documentation. **After:** 6409 passed, 0 failed, 35 ignored over core,
+> db, auth, api-grpc, api-rest, scim, directory, amqp, opaque-ffi and server. **Not run:** oauth2,
+> federation and pki suites (part B runs them). **Left for part B:** native sign-in
+> (`provider_id_token.rs`) has the same in-flight race.

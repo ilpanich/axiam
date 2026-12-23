@@ -174,6 +174,13 @@ pub fn enforce_refresh_token_binding(
 /// illustrative "relatively brief period".
 pub const DEFAULT_PROOF_MAX_AGE_SECS: i64 = 60;
 
+/// H-019 — how much longer than the acceptance window a proof's or client
+/// assertion's replay row is kept. The window is judged in whole seconds by
+/// this process's clock and the sweep runs on the database's, so a row that
+/// expired exactly at the window's end could be gone while a replay still
+/// passed.
+pub const REPLAY_ROW_GRACE_SECS: i64 = 60;
+
 /// The claims RFC 9449 §4.2 defines on a proof.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ProofClaims {
@@ -361,12 +368,15 @@ pub struct VerifiedDpopProof {
 impl VerifiedDpopProof {
     /// When a replay row for this proof stops being useful.
     ///
-    /// Exactly the end of the freshness window: past it, a replay is refused by
-    /// [`DpopError::Stale`] without the table being consulted, so keeping the
-    /// row longer costs storage and buys nothing.
+    /// [`REPLAY_ROW_GRACE_SECS`] past the end of the freshness window: after
+    /// that a replay is refused by [`DpopError::Stale`] without the table being
+    /// consulted.
     pub fn replay_expiry(&self, max_age_secs: i64) -> chrono::DateTime<chrono::Utc> {
-        chrono::DateTime::from_timestamp(self.iat + max_age_secs, 0)
-            .unwrap_or_else(chrono::Utc::now)
+        let expiry = self
+            .iat
+            .saturating_add(max_age_secs)
+            .saturating_add(REPLAY_ROW_GRACE_SECS);
+        chrono::DateTime::from_timestamp(expiry, 0).unwrap_or_else(chrono::Utc::now)
     }
 }
 
@@ -520,7 +530,8 @@ pub fn verify_dpop_proof(
         .claims;
 
     // --- freshness --------------------------------------------------------
-    if (claims.iat - expect.now).abs() > expect.max_age_secs {
+    // `abs_diff`: `iat` is the caller's to choose, over the whole of `i64`.
+    if claims.iat.abs_diff(expect.now) > expect.max_age_secs.unsigned_abs() {
         return Err(DpopError::Stale {
             iat: claims.iat,
             now: expect.now,
@@ -816,6 +827,24 @@ mod tests {
         }
     }
 
+    /// H-016 — `iat` is the caller's to choose, over the whole of `i64`.
+    #[test]
+    fn an_extreme_iat_is_stale_and_never_overflows() {
+        let key = ed25519_key();
+        for iat in [i64::MIN, i64::MIN + NOW, -1, i64::MAX] {
+            let mut c = claims(NOW);
+            c["iat"] = json!(iat);
+            let proof = sign(&key, proof_header(&key), c);
+            assert!(
+                matches!(
+                    verify_dpop_proof(&proof, &expectation(NOW)),
+                    Err(DpopError::Stale { .. })
+                ),
+                "iat {iat}"
+            );
+        }
+    }
+
     // -- request binding --------------------------------------------------
 
     #[test]
@@ -1060,16 +1089,20 @@ mod tests {
         assert!(verify_dpop_proof(&proof, &expectation(NOW)).is_err());
     }
 
+    /// H-019 — a proof is accepted up to the last instant of second
+    /// `iat + max_age`, and its replay row must still be there then.
     #[test]
-    fn the_replay_row_expires_with_the_freshness_window() {
+    fn the_replay_row_outlives_the_freshness_window() {
         let key = ed25519_key();
         let proof = sign(&key, proof_header(&key), claims(NOW));
-        let verified = verify_dpop_proof(&proof, &expectation(NOW)).unwrap();
-        assert_eq!(
-            verified
-                .replay_expiry(DEFAULT_PROOF_MAX_AGE_SECS)
-                .timestamp(),
-            NOW + DEFAULT_PROOF_MAX_AGE_SECS
+        let last_second = NOW + DEFAULT_PROOF_MAX_AGE_SECS;
+        let verified = verify_dpop_proof(&proof, &expectation(last_second)).unwrap();
+        let expiry = verified
+            .replay_expiry(DEFAULT_PROOF_MAX_AGE_SECS)
+            .timestamp();
+        assert!(
+            expiry > last_second + 1,
+            "the row expires at {expiry}, inside the window ending at {last_second}"
         );
     }
 

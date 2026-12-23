@@ -264,8 +264,11 @@ pub struct VerifiedAssertion {
 impl VerifiedAssertion {
     /// When a replay row for this assertion stops being useful.
     pub fn replay_expiry(&self) -> chrono::DateTime<chrono::Utc> {
-        chrono::DateTime::from_timestamp(self.exp + CLOCK_SKEW_SECS, 0)
-            .unwrap_or_else(chrono::Utc::now)
+        let expiry = self
+            .exp
+            .saturating_add(CLOCK_SKEW_SECS)
+            .saturating_add(crate::dpop::REPLAY_ROW_GRACE_SECS);
+        chrono::DateTime::from_timestamp(expiry, 0).unwrap_or_else(chrono::Utc::now)
     }
 }
 
@@ -381,7 +384,7 @@ pub fn verify_client_assertion(
         if iat > now + CLOCK_SKEW_SECS {
             return Err(AssertionError::NotCurrentlyValid("iat is in the future"));
         }
-        let life = claims.exp - iat;
+        let life = claims.exp.saturating_sub(iat);
         if life > MAX_ASSERTION_LIFETIME_SECS {
             return Err(AssertionError::LifetimeTooLong { seconds: life });
         }
@@ -1087,14 +1090,25 @@ mod tests {
         ));
     }
 
+    /// H-019 — the row outlives the whole acceptance window, the skew
+    /// allowance included.
     #[test]
-    fn the_replay_row_outlives_the_assertion_by_the_skew_allowance() {
+    fn the_replay_row_outlives_the_assertion_and_the_skew_allowance() {
         let key = ed25519_key(None);
         let verified = verify(&sign(&key, &claims(NOW)), &jwks(&[&key])).unwrap();
-        assert_eq!(
-            verified.replay_expiry().timestamp(),
-            NOW + 120 + CLOCK_SKEW_SECS
-        );
+        assert!(verified.replay_expiry().timestamp() > NOW + 120 + CLOCK_SKEW_SECS);
+    }
+
+    /// H-016 — `exp - iat` over caller-chosen values must not overflow.
+    #[test]
+    fn an_extreme_iat_is_an_over_long_assertion() {
+        let key = ed25519_key(None);
+        let mut c = claims(NOW);
+        c["iat"] = json!(i64::MIN);
+        assert!(matches!(
+            verify(&sign(&key, &c), &jwks(&[&key])),
+            Err(AssertionError::LifetimeTooLong { .. })
+        ));
     }
 
     // -- assertion type ---------------------------------------------------

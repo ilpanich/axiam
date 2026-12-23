@@ -819,7 +819,7 @@ T-300). The host is resolved and **every** address it resolves to must pass:
 | globally routable | admitted |
 | loopback (`127.0.0.0/8`, `::1`), unspecified (`0.0.0.0/8`, `::`), link-local (`169.254.0.0/16` — the cloud metadata service — and `fe80::/10`), multicast, documentation / benchmarking / reserved and the other special-purpose blocks | **always refused** |
 | private — RFC 1918, CGNAT `100.64.0.0/10`, IPv6 unique-local `fc00::/7` | refused **unless** inside a network in `AXIAM__DIRECTORY__ALLOWED_PRIVATE_NETWORKS` |
-| a metadata endpoint inside a private range (`fd00:ec2::254`, `100.100.100.200`) | refused whatever the list says |
+| a metadata endpoint inside a private range (`fd00:ec2::/32`, `fd20:ce::254`, `100.100.100.200`) | refused whatever the list says |
 | an address of this host on AXIAM's REST or gRPC port | refused |
 
 IPv4-mapped IPv6 answers are judged as the IPv4 address they carry. An

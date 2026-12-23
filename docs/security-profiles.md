@@ -380,7 +380,7 @@ optional:
    follow no redirect at all: a `3xx` is a retried failure, so a webhook
    receiver behind a redirect must be registered with its final URL.
 5. **Cloud metadata endpoints stay unreachable**, even for an allowlisted host:
-   `169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`, `100.100.100.200`,
+   `169.254.0.0/16`, `fe80::/10`, `fd00:ec2::/32`, `fd20:ce::254`, `100.100.100.200`,
    `192.0.0.192`, Azure WireServer `168.63.129.16`, and the deprecated `::/96`
    encoding of any of them. The IPv4 ones are refused in their NAT64, 6to4 and
    IPv4-translated IPv6 forms too (a NAT64 prefix of the network's own choosing

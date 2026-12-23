@@ -234,7 +234,8 @@ pub fn is_disallowed_ip(ip: IpAddr) -> bool {
 /// |---|---|
 /// | `169.254.0.0/16` | AWS / GCP / Azure IMDS (`169.254.169.254`) — the whole range, because `169.254.170.2` (ECS task roles) is in it too |
 /// | `fe80::/10` | the IPv6 link-local equivalent |
-/// | `fd00:ec2::254` | AWS IMDS over IPv6 (inside the unique-local range a directory allow-list may admit) |
+/// | `fd00:ec2::/32` | AWS's local services over IPv6: IMDS (`fd00:ec2::254`), EKS Pod Identity (`fd00:ec2::23`), DNS, time (inside the unique-local range a directory allow-list may admit) |
+/// | `fd20:ce::254` | Google Cloud's metadata server over IPv6 (likewise) |
 /// | `100.100.100.200` | Alibaba Cloud metadata (inside CGNAT, likewise) |
 /// | `192.0.0.192` | Oracle Cloud metadata |
 /// | `168.63.129.16` | Azure WireServer |
@@ -251,7 +252,8 @@ pub fn is_never_allowed(ip: IpAddr) -> bool {
             let s = v6.segments();
             (s[0] & 0xffc0 == 0xfe80)
                 || s[..6].iter().all(|&segment| segment == 0)
-                || v6 == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254)
+                || s[..2] == [0xfd00, 0x0ec2]
+                || v6 == Ipv6Addr::new(0xfd20, 0x00ce, 0, 0, 0, 0, 0, 0x0254)
                 || embedded_v4s(v6)
                     .into_iter()
                     .flatten()
@@ -649,6 +651,9 @@ mod tests {
             "169.254.170.2",
             "::ffff:169.254.169.254",
             "fd00:ec2::254",
+            "fd00:ec2::23",
+            "fd00:ec2::253",
+            "fd20:ce::254",
             "100.100.100.200",
             "192.0.0.192",
             "fe80::1",
@@ -656,7 +661,14 @@ mod tests {
         ] {
             assert!(is_never_allowed(ip(literal)), "{literal}");
         }
-        for literal in ["10.0.0.1", "192.168.1.10", "172.16.0.5", "fd12:3456::1"] {
+        for literal in [
+            "10.0.0.1",
+            "192.168.1.10",
+            "172.16.0.5",
+            "fd12:3456::1",
+            "fd00:ec3::254",
+            "fd20:ce::253",
+        ] {
             assert!(!is_never_allowed(ip(literal)), "{literal}");
         }
     }

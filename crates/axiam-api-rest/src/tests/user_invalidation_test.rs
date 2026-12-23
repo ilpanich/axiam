@@ -245,20 +245,21 @@ async fn the_invalidated_subject_is_the_target_not_the_caller() {
 }
 
 /// H-025: a status that shuts the account out ends what it is signed in with,
-/// as SCIM `active: false` and `DELETE` do. Any other edit leaves it alone.
+/// as SCIM `active: false` and `DELETE` do. Any other edit leaves it alone, and
+/// so does a refused one: `Deleted` and `Anonymized` cannot be written here.
 #[actix_web::test]
 async fn disabling_or_locking_a_user_ends_its_sessions() {
     use axiam_core::models::session::CreateSession;
     use axiam_core::models::user::UserStatus;
     use axiam_core::repository::SessionRepository;
 
-    for (status, ends) in [
-        (Some(UserStatus::Inactive), true),
-        (Some(UserStatus::Locked), true),
-        (Some(UserStatus::Deleted), true),
-        (Some(UserStatus::Anonymized), true),
-        (Some(UserStatus::Active), false),
-        (None, false),
+    for (status, accepted, ends) in [
+        (Some(UserStatus::Inactive), true, true),
+        (Some(UserStatus::Locked), true, true),
+        (Some(UserStatus::Deleted), false, false),
+        (Some(UserStatus::Anonymized), false, false),
+        (Some(UserStatus::Active), true, false),
+        (None, true, false),
     ] {
         let db = setup_db().await;
         let tenant_id = Uuid::new_v4();
@@ -283,7 +284,7 @@ async fn disabling_or_locking_a_user_ends_its_sessions() {
 
         let checker = Arc::new(RecordingChecker::default());
         let authz: AuthzData = web::Data::new(checker as Arc<dyn AuthzChecker>);
-        update(
+        let updated = update(
             actix_web::test::TestRequest::default().to_http_request(),
             make_admin(tenant_id),
             authz,
@@ -297,8 +298,8 @@ async fn disabling_or_locking_a_user_ends_its_sessions() {
                 current_password: None,
             }),
         )
-        .await
-        .expect("update succeeds");
+        .await;
+        assert_eq!(updated.is_ok(), accepted, "{status:?}");
 
         assert_eq!(
             state

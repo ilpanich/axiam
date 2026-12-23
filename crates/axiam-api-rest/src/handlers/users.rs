@@ -375,7 +375,7 @@ pub async fn get<C: Connection + Clone>(
     request_body = UpdateUserRequest,
     responses(
         (status = 200, description = "User updated. When the email changes (by the user or by an administrator) the new address is sent the verification mail and stays unverified (and receives no password reset) until its link is followed; the previous, verified address is sent an email-change notice", body = UserResponse),
-        (status = 400, description = "`validation_error`, including a self-service email change without `current_password`"),
+        (status = 400, description = "`validation_error`, including a self-service email change without `current_password`, and `status: Deleted` or `status: Anonymized`, which only a deletion or an erasure sets"),
         (status = 401, description = "A self-service email change with a wrong `current_password`"),
         (status = 403, description = "Missing `users:update` on another user, or `authorization_denied`: a console sign-in is required and the caller is updating their own account with a token minted for an OAuth2 client"),
         (status = 404, description = "User not found"),
@@ -410,6 +410,20 @@ pub async fn update<C: Connection + Clone>(
     // at all. See [`user_scope_tenant`].
     let scope = user_scope_tenant(&user, target_id);
     let req = body.into_inner();
+
+    // Both statuses say that the account was erased, and are final. Written
+    // here nothing would be erased, on `users:update` alone.
+    if matches!(
+        req.status,
+        Some(UserStatus::Deleted | UserStatus::Anonymized)
+    ) {
+        return Err(AxiamError::Validation {
+            message: "status: `Deleted` and `Anonymized` cannot be set by an update; delete the \
+                      user instead"
+                .into(),
+        }
+        .into());
+    }
 
     // SEC-050: Self-update guards:
     // 1. Strip `status` — a user cannot change their own account status.

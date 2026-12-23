@@ -341,6 +341,67 @@ async fn update_user_returns_200() {
     assert_eq!(body["status"], "PendingVerification");
 }
 
+/// S1 gate B: `Deleted` and `Anonymized` are what the deletion and the erasure
+/// write once they have erased the account. A status write alone erases nothing,
+/// so the update refuses both, on another account and on the caller's own.
+#[actix_rt::test]
+async fn update_user_refuses_the_two_terminal_statuses() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let admin_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, admin_id, tenant_id, org_id);
+    let users = SurrealUserRepository::new(db.clone());
+    let other = users
+        .create(CreateUser {
+            tenant_id,
+            username: "bob".into(),
+            email: "bob@example.com".into(),
+            password: "password12345".into(),
+            metadata: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let app = test_app!(db, auth);
+
+    for (target, status, expected) in [
+        (other, "Deleted", 400),
+        (other, "Anonymized", 400),
+        (admin_id, "Deleted", 400),
+        (admin_id, "Anonymized", 400),
+        (other, "Inactive", 200),
+        (other, "Active", 200),
+    ] {
+        let req = test::TestRequest::put()
+            .insert_header(("X-Forwarded-For", "127.0.0.1"))
+            .uri(&format!("/api/v1/users/{target}"))
+            .insert_header(("Authorization", format!("Bearer {token}")))
+            .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+            .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+            .set_json(serde_json::json!({ "username": "renamed", "status": status }))
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        assert_eq!(resp.status().as_u16(), expected, "{target} {status}");
+        if expected == 400 {
+            let body: serde_json::Value = test::read_body_json(resp).await;
+            assert_eq!(body["error"], "validation_error", "{body}");
+            let stored = users.get_by_id(tenant_id, target).await.unwrap();
+            assert_ne!(stored.username, "renamed", "nothing was written");
+        }
+        users
+            .update(
+                tenant_id,
+                target,
+                axiam_core::models::user::UpdateUser {
+                    username: Some(format!("user-{target}")),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+}
+
 #[actix_rt::test]
 async fn delete_user_returns_204() {
     let (db, org_id, tenant_id) = setup_db().await;

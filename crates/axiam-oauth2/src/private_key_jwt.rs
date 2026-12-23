@@ -580,6 +580,12 @@ impl<R> JwksAssertionVerifier<R> {
         issuer: String,
         also_acceptable: Vec<String>,
     ) -> Self {
+        if !is_usable_issuer(&issuer) {
+            tracing::warn!(
+                "no absolute issuer URL is configured (AXIAM__AUTH__OAUTH2_ISSUER_URL), so \
+                 every private_key_jwt client assertion is refused"
+            );
+        }
         let mut acceptable_audiences = vec![issuer.clone()];
         acceptable_audiences.extend(also_acceptable);
         Self {
@@ -590,6 +596,13 @@ impl<R> JwksAssertionVerifier<R> {
             acceptable_audiences,
         }
     }
+}
+
+/// H-014 — whether `issuer` can name this server in an assertion's `aud`: an
+/// absolute `http(s)` URL. An empty or relative value would make `""` or
+/// `/oauth2/token` an acceptable audience, the same on every deployment.
+fn is_usable_issuer(issuer: &str) -> bool {
+    url::Url::parse(issuer).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.has_host())
 }
 
 impl<R> ClientAssertionVerifier for JwksAssertionVerifier<R>
@@ -607,6 +620,14 @@ where
             use axiam_core::repository::ProofKind;
 
             let failed = || OAuth2Error::InvalidClient(ASSERTION_AUTH_FAILED.into());
+
+            if !is_usable_issuer(&self.issuer) {
+                tracing::debug!(
+                    client_id = %client.client_id,
+                    "client assertion refused: no issuer URL is configured"
+                );
+                return Err(failed());
+            }
 
             let Some(keys) =
                 resolve_registered_keys(&self.jwks, &self.http, tenant_id, client).await
@@ -1109,6 +1130,74 @@ mod tests {
             verify(&sign(&key, &c), &jwks(&[&key])),
             Err(AssertionError::LifetimeTooLong { .. })
         ));
+    }
+
+    // -- the configured issuer (H-014) -------------------------------------
+
+    struct NoReplay;
+
+    impl axiam_core::repository::ProofReplayRepository for NoReplay {
+        async fn insert_proof_jti(
+            &self,
+            _: Uuid,
+            _: axiam_core::repository::ProofKind,
+            _: &str,
+            _: &str,
+            _: chrono::DateTime<Utc>,
+        ) -> axiam_core::error::AxiamResult<()> {
+            Ok(())
+        }
+        async fn cleanup_expired_proofs(&self) -> axiam_core::error::AxiamResult<u64> {
+            Ok(0)
+        }
+    }
+
+    /// Run the production verifier, built as the composition root builds it,
+    /// over an assertion naming `aud`.
+    async fn authenticate_with_issuer(issuer: &str, aud: &str) -> bool {
+        let key = ed25519_key(Some("k1"));
+        let doc = serde_json::to_string(&jwks(&[&key])).unwrap();
+        let client = client_with(Some(&doc), None);
+        let verifier = JwksAssertionVerifier::new(
+            axiam_federation::jwks_cache::JwksCache::new(),
+            reqwest::Client::new(),
+            NoReplay,
+            issuer.to_owned(),
+            vec![format!("{}/oauth2/token", issuer.trim_end_matches('/'))],
+        );
+        let mut c = claims(Utc::now().timestamp());
+        c["aud"] = json!(aud);
+        verifier
+            .verify(Uuid::new_v4(), &client, &sign(&key, &c))
+            .await
+            .is_ok()
+    }
+
+    /// Without an absolute issuer URL there is no audience that names this
+    /// server, so nothing is accepted: not `""`, not a relative path.
+    #[tokio::test]
+    async fn no_assertion_is_accepted_without_a_usable_issuer() {
+        for (issuer, aud) in [
+            ("", ""),
+            ("", "/oauth2/token"),
+            ("   ", "   "),
+            ("axiam", "axiam"),
+            ("/idp", "/idp/oauth2/token"),
+        ] {
+            assert!(
+                !authenticate_with_issuer(issuer, aud).await,
+                "issuer {issuer:?} accepted aud {aud:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_configured_issuer_still_authenticates() {
+        for issuer in ["https://as.example", "http://localhost:8080"] {
+            assert!(authenticate_with_issuer(issuer, issuer).await, "{issuer}");
+            let token_endpoint = format!("{issuer}/oauth2/token");
+            assert!(authenticate_with_issuer(issuer, &token_endpoint).await);
+        }
     }
 
     // -- assertion type ---------------------------------------------------

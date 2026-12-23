@@ -579,3 +579,21 @@ plan did not anticipate.
 > db, auth, api-grpc, api-rest, scim, directory, amqp, opaque-ffi and server. **Not run:** oauth2,
 > federation and pki suites (part B runs them). **Left for part B:** native sign-in
 > (`provider_id_token.rs`) has the same in-flight race.
+
+> **S1 GATE, part B (2026-12-23): OAuth2, PKI, network; every finding confirmed, then fixed.** `d7b91e4`
+> ([#995](https://github.com/ilpanich/axiam/issues/995), medium): DN metacharacters in a CSR forged an exact
+> `tls_client_auth` match; C is two capital letters, a CN with `=` is refused, the comparison is RFC 4514
+> aware; Vault leaves refuse the identity attributes; `system:` names are never certified. `c7c4d25`
+> ([#996](https://github.com/ilpanich/axiam/issues/996), medium): a custody migration that fails or crashes
+> no longer leaves an unrecorded Vault issuer, and can be resumed. `1338dc4`
+> ([#997](https://github.com/ilpanich/axiam/issues/997)): spent codes are kept until 5 minutes past expiry.
+> `b619f72` ([#998](https://github.com/ilpanich/axiam/issues/998)): JWKS error text, `check_age` and
+> `auth_time` arithmetic, CIBA replay grace, CIBA audience. `195ca06`: `private_key_jwt` accepts the
+> client's own tenant issuer and agrees with discovery. `0ec1828`: AWS and Google IPv6 metadata addresses.
+> `5bfa3e2`: plain-HTTP clients refused while the flag is off. `b08dc08`: PUT refuses Deleted and
+> Anonymized. `917fb99`: native sign-in re-reads the account. `f30b756`: documentation. **After:** 7112
+> passed, 0 failed, 16 ignored over core, pki, oauth2, federation, db, auth, api-rest and server. **Not
+> verified:** a real Vault (new policy paths `pki_int/keys/import` and `pki_int/key/+`). **Residuals:** a
+> name that itself contains `=` is still certified; `CN=system:...` is not covered; two concurrent
+> migrations of one CA can release a copy in use; a CA whose row creation fails leaves an orphan key; does
+> the service-account update accept the terminal statuses? **S1 is closed.**

@@ -366,8 +366,9 @@ on the data path soft-deletes the latest version and leaves it readable by
 version number, which for a CA signing key is not deletion. A failure to reach
 Vault during revocation is logged and does not block the revocation — the record
 is the truth of what exists, and AXIAM will not sign with a revoked CA whatever
-the custodian still holds. What is left behind is an orphaned secret: a cleanup
-task, not a security failure.
+the custodian still holds. What is left behind is a CA signing key, and under
+`vault_pki` a live issuer: AXIAM signs nothing with it, but whoever may reach it
+in Vault can, so delete it there.
 
 ### Moving a CA you already have into Vault
 
@@ -403,10 +404,12 @@ lives and the signing path reads it per request.
 The order is copy, record, then release: the key is loaded from the custodian
 the row names, handed to the configured one, and only then is the row updated
 and the old copy deleted. A failure before the record is written leaves the CA
-exactly as it was and issuance is unaffected; a failure of the final delete
-leaves an orphaned secret behind, which is a cleanup task and the same trade-off
-revocation already makes. The row's own ciphertext is cleared in the same
-statement that records the new custodian — a key in Vault *and* still sealed in
+exactly as it was and issuance is unaffected, and releases the copy again; a
+failure of the final delete leaves the key at the old custodian, where it has to
+be deleted by hand. If AXIAM itself stops half-way, the copy stays at the new
+custodian with no record naming it, and in the PKI engine that copy is a live
+issuer: **run the move again**, which finds it and completes. The row's own
+ciphertext is cleared in the same statement that records the new custodian — a key in Vault *and* still sealed in
 its row has not been moved, it has been duplicated.
 
 Three cases are refused rather than silently doing nothing:
@@ -528,8 +531,16 @@ path "pki_int/issuers/import/bundle"          { capabilities = ["update"] }
 path "pki_int/issuer/+/sign-verbatim"         { capabilities = ["update"] }
 path "pki_int/revoke"                         { capabilities = ["update"] }
 path "pki_int/issuer/+"                       { capabilities = ["delete"] }
-path "pki_int/key/+"                          { capabilities = ["delete"] }
+path "pki_int/key/+"                          { capabilities = ["read", "delete"] }
+path "pki_int/keys/import"                    { capabilities = ["update"] }
 ```
+
+`pki_int/keys/import`, and `read` on `pki_int/key/+`, let AXIAM import a CA's
+key under a name made of the CA's id and find it again. That is what makes a
+[move into this engine](#moving-a-ca-you-already-have-into-vault) that was
+interrupted safe to repeat. A policy without them still works: AXIAM logs a
+warning at each import, and an interrupted one then has to be cleaned up by hand.
+Reading a key returns its name and type, never the key.
 
 `sign-verbatim` takes the CSR's subject and extensions as given, because AXIAM
 has already decided what the certificate says — subject, validity, algorithm,

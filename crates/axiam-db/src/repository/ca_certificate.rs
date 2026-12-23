@@ -14,7 +14,9 @@ use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::handle::DbHandle;
-use crate::helpers::{CountRow, classify_write_error, paginate, retry_hot_row};
+use crate::helpers::{
+    CountRow, classify_write_error, paginate, retry_hot_row, retry_on_write_conflict,
+};
 
 // ---------------------------------------------------------------------------
 // Row structs
@@ -675,32 +677,38 @@ impl<C: Connection> CaCertificateRepository for SurrealCaCertificateRepository<C
         // ciphertext — a key that is in both places is not a key that has been
         // moved — and, in the other direction, a window in which it names the
         // database and holds nothing.
-        let result = self
-            .db
-            .current()
-            .query(
-                "UPDATE type::record('ca_certificate', $id) SET \
-                 key_custody = $custody, \
-                 key_locator = $key_locator, \
-                 encrypted_private_key = $encrypted_private_key \
-                 WHERE organization_id = $org_id AND status = $active",
-            )
-            .bind(("id", id.to_string()))
-            .bind(("org_id", organization_id.to_string()))
-            .bind(("active", status_str(&CertificateStatus::Active)))
-            .bind(("custody", custody.to_string()))
-            .bind(("key_locator", key_locator))
-            .bind((
-                "encrypted_private_key",
-                encrypted_private_key.map(surrealdb_types::Bytes::from),
-            ))
-            .await
-            .map_err(DbError::from)?;
-
-        let mut result = result
-            .check()
-            .map_err(|e| DbError::Migration(e.to_string()))?;
-        let rows: Vec<CaCertificateRow> = result.take(0).map_err(DbError::from)?;
+        //
+        // Retried on a write conflict: the copy at the new custodian is
+        // already made, so losing to an unrelated write of this row must not
+        // read as a failed move.
+        let rows = retry_on_write_conflict(|| async {
+            let mut result = self
+                .db
+                .current()
+                .query(
+                    "UPDATE type::record('ca_certificate', $id) SET \
+                     key_custody = $custody, \
+                     key_locator = $key_locator, \
+                     encrypted_private_key = $encrypted_private_key \
+                     WHERE organization_id = $org_id AND status = $active",
+                )
+                .bind(("id", id.to_string()))
+                .bind(("org_id", organization_id.to_string()))
+                .bind(("active", status_str(&CertificateStatus::Active)))
+                .bind(("custody", custody.to_string()))
+                .bind(("key_locator", key_locator.clone()))
+                .bind((
+                    "encrypted_private_key",
+                    encrypted_private_key
+                        .clone()
+                        .map(surrealdb_types::Bytes::from),
+                ))
+                .await?
+                .check()?;
+            result.take::<Vec<CaCertificateRow>>(0)
+        })
+        .await
+        .map_err(DbError::from)?;
         let Some(row) = rows.into_iter().next() else {
             // Nothing matched: either no such CA, or it is no longer active.
             self.get_by_id(organization_id, id).await?;

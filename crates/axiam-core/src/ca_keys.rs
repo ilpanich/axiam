@@ -341,8 +341,10 @@ pub trait CaKeyStore: Send + Sync {
     ///
     /// Best-effort by contract: a CA row is the record of what exists, and a
     /// custodian that could not be reached must not stop a revocation. What is
-    /// left behind is an orphaned secret, which is a cleanup task, not a
-    /// security failure — it signs nothing that AXIAM will honour.
+    /// left behind is a CA signing key: AXIAM signs nothing with it, but relying
+    /// parties that trust the CA accept what it signs, and in Vault's PKI engine
+    /// it is a live issuer to whoever may call the mount. Callers log it, for an
+    /// operator to delete.
     fn delete<'a>(
         &'a self,
         key_ref: &'a CaKeyRef,

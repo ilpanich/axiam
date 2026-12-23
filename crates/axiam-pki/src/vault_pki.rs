@@ -362,6 +362,55 @@ impl VaultPkiCaKeyStore {
         )))
     }
 
+    /// The issuer an earlier, interrupted import of this same CA left: the
+    /// answer names no new issuer, one it already held, and the key beneath that
+    /// one carries this CA's name.
+    async fn interrupted_import(&self, data: &serde_json::Value, ca_id: Uuid) -> Option<String> {
+        let imported = data.get("imported_issuers").and_then(|v| v.as_array());
+        if imported.is_some_and(|issuers| !issuers.is_empty()) {
+            return None;
+        }
+        let mapping = data.get("mapping")?.as_object()?;
+        let (issuer, key) = mapping.iter().next().filter(|_| mapping.len() == 1)?;
+        let key = key.as_str().filter(|k| !k.is_empty())?;
+        let url = self.url(&self.config.int_mount, &format!("key/{key}"));
+        match self.key_name_at(&url).await {
+            Ok(name) => (name == key_name(ca_id)).then(|| issuer.clone()),
+            Err(e) => {
+                tracing::warn!(error = %e, %ca_id, "could not read a key's name in Vault");
+                None
+            }
+        }
+    }
+
+    /// `GET` a key and return its name, empty when it has none.
+    async fn key_name_at(&self, url: &str) -> AxiamResult<String> {
+        let response = self
+            .client
+            .get(url)
+            .header("X-Vault-Token", &self.config.token)
+            .send()
+            .await
+            .map_err(|e| {
+                AxiamError::Internal(format!("vault pki: {url} could not be reached: {e}"))
+            })?;
+        let status = response.status();
+        if let Some(refusal) = redirect_refusal(status, url) {
+            return Err(AxiamError::Certificate(refusal));
+        }
+        let payload: serde_json::Value = response.json().await.unwrap_or(serde_json::Value::Null);
+        if !status.is_success() {
+            return Err(AxiamError::Certificate(format!(
+                "vault pki: {url} answered {status}: {}",
+                vault_errors(&payload)
+            )));
+        }
+        Ok(payload["data"]["key_name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned())
+    }
+
     /// Generate a root whose key stays inside Vault.
     async fn generate_root(
         &self,
@@ -627,14 +676,41 @@ impl CaKeyStore for VaultPkiCaKeyStore {
     /// The imported issuer goes into the *issuing* mount, because that is the
     /// mount leaves are signed from and an imported CA is by definition the one
     /// doing the signing — there is no root above it that AXIAM created.
+    ///
+    /// The key goes in first, under a name made of the CA's id
+    /// ([`key_name`]). AXIAM may stop after Vault made the issuer and before a
+    /// row names it; importing the same CA again then finds an issuer whose key
+    /// carries this CA's name and takes it, where an issuer that is not this
+    /// CA's is refused.
     fn import_ca<'a>(
         &'a self,
         _organization_id: Uuid,
-        _ca_id: Uuid,
+        ca_id: Uuid,
         certificate_pem: &'a str,
         private_key_pem: &'a str,
     ) -> Pin<Box<dyn Future<Output = AxiamResult<StoredCaKey>> + Send + 'a>> {
         Box::pin(async move {
+            // Best effort: without the name the import works as it did, and
+            // only finding it again after a crash does not.
+            let keys_url = self.url(&self.config.int_mount, "keys/import");
+            if let Err(e) = self
+                .post_checked(
+                    &keys_url,
+                    serde_json::json!({
+                        "pem_bundle": private_key_pem,
+                        "key_name": key_name(ca_id),
+                    }),
+                )
+                .await
+            {
+                tracing::warn!(
+                    error = %e,
+                    %ca_id,
+                    "could not name the CA's key in Vault; if this import is interrupted, \
+                     running it again will not find the issuer it left"
+                );
+            }
+
             let url = self.url(&self.config.int_mount, "issuers/import/bundle");
             // Key first: Vault reads the bundle as a stream of PEM blocks and
             // does not care about order, but a human reading a failed request
@@ -648,7 +724,10 @@ impl CaKeyStore for VaultPkiCaKeyStore {
                 .post(&url, serde_json::json!({ "pem_bundle": bundle }))
                 .await?;
 
-            let issuer = first_imported_issuer(&data, &url)?;
+            let issuer = match self.interrupted_import(&data, ca_id).await {
+                Some(issuer) => issuer,
+                None => first_imported_issuer(&data, &url)?,
+            };
             let key = data
                 .get("mapping")
                 .and_then(|m| m.get(&issuer))
@@ -1002,6 +1081,11 @@ fn ttl_days(days: u32) -> String {
 }
 
 /// Pull a non-empty string field out of a Vault `data` object.
+/// The name a CA's key is imported under.
+fn key_name(ca_id: Uuid) -> String {
+    format!("axiam-ca-{ca_id}")
+}
+
 fn string_field(data: &serde_json::Value, field: &str, url: &str) -> AxiamResult<String> {
     data.get(field)
         .and_then(|v| v.as_str())
@@ -1031,7 +1115,8 @@ fn first_imported_issuer(data: &serde_json::Value, url: &str) -> AxiamResult<Str
         [] => Err(AxiamError::Validation {
             message: format!(
                 "vault pki: {url} imported no issuer — Vault already holds this \
-                 certificate, so it belongs to a CA that exists"
+                 certificate, for another CA or from an import that was interrupted. If no \
+                 CA in AXIAM uses that issuer, delete it and its key in Vault and try again"
             ),
         }),
         many => Err(AxiamError::Validation {

@@ -874,10 +874,20 @@ impl<R: CaCertificateRepository> CaService<R> {
     ///
     /// A failure at step 1 or 2 leaves the CA exactly as it was: the row still
     /// names the old custodian, which still holds the key, and issuance is
-    /// unaffected. A failure at step 4 leaves an orphaned secret behind — a
-    /// cleanup task, not a security failure, and the same trade-off revocation
-    /// already makes. What must never happen is the reverse order, which would
-    /// delete a key the new custodian had not accepted.
+    /// unaffected. A failure at step 3 releases the copy made at step 2, unless
+    /// the row names it after all. A failure at step 4 leaves the key at the
+    /// old custodian, which is a CA signing key that still has to be deleted
+    /// there. What must never happen is the reverse order, which would delete a
+    /// key the new custodian had not accepted.
+    ///
+    /// # When AXIAM stops between step 2 and step 3
+    ///
+    /// The copy stays at the target and no row names it. In Vault's KV engine it
+    /// is a secret at this CA's own path, which running the migration again
+    /// overwrites. In Vault's PKI engine it is a **live issuer**: whoever may
+    /// call the mount can sign with it, until the migration is run again, which
+    /// finds and records it ([`crate::VaultPkiCaKeyStore`]), or an operator
+    /// deletes it.
     ///
     /// # Errors
     ///
@@ -972,28 +982,57 @@ impl<R: CaCertificateRepository> CaService<R> {
             .await
         {
             Ok(updated) => updated,
-            Err(refused @ AxiamError::Conflict { .. }) => {
-                // Known not to have been written, so the copy just made at the
-                // target is an orphan — under Vault, a live one. Any other
-                // error may have applied the update, so it releases nothing.
-                let target_ref = CaKeyRef {
-                    organization_id,
-                    ca_id: id,
-                    custody: target.custody(),
-                    locator: locator.unwrap_or_default(),
-                };
-                if let Err(e) = target.delete(&target_ref).await {
-                    tracing::warn!(
-                        error = %e,
-                        %organization_id,
-                        ca_id = %id,
-                        "custody migration refused; the copy made at the new custodian \
-                         could not be released"
-                    );
+            Err(e) => {
+                // The copy at the target is a live issuer under Vault's PKI
+                // engine, so it goes unless the row names it. An error does not
+                // tell: `Conflict` and `NotFound` mean nothing was written, any
+                // other may have come after the write, so the row is asked.
+                match self.repo.get_by_id(organization_id, id).await {
+                    Ok(row)
+                        if row.key_custody == target.custody() && row.key_locator == locator =>
+                    {
+                        if row.status != CertificateStatus::Active {
+                            // Moved and then revoked, which releases the key.
+                            return Err(e);
+                        }
+                        row
+                    }
+                    Ok(_) | Err(AxiamError::NotFound { .. }) => {
+                        let target_ref = CaKeyRef {
+                            organization_id,
+                            ca_id: id,
+                            custody: target.custody(),
+                            locator: locator.unwrap_or_default(),
+                        };
+                        if let Err(error) = target.delete(&target_ref).await {
+                            tracing::warn!(
+                                %error,
+                                %organization_id,
+                                ca_id = %id,
+                                custody = %target.custody(),
+                                locator = %target_ref.locator,
+                                "custody migration failed; the copy made at the new custodian \
+                                 could not be released: it can still sign and must be deleted \
+                                 there, or the migration run again"
+                            );
+                        }
+                        return Err(e);
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            %organization_id,
+                            ca_id = %id,
+                            custody = %target.custody(),
+                            locator = locator.as_deref().unwrap_or_default(),
+                            "custody migration failed and the CA could not be read again; the \
+                             copy at the new custodian was kept, because the CA may already \
+                             name it. Run the migration again"
+                        );
+                        return Err(e);
+                    }
                 }
-                return Err(refused);
             }
-            Err(e) => return Err(e),
         };
 
         if let Err(e) = source.delete(&key_ref).await {

@@ -527,6 +527,91 @@ async fn invalid_redirect_uri_rejected_at_authorize() {
     );
 }
 
+/// H-008 — a database error while looking the client up happens before the
+/// client and its `redirect_uri` are validated: nothing may be redirected, and
+/// the database's own text never leaves the server.
+#[actix_rt::test]
+async fn h008_a_client_lookup_failure_is_never_redirected() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let app = test_app!(db, auth);
+    let (client_id, _secret, _redirect_uri) = create_client(&app, &user_jwt).await;
+
+    // Make the stored row unreadable.
+    db.query(
+        "DEFINE FIELD OVERWRITE require_par ON TABLE oauth2_client TYPE any; \
+         UPDATE oauth2_client SET require_par = 'h008-not-a-bool';",
+    )
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+
+    let req = test::TestRequest::get()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri(&format!(
+            "/oauth2/authorize?response_type=code&client_id={client_id}\
+             &redirect_uri=https://evil.example/steal&state=s"
+        ))
+        .insert_header(("Authorization", format!("Bearer {user_jwt}")))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+
+    let location = resp.headers().get("Location").cloned();
+    assert!(location.is_none(), "redirected to {location:?}");
+    assert_eq!(resp.status().as_u16(), 500);
+    let body: serde_json::Value = test::read_body_json(resp).await;
+    assert_eq!(body["error"], "server_error");
+    assert_eq!(
+        body["error_description"],
+        "the server could not complete the request"
+    );
+}
+
+/// H-008 — after validation a `server_error` may be redirected, but it carries
+/// a generic description, never the failing layer's text.
+#[actix_rt::test]
+async fn h008_a_redirected_server_error_carries_no_internal_text() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let user_jwt = mint_token(&auth, user_id, tenant_id, org_id);
+    let app = test_app!(db, auth);
+    let (client_id, _secret, redirect_uri) = create_client(&app, &user_jwt).await;
+
+    // Refuse every new authorization code.
+    db.query(
+        "DEFINE FIELD OVERWRITE code_hash ON TABLE oauth2_auth_code TYPE string ASSERT false;",
+    )
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+
+    let req = test::TestRequest::get()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri(&format!(
+            "/oauth2/authorize?response_type=code&client_id={client_id}\
+             &redirect_uri={redirect_uri}&state=s"
+        ))
+        .insert_header(("Authorization", format!("Bearer {user_jwt}")))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+
+    assert_eq!(resp.status().as_u16(), 302);
+    let location = resp.headers().get("Location").unwrap().to_str().unwrap();
+    let url = url::Url::parse(location).unwrap();
+    assert!(location.starts_with(&redirect_uri), "{location}");
+    let params: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+    assert_eq!(params["error"], "server_error");
+    assert_eq!(
+        params["error_description"],
+        "the server could not complete the request"
+    );
+}
+
 #[actix_rt::test]
 async fn invalid_client_secret_rejected() {
     // Token exchange with a wrong client secret must return 401 invalid_client.

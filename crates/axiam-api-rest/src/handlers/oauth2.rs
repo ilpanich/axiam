@@ -2373,13 +2373,15 @@ pub async fn authorize<C: Connection + Clone>(
             // been validated. For InvalidClient / redirect_uri
             // errors, return a direct HTTP error instead.
             match &e {
-                // B5: `ParRequired` joins these two because it is raised
+                // B5: `ParRequired` joins these two (as does H-008's
+                // `UnvalidatedServerError`) because it is raised
                 // BEFORE redirect_uri validation — redirecting would bounce
                 // the user agent to an unvalidated URI that arrived by the
                 // very channel the setting forbids.
                 OAuth2Error::InvalidClient(_)
                 | OAuth2Error::InvalidRedirectUri(_)
-                | OAuth2Error::ParRequired(_) => authorize_error_response(&http_req, &e),
+                | OAuth2Error::ParRequired(_)
+                | OAuth2Error::UnvalidatedServerError(_) => authorize_error_response(&http_req, &e),
                 _ => {
                     // These errors occur after client+redirect_uri
                     // were validated — safe to redirect.
@@ -4567,6 +4569,7 @@ fn build_error_redirect(
     state: Option<&str>,
     auth_config: &AuthConfig,
 ) -> HttpResponse {
+    log_server_error(error);
     let mut url = match url::Url::parse(redirect_uri) {
         Ok(u) => u,
         Err(_) => {
@@ -5907,9 +5910,12 @@ fn authorize_error_response(req: &HttpRequest, e: &OAuth2Error) -> HttpResponse 
     if !prefers_html(req) {
         return build_oauth2_error_response(e);
     }
+    log_server_error(e);
     let status = match e {
         OAuth2Error::InvalidClient(_) => actix_web::http::StatusCode::UNAUTHORIZED,
-        OAuth2Error::ServerError(_) => actix_web::http::StatusCode::INTERNAL_SERVER_ERROR,
+        OAuth2Error::ServerError(_) | OAuth2Error::UnvalidatedServerError(_) => {
+            actix_web::http::StatusCode::INTERNAL_SERVER_ERROR
+        }
         _ => actix_web::http::StatusCode::BAD_REQUEST,
     };
     let code = escape_html(e.error_code());
@@ -5929,10 +5935,24 @@ fn authorize_error_response(req: &HttpRequest, e: &OAuth2Error) -> HttpResponse 
         ))
 }
 
+/// H-008 — the detail of a `server_error` goes to the log, since the response
+/// carries only the generic description.
+fn log_server_error(e: &OAuth2Error) {
+    if matches!(
+        e,
+        OAuth2Error::ServerError(_) | OAuth2Error::UnvalidatedServerError(_)
+    ) {
+        tracing::error!(error = %e, "OAuth2 request failed with a server error");
+    }
+}
+
 pub(crate) fn build_oauth2_error_response(e: &OAuth2Error) -> HttpResponse {
+    log_server_error(e);
     let status = match e {
         OAuth2Error::InvalidClient(_) => actix_web::http::StatusCode::UNAUTHORIZED,
-        OAuth2Error::ServerError(_) => actix_web::http::StatusCode::INTERNAL_SERVER_ERROR,
+        OAuth2Error::ServerError(_) | OAuth2Error::UnvalidatedServerError(_) => {
+            actix_web::http::StatusCode::INTERNAL_SERVER_ERROR
+        }
         _ => actix_web::http::StatusCode::BAD_REQUEST,
     };
     let mut builder = HttpResponse::build(status);

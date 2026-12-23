@@ -490,3 +490,21 @@ plan did not anticipate.
 > fail under CI and still skip locally. Local run with `CI=true`: 227 passed, 1 deliberate skip (223 and 5
 > before); without the keys the setup fails and lists ten steps. Not run: `examples-smoke`, and the run
 > had no OPAQUE WebAssembly client.
+
+> **S1b EXECUTED (2026-12-23): both reproduced and fixed.** H-026 `2d2e661`
+> ([#975](https://github.com/ilpanich/axiam/issues/975)): one admission rule (`axiam-auth/src/machine.rs`)
+> asks per request that a machine token's service account is Active in its tenant, or its OAuth2 client
+> still registered. Applied by the REST machine extractors, UMA Protection, SSF, the gRPC listener, REST and
+> gRPC introspection, and token exchange (subject and actor); a lookup error never admits. Cost: a cached
+> lookup, one read per principal, replica and TTL (`AXIAM__DB__RECORD_CACHE_TTL_SECS`, 5 s) on a miss.
+> H-041 `7509426` ([#976](https://github.com/ilpanich/axiam/issues/976)): the session check requires the
+> session to belong to the token's `sub`, on cache hit and miss, everywhere a session is validated.
+> **Before:** the new tests failed on unfixed behaviour (the deleted-account steps were not separately seen
+> failing). **After:** FULL tier over core, db, auth, oauth2, api-grpc, api-rest, scim and server: 6654
+> passed, 0 failed, 24 ignored. **Rewritten test:**
+> `the_session_check_with_the_account_answers_as_the_two_reads`. **Residuals for the gate or S2:** gRPC
+> strict revocation reads only `jti`, so by reading it refuses code-grant and machine tokens (untested);
+> the `SessionRevocationCheck` doc says fail open while the repository fails closed; tokens issued through
+> a deleted client live as long as their session; `rotate-secret` ends no issued token; a disabled service
+> account named as the *subject* of CheckAccess is still evaluated; `docs/admin/README.md` (about line 379)
+> is out of date on tenant deletion.

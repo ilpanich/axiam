@@ -539,3 +539,20 @@ plan did not anticipate.
 > compiled only. **For the wave gate (same defects elsewhere):** the JWKS handler still puts internal text
 > in its error body; `axiam-federation` `check_age` has the H-016 overflow on an external `iat`; the CIBA
 > signed-request replay row has the H-019 edge; discovery may advertise `private_key_jwt` with no issuer.
+
+> **S1e EXECUTED (2026-12-23): batch B4, H-099 and H-056.** H-055 `0b23178`
+> ([#986](https://github.com/ilpanich/axiam/issues/986)): custody migration is 409 unless the CA is Active
+> and in its validity window, with a compare-and-set on the write. H-109 `7444a83`
+> ([#987](https://github.com/ilpanich/axiam/issues/987)): the RSA-4096 floor applies to intermediate CSRs on
+> both custody paths. H-097 and H-101 `c779ea0` ([#988](https://github.com/ilpanich/axiam/issues/988)):
+> IPv4 embedded in 6to4, NAT64 and SIIT is classified as itself; 168.63.129.16 is never allowed; Teredo is
+> not folded (already refused). H-099 and H-098 `84865bf`
+> ([#989](https://github.com/ilpanich/axiam/issues/989)): `AXIAM__OAUTH2__CIMD_ALLOW_HTTP`, off by default;
+> turning `allow_http` on without it is 400, a stored `true` stays readable and writable. H-111 `8d4074b`:
+> text only. H-056 `9952ed8` ([#990](https://github.com/ilpanich/axiam/issues/990)): C kept on both paths,
+> O and OU only when they equal the organization's and tenant's name. **Before:** new tests failed, except
+> an HTTP test for matching names written after the fix. **After:** core 609, pki 407, oauth2 933, db 1258,
+> api-rest 2452, server 400 passed; 0 failed. **Not verified:** a live Vault (that `sign-intermediate`
+> takes `country`, `organization` and `ou`), a matching O/OU on the Vault leaf path, a repeated OU, the
+> organization-scope rule. **Finding, unchanged:** the Vault leaf path still copies the other subject
+> attributes (L, ST, serialNumber, UID, emailAddress, DC); local signing drops them.

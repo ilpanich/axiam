@@ -28,7 +28,7 @@ use crate::ca::{self, CaService, join_pem};
 use crate::ca_key_store::CaKeyCustodians;
 use crate::crl::CrlDistribution;
 use crate::crypto::{compute_fingerprint, generate_keypair, private_key_pem};
-use crate::subject::subject_common_name;
+use crate::subject::{SubjectNames, subject_common_name};
 use crate::vault_forward;
 
 /// Who is asking for a leaf, as far as the issuing CA is concerned.
@@ -693,7 +693,9 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
     ///
     /// # What the caller decides, and what AXIAM decides
     ///
-    /// The caller decides the key and the subject. AXIAM decides everything
+    /// The caller decides the key and the common name and country; an `O` or
+    /// `OU` is certified only when it matches `names` (H-056), and under
+    /// `vault_pki` any other is refused. AXIAM decides everything
     /// else, and the difference is enforced rather than documented:
     ///
     /// - **Possession** is proved by the request's own self-signature, checked
@@ -747,6 +749,7 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
         input: SignCertificateCsr,
         max_validity_days: Option<u32>,
         server_names: &[String],
+        names: &SubjectNames,
     ) -> AxiamResult<Certificate> {
         // D-21: see `generate`. A caller's CSR is the opposite of what the SAML
         // credential is — a key AXIAM never sees — so it can never be one.
@@ -820,6 +823,7 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
         }
 
         let (public_cert_pem, fingerprint, chain_pem, issued_window) = if store.signs_remotely() {
+            facts.subject.refuse_foreign(names)?;
             let key_ref = CaService::<CA>::key_ref(&ca_cert);
             let signed = store
                 .sign_csr(
@@ -857,6 +861,7 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
             let ca_cert_pem = ca_cert.public_cert_pem.clone();
             let csr_pem = input.csr_pem.clone();
             let subject = facts.common_name.clone();
+            let distinguished_name = facts.subject.distinguished_name(names, &subject);
             let not_before_ts = not_before.timestamp();
             let not_after_ts = not_after.timestamp();
             let crl_point = self
@@ -885,7 +890,7 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
                     // AXIAM has decided it is — the same leaf parameters
                     // `generate` builds, so the two paths issue the same shape
                     // of certificate for the same request.
-                    let params = leaf_params(
+                    let mut params = leaf_params(
                         &subject,
                         not_before_ts,
                         not_after_ts,
@@ -893,6 +898,7 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
                         &profile,
                         crl_point,
                     )?;
+                    params.distinguished_name = distinguished_name;
                     // Deliberately **not** `use_authority_key_identifier_extension`,
                     // which the intermediate CSR path sets. Setting it here put
                     // an authorityKeyIdentifier on a CSR-signed leaf that a

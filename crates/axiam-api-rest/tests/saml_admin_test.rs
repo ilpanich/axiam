@@ -1693,13 +1693,16 @@ async fn issuing_refuses_a_bad_validity_and_a_ca_it_may_not_use_without_generati
         state
             .pki
             .ca_service
-            .sign_intermediate_csr(SignIntermediateCsr {
-                organization_id: w.org_id,
-                tenant_id: w.tenant_id,
-                parent_ca_id: root.id,
-                csr_pem: csr,
-                validity_days: 365,
-            })
+            .sign_intermediate_csr(
+                SignIntermediateCsr {
+                    organization_id: w.org_id,
+                    tenant_id: w.tenant_id,
+                    parent_ca_id: root.id,
+                    csr_pem: csr,
+                    validity_days: 365,
+                },
+                &Default::default(),
+            )
             .await
             .expect("imported intermediate")
     };

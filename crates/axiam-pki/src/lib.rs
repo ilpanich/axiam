@@ -41,5 +41,5 @@ pub use saml_signing::{
     MAX_SAML_IDP_CREDENTIAL_VALIDITY_DAYS, SamlIdpCredentialService, SamlIdpSigningKey,
 };
 pub use serial::certificate_serial_hex;
-pub use subject::subject_common_name;
+pub use subject::{SubjectNames, subject_common_name};
 pub use vault_pki::{VaultPkiCaKeyStore, VaultPkiConfig, VaultPkiIssuer, VaultPkiLocator};

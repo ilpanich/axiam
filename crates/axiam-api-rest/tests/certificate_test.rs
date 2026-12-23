@@ -1507,3 +1507,65 @@ async fn an_account_deleted_during_issuance_leaves_no_active_certificate() {
         .unwrap();
     assert_eq!(listed.len(), 2, "both dated, on the issuer's list");
 }
+
+/// H-056 — the handlers load the organization's and the tenant's names, so a
+/// CSR stating them keeps them, on the leaf and on the signing CA.
+#[actix_rt::test]
+async fn h056_sign_csr_keeps_the_organization_and_tenant_names() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let ca_token = organization_ca_token(&db, &auth, org_id).await;
+    let app = test_app!(db, auth);
+    let org_ca_id = generate_ca!(app, org_id, ca_token);
+    let ca_id = tenant_signing_ca!(app, org_id, tenant_id, ca_token, org_ca_id);
+
+    let csr = |common_name: &str| {
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("key");
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
+        let dn = &mut params.distinguished_name;
+        dn.push(rcgen::DnType::OrganizationName, "Test Org");
+        dn.push(rcgen::DnType::OrganizationalUnitName, "Test Tenant");
+        dn.push(rcgen::DnType::CommonName, common_name);
+        params
+            .serialize_request(&key)
+            .expect("csr")
+            .pem()
+            .expect("pem")
+    };
+    let signing_cas =
+        format!("/api/v1/organizations/{org_id}/tenants/{tenant_id}/signing-cas/sign-csr");
+
+    for (uri, bearer, body) in [
+        (
+            "/api/v1/certificates/sign-csr",
+            &token,
+            serde_json::json!({
+                "issuer_ca_id": ca_id,
+                "csr_pem": csr("device-001"),
+                "cert_type": "Device",
+                "validity_days": 90
+            }),
+        ),
+        (
+            signing_cas.as_str(),
+            &ca_token,
+            serde_json::json!({
+                "parent_ca_id": org_ca_id,
+                "csr_pem": csr("Offline Tenant CA"),
+                "validity_days": 180
+            }),
+        ),
+    ] {
+        let (status, issued) = post_json(&app, uri, bearer, body).await;
+        assert_eq!(status, 201, "{uri}: {issued}");
+        let pem = issued["public_cert_pem"].as_str().expect("a certificate");
+        let (_, block) = x509_parser::pem::parse_x509_pem(pem.as_bytes()).expect("PEM");
+        let subject = block.parse_x509().expect("DER").subject().to_string();
+        assert!(
+            subject.starts_with("O=Test Org, OU=Test Tenant, CN="),
+            "{uri}: {subject}"
+        );
+    }
+}

@@ -884,13 +884,16 @@ async fn signing_a_tenant_csr_uses_sign_intermediate_not_sign_verbatim() {
     mount_tenant_signature(&server, "Offline Tenant CA", &root, &tenant_ca).await;
 
     let signed = svc
-        .sign_intermediate_csr(axiam_core::models::certificate::SignIntermediateCsr {
-            organization_id: org,
-            tenant_id: Uuid::new_v4(),
-            parent_ca_id: parent.id,
-            csr_pem,
-            validity_days: 365,
-        })
+        .sign_intermediate_csr(
+            axiam_core::models::certificate::SignIntermediateCsr {
+                organization_id: org,
+                tenant_id: Uuid::new_v4(),
+                parent_ca_id: parent.id,
+                csr_pem,
+                validity_days: 365,
+            },
+            &Default::default(),
+        )
         .await
         .expect("signed tenant CSR");
 
@@ -1017,6 +1020,7 @@ async fn signing_a_caller_csr_sends_the_csr_verbatim_and_states_the_usages() {
             },
             Some(90),
             &[],
+            &Default::default(),
         )
         .await
         .expect("a caller's CSR is signed through Vault");
@@ -1192,6 +1196,7 @@ async fn a_caller_csr_asking_for_a_key_usage_never_reaches_vault() {
         },
         Some(90),
         &[],
+        &Default::default(),
     )
     .await
     .expect_err("a CSR requesting a key usage is refused before any signing");
@@ -1259,6 +1264,7 @@ async fn a_csr_vault_must_never_see(csr_pem: String) -> axiam_core::error::Axiam
         },
         Some(90),
         &[],
+        &Default::default(),
     )
     .await
     .expect_err("the CSR is refused before Vault is asked")
@@ -1478,6 +1484,7 @@ async fn a_server_csr_is_refused_under_vault_and_the_fence_answers_first() {
             sign(vec![SubjectAltName::Dns("login.example.com".into())]),
             Some(90),
             &lakeside(),
+            &Default::default(),
         )
         .await
         .expect_err("off the list");
@@ -1493,6 +1500,7 @@ async fn a_server_csr_is_refused_under_vault_and_the_fence_answers_first() {
             sign(vec![SubjectAltName::Dns("api.lakeside.internal".into())]),
             Some(90),
             &lakeside(),
+            &Default::default(),
         )
         .await
         .expect_err("no channel for the names under a verbatim signer");
@@ -2627,13 +2635,16 @@ async fn an_rsa_2048_tenant_csr_never_reaches_sign_intermediate() {
     let before = server.received_requests().await.unwrap().len();
 
     let err = svc
-        .sign_intermediate_csr(axiam_core::models::certificate::SignIntermediateCsr {
-            organization_id: org,
-            tenant_id: Uuid::new_v4(),
-            parent_ca_id: parent.id,
-            csr_pem: support::rsa_csr(2048, "Weak Tenant CA"),
-            validity_days: 365,
-        })
+        .sign_intermediate_csr(
+            axiam_core::models::certificate::SignIntermediateCsr {
+                organization_id: org,
+                tenant_id: Uuid::new_v4(),
+                parent_ca_id: parent.id,
+                csr_pem: support::rsa_csr(2048, "Weak Tenant CA"),
+                validity_days: 365,
+            },
+            &Default::default(),
+        )
         .await
         .expect_err("a 2048-bit key must not be signed as a CA");
     assert!(
@@ -2645,4 +2656,104 @@ async fn an_rsa_2048_tenant_csr_never_reaches_sign_intermediate() {
         before,
         "Vault must not be asked"
     );
+}
+
+/// H-056 — `sign-verbatim` copies the subject, so an `O` or `OU` that is not
+/// the organization's or the tenant's never gets there.
+#[tokio::test]
+async fn h056_a_foreign_o_or_ou_never_reaches_sign_verbatim() {
+    for kind in [DnType::OrganizationName, DnType::OrganizationalUnitName] {
+        let err = a_csr_vault_must_never_see(csr_with_subject(&[
+            (kind, "system:masters"),
+            (DnType::CommonName, "device-001"),
+        ]))
+        .await;
+        assert!(matches!(err, AxiamError::Validation { .. }), "got {err:?}");
+    }
+}
+
+/// H-056 — and on a tenant signing CA.
+#[tokio::test]
+async fn h056_a_foreign_o_never_reaches_sign_intermediate() {
+    let server = MockServer::start().await;
+    let root = ca_pair("Acme Root", None);
+    let int = ca_pair("Acme Intermediate", Some(&root));
+    mount_org_ca(&server, &root, &int).await;
+
+    let svc = ca_service(setup_db().await, &server);
+    let org = Uuid::new_v4();
+    let parent = svc
+        .generate(create_ca("Acme Root", org))
+        .await
+        .unwrap()
+        .certificate;
+    let before = server.received_requests().await.unwrap().len();
+
+    let err = svc
+        .sign_intermediate_csr(
+            axiam_core::models::certificate::SignIntermediateCsr {
+                organization_id: org,
+                tenant_id: Uuid::new_v4(),
+                parent_ca_id: parent.id,
+                csr_pem: csr_with_subject(&[
+                    (DnType::OrganizationName, "Somebody Else"),
+                    (DnType::CommonName, "Tenant CA"),
+                ]),
+                validity_days: 365,
+            },
+            &Default::default(),
+        )
+        .await
+        .expect_err("refused before Vault is asked");
+    assert!(matches!(err, AxiamError::Validation { .. }), "got {err:?}");
+    assert_eq!(server.received_requests().await.unwrap().len(), before);
+}
+
+/// H-056 — `sign-intermediate` takes nothing from the CSR's subject, so the
+/// kept attributes are stated to it, as lists.
+#[tokio::test]
+async fn h056_the_kept_subject_is_stated_to_sign_intermediate() {
+    let server = MockServer::start().await;
+    let root = ca_pair("Acme Root", None);
+    let int = ca_pair("Acme Intermediate", Some(&root));
+    let tenant_ca = ca_pair("Tenant CA", Some(&root));
+    mount_org_ca(&server, &root, &int).await;
+
+    let svc = ca_service(setup_db().await, &server);
+    let org = Uuid::new_v4();
+    let parent = svc
+        .generate(create_ca("Acme Root", org))
+        .await
+        .unwrap()
+        .certificate;
+    mount_tenant_signature(&server, "Tenant CA", &root, &tenant_ca).await;
+
+    svc.sign_intermediate_csr(
+        axiam_core::models::certificate::SignIntermediateCsr {
+            organization_id: org,
+            tenant_id: Uuid::new_v4(),
+            parent_ca_id: parent.id,
+            csr_pem: csr_with_subject(&[
+                (DnType::CountryName, "IT"),
+                (DnType::OrganizationName, "Acme, Inc"),
+                (DnType::OrganizationalUnitName, "Factory"),
+                (DnType::CommonName, "Tenant CA"),
+            ]),
+            validity_days: 365,
+        },
+        &axiam_pki::SubjectNames {
+            organization: Some("Acme, Inc".into()),
+            tenant: Some("Factory".into()),
+        },
+    )
+    .await
+    .expect("signed");
+
+    let request = server.received_requests().await.unwrap().pop().unwrap();
+    assert!(request.url.path().ends_with("/sign-intermediate"));
+    let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+    assert_eq!(body["country"], json!(["IT"]));
+    assert_eq!(body["organization"], json!(["Acme, Inc"]));
+    assert_eq!(body["ou"], json!(["Factory"]));
+    assert_eq!(body["use_csr_values"], json!(false));
 }

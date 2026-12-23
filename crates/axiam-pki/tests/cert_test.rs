@@ -1907,6 +1907,7 @@ async fn the_inventory_issuance_paths_refuse_the_saml_signing_type() {
             },
             None,
             &lakeside(),
+            &Default::default(),
         )
         .await
         .expect_err("sign_csr must refuse SamlSigning");

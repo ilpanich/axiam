@@ -553,13 +553,16 @@ async fn issuance_refuses_a_ca_it_may_not_use() {
     let offline_tenant = Uuid::new_v4();
     let offline = rig
         .cas
-        .sign_intermediate_csr(SignIntermediateCsr {
-            organization_id: org,
-            tenant_id: offline_tenant,
-            parent_ca_id: root.id,
-            csr_pem: csr,
-            validity_days: 365,
-        })
+        .sign_intermediate_csr(
+            SignIntermediateCsr {
+                organization_id: org,
+                tenant_id: offline_tenant,
+                parent_ca_id: root.id,
+                csr_pem: csr,
+                validity_days: 365,
+            },
+            &Default::default(),
+        )
         .await
         .unwrap();
     assert_eq!(offline.key_custody, CaKeyCustody::External);
@@ -718,6 +721,7 @@ async fn the_generic_issuance_paths_and_the_certificate_store_refuse_saml_signin
             },
             None,
             &[],
+            &Default::default(),
         )
         .await;
     assert!(matches!(signed, Err(AxiamError::Validation { .. })));

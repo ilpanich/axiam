@@ -299,13 +299,16 @@ async fn a_signed_csr_becomes_a_ca_axiam_holds_no_key_for() {
     let parent = root_ca(&svc, org_id, 3650).await;
 
     let signed = svc
-        .sign_intermediate_csr(SignIntermediateCsr {
-            organization_id: org_id,
-            tenant_id,
-            parent_ca_id: parent.id,
-            csr_pem: tenant_csr("Offline Tenant CA"),
-            validity_days: 365,
-        })
+        .sign_intermediate_csr(
+            SignIntermediateCsr {
+                organization_id: org_id,
+                tenant_id,
+                parent_ca_id: parent.id,
+                csr_pem: tenant_csr("Offline Tenant CA"),
+                validity_days: 365,
+            },
+            &Default::default(),
+        )
         .await
         .expect("signed CSR");
 
@@ -353,13 +356,16 @@ async fn a_csr_that_asked_to_be_an_unconstrained_ca_does_not_get_to_be_one() {
         .expect("pem");
 
     let signed = svc
-        .sign_intermediate_csr(SignIntermediateCsr {
-            organization_id: org_id,
-            tenant_id: Uuid::new_v4(),
-            parent_ca_id: parent.id,
-            csr_pem,
-            validity_days: 365,
-        })
+        .sign_intermediate_csr(
+            SignIntermediateCsr {
+                organization_id: org_id,
+                tenant_id: Uuid::new_v4(),
+                parent_ca_id: parent.id,
+                csr_pem,
+                validity_days: 365,
+            },
+            &Default::default(),
+        )
         .await
         .expect("signed");
 
@@ -383,15 +389,18 @@ async fn a_malformed_csr_is_a_validation_error_not_an_internal_one() {
     let parent = root_ca(&svc, org_id, 3650).await;
 
     let err = svc
-        .sign_intermediate_csr(SignIntermediateCsr {
-            organization_id: org_id,
-            tenant_id: Uuid::new_v4(),
-            parent_ca_id: parent.id,
-            csr_pem: "-----BEGIN CERTIFICATE REQUEST-----\nnot base64\n\
+        .sign_intermediate_csr(
+            SignIntermediateCsr {
+                organization_id: org_id,
+                tenant_id: Uuid::new_v4(),
+                parent_ca_id: parent.id,
+                csr_pem: "-----BEGIN CERTIFICATE REQUEST-----\nnot base64\n\
                       -----END CERTIFICATE REQUEST-----"
-                .into(),
-            validity_days: 365,
-        })
+                    .into(),
+                validity_days: 365,
+            },
+            &Default::default(),
+        )
         .await
         .expect_err("a malformed CSR must be refused");
     // The distinction matters at the HTTP boundary: `Validation` is a 400 whose
@@ -556,18 +565,55 @@ async fn an_rsa_2048_csr_is_refused_as_a_tenant_signing_ca() {
     let parent = root_ca(&svc, org_id, 3650).await;
 
     let err = svc
-        .sign_intermediate_csr(SignIntermediateCsr {
-            organization_id: org_id,
-            tenant_id: Uuid::new_v4(),
-            parent_ca_id: parent.id,
-            csr_pem: support::rsa_csr(2048, "Weak Tenant CA"),
-            validity_days: 365,
-        })
+        .sign_intermediate_csr(
+            SignIntermediateCsr {
+                organization_id: org_id,
+                tenant_id: Uuid::new_v4(),
+                parent_ca_id: parent.id,
+                csr_pem: support::rsa_csr(2048, "Weak Tenant CA"),
+                validity_days: 365,
+            },
+            &Default::default(),
+        )
         .await
         .expect_err("a 2048-bit key must not be signed as a CA");
     assert!(
         matches!(&err, axiam_core::error::AxiamError::Validation { message }
             if message.contains("2048-bit") && message.contains("4096")),
         "got {err:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// H-056: the subject rule on a tenant signing CA
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn h056_local_intermediate_keeps_the_country_and_drops_a_foreign_o() {
+    let svc = setup().await;
+    let org_id = Uuid::new_v4();
+    let parent = root_ca(&svc, org_id, 3650).await;
+
+    let signed = svc
+        .sign_intermediate_csr(
+            SignIntermediateCsr {
+                organization_id: org_id,
+                tenant_id: Uuid::new_v4(),
+                parent_ca_id: parent.id,
+                csr_pem: support::csr_with_names(&[
+                    (rcgen::DnType::CountryName, "IT"),
+                    (rcgen::DnType::OrganizationName, "Somebody Else"),
+                    (rcgen::DnType::CommonName, "Tenant CA"),
+                ]),
+                validity_days: 365,
+            },
+            &Default::default(),
+        )
+        .await
+        .expect("signed");
+
+    assert_eq!(
+        support::subject_of(&signed.public_cert_pem),
+        support::attributes(&[(support::C, "IT"), (support::CN, "Tenant CA")])
     );
 }

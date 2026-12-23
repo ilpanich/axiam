@@ -407,38 +407,44 @@ impl VaultPkiCaKeyStore {
     /// Returns the certificate and, when Vault named one, the issuing CA's own
     /// certificate — the chain entry a relying party needs and cannot get from
     /// anywhere else, because the issuer's certificate lives inside Vault.
+    ///
+    /// `names` are further subject parameters (`country`, `organization`,
+    /// `ou`), each a list: with `use_csr_values: false` nothing else reaches
+    /// the subject.
     async fn sign_as_intermediate(
         &self,
         signer: &VaultPkiIssuer,
         csr_pem: &str,
         subject: &str,
+        names: &[(&str, Vec<String>)],
         ttl: String,
     ) -> AxiamResult<(String, Option<String>)> {
         let url = self.url(
             &signer.mount,
             &format!("issuer/{}/sign-intermediate", signer.issuer),
         );
-        let signed = self
-            .post(
-                &url,
-                serde_json::json!({
-                    "csr": csr_pem,
-                    "common_name": subject,
-                    "ttl": ttl,
-                    "format": "pem",
-                    // Signs leaves and nothing else. Without this it inherits an
-                    // unconstrained path length and could mint further CAs — a
-                    // capability nothing in AXIAM uses and everything downstream
-                    // would have to trust.
-                    "max_path_length": 0,
-                    // The CSR's own subject and extensions are ignored in favour
-                    // of what is named here: `use_csr_values` would let the
-                    // request describe its own powers, and AXIAM has already
-                    // decided what they are.
-                    "use_csr_values": false,
-                }),
-            )
-            .await?;
+        let mut body = serde_json::json!({
+            "csr": csr_pem,
+            "common_name": subject,
+            "ttl": ttl,
+            "format": "pem",
+            // Signs leaves and nothing else. Without this it inherits an
+            // unconstrained path length and could mint further CAs — a
+            // capability nothing in AXIAM uses and everything downstream
+            // would have to trust.
+            "max_path_length": 0,
+            // The CSR's own subject and extensions are ignored in favour
+            // of what is named here: `use_csr_values` would let the
+            // request describe its own powers, and AXIAM has already
+            // decided what they are.
+            "use_csr_values": false,
+        });
+        for (parameter, values) in names {
+            if !values.is_empty() {
+                body[*parameter] = serde_json::json!(values);
+            }
+        }
+        let signed = self.post(&url, body).await?;
 
         let certificate = string_field(&signed, "certificate", &url)?;
         let issuing_ca = signed
@@ -476,7 +482,7 @@ impl VaultPkiCaKeyStore {
         let csr = string_field(&generated, "csr", &generate_url)?;
 
         let (certificate, _issuing_ca) = self
-            .sign_as_intermediate(root, &csr, subject, ttl_days(validity_days))
+            .sign_as_intermediate(root, &csr, subject, &[], ttl_days(validity_days))
             .await?;
 
         let set_url = self.url(&self.config.int_mount, "intermediate/set-signed");
@@ -798,6 +804,7 @@ impl CaKeyStore for VaultPkiCaKeyStore {
                     signer,
                     &csr,
                     &request.subject,
+                    &[],
                     ttl_days(request.validity_days),
                 )
                 .await?;
@@ -849,6 +856,14 @@ impl CaKeyStore for VaultPkiCaKeyStore {
                     parent_locator.signing_issuer(),
                     &request.csr_pem,
                     &request.subject,
+                    &[
+                        ("country", request.country.clone()),
+                        (
+                            "organization",
+                            request.organization.iter().cloned().collect(),
+                        ),
+                        ("ou", request.organizational_unit.iter().cloned().collect()),
+                    ],
                     format!("{}s", request.ttl_seconds.max(1)),
                 )
                 .await?;

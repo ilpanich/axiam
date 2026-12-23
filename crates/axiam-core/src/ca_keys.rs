@@ -281,6 +281,14 @@ pub struct IntermediateSigningRequest {
     /// The subject to put on the certificate. Taken from the request rather
     /// than the CSR so that one authority decides what the certificate says.
     pub subject: String,
+    /// The `C` values to put on the subject.
+    pub country: Vec<String>,
+    /// The `O` to put on the subject, already checked against the
+    /// organization's name (H-056).
+    pub organization: Option<String>,
+    /// The `OU` to put on the subject, already checked against the tenant's
+    /// name.
+    pub organizational_unit: Option<String>,
     /// How long the certificate should be valid for, in seconds.
     pub ttl_seconds: i64,
 }
@@ -683,6 +691,9 @@ mod tests {
         let intermediate_csr = IntermediateSigningRequest {
             csr_pem: "CSR".to_string(),
             subject: "CN=Intermediate".to_string(),
+            country: Vec::new(),
+            organization: None,
+            organizational_unit: None,
             ttl_seconds: 3600,
         };
         assert!(

@@ -139,6 +139,7 @@ async fn a_csr_becomes_a_leaf_certificate_and_no_key_is_produced() {
             f.request(plain_csr("device-001")),
             None,
             &[],
+            &Default::default(),
         )
         .await
         .expect("a well-formed CSR must be signed");
@@ -183,6 +184,7 @@ async fn a_csr_signed_leaf_is_the_same_shape_as_a_generated_one() {
             f.request(plain_csr("parity-check")),
             None,
             &[],
+            &Default::default(),
         )
         .await
         .expect("signed");
@@ -254,6 +256,7 @@ async fn a_malformed_csr_is_a_validation_error_not_an_internal_one() {
                 f.request(csr.into()),
                 None,
                 &[],
+                &Default::default(),
             )
             .await
             .unwrap_err();
@@ -287,6 +290,7 @@ async fn a_csr_whose_signature_does_not_verify_is_refused() {
             f.request(csr),
             None,
             &[],
+            &Default::default(),
         )
         .await
         .unwrap_err();
@@ -326,6 +330,7 @@ async fn the_subject_is_the_csr_s_and_comes_from_nowhere_else() {
             f.request(csr),
             None,
             &[],
+            &Default::default(),
         )
         .await
         .expect("rcgen's placeholder name is still a name");
@@ -369,6 +374,7 @@ async fn a_csr_with_two_common_names_is_refused_on_the_local_path_too() {
             f.request(csr),
             None,
             &[],
+            &Default::default(),
         )
         .await
         .expect_err("two common names are refused");
@@ -396,6 +402,7 @@ async fn a_csr_attribute_that_is_not_printable_is_refused_on_the_local_path_too(
                 f.request(csr),
                 None,
                 &[],
+                &Default::default(),
             )
             .await
             .expect_err(what);
@@ -409,10 +416,11 @@ async fn a_csr_attribute_that_is_not_printable_is_refused_on_the_local_path_too(
 }
 
 #[tokio::test]
-async fn an_ordinary_organisation_attribute_is_still_signed_and_dropped() {
+async fn an_ordinary_organisation_attribute_is_still_signed() {
     // The other side of the rule: `openssl req -subj /C=../O=../CN=..` is how
     // most CSRs are made, so an attribute that passes the value rules is not
-    // refused. The local path keeps the common name and nothing else.
+    // refused. The local path keeps the country and the common name; an `O` that
+    // is not the organization's is dropped (H-056).
     let f = fixture().await;
     let csr = csr_with_subject(&[
         (rcgen::DnType::CountryName, "GB"),
@@ -427,25 +435,21 @@ async fn an_ordinary_organisation_attribute_is_still_signed_and_dropped() {
             f.request(csr),
             None,
             &[],
+            &Default::default(),
         )
         .await
         .expect("a printable O and C are no reason to refuse a CSR");
     assert_eq!(cert.subject, "device-001");
-    with_cert(&cert.public_cert_pem, |c| {
-        assert_eq!(
-            c.subject().iter_attributes().count(),
-            1,
-            "the certificate's subject is the one common name"
-        );
-    });
+    assert_eq!(
+        support::subject_of(&cert.public_cert_pem),
+        support::attributes(&[(support::C, "GB"), (support::CN, "device-001")])
+    );
 }
 
 // ---------------------------------------------------------------------------
 // Rule 2 — key policy (D-4, T-96)
 // ---------------------------------------------------------------------------
 
-/// An RSA CSR of the requested modulus size. Built the way production builds
-/// RSA keys, because rcgen's signer cannot generate them.
 #[tokio::test]
 async fn an_rsa_2048_csr_is_refused_rather_than_recorded_as_rsa_4096() {
     // T-96, and the reason the modulus check has to be explicit:
@@ -463,6 +467,7 @@ async fn an_rsa_2048_csr_is_refused_rather_than_recorded_as_rsa_4096() {
             f.request(support::rsa_csr(2048, "too-small")),
             None,
             &[],
+            &Default::default(),
         )
         .await
         .unwrap_err();
@@ -485,6 +490,7 @@ async fn an_rsa_4096_csr_is_signed_and_recorded_as_rsa_4096() {
             f.request(support::rsa_csr(4096, "big-enough")),
             None,
             &[],
+            &Default::default(),
         )
         .await
         .expect("an RSA-4096 CSR is within policy");
@@ -516,6 +522,7 @@ async fn an_ecdsa_csr_is_refused_by_name() {
             f.request(csr),
             None,
             &[],
+            &Default::default(),
         )
         .await
         .unwrap_err();
@@ -558,6 +565,7 @@ async fn a_csr_that_asked_to_be_a_ca_does_not_get_to_be_one() {
             f.request(csr),
             None,
             &[],
+            &Default::default(),
         )
         .await
         .expect("signed as a leaf");
@@ -613,6 +621,7 @@ async fn a_csr_requesting_a_subject_alt_name_is_refused_and_told_why() {
             f.request(csr),
             None,
             &[],
+            &Default::default(),
         )
         .await
         .unwrap_err();
@@ -671,6 +680,7 @@ async fn a_csr_requesting_key_usage_is_refused_because_vault_would_honour_it() {
                 f.request(csr),
                 None,
                 &[],
+                &Default::default(),
             )
             .await
             .unwrap_err();
@@ -706,6 +716,7 @@ async fn a_csr_requesting_an_extended_key_usage_is_refused() {
             f.request(csr),
             None,
             &[],
+            &Default::default(),
         )
         .await
         .unwrap_err();
@@ -790,6 +801,7 @@ async fn a_csr_carrying_any_extension_outside_the_allow_list_is_refused() {
                 f.request(csr),
                 None,
                 &[],
+                &Default::default(),
             )
             .await;
         let err = match result {
@@ -858,6 +870,7 @@ async fn a_csr_carrying_the_keys_own_subject_key_identifier_is_signed() {
                 f.request(csr),
                 None,
                 &[],
+                &Default::default(),
             )
             .await;
         assert!(
@@ -903,6 +916,7 @@ async fn a_foreign_subject_key_identifier_and_template_extensions_are_refused() 
                 f.request(csr),
                 None,
                 &[],
+                &Default::default(),
             )
             .await;
         let err = match result {
@@ -932,6 +946,7 @@ async fn a_ca_in_another_organization_is_not_found() {
             f.request(plain_csr("cross-org")),
             None,
             &[],
+            &Default::default(),
         )
         .await
         .unwrap_err();
@@ -955,6 +970,7 @@ async fn a_revoked_ca_cannot_sign() {
             f.request(plain_csr("after-revocation")),
             None,
             &[],
+            &Default::default(),
         )
         .await
         .unwrap_err();
@@ -996,7 +1012,14 @@ async fn an_expired_ca_cannot_sign() {
     request.issuer_ca_id = expired.id;
     let err = f
         .certs
-        .sign_csr(f.org_id, IssuingScope::Organization, request, None, &[])
+        .sign_csr(
+            f.org_id,
+            IssuingScope::Organization,
+            request,
+            None,
+            &[],
+            &Default::default(),
+        )
         .await
         .unwrap_err();
     assert!(
@@ -1038,7 +1061,14 @@ async fn an_imported_ca_with_no_key_cannot_sign() {
     request.issuer_ca_id = external.id;
     assert!(
         f.certs
-            .sign_csr(f.org_id, IssuingScope::Organization, request, None, &[])
+            .sign_csr(
+                f.org_id,
+                IssuingScope::Organization,
+                request,
+                None,
+                &[],
+                &Default::default()
+            )
             .await
             .is_err()
     );
@@ -1067,6 +1097,7 @@ async fn validity_is_capped_the_same_way_generation_is() {
                 request,
                 tenant_cap,
                 &[],
+                &Default::default(),
             )
             .await
             .unwrap_err();
@@ -1112,7 +1143,14 @@ async fn a_certificate_may_not_outlive_its_issuer_and_is_told_what_it_can_have()
     request.validity_days = 90;
     let err = f
         .certs
-        .sign_csr(f.org_id, IssuingScope::Organization, request, None, &[])
+        .sign_csr(
+            f.org_id,
+            IssuingScope::Organization,
+            request,
+            None,
+            &[],
+            &Default::default(),
+        )
         .await
         .unwrap_err();
     let message = validation_message(&err);
@@ -1138,6 +1176,7 @@ async fn the_row_and_the_certificate_agree_and_the_certificate_is_retrievable() 
             f.request(plain_csr("round-trip")),
             None,
             &[],
+            &Default::default(),
         )
         .await
         .expect("signed");
@@ -1178,7 +1217,14 @@ async fn metadata_is_stored_as_given_and_defaults_to_an_empty_object() {
     request.metadata = Some(serde_json::json!({ "device_serial": "SN-42" }));
     let cert = f
         .certs
-        .sign_csr(f.org_id, IssuingScope::Organization, request, None, &[])
+        .sign_csr(
+            f.org_id,
+            IssuingScope::Organization,
+            request,
+            None,
+            &[],
+            &Default::default(),
+        )
         .await
         .expect("signed");
     assert_eq!(cert.metadata["device_serial"], "SN-42");
@@ -1191,6 +1237,7 @@ async fn metadata_is_stored_as_given_and_defaults_to_an_empty_object() {
             f.request(plain_csr("no-metadata")),
             None,
             &[],
+            &Default::default(),
         )
         .await
         .expect("signed");
@@ -1229,7 +1276,14 @@ async fn a_tenant_signing_ca_of_another_tenant_is_not_found() {
 
     let err = f
         .certs
-        .sign_csr(f.org_id, IssuingScope::Tenant, request, None, &[])
+        .sign_csr(
+            f.org_id,
+            IssuingScope::Tenant,
+            request,
+            None,
+            &[],
+            &Default::default(),
+        )
         .await
         .unwrap_err();
 
@@ -1250,7 +1304,14 @@ async fn a_tenant_may_sign_under_its_own_signing_ca() {
 
     let cert = f
         .certs
-        .sign_csr(f.org_id, IssuingScope::Tenant, request, None, &[])
+        .sign_csr(
+            f.org_id,
+            IssuingScope::Tenant,
+            request,
+            None,
+            &[],
+            &Default::default(),
+        )
         .await
         .expect("a tenant signs under the CA that signs for it");
 
@@ -1272,6 +1333,7 @@ async fn an_organization_ca_is_not_usable_by_a_tenant_principal() {
             f.request(plain_csr("under-the-anchor")),
             None,
             &[],
+            &Default::default(),
         )
         .await
         .unwrap_err();
@@ -1293,6 +1355,7 @@ async fn an_organization_level_principal_may_still_issue_under_the_org_ca() {
             f.request(plain_csr("organization-issued")),
             None,
             &[],
+            &Default::default(),
         )
         .await
         .expect("an organization principal issues under the organization CA");
@@ -1313,7 +1376,14 @@ async fn a_foreign_ca_is_not_found_even_when_it_is_revoked() {
 
     let err = f
         .certs
-        .sign_csr(f.org_id, IssuingScope::Tenant, request, None, &[])
+        .sign_csr(
+            f.org_id,
+            IssuingScope::Tenant,
+            request,
+            None,
+            &[],
+            &Default::default(),
+        )
         .await
         .unwrap_err();
 
@@ -1367,6 +1437,7 @@ async fn a_server_leaf_carries_the_requested_sans() {
             ),
             None,
             &lakeside(),
+            &Default::default(),
         )
         .await
         .expect("an allow-listed Server CSR is signed");
@@ -1419,6 +1490,7 @@ async fn a_san_outside_the_allow_list_is_refused() {
                 f.server_request(ca, plain_csr(cn), vec![san.clone()]),
                 None,
                 &lakeside(),
+                &Default::default(),
             )
             .await
             .expect_err("off the list");
@@ -1443,6 +1515,7 @@ async fn a_server_leaf_is_refused_while_the_allow_list_is_empty() {
             ),
             None,
             &[],
+            &Default::default(),
         )
         .await
         .unwrap_err();
@@ -1452,7 +1525,14 @@ async fn a_server_leaf_is_refused_while_the_allow_list_is_empty() {
     service.issuer_ca_id = ca;
     let cert = f
         .certs
-        .sign_csr(f.org_id, IssuingScope::Tenant, service, None, &[])
+        .sign_csr(
+            f.org_id,
+            IssuingScope::Tenant,
+            service,
+            None,
+            &[],
+            &Default::default(),
+        )
         .await
         .expect("I1: a pre-S-7 request is unchanged");
     with_cert(&cert.public_cert_pem, |c| {
@@ -1488,8 +1568,126 @@ async fn a_csr_carrying_a_san_stays_refused_for_a_server_request() {
             ),
             None,
             &lakeside(),
+            &Default::default(),
         )
         .await
         .unwrap_err();
     assert!(validation_message(&err).contains("subjectAltName"));
+}
+
+// ---------------------------------------------------------------------------
+// H-056: which subject attributes of a CSR reach the certificate
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn h056_local_signing_keeps_the_country_and_drops_a_foreign_o_and_ou() {
+    let f = fixture().await;
+    let csr = support::csr_with_names(&[
+        (rcgen::DnType::CountryName, "IT"),
+        (rcgen::DnType::OrganizationName, "system:masters"),
+        (rcgen::DnType::OrganizationalUnitName, "admins"),
+        (rcgen::DnType::LocalityName, "Rome"),
+        (rcgen::DnType::CommonName, "device-001"),
+    ]);
+
+    let cert = f
+        .certs
+        .sign_csr(
+            f.org_id,
+            IssuingScope::Organization,
+            f.request(csr),
+            None,
+            &[],
+            &Default::default(),
+        )
+        .await
+        .expect("signed");
+
+    assert_eq!(
+        support::subject_of(&cert.public_cert_pem),
+        support::attributes(&[(support::C, "IT"), (support::CN, "device-001")])
+    );
+}
+
+fn acme_names() -> axiam_pki::SubjectNames {
+    axiam_pki::SubjectNames {
+        organization: Some("Acme Corp".into()),
+        tenant: Some("Factory".into()),
+    }
+}
+
+#[tokio::test]
+async fn h056_the_organizations_o_and_the_tenants_ou_are_kept() {
+    let f = fixture().await;
+    let csr = support::csr_with_names(&[
+        (rcgen::DnType::CommonName, "device-001"),
+        (rcgen::DnType::OrganizationalUnitName, "Factory"),
+        (rcgen::DnType::OrganizationName, "Acme Corp"),
+        (rcgen::DnType::CountryName, "IT"),
+    ]);
+
+    let cert = f
+        .certs
+        .sign_csr(
+            f.org_id,
+            IssuingScope::Organization,
+            f.request(csr),
+            None,
+            &[],
+            &acme_names(),
+        )
+        .await
+        .expect("signed");
+
+    assert_eq!(
+        support::subject_of(&cert.public_cert_pem),
+        support::attributes(&[
+            (support::C, "IT"),
+            (support::O, "Acme Corp"),
+            (support::OU, "Factory"),
+            (support::CN, "device-001"),
+        ])
+    );
+    assert_eq!(cert.subject, "device-001");
+}
+
+/// Exact comparison, and every value of a repeated attribute must match.
+#[tokio::test]
+async fn h056_a_near_match_or_a_second_value_drops_the_attribute() {
+    let f = fixture().await;
+    // rcgen keys a name by type, so a second `O` is spelt by its OID.
+    let second_o = rcgen::DnType::CustomDnType(vec![2, 5, 4, 10]);
+    for names in [
+        vec![(rcgen::DnType::OrganizationName, "acme corp")],
+        vec![(rcgen::DnType::OrganizationName, "Acme Corp ")],
+        vec![(rcgen::DnType::OrganizationName, "Factory")],
+        vec![
+            (rcgen::DnType::OrganizationName, "Acme Corp"),
+            (second_o.clone(), "system:masters"),
+        ],
+    ] {
+        let mut subject = names.clone();
+        subject.push((rcgen::DnType::CommonName, "device-001"));
+        let cert = f
+            .certs
+            .sign_csr(
+                f.org_id,
+                IssuingScope::Organization,
+                f.request(support::csr_with_names(&subject)),
+                None,
+                &[],
+                &acme_names(),
+            )
+            .await;
+        // Some spellings are refused outright by the value rules.
+        let Ok(cert) = cert else {
+            assert_eq!(subject[0].1, "Acme Corp ", "{names:?}");
+            continue;
+        };
+        assert_eq!(
+            support::subject_of(&cert.public_cert_pem),
+            support::attributes(&[(support::CN, "device-001")]),
+            "{names:?}"
+        );
+    }
 }

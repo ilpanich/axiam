@@ -33,6 +33,7 @@ use crate::cert::{
 use crate::crl::CrlDistribution;
 use crate::crypto::{compute_fingerprint, generate_keypair, private_key_pem};
 use crate::subject::subject_common_name;
+use crate::subject::{CsrSubject, SubjectNames};
 
 pub use crate::config::PkiConfig;
 
@@ -587,13 +588,17 @@ impl<R: CaCertificateRepository> CaService<R> {
     /// records custody `External`, and issuance against this CA happens
     /// wherever the key actually lives.
     ///
-    /// The CSR's subject is honoured; its requested extensions are not. A
+    /// The CSR's common name and country are honoured, its `O` and `OU` only
+    /// as far as they match `names` (H-056; under `vault_pki` a mismatch is
+    /// refused), and nothing else of its subject. Its requested extensions are
+    /// not honoured. A
     /// request that asked to be an unconstrained CA, or a TLS server, would
     /// otherwise decide its own powers — AXIAM decides them, and they are
     /// exactly "sign leaves".
     pub async fn sign_intermediate_csr(
         &self,
         input: SignIntermediateCsr,
+        names: &SubjectNames,
     ) -> AxiamResult<CaCertificate> {
         if input.validity_days == 0 || input.validity_days > MAX_CA_VALIDITY_DAYS {
             return Err(AxiamError::Validation {
@@ -616,11 +621,13 @@ impl<R: CaCertificateRepository> CaService<R> {
         let facts = inspect_csr(&input.csr_pem)?;
         check_csr_modulus(&facts)?;
         let csr_subject = facts.common_name;
+        let csr_names = facts.subject;
 
         let ca_id = Uuid::new_v4();
         let parent_store = self.custodians.store_for(parent.key_custody)?;
 
         if parent_store.signs_remotely() {
+            csr_names.refuse_foreign(names)?;
             let parent_ref = Self::key_ref(&parent);
             let signed = parent_store
                 .sign_intermediate_csr(
@@ -628,6 +635,11 @@ impl<R: CaCertificateRepository> CaService<R> {
                     &IntermediateSigningRequest {
                         csr_pem: input.csr_pem,
                         subject: csr_subject,
+                        // `sign-intermediate` reads nothing off the CSR's
+                        // subject, so what is kept has to be stated.
+                        country: csr_names.country.clone(),
+                        organization: csr_names.kept_organization(names).map(str::to_owned),
+                        organizational_unit: csr_names.kept_unit(names).map(str::to_owned),
                         ttl_seconds: (not_after - not_before).num_seconds(),
                     },
                 )
@@ -670,6 +682,7 @@ impl<R: CaCertificateRepository> CaService<R> {
         let parent_cert_pem = parent.public_cert_pem.clone();
         let csr_pem = input.csr_pem.clone();
         let subject = csr_subject.clone();
+        let distinguished_name = csr_names.distinguished_name(names, &csr_subject);
         let not_before_ts = not_before.timestamp();
         let not_after_ts = not_after.timestamp();
         let crl_points = self.crl_points_under(&parent);
@@ -695,6 +708,7 @@ impl<R: CaCertificateRepository> CaService<R> {
                 // has decided it is — the DN included, so the row and the
                 // certificate cannot disagree.
                 let mut params = intermediate_params(&subject, not_before_ts, not_after_ts)?;
+                params.distinguished_name = distinguished_name;
                 params.use_authority_key_identifier_extension = true;
                 params.crl_distribution_points = crl_points;
 
@@ -1478,6 +1492,8 @@ fn window_days(not_before: DateTime<Utc>, not_after: DateTime<Utc>) -> u32 {
 /// reach one of the facts without having verified anything at all.
 #[derive(Debug)]
 pub(crate) struct CsrFacts {
+    /// The `C`, `O` and `OU` the request states (H-056).
+    pub(crate) subject: CsrSubject,
     /// The common name the request asks for. Non-empty: a subject is what
     /// distinguishes one certificate from another in every list that shows
     /// them.
@@ -1590,15 +1606,16 @@ pub(crate) fn inspect_csr(pem: &str) -> AxiamResult<CsrFacts> {
         "the certificate signing request's common name",
     )?;
     // R110W1-02 — and so is every other attribute of the subject. The local
-    // signing paths keep nothing of the subject but the common name (the DN is
-    // rebuilt from it), so an `O=`/`OU=` is dropped there; but `sign-verbatim`
-    // writes them into the certificate as given, so a newline or a bidi
+    // signing paths rebuild the DN ([`CsrSubject::distinguished_name`]), but
+    // `sign-verbatim` writes the subject into the certificate as given, so a
+    // newline or a bidi
     // override in an `OU` would reach an issued subject exactly as #649 closed
     // for the CN. Refused on every custodian, so the same CSR is not accepted
     // on one and refused on another, by the same value rules and not by a
     // narrower list: an ordinary `openssl req -subj /C=…/O=…/CN=…` request,
     // which is signed today, keeps being signed. A value that is not a string
     // type cannot be checked and is refused (fail closed).
+    let mut csr_subject = CsrSubject::default();
     for attr in subject.iter().flat_map(|rdn| rdn.iter()) {
         if attr.attr_type() == &x509_parser::oid_registry::OID_X509_COMMON_NAME {
             continue;
@@ -1611,6 +1628,12 @@ pub(crate) fn inspect_csr(pem: &str) -> AxiamResult<CsrFacts> {
             message: format!("{what} is not a text string"),
         })?;
         crate::subject::check_common_name_value(value, &what)?;
+        match attr.attr_type().to_id_string().as_str() {
+            "2.5.4.6" => csr_subject.country.push(value.to_owned()),
+            "2.5.4.10" => csr_subject.organization.push(value.to_owned()),
+            "2.5.4.11" => csr_subject.organizational_unit.push(value.to_owned()),
+            _ => {}
+        }
     }
 
     let spki = &csr.certification_request_info.subject_pki;
@@ -1701,6 +1724,7 @@ pub(crate) fn inspect_csr(pem: &str) -> AxiamResult<CsrFacts> {
     }
 
     Ok(CsrFacts {
+        subject: csr_subject,
         common_name,
         key_algorithm,
         rsa_modulus_bits,

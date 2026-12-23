@@ -35,3 +35,52 @@ pub fn rsa_csr(bits: usize, common_name: &str) -> String {
         .pem()
         .expect("pem")
 }
+
+/// A CSR over a fresh Ed25519 key whose subject is `attributes`, in order.
+#[allow(dead_code)]
+pub fn csr_with_names(attributes: &[(rcgen::DnType, &str)]) -> String {
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("key");
+    let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
+    for (kind, value) in attributes {
+        params.distinguished_name.push(kind.clone(), *value);
+    }
+    params
+        .serialize_request(&key)
+        .expect("csr")
+        .pem()
+        .expect("pem")
+}
+
+/// The subject of a PEM certificate as `(attribute OID, value)` pairs, in order.
+#[allow(dead_code)]
+pub fn subject_of(pem: &str) -> Vec<(String, String)> {
+    let (_, block) = x509_parser::pem::parse_x509_pem(pem.as_bytes()).expect("PEM");
+    let cert = block.parse_x509().expect("DER");
+    cert.subject()
+        .iter_attributes()
+        .map(|a| {
+            (
+                a.attr_type().to_id_string(),
+                a.as_str().expect("text").to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// `subject_of`'s form of an expected subject.
+#[allow(dead_code)]
+pub fn attributes(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+    expected
+        .iter()
+        .map(|(oid, value)| ((*oid).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+#[allow(dead_code)]
+pub const C: &str = "2.5.4.6";
+#[allow(dead_code)]
+pub const O: &str = "2.5.4.10";
+#[allow(dead_code)]
+pub const OU: &str = "2.5.4.11";
+#[allow(dead_code)]
+pub const CN: &str = "2.5.4.3";

@@ -533,6 +533,7 @@ async fn a_csr_signed_certificate_binds_and_authenticates_like_a_generated_one()
         },
         None,
         &[],
+        &Default::default(),
     )
     .await
     .expect("the device's CSR is signed");

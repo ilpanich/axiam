@@ -7,8 +7,10 @@ use axiam_core::models::certificate::{
     BindCertificate, Certificate, CertificateStatus, CertificateType, CreateCertificate,
     GeneratedCertificate, KeyAlgorithm, SignCertificateCsr, SubjectAltName,
 };
+use axiam_core::models::tenant::TenantKind;
 use axiam_core::repository::{
-    AuditLogRepository, CertificateRepository, PaginatedResult, Pagination, TenantRepository,
+    AuditLogRepository, CertificateRepository, OrganizationRepository as _, PaginatedResult,
+    Pagination, TenantRepository,
 };
 use serde::Deserialize;
 use surrealdb::Connection;
@@ -20,7 +22,7 @@ use crate::error::AxiamApiError;
 use crate::extractors::client_info::client_ip;
 use crate::handlers::org_scope::is_organization_principal;
 use crate::state::AppState;
-use axiam_pki::{CustodianRevocation, IssuingScope};
+use axiam_pki::{CustodianRevocation, IssuingScope, SubjectNames};
 
 // -----------------------------------------------------------------------
 // Request / response types (CQ-B25)
@@ -382,6 +384,22 @@ pub struct SignCertificateCsrRequest {
     pub user_id: Option<Uuid>,
 }
 
+/// The names a CSR's `O` and `OU` are held to for a certificate of `tenant_id`
+/// (H-056). The organization's own scope is no tenant, so it admits no `OU`.
+pub(crate) async fn subject_names<C: Connection + Clone>(
+    state: &AppState<C>,
+    org_id: Uuid,
+    tenant_id: Uuid,
+) -> Result<SubjectNames, AxiamApiError> {
+    let organization = state.org_repo.get_by_id(org_id).await?;
+    let tenant = state.tenant_repo.get_by_id(tenant_id).await?;
+    Ok(SubjectNames {
+        organization: Some(organization.name),
+        tenant: (tenant.organization_id == org_id && tenant.kind == TenantKind::Standard)
+            .then_some(tenant.name),
+    })
+}
+
 /// `POST /api/v1/certificates/sign-csr`
 ///
 /// Issue an end-entity certificate for a key AXIAM never sees. The subscriber's
@@ -413,7 +431,10 @@ pub struct SignCertificateCsrRequest {
                                       key is outside AXIAM's policy (Ed25519, ECDSA P-384 or \
                                       P-521, or RSA with a modulus of at least 4096 bits), its \
                                       subject has no common name, more than one, or a value \
-                                      that is not acceptable text, it requests any extension \
+                                      that is not acceptable text, under a `vault_pki` CA it \
+                                      states an `O` other than the organization's name or an \
+                                      `OU` other than the tenant's name (under other CAs those \
+                                      are dropped), it requests any extension \
                                       other than `basicConstraints` and a \
                                       `subjectKeyIdentifier` naming its own key, the validity \
                                       exceeds the tenant cap, the \
@@ -468,10 +489,18 @@ pub async fn sign_csr<C: Connection + Clone>(
     .await?;
 
     let bound_user = input.user_id;
+    let names = subject_names(state.get_ref(), principal.org_id, principal.tenant_id).await?;
     let certificate = state
         .pki
         .cert_service
-        .sign_csr(principal.org_id, scope, input, max_validity, &server_names)
+        .sign_csr(
+            principal.org_id,
+            scope,
+            input,
+            max_validity,
+            &server_names,
+            &names,
+        )
         .await?;
     // R101W1-09 (b), as for `generate`.
     revoke_unless_bound_user_lives(

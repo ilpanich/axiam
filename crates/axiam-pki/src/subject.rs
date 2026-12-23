@@ -25,9 +25,15 @@
 //! [`is_invisible_format`]), and at most [`MAX_COMMON_NAME_CHARS`] characters.
 //! The same rules apply to the common name of a caller's CSR, which is the
 //! other way a name reaches a certificate ([`check_common_name_value`]).
+//!
+//! **The rest of a CSR's subject (H-056).** A relying party authorizes on `O`
+//! and `OU` — Kubernetes reads `O` as a group — so a CSR may only state what
+//! AXIAM knows to be true: `C` is kept, `O` only when it is the organization's
+//! name and `OU` only when it is the tenant's ([`SubjectNames`]).
 
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::directory_profile::is_bidi_control;
+use rcgen::{DistinguishedName, DnType, DnValue};
 
 /// The longest common name AXIAM issues, **in characters** (Unicode scalar
 /// values, `str::chars().count()`), not bytes.
@@ -40,6 +46,93 @@ use axiam_core::models::directory_profile::is_bidi_control;
 /// AXIAM signed. (A 64-character name can be up to 256 octets of UTF-8; that is
 /// what the standard says.)
 pub const MAX_COMMON_NAME_CHARS: usize = 64;
+
+/// What the `O` and `OU` of a CSR are held to (H-056), compared exactly: no
+/// case folding, trimming or Unicode normalisation. `None` admits no value.
+#[derive(Debug, Clone, Default)]
+pub struct SubjectNames {
+    /// The AXIAM organization's name.
+    pub organization: Option<String>,
+    /// The name of the tenant the certificate is for; `None` in the
+    /// organization's own scope, which is no tenant.
+    pub tenant: Option<String>,
+}
+
+/// The subject attributes of a CSR, besides the common name, that can reach a
+/// certificate AXIAM signs.
+#[derive(Debug, Default)]
+pub(crate) struct CsrSubject {
+    /// Every `C` value, in order.
+    pub(crate) country: Vec<String>,
+    /// Every `O` value, in order.
+    pub(crate) organization: Vec<String>,
+    /// Every `OU` value, in order.
+    pub(crate) organizational_unit: Vec<String>,
+}
+
+/// `expected`, when the CSR states it and states nothing else.
+fn kept<'a>(values: &[String], expected: Option<&'a str>) -> Option<&'a str> {
+    expected.filter(|e| !values.is_empty() && values.iter().all(|v| v == e))
+}
+
+impl CsrSubject {
+    /// The `O` to certify, if any.
+    pub(crate) fn kept_organization<'a>(&self, names: &'a SubjectNames) -> Option<&'a str> {
+        kept(&self.organization, names.organization.as_deref())
+    }
+
+    /// The `OU` to certify, if any.
+    pub(crate) fn kept_unit<'a>(&self, names: &'a SubjectNames) -> Option<&'a str> {
+        kept(&self.organizational_unit, names.tenant.as_deref())
+    }
+
+    /// Refuse an `O` or `OU` that would not be kept. For a signer that copies
+    /// the CSR's subject (Vault's `sign-verbatim`), where nothing can be
+    /// dropped; used on every `vault_pki` path so they answer alike.
+    pub(crate) fn refuse_foreign(&self, names: &SubjectNames) -> AxiamResult<()> {
+        let refused = if !self.organization.is_empty() && self.kept_organization(names).is_none() {
+            "O (organizationName), which may only be the organization's name"
+        } else if !self.organizational_unit.is_empty() && self.kept_unit(names).is_none() {
+            "OU (organizationalUnitName), which may only be the tenant's name"
+        } else {
+            return Ok(());
+        };
+        Err(AxiamError::Validation {
+            message: format!(
+                "the certificate signing request's subject has another {refused}: remove it \
+                 or state that name exactly"
+            ),
+        })
+    }
+
+    /// The subject a certificate signed by AXIAM itself carries: `C`, then `O`
+    /// and `OU` as far as they are kept, then the common name. Every other
+    /// attribute of the CSR is dropped.
+    pub(crate) fn distinguished_name(
+        &self,
+        names: &SubjectNames,
+        common_name: &str,
+    ) -> DistinguishedName {
+        let mut dn = DistinguishedName::new();
+        if let Some(country) = self.country.first() {
+            // X.520 types countryName as PrintableString.
+            match rcgen::string::PrintableString::try_from(country.as_str()) {
+                Ok(printable) => {
+                    dn.push(DnType::CountryName, DnValue::PrintableString(printable));
+                }
+                Err(_) => dn.push(DnType::CountryName, country.as_str()),
+            }
+        }
+        if let Some(organization) = self.kept_organization(names) {
+            dn.push(DnType::OrganizationName, organization);
+        }
+        if let Some(unit) = self.kept_unit(names) {
+            dn.push(DnType::OrganizationalUnitName, unit);
+        }
+        dn.push(DnType::CommonName, common_name);
+        dn
+    }
+}
 
 /// The common name to put in a certificate's DN, and in the row beside it.
 ///

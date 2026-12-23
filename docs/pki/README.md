@@ -962,10 +962,11 @@ else's key rather than mint your own:
   self-signature verifies — that is what a PKCS#10 signature is for, and a
   CSR that does not verify against its own declared key never reaches the CA.
   A malformed or unsigned CSR is refused with `400`.
-- **The subject is kept, not restated.** `subject` and `key_algorithm` are
-  read off the CSR itself, not accepted as separate request fields — the
-  certificate says what the CSR asked for its name and key to be, and there
-  is no second place for those two facts to disagree.
+- **The name and key are kept, not restated.** `subject` and `key_algorithm`
+  are read off the CSR itself, not accepted as separate request fields, so
+  there is no second place for those two facts to disagree. `subject` is the
+  common name; for the rest of the CSR's subject see
+  [Which CSR subject attributes are certified](#which-csr-subject-attributes-are-certified).
 - **Any requested extension other than `basicConstraints` and the key's own
   `subjectKeyIdentifier` is refused outright — not silently dropped.** That
   covers `subjectAltName`, `keyUsage`, `extendedKeyUsage`, CRL distribution
@@ -1033,6 +1034,39 @@ EOF
 # → 201, a Certificate with no private_key_pem field — the key stayed on
 #   whatever device produced service.csr.pem.
 ```
+
+### Which CSR subject attributes are certified
+
+Relying parties authorize on a certificate's `O` and `OU` — Kubernetes reads
+`O` as a group — so a CSR may only state there what AXIAM knows to be true.
+The rule is the same for `certificates/sign-csr` and `signing-cas/sign-csr`:
+
+| CSR attribute | CA whose key AXIAM holds (`database`, `vault`) | `vault_pki` CA |
+|---|---|---|
+| `CN` (exactly one) | kept | kept |
+| `C` | kept (the first, if repeated) | kept |
+| `O` equal to the AXIAM organization's name | kept | kept |
+| `OU` equal to the tenant's name | kept | kept |
+| any other `O` or `OU` | dropped | refused with `400` |
+| any other attribute (`L`, `ST`, `serialNumber`, `UID`, `DC`, `emailAddress`, ...) | dropped | leaf: **copied by Vault's `sign-verbatim`**; signing CA: dropped |
+
+- The comparison is exact: case, spacing and Unicode normalisation all count.
+- Where `O` or `OU` is repeated, every value must match, or the attribute is
+  treated as foreign.
+- The tenant is the one the certificate is issued in (for a signing CA, the one
+  it is for). The organization's own scope is not a tenant, so no `OU` matches
+  there.
+- **`vault_pki` leaves:** `sign-verbatim` signs the CSR's subject as it is, so
+  attributes outside `C`, `O`, `OU` and `CN` reach the certificate unchecked
+  against anything (their values must still be printable text). A relying
+  party must not authorize on them.
+
+**Upgrading.** Under a CA AXIAM holds the key for, certificates signed from a
+CSR now carry `C`, and a matching `O`/`OU`, where they used to carry the common
+name only. Under `vault_pki`, a `sign-csr` request with any other `O` or `OU`
+(for example `openssl req -subj "/O=Acme Ltd/..."` where the organization is
+named `Acme`) is now refused, and a signing CA signed from a CSR now carries
+`C` and the matching `O`/`OU`.
 
 ## Bind a certificate for mTLS
 

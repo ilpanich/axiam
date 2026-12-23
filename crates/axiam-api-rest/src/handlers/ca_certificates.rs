@@ -1034,7 +1034,10 @@ pub async fn generate_intermediate<C: Connection + Clone>(
         (status = 400, description = "The request is not a valid PKCS#10 CSR, its signature \
                                       does not verify, its key is outside AXIAM's policy \
                                       (Ed25519, ECDSA P-384 or P-521, or RSA with a modulus of \
-                                      at least 4096 bits), or the parent CA cannot sign"),
+                                      at least 4096 bits), under a `vault_pki` parent it states \
+                                      an `O` other than the organization's name or an `OU` \
+                                      other than the tenant's name (under other parents those \
+                                      are dropped), or the parent CA cannot sign"),
     ),
     security(("bearer" = []))
 )]
@@ -1070,16 +1073,21 @@ pub async fn sign_intermediate_csr<C: Connection + Clone>(
     .await?;
 
     let req = body.into_inner();
+    let names =
+        crate::handlers::certificates::subject_names(state.get_ref(), org_id, tenant_id).await?;
     let certificate = state
         .pki
         .ca_service
-        .sign_intermediate_csr(SignIntermediateCsr {
-            organization_id: org_id,
-            tenant_id,
-            parent_ca_id: req.parent_ca_id,
-            csr_pem: req.csr_pem,
-            validity_days: req.validity_days,
-        })
+        .sign_intermediate_csr(
+            SignIntermediateCsr {
+                organization_id: org_id,
+                tenant_id,
+                parent_ca_id: req.parent_ca_id,
+                csr_pem: req.csr_pem,
+                validity_days: req.validity_days,
+            },
+            &names,
+        )
         .await?;
     Ok(HttpResponse::Created().json(certificate))
 }

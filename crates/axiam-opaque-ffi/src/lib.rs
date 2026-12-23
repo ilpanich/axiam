@@ -13,16 +13,23 @@
 //! variant spellings to disagree about the way base64 does. The cost is a
 //! constant factor on message sizes that top out at 320 bytes.
 //!
-//! Two rules an integrator must follow, and one they cannot get wrong:
+//! Five rules an integrator must follow:
 //!
 //! 1. **Every non-null `char *` returned by this library must be released with
 //!    [`axiam_opaque_string_free`].** It was allocated by Rust and cannot be
 //!    freed by the caller's allocator.
 //! 2. **Every state handle must be released**, either by passing it to its
 //!    `finish` function — which consumes it — or by calling the matching
-//!    `_free`. A handle is single-use; calling `finish` twice on one is not
-//!    possible because the first call takes ownership.
-//! 3. A `NULL` return means failure. [`axiam_opaque_last_error`] returns a
+//!    `_free`. A handle is single-use. C cannot enforce that: the first
+//!    `finish` releases the handle, so a second `finish` or a `_free` on it is
+//!    a use-after-free. Clear the variable after the call.
+//! 3. `finish` only **borrows** its KSF handle. Release it with
+//!    [`axiam_opaque_ksf_free`], once, after the last call that uses it.
+//! 4. **Every non-null out-parameter is written on every call**: `NULL` first,
+//!    then the value once the call has succeeded. After a failure it is
+//!    therefore `NULL`, whatever it held before, and passing it to
+//!    [`axiam_opaque_string_free`] is a no-op.
+//! 5. A `NULL` return means failure. [`axiam_opaque_last_error`] returns a
 //!    description for the calling thread. It is deliberately coarse: a caller
 //!    that could distinguish "the server sent a malformed KE2" from "your
 //!    password is wrong" would be reporting a fact it cannot establish.
@@ -92,10 +99,29 @@ unsafe fn read_str<'a>(ptr: *const c_char, label: &str) -> Result<&'a str, Strin
         .map_err(|_| format!("{label} must be valid UTF-8"))
 }
 
-fn to_c_string(value: &str) -> Result<*mut c_char, String> {
-    CString::new(value)
-        .map(CString::into_raw)
-        .map_err(|_| "value contained an interior NUL".to_string())
+fn to_c_string(value: &str) -> Result<CString, String> {
+    CString::new(value).map_err(|_| "value contained an interior NUL".to_string())
+}
+
+/// Write `value` to an out-parameter the caller supplied, or nothing for a
+/// `NULL` one.
+///
+/// # Safety
+/// `out` must be NULL or a writable pointer.
+unsafe fn write_out(out: *mut *mut c_char, value: *mut c_char) {
+    if !out.is_null() {
+        unsafe { *out = value };
+    }
+}
+
+/// Hand `value` to the caller through an out-parameter it asked for.
+///
+/// # Safety
+/// As [`write_out`].
+unsafe fn give_out(out: *mut *mut c_char, value: CString) {
+    if !out.is_null() {
+        unsafe { write_out(out, value.into_raw()) };
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -206,6 +232,7 @@ pub unsafe extern "C" fn axiam_opaque_registration_start(
     password: *const c_char,
     out_request: *mut *mut c_char,
 ) -> *mut AxiamOpaqueRegistration {
+    unsafe { write_out(out_request, std::ptr::null_mut()) };
     guard(|| {
         if out_request.is_null() {
             return Err("out_request must not be null".into());
@@ -213,7 +240,7 @@ pub unsafe extern "C" fn axiam_opaque_registration_start(
         let password = unsafe { read_str(password, "password") }?;
         let (state, request) =
             ClientRegistrationState::start(password).map_err(|e| e.to_string())?;
-        unsafe { *out_request = to_c_string(&request)? };
+        unsafe { give_out(out_request, to_c_string(&request)?) };
         Ok(Box::into_raw(Box::new(AxiamOpaqueRegistration(state))))
     })
 }
@@ -226,7 +253,8 @@ pub unsafe extern "C" fn axiam_opaque_registration_start(
 ///
 /// `state` is consumed whether this succeeds or fails, a `NULL` among the other
 /// arguments included, so the caller must not free it afterwards. A `NULL`
-/// `state` is refused, and there is then nothing to consume.
+/// `state` is refused, and there is then nothing to consume. `ksf` is only
+/// borrowed and stays the caller's to release.
 ///
 /// # Safety
 /// `state` must be a handle from [`axiam_opaque_registration_start`] that has
@@ -239,6 +267,7 @@ pub unsafe extern "C" fn axiam_opaque_registration_finish(
     ksf: *const AxiamOpaqueKsf,
     out_export_key: *mut *mut c_char,
 ) -> *mut c_char {
+    unsafe { write_out(out_export_key, std::ptr::null_mut()) };
     guard(|| {
         if state.is_null() {
             return Err("state must not be null".into());
@@ -259,10 +288,9 @@ pub unsafe extern "C" fn axiam_opaque_registration_finish(
             .finish(password, response, &ksf.0)
             .map_err(|e| e.to_string())?;
 
-        if !out_export_key.is_null() {
-            unsafe { *out_export_key = to_c_string(&outcome.export_key)? };
-        }
-        to_c_string(&outcome.record)
+        let record = to_c_string(&outcome.record)?;
+        unsafe { give_out(out_export_key, to_c_string(&outcome.export_key)?) };
+        Ok(record.into_raw())
     })
 }
 
@@ -294,21 +322,22 @@ pub unsafe extern "C" fn axiam_opaque_login_start(
     password: *const c_char,
     out_ke1: *mut *mut c_char,
 ) -> *mut AxiamOpaqueLogin {
+    unsafe { write_out(out_ke1, std::ptr::null_mut()) };
     guard(|| {
         if out_ke1.is_null() {
             return Err("out_ke1 must not be null".into());
         }
         let password = unsafe { read_str(password, "password") }?;
         let (state, ke1) = ClientLoginState::start(password).map_err(|e| e.to_string())?;
-        unsafe { *out_ke1 = to_c_string(&ke1)? };
+        unsafe { give_out(out_ke1, to_c_string(&ke1)?) };
         Ok(Box::into_raw(Box::new(AxiamOpaqueLogin(state))))
     })
 }
 
 /// Complete a login, **consuming** `state`. Returns the hex `KE3`.
 ///
-/// `state` is consumed whether this succeeds or fails, as in
-/// [`axiam_opaque_registration_finish`].
+/// `state` is consumed whether this succeeds or fails, and `ksf` is only
+/// borrowed, as in [`axiam_opaque_registration_finish`].
 ///
 /// A `NULL` return is the whole of the client's authentication check, and it
 /// covers both halves of the mutual authentication: the envelope only opens
@@ -330,6 +359,10 @@ pub unsafe extern "C" fn axiam_opaque_login_finish(
     out_session_key: *mut *mut c_char,
     out_export_key: *mut *mut c_char,
 ) -> *mut c_char {
+    unsafe {
+        write_out(out_session_key, std::ptr::null_mut());
+        write_out(out_export_key, std::ptr::null_mut());
+    }
     guard(|| {
         if state.is_null() {
             return Err("state must not be null".into());
@@ -348,13 +381,13 @@ pub unsafe extern "C" fn axiam_opaque_login_finish(
             .finish(password, ke2, &ksf.0)
             .map_err(|e| e.to_string())?;
 
-        if !out_session_key.is_null() {
-            unsafe { *out_session_key = to_c_string(&outcome.session_key)? };
+        let ke3 = to_c_string(&outcome.ke3)?;
+        let export_key = to_c_string(&outcome.export_key)?;
+        unsafe {
+            give_out(out_session_key, to_c_string(&outcome.session_key)?);
+            give_out(out_export_key, export_key);
         }
-        if !out_export_key.is_null() {
-            unsafe { *out_export_key = to_c_string(&outcome.export_key)? };
-        }
-        to_c_string(&outcome.ke3)
+        Ok(ke3.into_raw())
     })
 }
 

@@ -9,15 +9,22 @@
  * Everything crosses this boundary as NUL-terminated lowercase hex, which is
  * also the AXIAM wire encoding.
  *
- * Ownership, in three rules:
+ * Ownership, in four rules:
  *
  *   1. Every non-NULL char* this library returns must be released with
  *      axiam_opaque_string_free(). It was allocated by Rust.
  *   2. Every state handle must be released: either by passing it to its
  *      *_finish() function, which consumes it whether it succeeds or fails (a
  *      NULL among the other arguments included), or by calling the matching
- *      *_free(). A handle is single-use.
- *   3. A NULL return means failure. axiam_opaque_last_error() describes it for
+ *      *_free(). A handle is single-use: after *_finish() it is released, and a
+ *      second *_finish() or a *_free() on it is a use-after-free. Set the
+ *      variable to NULL. *_finish() does NOT consume its `ksf`, which the caller
+ *      releases with axiam_opaque_ksf_free() after the last call that uses it.
+ *   3. Every non-NULL out-parameter is written on every call: NULL first, then
+ *      the value once the call has succeeded. After a failure it is NULL,
+ *      whatever it held before the call, so it may be passed to
+ *      axiam_opaque_string_free() unconditionally.
+ *   4. A NULL return means failure. axiam_opaque_last_error() describes it for
  *      the calling thread; that pointer is owned by the library, is valid only
  *      until the next call on this thread, and must NOT be freed.
  *
@@ -82,7 +89,8 @@ void axiam_opaque_ksf_free(AxiamOpaqueKsf *ptr);
 
 /*
  * Begin an enrolment. On success writes the hex RegistrationRequest to
- * *out_request (caller frees) and returns a state handle.
+ * *out_request (caller frees) and returns a state handle. On failure
+ * *out_request is NULL.
  */
 AxiamOpaqueRegistration *axiam_opaque_registration_start(const char *password,
                                                          char **out_request);
@@ -91,7 +99,8 @@ AxiamOpaqueRegistration *axiam_opaque_registration_start(const char *password,
  * Complete an enrolment, CONSUMING `state` whether it succeeds or fails, so it
  * must not be freed afterwards, even when another argument was NULL.
  * Returns the hex RegistrationRecord to embed in the request body's `opaque`
- * object. `out_export_key` may be NULL.
+ * object. `out_export_key` may be NULL; otherwise *out_export_key is NULL on
+ * failure. `ksf` is borrowed, not consumed.
  */
 char *axiam_opaque_registration_finish(AxiamOpaqueRegistration *state,
                                        const char *password,
@@ -104,7 +113,10 @@ void axiam_opaque_registration_free(AxiamOpaqueRegistration *ptr);
 
 /* ---- login ------------------------------------------------------------- */
 
-/* Begin a login. Writes the hex KE1 to *out_ke1 (caller frees). */
+/*
+ * Begin a login. On success writes the hex KE1 to *out_ke1 (caller frees) and
+ * returns a state handle. On failure *out_ke1 is NULL.
+ */
 AxiamOpaqueLogin *axiam_opaque_login_start(const char *password, char **out_ke1);
 
 /*
@@ -117,7 +129,8 @@ AxiamOpaqueLogin *axiam_opaque_login_start(const char *password, char **out_ke1)
  * holds the record. Per CONTRACT §23.4 rule 7 the caller MUST NOT send anything
  * to login/finish after a NULL here.
  *
- * `out_session_key` and `out_export_key` may be NULL.
+ * `out_session_key` and `out_export_key` may be NULL; otherwise both are set to
+ * NULL on failure. `ksf` is borrowed, not consumed.
  */
 char *axiam_opaque_login_finish(AxiamOpaqueLogin *state,
                                 const char *password,

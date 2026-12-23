@@ -951,14 +951,14 @@ export const OAUTH2_PAGES: DocPage[] = [
           ["A service account's secret", "`rotate-secret`, a non-active status, or deletion", "No new token is issued. After a disable or delete AXIAM refuses one in hand at once (within 5 s on other replicas); a resource server that only verifies signatures accepts it until its `exp`"],
           ["A refresh token", "RFC 7009 `POST /oauth2/revoke`, by the confidential client that owns it", "The refresh token, at once. An access token is **not** revoked and expires on its own"],
           ["An access token with a `sid`", "The user's session ending", "At the next poll of the revocation feed, if the resource server polls it; otherwise at `exp`"],
-          ["An exchanged token", "Nothing — short-lived by construction", "At `exp`, never later than its subject token's"],
+          ["An exchanged token", "The user's session ending, when it was exchanged from a user's token (it carries the same `sid`)", "As the row above; always by `exp`, never later than its subject token's"],
         ],
       },
       {
         type: "list",
         items: [
           "**A resource server learns by polling the feed, or not at all.** `AXIAM__AUTH__REVOCATION_FEED_ENABLED` publishes `GET /oauth2/revocations`; an SDK guard that opts in (contract §10.4) rejects a revoked `sid` within one poll interval. It never fails closed on the feed, and it can only turn an accept into a reject.",
-          "**Exchanged tokens carry no `sid`**, so the feed never matches them, and the exchange does not consult session revocation. Exchange immediately before the call rather than caching the result, and shorten the access-token lifetime if 15 minutes is too long.",
+          "**A token exchanged from a user's token ends with the user's session**: it carries the same `sid`, and the exchange refuses a token whose session has ended. One exchanged from a service account's token or another provider's names no session. Exchange immediately before the call rather than caching the result, and shorten the access-token lifetime if 15 minutes is too long.",
           "**`/oauth2/revoke` and `/oauth2/introspect` are for confidential clients.** A loopback agent registered as a public client has no RFC 7009 path.",
         ],
       },

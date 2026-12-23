@@ -420,20 +420,21 @@ the table; the last column is the honest one.
 | A refresh token (user-authorized agent) | RFC 7009 `POST /oauth2/revoke?tenant_id=<uuid>` by the confidential client that owns it | The refresh token, immediately. **An access token is not revoked** (the endpoint treats it as a no-op) and expires on its own |
 | A dynamically registered client's registration | The client itself, `DELETE` on its `registration_client_uri` with its registration access token (RFC 7592); or an administrator, through `/api/v1/oauth2-clients` | The client and its refresh tokens, immediately. AXIAM also refuses the client's own (`client_credentials`) access tokens; a resource server that only verifies signatures accepts them until their `exp`, and access tokens issued to a user through the client live to their `exp` |
 | A user's consent to a DCR or CIMD client | The user, `DELETE /api/v1/account/consents/oidc-scopes/{client_id}` | The next authorization asks again. This guide does not claim it recalls tokens already issued |
-| An access token carrying `sid` (issued by the code and refresh grants) | The user's session ending | At the next poll of the revocation feed, if the resource server polls it; otherwise at `exp` |
-| An **exchanged** token | Nothing: it is short-lived by construction | At `exp`, which is never later than the subject token's |
+| An access token carrying `sid` (issued by the code and refresh grants, or exchanged from one) | The user's session ending | At the next poll of the revocation feed, if the resource server polls it; otherwise at `exp` |
+| An **exchanged** token | The user's session ending, when it was exchanged from a user's token: it carries the same `sid`. Otherwise nothing: it is short-lived by construction | As the row above; always by `exp`, which is never later than the subject token's |
 
 Four things to design for:
 
-**1. Exchanged tokens carry no `sid`, so the session feed never matches them.**
-Revoking the user's session does not retroactively revoke tokens already
-exchanged from it, and the exchange itself does not consult session revocation:
-a logged-out but unexpired access token can still be exchanged. The window is at
-most the subject's remaining lifetime at no more than the subject's privilege,
-the same window a revoked access token has everywhere else in the product. Two
-habits keep it small: **exchange immediately before the call rather than caching
-the result**, and have the operator shorten
-`AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS`, which bounds every case above.
+**1. A token exchanged from a user's token ends with the user's session.** It
+carries the `sid` of the token it came from, so a logout or a revocation ends
+both alike, and the exchange refuses (`invalid_grant`) a user's token whose
+session has ended or whose account may no longer act. A resource server that
+only verifies the signature still accepts either until its `exp`, and a token
+exchanged from a service account's or a client's token, or from another
+provider's, names no session at all. Two habits keep that window small:
+**exchange immediately before the call rather than caching the result**, and have
+the operator shorten `AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS`, which bounds
+every case above.
 
 **2. `/oauth2/revoke` is for confidential clients.** The same is true of
 `/oauth2/introspect` (CONTRACT §12.1 rule 4). A loopback agent registered as a
@@ -454,8 +455,9 @@ bounded, off-the-hot-path answer is the **session revocation feed**.
   `JwksVerifier::with_revocation_feed` (Rust), `VerifiableSession.revocationFeed`
   (TypeScript) and `JwksVerifier(revocation_feed=…)` (Python); every SDK has
   one, listed in §10.4.1.
-- A token with no `sid`, which includes every client-credentials token, every
-  RPT and every token exchange, is never matched against the feed.
+- A token with no `sid` is never matched against the feed: every
+  client-credentials token, a device-grant user token, and a token exchanged
+  from anything but a user's own AXIAM token.
 - On gRPC the default does not re-check the session per request, so a revoked
   session keeps passing until the token expires (up to 15 minutes);
   `AXIAM__GRPC__STRICT_REVOCATION=true` re-checks it. REST re-checks per request.

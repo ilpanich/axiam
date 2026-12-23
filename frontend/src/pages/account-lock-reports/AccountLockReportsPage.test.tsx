@@ -225,6 +225,30 @@ describe("AccountLockReportsPage", () => {
     );
   });
 
+  it("does not send an inactive account to the forgotten-password page", async () => {
+    apiMock.get.mockResolvedValue(page([openReport]));
+    apiMock.post.mockResolvedValue(
+      res({
+        report: { ...openReport, status: "resolved" },
+        account_status: "Inactive",
+        password_reset_sent: false,
+      }),
+    );
+    const toastSpy = vi.fn();
+    setToastDispatch(toastSpy);
+    renderWithProviders(<AccountLockReportsPage />);
+    const dialog = await openFirst();
+    await userEvent.click(within(dialog).getByLabelText(/The previous address/));
+    await userEvent.type(within(dialog).getByLabelText("Resolution note *"), "checked");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Unlock and reset password" }));
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith({
+        description:
+          "Account unlocked. It is still inactive, so no reset mail was sent. Reactivate the account first; the user can then use the forgotten-password page.",
+      }),
+    );
+  });
+
   it("closes the report dialog on Cancel without sending anything", async () => {
     apiMock.get.mockResolvedValue(page([openReport]));
     renderWithProviders(<AccountLockReportsPage />);

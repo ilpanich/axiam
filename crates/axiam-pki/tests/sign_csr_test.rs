@@ -19,7 +19,6 @@ use axiam_pki::IssuingScope;
 use axiam_pki::ca::{CaService, PkiConfig};
 use axiam_pki::cert::CertService;
 use chrono::{Duration, Utc};
-use rsa::pkcs8::EncodePrivateKey;
 use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
 use uuid::Uuid;
@@ -447,25 +446,6 @@ async fn an_ordinary_organisation_attribute_is_still_signed_and_dropped() {
 
 /// An RSA CSR of the requested modulus size. Built the way production builds
 /// RSA keys, because rcgen's signer cannot generate them.
-fn rsa_csr(bits: usize, common_name: &str) -> String {
-    let mut rng = rand::rng();
-    let private_key = rsa::PrivateKey::new(&mut rng, bits).expect("RSA keygen");
-    let pkcs8 = private_key
-        .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
-        .expect("PKCS#8");
-    let key = rcgen::KeyPair::from_pkcs8_pem_and_sign_algo(&pkcs8, &rcgen::PKCS_RSA_SHA256)
-        .expect("rcgen accepts the RSA key");
-    let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
-    params
-        .distinguished_name
-        .push(rcgen::DnType::CommonName, common_name);
-    params
-        .serialize_request(&key)
-        .expect("csr")
-        .pem()
-        .expect("pem")
-}
-
 #[tokio::test]
 async fn an_rsa_2048_csr_is_refused_rather_than_recorded_as_rsa_4096() {
     // T-96, and the reason the modulus check has to be explicit:
@@ -480,7 +460,7 @@ async fn an_rsa_2048_csr_is_refused_rather_than_recorded_as_rsa_4096() {
         .sign_csr(
             f.org_id,
             IssuingScope::Organization,
-            f.request(rsa_csr(2048, "too-small")),
+            f.request(support::rsa_csr(2048, "too-small")),
             None,
             &[],
         )
@@ -502,7 +482,7 @@ async fn an_rsa_4096_csr_is_signed_and_recorded_as_rsa_4096() {
         .sign_csr(
             f.org_id,
             IssuingScope::Organization,
-            f.request(rsa_csr(4096, "big-enough")),
+            f.request(support::rsa_csr(4096, "big-enough")),
             None,
             &[],
         )
@@ -1379,7 +1359,7 @@ async fn a_server_leaf_carries_the_requested_sans() {
             IssuingScope::Tenant,
             f.server_request(
                 ca,
-                rsa_csr(4096, "api.lakeside.internal"),
+                support::rsa_csr(4096, "api.lakeside.internal"),
                 vec![
                     SubjectAltName::Dns("api.lakeside.internal".into()),
                     SubjectAltName::Ip("10.0.0.5".into()),

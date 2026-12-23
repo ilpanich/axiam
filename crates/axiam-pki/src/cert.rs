@@ -683,16 +683,6 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
         })
     }
 
-    /// The minimum RSA modulus AXIAM will sign a certificate over, in bits.
-    ///
-    /// Stated here rather than inferred from [`KeyAlgorithm::Rsa4096`]'s name,
-    /// because that variant is a label and not a measurement:
-    /// `ca::parse_ca_certificate` maps *any* RSA OID onto it, deliberately, so
-    /// that an imported root of some other size is still a usable root. A path
-    /// that enforces a floor cannot reuse that mapping, and an RSA-2048 CSR
-    /// signed and then recorded as `Rsa4096` is the exact shape of T-96.
-    const MIN_CSR_RSA_MODULUS_BITS: usize = 4096;
-
     /// Sign a caller's certificate signing request, issuing an end-entity
     /// certificate for a key AXIAM never sees.
     ///
@@ -710,7 +700,7 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
     ///   by [`ca::inspect_csr`] before anything else happens. Without it a
     ///   caller could have a certificate minted over somebody else's public key.
     /// - **The key** must be Ed25519, or RSA with a modulus of at least
-    ///   [`Self::MIN_CSR_RSA_MODULUS_BITS`] bits. The modulus is measured, not
+    ///   `MIN_CSR_RSA_MODULUS_BITS` bits. The modulus is measured, not
     ///   taken from a label.
     /// - **The extensions** are AXIAM's. A CSR requesting any extension other
     ///   than `basicConstraints` and a `subjectKeyIdentifier` naming its own
@@ -777,17 +767,7 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
         // naming the CSR rather than a 500 out of a custodian.
         let facts = ca::inspect_csr(&input.csr_pem)?;
 
-        if let Some(bits) = facts.rsa_modulus_bits
-            && bits < Self::MIN_CSR_RSA_MODULUS_BITS
-        {
-            return Err(AxiamError::Validation {
-                message: format!(
-                    "the certificate signing request carries an RSA key with a {bits}-bit \
-                     modulus; AXIAM signs Ed25519 keys and RSA keys of at least {} bits",
-                    Self::MIN_CSR_RSA_MODULUS_BITS
-                ),
-            });
-        }
+        ca::check_csr_modulus(&facts)?;
 
         if !facts.refused_extensions.is_empty() {
             return Err(AxiamError::Validation {

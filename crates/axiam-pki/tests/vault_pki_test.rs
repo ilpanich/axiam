@@ -8,6 +8,9 @@
 //! back to the mount holding its key, and only then does a CA row exist. A unit
 //! test of any single step passes while the sequence is wrong.
 
+#[allow(dead_code)] // only the CSR builder is used here
+mod support;
+
 use axiam_core::ca_keys::{CaKeyCustody, CaKeyRef, CaKeyStore};
 use axiam_core::error::AxiamError;
 use axiam_core::models::certificate::{
@@ -2603,5 +2606,43 @@ async fn a_leaf_the_profile_check_refuses_is_revoked_in_vault() {
         *revoked.lock().unwrap(),
         vec![vault_serial(&signed[0])],
         "the refused leaf must be revoked in Vault by its serial"
+    );
+}
+
+/// H-109 — the same floor where Vault does the signing.
+#[tokio::test]
+async fn an_rsa_2048_tenant_csr_never_reaches_sign_intermediate() {
+    let server = MockServer::start().await;
+    let root = ca_pair("Acme Root", None);
+    let int = ca_pair("Acme Intermediate", Some(&root));
+    mount_org_ca(&server, &root, &int).await;
+
+    let svc = ca_service(setup_db().await, &server);
+    let org = Uuid::new_v4();
+    let parent = svc
+        .generate(create_ca("Acme Root", org))
+        .await
+        .unwrap()
+        .certificate;
+    let before = server.received_requests().await.unwrap().len();
+
+    let err = svc
+        .sign_intermediate_csr(axiam_core::models::certificate::SignIntermediateCsr {
+            organization_id: org,
+            tenant_id: Uuid::new_v4(),
+            parent_ca_id: parent.id,
+            csr_pem: support::rsa_csr(2048, "Weak Tenant CA"),
+            validity_days: 365,
+        })
+        .await
+        .expect_err("a 2048-bit key must not be signed as a CA");
+    assert!(
+        matches!(err, axiam_core::error::AxiamError::Validation { .. }),
+        "got {err:?}"
+    );
+    assert_eq!(
+        server.received_requests().await.unwrap().len(),
+        before,
+        "Vault must not be asked"
     );
 }

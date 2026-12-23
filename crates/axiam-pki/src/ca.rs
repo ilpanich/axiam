@@ -611,8 +611,11 @@ impl<R: CaCertificateRepository> CaService<R> {
 
         // Parsed here rather than inside the signing task so that a malformed
         // CSR — by far the likeliest failure on this endpoint — is a 400 naming
-        // the request, not a 500 out of a custodian.
-        let csr_subject = csr_common_name(&input.csr_pem)?;
+        // the request, not a 500 out of a custodian. The key meets the same
+        // rules as on the leaf path, ahead of either custody path.
+        let facts = inspect_csr(&input.csr_pem)?;
+        check_csr_modulus(&facts)?;
+        let csr_subject = facts.common_name;
 
         let ca_id = Uuid::new_v4();
         let parent_store = self.custodians.store_for(parent.key_custody)?;
@@ -685,7 +688,7 @@ impl<R: CaCertificateRepository> CaService<R> {
 
                 // The request's own signature — the only proof that whoever
                 // sent it holds the matching private key — was verified by
-                // `inspect_csr` (through `csr_common_name`) on these bytes.
+                // `inspect_csr` on these bytes.
                 // Only the public key is taken from it.
                 let public_key = csr_public_key(&csr_pem)?;
                 // Everything the request asked to be, overwritten by what AXIAM
@@ -1705,6 +1708,30 @@ pub(crate) fn inspect_csr(pem: &str) -> AxiamResult<CsrFacts> {
     })
 }
 
+/// The minimum RSA modulus AXIAM will sign a certificate over, in bits.
+///
+/// Stated here rather than inferred from [`KeyAlgorithm::Rsa4096`]'s name,
+/// because that variant is a label and not a measurement:
+/// [`parse_ca_certificate`] maps *any* RSA OID onto it, deliberately, so that an
+/// imported root of some other size is still a usable root. A path that enforces
+/// a floor cannot reuse that mapping, and an RSA-2048 CSR signed and then
+/// recorded as `Rsa4096` is the exact shape of T-96.
+pub(crate) const MIN_CSR_RSA_MODULUS_BITS: usize = 4096;
+
+/// Refuse an RSA key below [`MIN_CSR_RSA_MODULUS_BITS`], on every CSR path.
+pub(crate) fn check_csr_modulus(facts: &CsrFacts) -> AxiamResult<()> {
+    match facts.rsa_modulus_bits {
+        Some(bits) if bits < MIN_CSR_RSA_MODULUS_BITS => Err(AxiamError::Validation {
+            message: format!(
+                "the certificate signing request carries an RSA key with a {bits}-bit \
+                 modulus; AXIAM signs Ed25519 keys and RSA keys of at least \
+                 {MIN_CSR_RSA_MODULUS_BITS} bits"
+            ),
+        }),
+        _ => Ok(()),
+    }
+}
+
 /// A CSR's public key, as rcgen signs over it: its SubjectPublicKeyInfo,
 /// byte for byte.
 ///
@@ -1726,15 +1753,6 @@ pub(crate) fn csr_public_key(pem: &str) -> AxiamResult<rcgen::SubjectPublicKeyIn
             .map_err(|e| refused(e.to_string()))?;
     rcgen::SubjectPublicKeyInfo::from_der(csr.certification_request_info.subject_pki.raw)
         .map_err(|e| refused(e.to_string()))
-}
-
-/// The common name a CSR asks for, with its signature verified.
-///
-/// A thin reading of [`inspect_csr`], kept because the intermediate path wants
-/// only this one fact. The verification is the shared part, and sharing it is
-/// the point: two possession checks are two places for one to be forgotten.
-fn csr_common_name(pem: &str) -> AxiamResult<String> {
-    Ok(inspect_csr(pem)?.common_name)
 }
 
 /// RFC 5480 `id-ecPublicKey`.

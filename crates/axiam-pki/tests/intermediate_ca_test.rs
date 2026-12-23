@@ -544,3 +544,30 @@ async fn a_multi_rdn_subject_is_refused() {
         "expected a validation error naming the rule, got {err:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// H-109: the leaf path's modulus floor, on a CSR signed as a CA
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn an_rsa_2048_csr_is_refused_as_a_tenant_signing_ca() {
+    let svc = setup().await;
+    let org_id = Uuid::new_v4();
+    let parent = root_ca(&svc, org_id, 3650).await;
+
+    let err = svc
+        .sign_intermediate_csr(SignIntermediateCsr {
+            organization_id: org_id,
+            tenant_id: Uuid::new_v4(),
+            parent_ca_id: parent.id,
+            csr_pem: support::rsa_csr(2048, "Weak Tenant CA"),
+            validity_days: 365,
+        })
+        .await
+        .expect_err("a 2048-bit key must not be signed as a CA");
+    assert!(
+        matches!(&err, axiam_core::error::AxiamError::Validation { message }
+            if message.contains("2048-bit") && message.contains("4096")),
+        "got {err:?}"
+    );
+}

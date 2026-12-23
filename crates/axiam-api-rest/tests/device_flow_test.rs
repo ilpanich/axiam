@@ -1699,8 +1699,7 @@ async fn a_fapi2_device_client_must_meet_the_profile_at_the_poll() {
                     axiam_federation::jwks_cache::JwksCache::new(),
                     reqwest::Client::new(),
                     axiam_db::repository::SurrealProofReplayRepository::new(f.db.clone()),
-                    ISSUER.into(),
-                    vec![format!("{ISSUER}/oauth2/token")],
+                    f.auth.clone(),
                 ),
             ));
     let app = test_app_with_state!(f, state);

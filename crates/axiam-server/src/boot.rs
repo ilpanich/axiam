@@ -1527,14 +1527,9 @@ where
             (*jwks_cache).clone(),
             http_client.clone(),
             proof_replay_repo.clone(),
-            config.auth.oauth2_issuer_url.clone(),
-            // The token endpoint, for clients following OIDC Core §9 rather
-            // than RFC 7523. A FAPI 2.0 client is held to the issuer alone —
-            // `JwksAssertionVerifier` decides that from the client's profile.
-            vec![format!(
-                "{}/oauth2/token",
-                config.auth.oauth2_issuer_url.trim_end_matches('/')
-            )],
+            // Its issuers, which discovery publishes from the same
+            // configuration, per-tenant ones included.
+            config.auth.clone(),
         ),
     ));
 

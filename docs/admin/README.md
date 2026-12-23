@@ -376,11 +376,12 @@ A tenant deletion is **tombstone, then purge** (#523; GDPR Art. 17):
 Until the purge has run, the deleted tenant's **slug stays taken**: creating a
 tenant with the same slug answers `409`. Wait one cleanup interval and retry.
 
-A service account's access token carries no session, so it is not revoked by
-the deletion; it runs out within its lifetime (15 minutes by default), and the
-purge removes the account itself. The same holds for a user's access token on
-gRPC unless `AXIAM__GRPC__STRICT_REVOCATION=true`, since only then does gRPC
-re-check the session.
+The tenant's access tokens stop working with the deletion, a service account's
+and an OAuth2 client's included: REST and gRPC both read the tenant on every
+request and refuse a token whose tenant is no longer stored, whatever
+`AXIAM__GRPC__STRICT_REVOCATION` says. The purge removes the accounts
+themselves. A service that verifies tokens offline, without asking AXIAM, still
+accepts one until it expires (15 minutes by default).
 
 **Upgrading from a version before #523.** Earlier versions removed only the
 tenant record and left the rest. On its first run after the upgrade, and once

@@ -962,6 +962,7 @@ impl std::fmt::Debug for SignIntermediateCsrRequest {
          body = GeneratedCaCertificate),
         (status = 400, description = "The parent CA is revoked, expired, holds no key, \
                                       or is itself a tenant signing CA"),
+        (status = 404, description = "The organization has no such tenant, or no such parent CA"),
     ),
     security(("bearer" = []))
 )]
@@ -1038,6 +1039,7 @@ pub async fn generate_intermediate<C: Connection + Clone>(
                                       an `O` other than the organization's name or an `OU` \
                                       other than the tenant's name (under other parents those \
                                       are dropped), or the parent CA cannot sign"),
+        (status = 404, description = "The organization has no such tenant, or no such parent CA"),
     ),
     security(("bearer" = []))
 )]
@@ -1108,6 +1110,7 @@ pub async fn sign_intermediate_csr<C: Connection + Clone>(
         (status = 403, description = "The path names another organization, or a tenant other \
                                       than the caller's own that the caller, an \
                                       organization-level principal, does not reach"),
+        (status = 404, description = "The organization has no such tenant"),
     ),
     security(("bearer" = []))
 )]

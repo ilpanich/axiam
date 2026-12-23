@@ -17,7 +17,7 @@ rather than hand-editing generated code.
 | Proto file | Service | RPCs |
 |---|---|---|
 | [`proto/axiam/v1/authorization.proto`](../../proto/axiam/v1/authorization.proto) | `AuthorizationService` | `CheckAccess` (single access check), `BatchCheckAccess` (multiple checks in one round-trip) |
-| [`proto/axiam/v1/token.proto`](../../proto/axiam/v1/token.proto) | `TokenService` | `ValidateToken` (signature + expiry), `IntrospectToken` (RFC 7662-style full claims; inactive once the user account it names may no longer sign in, #520) |
+| [`proto/axiam/v1/token.proto`](../../proto/axiam/v1/token.proto) | `TokenService` | `ValidateToken` (signature, expiry, audience and tenant only: it checks neither the session nor whether the account or client behind the token was disabled or deleted), `IntrospectToken` (RFC 7662-style full claims; inactive once its session is revoked, or the user, service account or client it names may no longer act, #520, H-026) |
 | [`proto/axiam/v1/user.proto`](../../proto/axiam/v1/user.proto) | `UserService` | `GetUser` (lookup by ID), `ValidateCredentials` (username/email + password check, no token issued) |
 
 All request/response messages are tenant-scoped (`tenant_id` on every

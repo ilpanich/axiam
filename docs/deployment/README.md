@@ -1890,7 +1890,9 @@ What it does and does not do:
 * Every write through the owning repository — suspending or deleting a tenant,
   updating, deleting or re-keying a client, changing, locking or deleting an
   account, disabling or deleting a service account — drops the entry in the same call, so on a **single replica** it
-  takes effect on the next request.
+  normally takes effect on the next request. The bound is the cache lifetime
+  (`AXIAM__DB__RECORD_CACHE_TTL_SECS`): a request that read the record just
+  before the write may still serve it that long.
 
 > **⚠ Multi-replica caveat — the same 5 s as the other caches.** A change made
 > on another replica, or outside the owning repository (a restore, a direct

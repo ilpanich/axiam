@@ -31,7 +31,9 @@
 //! `AXIAM__DB__RECORD_CACHE_TTL_SECS`; `0` turns the caches off). Every write
 //! method of the repository that owns a record drops it from the cache in the
 //! same call, so on a **single replica** a suspension, a deactivation or a
-//! secret rotation through the API takes effect on the next request. A write
+//! secret rotation through the API normally takes effect on the next request,
+//! and in any case within the TTL: a read that began before the write may put
+//! the record it read back into the cache. A write
 //! made on **another replica**, or outside the owning repository, reaches this
 //! one within the TTL — the same bound, and the same decision
 //! (`claude_dev/db-query-optimization.md` §8.5), as the session-validation and

@@ -277,7 +277,7 @@ export const INTEGRATE_PAGES: DocPage[] = [
             "`BatchCheckAccess`",
             "Several checks in one round trip; results preserve input order.",
           ],
-          ["TokenService", "`ValidateToken`", "Signature, expiry and tenant. Returns `cnf` and `token_type`."],
+          ["TokenService", "`ValidateToken`", "Signature, expiry and tenant. Returns `cnf` and `token_type`. It does not say whether the session was revoked or the account disabled; `IntrospectToken` does."],
           [
             "TokenService",
             "`IntrospectToken`",

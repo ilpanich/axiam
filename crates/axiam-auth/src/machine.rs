@@ -4,12 +4,16 @@
 //! so nothing revokes it: a disabled or deleted account's token stayed good
 //! until its `exp`. Every place that admits such a token asks here instead:
 //! the REST machine extractors, the UMA Protection API, the SSF receiver API,
-//! the gRPC listener, introspection, and the token exchange.
+//! the gRPC listener, introspection, and the token exchange. The one that does
+//! not is the gRPC `ValidateToken`, for the token it is asked about: it is a
+//! signature-and-claims check that reads nothing, so it answers `valid: true`
+//! for a disabled account's token until its `exp`. `IntrospectToken` asks.
 //!
 //! The reads go through the record caches (`axiam_db::record_cache`), so the
 //! cost is one map lookup per request and one datastore read per principal per
 //! TTL (5 s by default). A disable or delete through this replica's API drops
-//! the entry at once; another replica sees it within the TTL.
+//! the entry in the same call; it takes effect within the TTL, on this replica
+//! and on the others.
 
 use std::future::Future;
 use std::pin::Pin;

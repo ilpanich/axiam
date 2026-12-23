@@ -3815,6 +3815,9 @@ pub trait CaCertificateRepository: Send + Sync {
 
     /// Record that a CA's signing key now lives with a different custodian.
     ///
+    /// Writes only while the CA is still active, so a revocation that raced the
+    /// move wins: a `Conflict` means nothing was written (H-055).
+    ///
     /// The row is the authority on where a key is: the signing path asks the
     /// record, not the environment, which is what lets a deployment that adopts
     /// Vault keep issuing from the CAs it already had. Moving a key is therefore

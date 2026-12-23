@@ -683,10 +683,11 @@ impl<C: Connection> CaCertificateRepository for SurrealCaCertificateRepository<C
                  key_custody = $custody, \
                  key_locator = $key_locator, \
                  encrypted_private_key = $encrypted_private_key \
-                 WHERE organization_id = $org_id",
+                 WHERE organization_id = $org_id AND status = $active",
             )
             .bind(("id", id.to_string()))
             .bind(("org_id", organization_id.to_string()))
+            .bind(("active", status_str(&CertificateStatus::Active)))
             .bind(("custody", custody.to_string()))
             .bind(("key_locator", key_locator))
             .bind((
@@ -700,10 +701,13 @@ impl<C: Connection> CaCertificateRepository for SurrealCaCertificateRepository<C
             .check()
             .map_err(|e| DbError::Migration(e.to_string()))?;
         let rows: Vec<CaCertificateRow> = result.take(0).map_err(DbError::from)?;
-        let row = rows.into_iter().next().ok_or_else(|| DbError::NotFound {
-            entity: "ca_certificate".into(),
-            id: id.to_string(),
-        })?;
+        let Some(row) = rows.into_iter().next() else {
+            // Nothing matched: either no such CA, or it is no longer active.
+            self.get_by_id(organization_id, id).await?;
+            return Err(axiam_core::error::AxiamError::Conflict {
+                reason: "the CA is no longer active, so its key was not moved".into(),
+            });
+        };
 
         Ok(row.into_entry(id)?)
     }

@@ -331,3 +331,126 @@ async fn migrating_an_unknown_ca_is_not_found() {
         "expected NotFound, got {err:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// H-055: only a CA that may still sign can be moved
+// ---------------------------------------------------------------------------
+
+/// Vault writes and deletes accepted, and a database-custody CA to move.
+async fn database_ca_and_vault() -> (MockServer, Surreal<TestDb>, Uuid, Uuid) {
+    let server = MockServer::start().await;
+    mount_vault_accepts_writes(&server, "unused").await;
+    Mock::given(method("DELETE"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+    let db = setup_db().await;
+    let org = Uuid::new_v4();
+    let ca = service(&db, custodians(None, CaKeyCustody::Database))
+        .generate(new_ca(org))
+        .await
+        .unwrap()
+        .certificate;
+    (server, db, org, ca.id)
+}
+
+async fn assert_refused_and_unmoved(
+    server: &MockServer,
+    db: &Surreal<TestDb>,
+    org: Uuid,
+    id: Uuid,
+) {
+    let err = service(db, custodians(Some(server), CaKeyCustody::Vault))
+        .migrate_key_custody(org, id)
+        .await
+        .expect_err("a CA that may not sign must not get a new custodian");
+    assert!(
+        matches!(err, axiam_core::error::AxiamError::Conflict { .. }),
+        "expected Conflict, got {err:?}"
+    );
+    let row = SurrealCaCertificateRepository::new(db.clone())
+        .get_by_id(org, id)
+        .await
+        .unwrap();
+    assert_eq!(row.key_custody, CaKeyCustody::Database);
+    assert!(
+        server.received_requests().await.unwrap().is_empty(),
+        "no key may reach Vault for a CA that was refused"
+    );
+}
+
+#[tokio::test]
+async fn migrating_a_revoked_ca_is_refused() {
+    let (server, db, org, id) = database_ca_and_vault().await;
+    service(&db, custodians(None, CaKeyCustody::Database))
+        .revoke(org, id)
+        .await
+        .unwrap();
+    assert_refused_and_unmoved(&server, &db, org, id).await;
+}
+
+#[tokio::test]
+async fn migrating_an_expired_ca_is_refused() {
+    let (server, db, org, id) = database_ca_and_vault().await;
+    db.query("UPDATE type::record('ca_certificate', $id) SET not_after = time::now() - 1d")
+        .bind(("id", id.to_string()))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    assert_refused_and_unmoved(&server, &db, org, id).await;
+}
+
+/// The revocation lands between the status check and the row update: the
+/// update must lose, and the copy already written to the target is released.
+#[tokio::test]
+async fn a_ca_revoked_while_its_key_is_being_copied_is_not_moved() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path_regex(r"^/v1/secret/data/.*"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "data": { "version": 1 } }))
+                .set_delay(std::time::Duration::from_millis(500)),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+    let db = setup_db().await;
+    let org = Uuid::new_v4();
+    let database = service(&db, custodians(None, CaKeyCustody::Database));
+    let id = database.generate(new_ca(org)).await.unwrap().certificate.id;
+
+    let to_vault = service(&db, custodians(Some(&server), CaKeyCustody::Vault));
+    let (migrated, ()) = tokio::join!(to_vault.migrate_key_custody(org, id), async {
+        while server.received_requests().await.unwrap().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        database.revoke(org, id).await.unwrap();
+    });
+
+    assert!(
+        matches!(
+            migrated,
+            Err(axiam_core::error::AxiamError::Conflict { .. })
+        ),
+        "got {migrated:?}"
+    );
+    let row = SurrealCaCertificateRepository::new(db.clone())
+        .get_by_id(org, id)
+        .await
+        .unwrap();
+    assert_eq!(row.key_custody, CaKeyCustody::Database);
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.method == wiremock::http::Method::DELETE),
+        "the copy written for a CA that was revoked meanwhile must be released"
+    );
+}

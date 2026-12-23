@@ -860,6 +860,8 @@ impl<R: CaCertificateRepository> CaService<R> {
     ///
     /// # Errors
     ///
+    /// - The CA is revoked, expired or not yet valid (`Conflict`), including a
+    ///   revocation that arrives while the key is being copied.
     /// - No custodian configured, or the CA is already under the configured one.
     /// - The CA is under `external` custody: AXIAM holds no key to move.
     /// - The CA is under a custodian that will not hand its key over
@@ -871,6 +873,19 @@ impl<R: CaCertificateRepository> CaService<R> {
         id: Uuid,
     ) -> AxiamResult<CaCertificate> {
         let certificate = self.repo.get_by_id(organization_id, id).await?;
+        // H-055: a revoked or expired CA still holds a sealed key. Moving it —
+        // into Vault's PKI engine above all — would make it a live issuer.
+        // The row update below repeats the status test, so a revocation that
+        // lands after this line still wins.
+        let now = Utc::now();
+        if certificate.status != CertificateStatus::Active
+            || now < certificate.not_before
+            || now > certificate.not_after
+        {
+            return Err(AxiamError::Conflict {
+                reason: "only an active, currently valid CA can have its key moved".into(),
+            });
+        }
         let target = self.custodians.default_store()?;
 
         if certificate.key_custody == target.custody() {
@@ -924,10 +939,41 @@ impl<R: CaCertificateRepository> CaService<R> {
         // copy, which destroyed the signing key.
         let (ciphertext, locator) = split_stored(stored);
 
-        let updated = self
+        let updated = match self
             .repo
-            .update_key_custody(organization_id, id, target.custody(), locator, ciphertext)
-            .await?;
+            .update_key_custody(
+                organization_id,
+                id,
+                target.custody(),
+                locator.clone(),
+                ciphertext,
+            )
+            .await
+        {
+            Ok(updated) => updated,
+            Err(refused @ AxiamError::Conflict { .. }) => {
+                // Known not to have been written, so the copy just made at the
+                // target is an orphan — under Vault, a live one. Any other
+                // error may have applied the update, so it releases nothing.
+                let target_ref = CaKeyRef {
+                    organization_id,
+                    ca_id: id,
+                    custody: target.custody(),
+                    locator: locator.unwrap_or_default(),
+                };
+                if let Err(e) = target.delete(&target_ref).await {
+                    tracing::warn!(
+                        error = %e,
+                        %organization_id,
+                        ca_id = %id,
+                        "custody migration refused; the copy made at the new custodian \
+                         could not be released"
+                    );
+                }
+                return Err(refused);
+            }
+            Err(e) => return Err(e),
+        };
 
         if let Err(e) = source.delete(&key_ref).await {
             tracing::warn!(
@@ -999,8 +1045,10 @@ impl<R: CaCertificateRepository> CaService<R> {
         attempts: u32,
         deadline: Option<tokio::time::Instant>,
     ) -> AxiamResult<CustodianRevocation> {
-        let certificate = self.repo.get_by_id(organization_id, id).await?;
         self.repo.revoke(organization_id, id).await?;
+        // Read after the revocation: from here a custody migration can no longer
+        // move the key (H-055), so this names the custodian that holds it.
+        let certificate = self.repo.get_by_id(organization_id, id).await?;
 
         // Release custody after the revocation, and never before: the row is
         // the record of what exists, and a custodian that could not be reached
@@ -1020,9 +1068,8 @@ impl<R: CaCertificateRepository> CaService<R> {
             }
         }
 
-        // The row as read before the revocation: neither the revocation nor
-        // the release changes what the forward reads (the certificate, the
-        // custody, the parent).
+        // Neither the revocation nor the release changes what the forward reads
+        // (the certificate, the custody, the parent).
         let deadline =
             deadline.unwrap_or_else(|| tokio::time::Instant::now() + CUSTODIAN_REVOKE_BUDGET);
         Ok(forward_ca_revocation(

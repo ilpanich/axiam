@@ -3850,10 +3850,7 @@ pub async fn jwks<C: Connection + Clone>(
             .insert_header(("Cache-Control", cache_control))
             .insert_header(("ETag", etag))
             .finish(),
-        Err(e) => HttpResponse::InternalServerError().json(OAuth2ErrorResponse {
-            error: "server_error".into(),
-            error_description: e,
-        }),
+        Err(e) => build_oauth2_error_response(&OAuth2Error::ServerError(e)),
     }
 }
 

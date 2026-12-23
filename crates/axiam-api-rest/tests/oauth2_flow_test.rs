@@ -2286,6 +2286,29 @@ async fn oidc_jwks_endpoint() {
     assert!(keys[0]["kid"].is_string());
 }
 
+/// S1 gate B F7: a failure answers the generic description; what failed is for
+/// the log.
+#[actix_rt::test]
+async fn oidc_jwks_failure_says_nothing_internal() {
+    let (db, _org_id, _tenant_id) = setup_db().await;
+    let mut auth = test_auth_config();
+    auth.jwt_public_key_pem = "not a key".into();
+    let app = test_app!(db, auth);
+
+    let req = test::TestRequest::get()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri("/oauth2/jwks")
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status().as_u16(), 500);
+    let body: serde_json::Value = test::read_body_json(resp).await;
+    assert_eq!(body["error"], "server_error");
+    assert_eq!(
+        body["error_description"],
+        axiam_oauth2::error::SERVER_ERROR_DESCRIPTION
+    );
+}
+
 #[actix_rt::test]
 async fn oidc_userinfo_returns_sub() {
     let (db, org_id, tenant_id) = setup_db().await;

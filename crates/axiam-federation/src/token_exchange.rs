@@ -299,12 +299,17 @@ fn check_age(iat: Option<i64>, now: i64, max_age_secs: i64) -> Result<(), Extern
         // not silently mean "unbounded".
         return Err(ExternalSubjectError::rejected("token has no 'iat' claim"));
     };
-    if iat > now + LEEWAY_SECS as i64 {
+    if iat < 0 {
+        return Err(ExternalSubjectError::rejected(
+            "token's 'iat' claim is negative",
+        ));
+    }
+    if iat > now.saturating_add(LEEWAY_SECS as i64) {
         return Err(ExternalSubjectError::rejected(
             "token is issued in the future beyond the permitted skew",
         ));
     }
-    let age = now - iat;
+    let age = now.saturating_sub(iat);
     if age > max_age_secs {
         return Err(ExternalSubjectError::rejected(format!(
             "token is {age}s old; this provider accepts at most {max_age_secs}s"
@@ -892,6 +897,16 @@ mod tests {
     fn an_iat_in_the_future_is_refused_beyond_skew_and_tolerated_inside_it() {
         assert!(check_age(Some(1_030), 1_000, 300).is_ok(), "30s of skew");
         assert!(check_age(Some(1_200), 1_000, 300).is_err(), "200s of skew");
+    }
+
+    /// `iat` is the provider's number: no value of it may wrap into an age
+    /// that passes (S1 gate B F8).
+    #[test]
+    fn an_iat_at_the_edge_of_the_range_is_refused() {
+        for iat in [i64::MIN, i64::MIN + 1_000, -1, i64::MAX] {
+            assert!(check_age(Some(iat), 1_000, 300).is_err(), "{iat}");
+            assert!(check_age(Some(iat), 1_000, i64::MAX).is_err(), "{iat}");
+        }
     }
 
     #[test]

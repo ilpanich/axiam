@@ -103,7 +103,11 @@ pub fn check_fresh(
         return Ok(());
     };
     let leeway = Duration::seconds(crate::oidc::CLOCK_SKEW_LEEWAY_SECS as i64);
-    if upstream_auth_time + leeway < not_before {
+    // An instant too far ahead to add to is after `not_before`.
+    if upstream_auth_time
+        .checked_add_signed(leeway)
+        .is_some_and(|latest| latest < not_before)
+    {
         return Err(StaleUpstreamAuthentication {
             upstream_auth_time,
             not_before,
@@ -189,6 +193,14 @@ mod tests {
                 not_before: start,
             })
         );
+    }
+
+    /// The instant is the provider's: none may overflow (S1 gate B F14).
+    #[test]
+    fn an_instant_at_the_edge_of_the_range_is_compared_not_a_panic() {
+        let start = Some(Utc::now());
+        assert_eq!(check_fresh(start, Some(DateTime::<Utc>::MAX_UTC)), Ok(()));
+        assert!(check_fresh(start, Some(DateTime::<Utc>::MIN_UTC)).is_err());
     }
 
     /// The provider's clock is not ours: up to the leeway behind is forgiven,

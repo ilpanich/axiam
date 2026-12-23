@@ -1047,7 +1047,7 @@ pub fn auth_code_lifetime_secs(client: &OAuth2Client, configured: u64) -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use chrono::Utc;
     use uuid::Uuid;
@@ -1127,7 +1127,7 @@ mod tests {
         );
     }
 
-    fn base_client() -> OAuth2Client {
+    pub(crate) fn base_client() -> OAuth2Client {
         OAuth2Client {
             id: Uuid::new_v4(),
             tenant_id: Uuid::new_v4(),

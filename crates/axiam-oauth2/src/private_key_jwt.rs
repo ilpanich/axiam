@@ -601,7 +601,7 @@ impl<R> JwksAssertionVerifier<R> {
 /// H-014 — whether `issuer` can name this server in an assertion's `aud`: an
 /// absolute `http(s)` URL. An empty or relative value would make `""` or
 /// `/oauth2/token` an acceptable audience, the same on every deployment.
-fn is_usable_issuer(issuer: &str) -> bool {
+pub(crate) fn is_usable_issuer(issuer: &str) -> bool {
     url::Url::parse(issuer).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.has_host())
 }
 

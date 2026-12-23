@@ -264,6 +264,26 @@ pub trait TenantRepository: Send + Sync {
 
 pub trait UserRepository: Send + Sync {
     fn create(&self, input: CreateUser) -> impl Future<Output = AxiamResult<User>> + Send;
+
+    /// [`Self::create`] under an id the caller generated with
+    /// [`new_id`](crate::id::new_id).
+    ///
+    /// For just-in-time provisioning on the external token exchange, which
+    /// names the account to a `login.post_auth` reactor before it creates it
+    /// (H-153). The default implementation refuses, so a test double that
+    /// never provisions this way needs nothing new.
+    fn create_with_id(
+        &self,
+        _id: Uuid,
+        _input: CreateUser,
+    ) -> impl Future<Output = AxiamResult<User>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "this user repository does not create an account under a given id".into(),
+            ))
+        }
+    }
+
     fn get_by_id(
         &self,
         tenant_id: Uuid,

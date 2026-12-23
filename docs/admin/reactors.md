@@ -79,9 +79,20 @@ What is **not** hooked today, so a reactor must not be relied on there:
 - The mTLS certificate device sign-in runs **no reactor at all** — neither
   `login.post_auth` nor `token.pre_issue`. A deny-list reactor does not stop a
   device that presents a valid client certificate.
-- On the external token exchange, a just-in-time provisioned account is
-  created **before** `login.post_auth` runs, so a veto refuses the token but
+- `user.pre_create` runs on `POST /api/v1/users` only. An account created just
+  in time, by a federated sign-in (SAML, OIDC, OAuth2, native), a directory
+  sign-in or an external token exchange, does not fire it.
+- On a first **SAML, OIDC, OAuth2 or native** sign-in, the just-in-time account
+  is created **before** `login.post_auth` runs, so a veto refuses the sign-in but
   leaves the new account in place.
+
+On the **external token exchange** the order is the other one: `login.post_auth`
+runs first, and a veto, a `require_mfa` answer or a `fail_closed` timeout leaves
+neither an account nor a link. The payload has its usual shape; `user_id` and
+`username` are the ones the account is then created under. So a `user_id` that
+is not yet a user means a first exchange, and a refused one is asked about again
+under another id: key a deny list on `username`, or on the client's address, not
+on that id.
 
 On both token-exchange paths the event's `ip_address` (and `user_agent`) is
 the **exchanging backend's** — the client that called `/oauth2/token` — not the

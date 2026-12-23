@@ -682,7 +682,10 @@ pub(crate) fn user_in_tenant_from_rows(
 
 impl<C: Connection> UserRepository for SurrealUserRepository<C> {
     async fn create(&self, input: CreateUser) -> AxiamResult<User> {
-        let id = new_id();
+        self.create_with_id(new_id(), input).await
+    }
+
+    async fn create_with_id(&self, id: Uuid, input: CreateUser) -> AxiamResult<User> {
         let id_str = id.to_string();
         let tenant_id_str = input.tenant_id.to_string();
 

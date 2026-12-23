@@ -22,11 +22,12 @@
 //! provisioning path. Re-implementing any of them next to the token endpoint
 //! would create a second place where "which user is this" can be answered, and
 //! the two would drift. The exchange path resolves subjects through the *same*
-//! [`OidcFederationService::provision_or_link_user`] a browser login uses.
+//! `provision_or_link_identity` a browser login uses.
 
 use axiam_core::error::AxiamError;
 use axiam_core::models::federation::{FederationConfig, SubjectMapping};
-use axiam_core::models::user::UserStatus;
+use axiam_core::models::federation_claims::MappedIdentity;
+use axiam_core::models::user::{User, UserStatus};
 use axiam_core::repository::{
     FederationConfigRepository, FederationLinkRepository, UserRepository,
 };
@@ -53,7 +54,6 @@ const LEEWAY_SECS: u64 = crate::oidc::CLOCK_SKEW_LEEWAY_SECS;
 #[derive(Debug, Clone, Deserialize)]
 struct ExternalClaims {
     sub: String,
-    iss: Option<String>,
     aud: Option<serde_json::Value>,
     exp: Option<i64>,
     iat: Option<i64>,
@@ -94,9 +94,11 @@ pub struct ExternalSubject {
     pub username: String,
     /// Whether the resolved user has MFA enrolled, for the same payload.
     pub mfa_enabled: bool,
-    /// True when this call created the AXIAM user. The only record that a
-    /// partner's IdP provisioned a local identity.
-    pub newly_provisioned: bool,
+    /// False when the provider provisions on first sight and this subject has
+    /// no account yet. `user_id` and `username` are then the ones
+    /// [`OidcFederationService::provision_external_subject`] would create it
+    /// under; nothing has been written.
+    pub account_exists: bool,
     /// AXIAM scope names the provider's `scope_map` produced. A **candidate**
     /// set: the client registration and the RBAC engine still have to agree.
     pub candidate_scopes: Vec<String>,
@@ -104,6 +106,18 @@ pub struct ExternalSubject {
     pub subject_exp: i64,
     /// Per-provider ceiling on the issued token's lifetime, if configured.
     pub max_lifetime_secs: Option<i64>,
+}
+
+/// The account an external subject resolved to when it had none before.
+#[derive(Debug, Clone)]
+pub struct ProvisionedSubject {
+    pub user_id: Uuid,
+    pub username: String,
+    pub mfa_enabled: bool,
+    /// True when this call created the AXIAM user, false when another request
+    /// had done so meanwhile. The only record that a partner's IdP provisioned
+    /// a local identity.
+    pub newly_provisioned: bool,
 }
 
 /// Why an external subject token was refused.
@@ -318,8 +332,30 @@ fn check_age(iat: Option<i64>, now: i64, max_age_secs: i64) -> Result<(), Extern
     Ok(())
 }
 
+/// A suspended, locked or anonymized user is not resurrected by a partner's
+/// token.
+///
+/// **`PendingVerification` is allowed here, and that is not laxity.**
+/// `UserRepository::create` writes that status for every new row, and the
+/// federation provisioning path (`provision_new_user`) never moves a federated
+/// user off it — there is nothing for AXIAM to verify, since a federated user
+/// has no usable password and a synthetic email address. Every user who logged
+/// in through this provider's browser flow is therefore `PendingVerification`
+/// for life. Requiring `Active` would refuse exactly the population X4 exists
+/// to serve, while stopping nobody: the states that mean "this account must not
+/// be used" are the ones refused below.
+fn account_usable(user: &User) -> Result<(), ExternalSubjectError> {
+    match user.status {
+        UserStatus::Active | UserStatus::PendingVerification => Ok(()),
+        UserStatus::Locked
+        | UserStatus::Inactive
+        | UserStatus::Anonymized
+        | UserStatus::Deleted => Err(ExternalSubjectError::UserNotActive),
+    }
+}
+
 // ---------------------------------------------------------------------------
-// The service method
+// The service methods
 // ---------------------------------------------------------------------------
 
 impl<FC, FL, UR> OidcFederationService<FC, FL, UR>
@@ -329,6 +365,7 @@ where
     UR: UserRepository,
 {
     /// Verify an external IdP's token and resolve it to an AXIAM subject.
+    /// Writes nothing.
     ///
     /// The pipeline order is normative and is reproduced in the design doc's
     /// §"Validation pipeline". Two orderings in particular are load-bearing:
@@ -467,95 +504,41 @@ where
         }
 
         // --- 4. Which AXIAM user? -------------------------------------------
-        let user_id;
-        let newly_provisioned;
-        match trust.subject_mapping {
-            SubjectMapping::LinkedOnly => {
-                let link = self
-                    .federation_link_repo_ref()
-                    .get_by_external_subject(tenant_id, config.id, &claims.sub)
+        //
+        // Reading only. An identity with no account yet is answered with the
+        // account it *would* get, and [`Self::provision_external_subject`]
+        // creates it once the caller's `login.post_auth` gate has let that
+        // sign-in pass (H-153): a veto must leave nothing behind.
+        let link = match self
+            .federation_link_repo_ref()
+            .get_by_external_subject(tenant_id, config.id, &claims.sub)
+            .await
+        {
+            Ok(link) => Some(link),
+            Err(AxiamError::NotFound { .. }) => None,
+            Err(other) => return Err(ExternalSubjectError::Server(other.to_string())),
+        };
+        let (user_id, username, mfa_enabled, account_exists) = match link {
+            Some(link) => {
+                let user = self
+                    .user_repo_ref()
+                    .get_by_id(tenant_id, link.user_id)
                     .await
                     .map_err(|e| match e {
                         AxiamError::NotFound { .. } => ExternalSubjectError::SubjectNotLinked,
                         other => ExternalSubjectError::Server(other.to_string()),
                     })?;
-                user_id = link.user_id;
-                newly_provisioned = false;
+                account_usable(&user)?;
+                (user.id, user.username, user.mfa_enabled, true)
             }
-            SubjectMapping::JitProvision => {
-                // Deliberately the *same* function a browser login uses, so a
-                // partner token and an interactive login can never disagree
-                // about which AXIAM user an `(issuer, sub)` pair means.
-                let resolved = self
-                    .provision_or_link_user(
-                        tenant_id,
-                        config.id,
-                        &crate::oidc::IdTokenClaims {
-                            sub: claims.sub.clone(),
-                            iss: claims.iss.clone(),
-                            aud: claims.aud.clone(),
-                            exp: claims.exp.map(|v| v as u64),
-                            iat: claims.iat.map(|v| v as u64),
-                            email: None,
-                            email_verified: None,
-                            name: None,
-                            nonce: None,
-                            // X7.2: token exchange (RFC 8693) is not an
-                            // interactive authentication and issues no
-                            // session, so there is no authentication instant
-                            // to carry.
-                            auth_time: None,
-                        },
-                    )
-                    .await
-                    .map_err(|e| ExternalSubjectError::Server(e.to_string()))?;
-                user_id = resolved.user.id;
-                newly_provisioned = resolved.newly_provisioned;
-                if newly_provisioned {
-                    info!(
-                        target: "axiam::audit",
-                        event = "federation.jit_provision",
-                        tenant_id = %tenant_id,
-                        provider = %config.provider,
-                        user_id = %user_id,
-                        source = "token_exchange",
-                        "JIT-provisioned an AXIAM user from an external subject token"
-                    );
-                }
-            }
-        }
-
-        // A suspended, locked or anonymized user is not resurrected by a
-        // partner's token. Checked after resolution rather than folded into it
-        // so a JIT-provisioned user goes through the identical gate.
-        //
-        // **`PendingVerification` is allowed here, and that is not laxity.**
-        // `UserRepository::create` writes that status for every new row, and
-        // the federation provisioning path (`provision_new_user`) never moves
-        // a federated user off it — there is nothing for AXIAM to verify,
-        // since a federated user has no usable password and a synthetic email
-        // address. Every user who logged in through this provider's browser
-        // flow is therefore `PendingVerification` for life. Requiring `Active`
-        // would refuse exactly the population X4 exists to serve, while
-        // stopping nobody: the states that mean "this account must not be
-        // used" are the three refused below.
-        let user = self
-            .user_repo_ref()
-            .get_by_id(tenant_id, user_id)
-            .await
-            .map_err(|e| match e {
-                AxiamError::NotFound { .. } => ExternalSubjectError::SubjectNotLinked,
-                other => ExternalSubjectError::Server(other.to_string()),
-            })?;
-        match user.status {
-            UserStatus::Active | UserStatus::PendingVerification => {}
-            UserStatus::Locked
-            | UserStatus::Inactive
-            | UserStatus::Anonymized
-            | UserStatus::Deleted => {
-                return Err(ExternalSubjectError::UserNotActive);
-            }
-        }
+            None if trust.subject_mapping == SubjectMapping::JitProvision => (
+                axiam_core::id::new_id(),
+                crate::oidc::unmapped_username(config.id, &claims.sub),
+                false,
+                false,
+            ),
+            None => return Err(ExternalSubjectError::SubjectNotLinked),
+        };
 
         // --- 5. What may the provider's assertions map onto? ----------------
         let candidate_scopes = trust.map_scopes(&asserted_values(&claims));
@@ -566,12 +549,64 @@ where
             provider_name: config.provider.clone(),
             external_subject: claims.sub,
             user_id,
-            username: user.username.clone(),
-            mfa_enabled: user.mfa_enabled,
-            newly_provisioned,
+            username,
+            mfa_enabled,
+            account_exists,
             candidate_scopes,
             subject_exp,
             max_lifetime_secs: trust.max_lifetime_secs,
+        })
+    }
+
+    /// Create the account of a subject [`Self::verify_external_subject_token`]
+    /// answered with `account_exists: false`, under the `user_id` it named.
+    ///
+    /// Another exchange, or a browser login, may have provisioned the same
+    /// identity since the token was verified. Its account is then the answer,
+    /// with `newly_provisioned: false` and another `user_id`: the caller must
+    /// judge that account itself, not reuse a verdict on the one it asked for.
+    pub async fn provision_external_subject(
+        &self,
+        tenant_id: Uuid,
+        provider_id: Uuid,
+        external_subject: &str,
+        user_id: Uuid,
+    ) -> Result<ProvisionedSubject, ExternalSubjectError> {
+        // The standard mapping of a token that carries nothing but `sub`.
+        let identity = MappedIdentity {
+            external_subject: external_subject.to_owned(),
+            username: None,
+            email: None,
+            email_verified: false,
+            display_name: None,
+        };
+        let provision =
+            || self.provision_or_link_identity_as(tenant_id, provider_id, &identity, Some(user_id));
+        let resolved = match provision().await {
+            // The synthetic address is this identity's own, so a conflict on it
+            // is another request that has just created the account; its link is
+            // written next. Look once more.
+            Err(FederationError::ProvisioningConflict(_)) => provision().await,
+            other => other,
+        }?;
+        let user = resolved.user;
+        account_usable(&user)?;
+        if resolved.newly_provisioned {
+            info!(
+                target: "axiam::audit",
+                event = "federation.jit_provision",
+                tenant_id = %tenant_id,
+                federation_config_id = %provider_id,
+                user_id = %user.id,
+                source = "token_exchange",
+                "JIT-provisioned an AXIAM user from an external subject token"
+            );
+        }
+        Ok(ProvisionedSubject {
+            user_id: user.id,
+            username: user.username,
+            mfa_enabled: user.mfa_enabled,
+            newly_provisioned: resolved.newly_provisioned,
         })
     }
 
@@ -642,7 +677,6 @@ mod tests {
     fn claims() -> ExternalClaims {
         ExternalClaims {
             sub: "partner-user-1".into(),
-            iss: Some("https://partner.example".into()),
             aud: Some(json!("https://api.axiam.example")),
             exp: Some(0),
             iat: Some(0),

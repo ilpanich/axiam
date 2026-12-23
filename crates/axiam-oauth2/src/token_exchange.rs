@@ -187,7 +187,10 @@ pub struct ResolvedExternalSubject {
     pub username: String,
     /// Whether the resolved user has MFA enrolled, for the same payload.
     pub mfa_enabled: bool,
-    pub newly_provisioned: bool,
+    /// False when the subject has no account yet. `user_id` and `username` are
+    /// then the ones [`ExternalSubjectResolver::provision`] would create it
+    /// under.
+    pub account_exists: bool,
     /// AXIAM scope names the provider's `scope_map` produced.
     ///
     /// A **candidate** set and nothing more. Names in here have been agreed by
@@ -221,8 +224,19 @@ impl ExternalSubjectRejection {
     }
 }
 
+/// The account behind an external subject that had none before (H-153).
+#[derive(Debug, Clone)]
+pub struct ProvisionedAccount {
+    pub user_id: Uuid,
+    pub username: String,
+    pub mfa_enabled: bool,
+    /// False when another request provisioned the identity meanwhile.
+    pub newly_provisioned: bool,
+}
+
 /// Resolves an external IdP's token to an AXIAM subject (X4).
 pub trait ExternalSubjectResolver: Send + Sync {
+    /// Verify `subject_token` and name its subject. Writes nothing.
     fn resolve<'a>(
         &'a self,
         tenant_id: Uuid,
@@ -233,6 +247,16 @@ pub trait ExternalSubjectResolver: Send + Sync {
                 + Send
                 + 'a,
         >,
+    >;
+
+    /// Create the account of a subject [`Self::resolve`] answered with
+    /// `account_exists: false`, or answer the one that exists by now.
+    fn provision<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        subject: &'a ResolvedExternalSubject,
+    ) -> Pin<
+        Box<dyn Future<Output = Result<ProvisionedAccount, ExternalSubjectRejection>> + Send + 'a>,
     >;
 }
 
@@ -1226,21 +1250,45 @@ where
             ));
         }
 
-        let external = resolver
+        let mut external = resolver
             .resolve(tenant_id, &req.subject_token)
             .await
-            .map_err(|e| match e {
-                ExternalSubjectRejection::IssuerNotTrusted => {
-                    OAuth2Error::InvalidGrant(ISSUER_NOT_TRUSTED.into())
-                }
-                // The precise reason goes to the audit record, not to the
-                // wire: which of a dozen checks refused a token is a map of
-                // our validation order, drawn one request at a time.
-                ExternalSubjectRejection::Rejected(_) => {
-                    OAuth2Error::InvalidGrant("subject token is not valid".into())
-                }
-                ExternalSubjectRejection::Server(m) => OAuth2Error::ServerError(m),
-            })?;
+            .map_err(external_refusal)?;
+
+        let tenant = self
+            .tenant_repo
+            .get_by_id(tenant_id)
+            .await
+            .map_err(|e| OAuth2Error::ServerError(e.to_string()))?;
+        // SA-13 (N16, D-3): the tenant is in hand; a suspended one issues
+        // nothing (the client's authentication refused it already).
+        if !axiam_core::models::tenant::tenant_accepts_principals(&tenant) {
+            return Err(OAuth2Error::TenantSuspended);
+        }
+
+        // H-153: a subject with no account yet is judged before it gets one, so
+        // a `login.post_auth` veto, or a `fail_closed` reactor that times out,
+        // leaves nothing behind. The payload names the account as it will be
+        // created: its real id and username.
+        let mut newly_provisioned = false;
+        let mut sign_in_allowed = false;
+        if !external.account_exists {
+            self.external_sign_in_verdict(&tenant, client, &external, origin)
+                .await?;
+            let account = resolver
+                .provision(tenant_id, &external)
+                .await
+                .map_err(external_refusal)?;
+            // Another request may have provisioned the identity while the
+            // reactor was deciding. The verdict was about an account that then
+            // never came to exist, so the one that does is judged below.
+            sign_in_allowed =
+                account.user_id == external.user_id && account.username == external.username;
+            newly_provisioned = account.newly_provisioned;
+            external.user_id = account.user_id;
+            external.username = account.username;
+            external.mfa_enabled = account.mfa_enabled;
+        }
 
         // --- scopes: four gates, and the partner's token is not one of them --
         //
@@ -1360,50 +1408,11 @@ where
         }
 
         // --- issue --------------------------------------------------------------
-        let tenant = self
-            .tenant_repo
-            .get_by_id(tenant_id)
-            .await
-            .map_err(|e| OAuth2Error::ServerError(e.to_string()))?;
-        // SA-13 (N16, D-3): the tenant is in hand; a suspended one issues
-        // nothing (the client's authentication refused it already).
-        if !axiam_core::models::tenant::tenant_accepts_principals(&tenant) {
-            return Err(OAuth2Error::TenantSuspended);
+        // The sign-in gate, for a subject whose account existed already.
+        if !sign_in_allowed {
+            self.external_sign_in_verdict(&tenant, client, &external, origin)
+                .await?;
         }
-
-        // X1 / SB-18 (N17, D-3) — the partner's token is the credential and the
-        // resolved user is who it signs in, so this is a sign-in door and
-        // `login.post_auth` fires: after the credentials verify (the partner's
-        // signature, audience and age, and the link or JIT provisioning, all
-        // above) and before any token exists. It is the same verdict function
-        // the SAML, OIDC, passkey and native-grant doors use (SEC-095), so a
-        // `require_mfa` this one-round-trip grant cannot perform is refused
-        // rather than dropped. A veto is the generic `invalid_grant` the
-        // partner-token refusals already are, so it tells the caller nothing a
-        // bad token would not.
-        axiam_auth::service::federated_login_post_auth_verdict(
-            &self.reactor_gate,
-            tenant_id,
-            tenant.organization_id,
-            external.user_id,
-            &external.username,
-            external.mfa_enabled,
-            origin.ip_address.as_deref(),
-            origin.user_agent.as_deref(),
-        )
-        .await
-        .map_err(|e| {
-            tracing::info!(
-                target: "axiam::audit",
-                event = "oauth2.token_exchange.reactor_refused",
-                tenant_id = %tenant_id,
-                client_id = %client.client_id,
-                user_id = %external.user_id,
-                error = %e,
-                "external token exchange refused by a login.post_auth reactor"
-            );
-            OAuth2Error::InvalidGrant("subject token is not valid".into())
-        })?;
         // ... and `token.pre_issue`, the hook every grant that mints an access
         // token goes through.
         let ext = crate::token::run_pre_issue_gate(
@@ -1472,9 +1481,69 @@ where
                 provider_id: external.provider_id,
                 provider_name: external.provider_name,
                 external_subject: external.external_subject,
-                newly_provisioned: external.newly_provisioned,
+                newly_provisioned,
             }),
         })
+    }
+
+    /// X1 / SB-18 (N17, D-3) — `login.post_auth` on the external exchange.
+    ///
+    /// The partner's token is the credential and the resolved user is who it
+    /// signs in, so this is a sign-in door: the event fires after the
+    /// credentials verify (the partner's signature, audience and age, and the
+    /// link) and before an account is provisioned (H-153) or a token exists. It
+    /// is the same verdict function the SAML, OIDC, passkey and native-grant
+    /// doors use (SEC-095), so a `require_mfa` this one-round-trip grant cannot
+    /// perform is refused rather than dropped. A veto is the generic
+    /// `invalid_grant` the partner-token refusals already are, so it tells the
+    /// caller nothing a bad token would not.
+    async fn external_sign_in_verdict(
+        &self,
+        tenant: &axiam_core::models::tenant::Tenant,
+        client: &OAuth2Client,
+        external: &ResolvedExternalSubject,
+        origin: &ExchangeOrigin,
+    ) -> Result<(), OAuth2Error> {
+        axiam_auth::service::federated_login_post_auth_verdict(
+            &self.reactor_gate,
+            tenant.id,
+            tenant.organization_id,
+            external.user_id,
+            &external.username,
+            external.mfa_enabled,
+            origin.ip_address.as_deref(),
+            origin.user_agent.as_deref(),
+        )
+        .await
+        .map_err(|e| {
+            tracing::info!(
+                target: "axiam::audit",
+                event = "oauth2.token_exchange.reactor_refused",
+                tenant_id = %tenant.id,
+                client_id = %client.client_id,
+                user_id = %external.user_id,
+                account_exists = external.account_exists,
+                error = %e,
+                "external token exchange refused by a login.post_auth reactor"
+            );
+            OAuth2Error::InvalidGrant("subject token is not valid".into())
+        })
+    }
+}
+
+/// The wire answer to an external subject's refusal.
+fn external_refusal(e: ExternalSubjectRejection) -> OAuth2Error {
+    match e {
+        ExternalSubjectRejection::IssuerNotTrusted => {
+            OAuth2Error::InvalidGrant(ISSUER_NOT_TRUSTED.into())
+        }
+        // The precise reason is not for the wire: which of a dozen checks
+        // refused a token is a map of our validation order, drawn one request
+        // at a time.
+        ExternalSubjectRejection::Rejected(_) => {
+            OAuth2Error::InvalidGrant("subject token is not valid".into())
+        }
+        ExternalSubjectRejection::Server(m) => OAuth2Error::ServerError(m),
     }
 }
 
@@ -1801,6 +1870,20 @@ mod tests {
                 let outcome = self.outcome.clone();
                 Box::pin(async move { outcome })
             }
+
+            fn provision<'a>(
+                &'a self,
+                _tenant_id: Uuid,
+                _subject: &'a ResolvedExternalSubject,
+            ) -> Pin<
+                Box<
+                    dyn Future<Output = Result<ProvisionedAccount, ExternalSubjectRejection>>
+                        + Send
+                        + 'a,
+                >,
+            > {
+                unreachable!("every stubbed subject has an account")
+            }
         }
 
         /// An authority that holds exactly the scopes it was told to.
@@ -1853,7 +1936,7 @@ mod tests {
                 user_id: Uuid::new_v4(),
                 username: "partner-user".into(),
                 mfa_enabled: false,
-                newly_provisioned: false,
+                account_exists: true,
                 candidate_scopes: candidates.iter().map(|s| (*s).to_string()).collect(),
                 subject_exp: Utc::now().timestamp() + 600,
                 max_lifetime_secs: None,

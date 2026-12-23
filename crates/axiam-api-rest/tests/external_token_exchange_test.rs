@@ -1280,3 +1280,242 @@ async fn an_allowing_gate_lets_the_external_exchange_through_and_enriches_it() {
     assert_eq!(claims["ext"]["region"], "eu", "{claims:?}");
     assert_eq!(claims["sub"], f.user_id.to_string());
 }
+
+// ===========================================================================
+// H-153 — a login.post_auth veto leaves no account behind
+// ===========================================================================
+
+/// The provider provisions, and the partner's subject is unknown here.
+async fn jit_fixture() -> Fixture {
+    setup(TrustSpec {
+        link_subject: false,
+        subject_mapping: SubjectMapping::JitProvision,
+        ..Default::default()
+    })
+    .await
+}
+
+/// The accounts of the fixture's tenant other than the seeded one.
+async fn provisioned_users(f: &Fixture) -> Vec<axiam_core::models::user::User> {
+    SurrealUserRepository::new(f.db.clone())
+        .list(
+            f.tenant_id,
+            axiam_core::repository::Pagination {
+                offset: 0,
+                limit: 100,
+                search: None,
+            },
+        )
+        .await
+        .unwrap()
+        .items
+        .into_iter()
+        .filter(|u| u.id != f.user_id)
+        .collect()
+}
+
+/// The id of the provider the fixture registered.
+async fn provider_id(f: &Fixture) -> Uuid {
+    SurrealFederationConfigRepository::new(f.db.clone())
+        .list_token_exchange_enabled(f.tenant_id)
+        .await
+        .unwrap()[0]
+        .id
+}
+
+/// The link of the partner's subject, if there is one.
+async fn partner_link(f: &Fixture) -> Option<axiam_core::models::federation::FederationLink> {
+    SurrealFederationLinkRepository::new(f.db.clone())
+        .get_by_external_subject(f.tenant_id, provider_id(f).await, EXTERNAL_SUBJECT)
+        .await
+        .ok()
+}
+
+/// Give `user_id` a role holding `read:orders`.
+async fn grant_read_orders(f: &Fixture, user_id: Uuid) {
+    let roles = SurrealRoleRepository::new(f.db.clone());
+    let role = roles.get_user_roles(f.tenant_id, f.user_id).await.unwrap()[0].id;
+    roles
+        .assign_to_user(f.tenant_id, user_id, role, AssignmentScope::global())
+        .await
+        .unwrap();
+}
+
+/// H-153: the reactor is asked before the account exists, so a veto (which is
+/// also what a `fail_closed` reactor that times out answers, and what a
+/// step-up demand this grant cannot honour becomes) leaves neither an account
+/// nor a link.
+#[actix_web::test]
+async fn a_vetoed_first_exchange_leaves_no_account_behind() {
+    for gate in [
+        event_gate::denying(&["login.post_auth"]),
+        event_gate::requiring_mfa(&["login.post_auth"]),
+    ] {
+        let f = jit_fixture().await;
+        let (gate, seen) = gate;
+        let app = test_app!(f, Some(gate));
+        let token = partner_token(&f, |_| {});
+        let (status, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+
+        let left: Vec<String> = provisioned_users(&f)
+            .await
+            .into_iter()
+            .map(|u| u.username)
+            .collect();
+        assert!(left.is_empty(), "a vetoed exchange provisioned {left:?}");
+        assert!(partner_link(&f).await.is_none(), "it left a link behind");
+        assert_eq!(status, 400, "{body:?}");
+        assert_eq!(body["error"], "invalid_grant", "{body:?}");
+        assert_eq!(event_gate::events(&seen), vec!["login.post_auth"]);
+    }
+}
+
+/// H-153: the payload of a first exchange has the shape every sign-in has, and
+/// names the account that is then created, under that very id. The exchange
+/// asks once, and the next one, for the account that now exists, asks again.
+#[actix_web::test]
+async fn an_allowed_first_exchange_creates_the_account_the_reactor_was_shown() {
+    let f = jit_fixture().await;
+    let (gate, seen) = event_gate::allowing();
+    let app = test_app!(f, Some(gate));
+    let token = partner_token(&f, |_| {});
+    let (status, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+    // A new account holds no role, hence no scope: the provisioning stands and
+    // this first exchange yields nothing, as before.
+    assert_eq!(status, 400, "{body:?}");
+    assert_eq!(body["error"], "invalid_scope", "{body:?}");
+
+    let users = provisioned_users(&f).await;
+    assert_eq!(users.len(), 1, "one account is provisioned");
+    let calls = event_gate::calls(&seen, "login.post_auth");
+    assert_eq!(calls.len(), 1, "the reactor is asked once per exchange");
+    assert_eq!(
+        calls[0]["user_id"],
+        users[0].id.to_string(),
+        "the reactor must be shown the id the account gets"
+    );
+    assert_eq!(calls[0]["username"], users[0].username);
+    assert_eq!(calls[0]["mfa_enabled"], false);
+    assert_eq!(calls[0]["tenant_id"], f.tenant_id.to_string());
+    assert_eq!(
+        partner_link(&f).await.expect("the link exists").user_id,
+        users[0].id
+    );
+
+    grant_read_orders(&f, users[0].id).await;
+    let (status, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+    assert_eq!(status, 200, "{body:?}");
+    assert_eq!(
+        claims_of(body["access_token"].as_str().unwrap())["sub"],
+        users[0].id.to_string()
+    );
+    let calls = event_gate::calls(&seen, "login.post_auth");
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1]["user_id"], users[0].id.to_string());
+    assert_eq!(provisioned_users(&f).await.len(), 1);
+}
+
+/// A gate that lets the first sign-in pass, but only after another exchange
+/// for the same subject has provisioned it, and refuses every later one.
+struct RacingGate {
+    db: Surreal<TestDb>,
+    tenant_id: Uuid,
+    provider_id: Uuid,
+    role_id: Uuid,
+    seen: event_gate::GateLog,
+}
+
+impl axiam_core::models::reactor::DynReactorGate for RacingGate {
+    fn intercept_dyn<'a>(
+        &'a self,
+        _tenant_id: Uuid,
+        event: &'static str,
+        payload: Value,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = axiam_core::models::reactor::ReactorOutcome>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            let first = {
+                let mut seen = self.seen.lock().unwrap();
+                seen.push((event, payload));
+                seen.len() == 1
+            };
+            if !first {
+                return axiam_core::models::reactor::ReactorOutcome::Deny {
+                    reason: "the winner is refused".into(),
+                };
+            }
+            let winner = SurrealUserRepository::new(self.db.clone())
+                .create(CreateUser {
+                    tenant_id: self.tenant_id,
+                    username: "the-winner".into(),
+                    email: "winner@example.com".into(),
+                    password: TEST_PASSWORD.into(),
+                    metadata: None,
+                })
+                .await
+                .unwrap();
+            SurrealFederationLinkRepository::new(self.db.clone())
+                .create(axiam_core::models::federation::CreateFederationLink {
+                    tenant_id: self.tenant_id,
+                    user_id: winner.id,
+                    federation_config_id: self.provider_id,
+                    external_subject: EXTERNAL_SUBJECT.into(),
+                    external_email: None,
+                })
+                .await
+                .unwrap();
+            SurrealRoleRepository::new(self.db.clone())
+                .assign_to_user(
+                    self.tenant_id,
+                    winner.id,
+                    self.role_id,
+                    AssignmentScope::global(),
+                )
+                .await
+                .unwrap();
+            axiam_core::models::reactor::ReactorOutcome::Allow
+        })
+    }
+
+    fn can_dispatch_dyn(&self) -> bool {
+        true
+    }
+}
+
+/// H-153, two exchanges for one new subject: the loser finds the winner's
+/// account, creates none of its own, and that account is judged itself; the
+/// answer about the account that never came to exist does not carry over.
+#[actix_web::test]
+async fn an_account_another_exchange_provisioned_meanwhile_is_judged_itself() {
+    let f = jit_fixture().await;
+    let seen = event_gate::GateLog::default();
+    let gate = Arc::new(RacingGate {
+        db: f.db.clone(),
+        tenant_id: f.tenant_id,
+        provider_id: provider_id(&f).await,
+        role_id: SurrealRoleRepository::new(f.db.clone())
+            .get_user_roles(f.tenant_id, f.user_id)
+            .await
+            .unwrap()[0]
+            .id,
+        seen: Arc::clone(&seen),
+    });
+    let app = test_app!(f, Some(gate));
+    let token = partner_token(&f, |_| {});
+    let (status, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+
+    assert_eq!(status, 400, "{body:?}");
+    assert_eq!(body["error"], "invalid_grant", "{body:?}");
+    let users = provisioned_users(&f).await;
+    assert_eq!(users.len(), 1, "the loser must not create a second account");
+    let calls = event_gate::calls(&seen, "login.post_auth");
+    assert_eq!(calls.len(), 2);
+    assert_ne!(calls[0]["user_id"], users[0].id.to_string());
+    assert_eq!(calls[1]["user_id"], users[0].id.to_string());
+    assert_eq!(calls[1]["username"], "the-winner");
+}

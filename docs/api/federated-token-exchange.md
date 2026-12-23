@@ -238,8 +238,11 @@ door, and the tenant's [reactors](../admin/reactors.md) gate it like the others
 (SB-18; CONTRACT §22.5):
 
 - **`login.post_auth`** fires after the partner's token has verified and the
-  user is resolved (linked, or JIT-provisioned), and before any token is
-  minted. A veto — an embargoed-region rule, say — refuses the exchange with the
+  user is resolved, before an account is JIT-provisioned and before any token is
+  minted: a refused first exchange leaves neither an account nor a link. On a
+  first exchange the payload's `user_id` and `username` are those of the account
+  that is created if the reactor allows it.
+  A veto — an embargoed-region rule, say — refuses the exchange with the
   generic `invalid_grant`, exactly as it refuses a password, SAML, OIDC, passkey
   or native sign-in for the same user. The payload carries the user, the
   tenant and the caller's address and user agent. This grant has no step-up

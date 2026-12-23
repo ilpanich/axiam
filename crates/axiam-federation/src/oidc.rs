@@ -1037,21 +1037,16 @@ where
 
     /// Provision a new user or link an existing one to the external IdP
     /// identity.
-    ///
-    /// `pub(crate)` since X4: the external token-exchange path
-    /// ([`crate::token_exchange`]) resolves its subject through **this exact
-    /// function** rather than a parallel one, so a partner token and a browser
-    /// login can never disagree about which AXIAM user an `(issuer, sub)` pair
-    /// means, and the JIT provisioning rules are written down once.
+    #[cfg(test)]
     pub(crate) async fn provision_or_link_user(
         &self,
         tenant_id: Uuid,
         config_id: Uuid,
         claims: &IdTokenClaims,
     ) -> Result<FederationCallbackResult, FederationError> {
-        // The X4 exchange path has typed claims and no config in hand, so it
-        // gets the standard OIDC mapping — which is exactly what this function
-        // did before `attribute_map` was applied anywhere.
+        // Typed claims and no config in hand: the standard OIDC mapping, which
+        // is exactly what this function did before `attribute_map` was applied
+        // anywhere.
         let identity = MappedIdentity {
             external_subject: claims.sub.clone(),
             username: claims.email.clone(),
@@ -1080,6 +1075,25 @@ where
         tenant_id: Uuid,
         config_id: Uuid,
         identity: &MappedIdentity,
+    ) -> Result<FederationCallbackResult, FederationError> {
+        self.provision_or_link_identity_as(tenant_id, config_id, identity, None)
+            .await
+    }
+
+    /// [`Self::provision_or_link_identity`], creating a new account under
+    /// `new_user_id` when one is given.
+    ///
+    /// The external token exchange ([`crate::token_exchange`]) gives one,
+    /// because its `login.post_auth` reactor was already told it (H-153). It
+    /// resolves its subject through this function rather than a parallel one,
+    /// so a partner token and a browser login can never disagree about which
+    /// AXIAM user an `(issuer, sub)` pair means.
+    pub(crate) async fn provision_or_link_identity_as(
+        &self,
+        tenant_id: Uuid,
+        config_id: Uuid,
+        identity: &MappedIdentity,
+        new_user_id: Option<Uuid>,
     ) -> Result<FederationCallbackResult, FederationError> {
         let existing_link = self
             .federation_link_repo
@@ -1115,7 +1129,7 @@ where
                 })
             }
             Err(AxiamError::NotFound { .. }) => {
-                self.provision_new_user(tenant_id, config_id, identity)
+                self.provision_new_user(tenant_id, config_id, identity, new_user_id)
                     .await
             }
             Err(e) => Err(FederationError::ProvisioningFailed(format!(
@@ -1129,6 +1143,7 @@ where
         tenant_id: Uuid,
         config_id: Uuid,
         identity: &MappedIdentity,
+        new_user_id: Option<Uuid>,
     ) -> Result<FederationCallbackResult, FederationError> {
         // The fallbacks are unchanged from before `attribute_map` was applied,
         // and with an empty map the mapped values are the same ones this used
@@ -1136,7 +1151,7 @@ where
         let username = identity
             .username
             .clone()
-            .unwrap_or_else(|| format!("federated-{}-{}", config_id, identity.external_subject));
+            .unwrap_or_else(|| unmapped_username(config_id, &identity.external_subject));
 
         let email = identity.email.clone().unwrap_or_else(|| {
             format!(
@@ -1178,7 +1193,11 @@ where
                 password: random_password.clone(),
                 metadata: Some(metadata.clone()),
             };
-            match self.user_repo.create(create_user).await {
+            let created = match new_user_id {
+                Some(id) => self.user_repo.create_with_id(id, create_user).await,
+                None => self.user_repo.create(create_user).await,
+            };
+            match created {
                 Ok(user) => break user,
                 Err(AxiamError::AlreadyExists { .. })
                     if !self.email_in_use(tenant_id, &email).await? =>
@@ -1256,6 +1275,11 @@ where
 
 /// How many variants of a taken username a first federated sign-in tries.
 const USERNAME_VARIANT_ATTEMPTS: u32 = 3;
+
+/// The username of an account provisioned for an identity that maps none.
+pub(crate) fn unmapped_username(config_id: Uuid, external_subject: &str) -> String {
+    format!("federated-{config_id}-{external_subject}")
+}
 
 /// `username` with a short random suffix: a candidate for a newcomer whose
 /// mapped username another account already holds.

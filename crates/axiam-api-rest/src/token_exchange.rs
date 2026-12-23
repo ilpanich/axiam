@@ -24,8 +24,8 @@ use axiam_core::repository::{PermissionRepository, RoleRepository};
 use axiam_federation::oidc::OidcFederationService;
 use axiam_federation::token_exchange::ExternalSubjectError;
 use axiam_oauth2::token_exchange::{
-    ExternalSubjectRejection, ExternalSubjectResolver, ResolvedExternalSubject, SubjectLiveness,
-    SubjectScopeAuthority,
+    ExternalSubjectRejection, ExternalSubjectResolver, ProvisionedAccount, ResolvedExternalSubject,
+    SubjectLiveness, SubjectScopeAuthority,
 };
 use uuid::Uuid;
 
@@ -143,27 +143,57 @@ where
                     user_id: s.user_id,
                     username: s.username,
                     mfa_enabled: s.mfa_enabled,
-                    newly_provisioned: s.newly_provisioned,
+                    account_exists: s.account_exists,
                     candidate_scopes: s.candidate_scopes,
                     subject_exp: s.subject_exp,
                     max_lifetime_secs: s.max_lifetime_secs,
                 }),
-                Err(ExternalSubjectError::IssuerNotTrusted) => {
-                    Err(ExternalSubjectRejection::IssuerNotTrusted)
-                }
-                Err(ExternalSubjectError::Server(m)) => Err(ExternalSubjectRejection::Server(m)),
-                // "Not linked", "not active" and every token-level failure
-                // collapse to one wire answer on purpose: they are all facts
-                // about the *presented token's subject*, and distinguishing
-                // them for the caller would turn the grant into a probe for
-                // which partner identities exist in this tenant and what state
-                // they are in. The distinction survives where it is useful —
-                // the reason code below goes to the audit record.
-                Err(other) => Err(ExternalSubjectRejection::Rejected(
-                    other.reason_code().to_string(),
-                )),
+                Err(e) => Err(rejection(e)),
             }
         })
+    }
+
+    fn provision<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        subject: &'a ResolvedExternalSubject,
+    ) -> Pin<
+        Box<dyn Future<Output = Result<ProvisionedAccount, ExternalSubjectRejection>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let account = self
+                .federation
+                .provision_external_subject(
+                    tenant_id,
+                    subject.provider_id,
+                    &subject.external_subject,
+                    subject.user_id,
+                )
+                .await
+                .map_err(rejection)?;
+            Ok(ProvisionedAccount {
+                user_id: account.user_id,
+                username: account.username,
+                mfa_enabled: account.mfa_enabled,
+                newly_provisioned: account.newly_provisioned,
+            })
+        })
+    }
+}
+
+/// `axiam-federation`'s refusal in the exchange's vocabulary.
+fn rejection(e: ExternalSubjectError) -> ExternalSubjectRejection {
+    match e {
+        ExternalSubjectError::IssuerNotTrusted => ExternalSubjectRejection::IssuerNotTrusted,
+        ExternalSubjectError::Server(m) => ExternalSubjectRejection::Server(m),
+        // "Not linked", "not active" and every token-level failure
+        // collapse to one wire answer on purpose: they are all facts
+        // about the *presented token's subject*, and distinguishing
+        // them for the caller would turn the grant into a probe for
+        // which partner identities exist in this tenant and what state
+        // they are in. The distinction survives where it is useful —
+        // the reason code below.
+        other => ExternalSubjectRejection::Rejected(other.reason_code().to_string()),
     }
 }
 

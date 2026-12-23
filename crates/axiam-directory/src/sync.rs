@@ -1047,9 +1047,17 @@ where
         }
     }
 
-    /// Revoke, remove memberships, flip the status last. `Ok(true)` when this
-    /// call made the account `Inactive`; `Ok(false)` when another did; `Err`
-    /// when a step failed and the account was left `Active` for the next run.
+    /// Revoke, remove memberships, flip the status, revoke again. `Ok(true)`
+    /// when this call made the account `Inactive`; `Ok(false)` when another
+    /// did; `Err` when a step before the status failed and the account was left
+    /// `Active` for the next run.
+    ///
+    /// The first revocation is what the next run can retry: one that cannot
+    /// revoke leaves the account `Active`. The second ends what was issued
+    /// between the first and the status (S1 gate A). One that fails is recorded
+    /// (`sessions_and_refresh_tokens_revoked: false`) and not retried, the
+    /// account being `Inactive` by then: its sessions are refused at refresh
+    /// and by every grant, and their access tokens end at their `exp`.
     async fn deactivate(
         &self,
         session: &DirectorySession,
@@ -1114,14 +1122,38 @@ where
                 return Err(());
             }
         };
-        // Last, and as one compare-and-set: from here `account_may_act` refuses
-        // the account everywhere.
+        // One compare-and-set. From its commit no sign-in, refresh or grant
+        // succeeds, but a session issued since the revocation above is still
+        // there, and the session check does not read the status.
         match self
             .users
             .deactivate_directory_account(tenant_id, user.id)
             .await
         {
             Ok(Some(_)) => {
+                // A sign-in that commits its session after this is refused by
+                // its own re-read of the status, so nothing is left behind.
+                let sessions = self
+                    .sessions
+                    .invalidate_user_sessions(tenant_id, user.id)
+                    .await
+                    .err();
+                let refresh_tokens = self
+                    .refresh_tokens
+                    .revoke_all_for_user(tenant_id, user.id)
+                    .await
+                    .err();
+                let unrevoked = sessions.or(refresh_tokens);
+                if let Some(error) = &unrevoked {
+                    tracing::error!(
+                        target: "axiam::directory",
+                        %tenant_id,
+                        user_id = %user.id,
+                        %error,
+                        "a deactivated directory account may keep a session issued during \
+                         the deactivation"
+                    );
+                }
                 if let Some(sink) = &self.ssf_sink {
                     sink.account_disabled(tenant_id, user).await;
                 }
@@ -1133,7 +1165,7 @@ where
                     serde_json::json!({
                         "run": run.as_str(),
                         "reason": reason.as_str(),
-                        "sessions_and_refresh_tokens_revoked": true,
+                        "sessions_and_refresh_tokens_revoked": unrevoked.is_none(),
                         "directory_memberships_removed": removed,
                         "directory_external_id": user.directory_external_id,
                     }),

@@ -2514,7 +2514,8 @@ pub(crate) async fn issue_sso_session<C: Connection + Clone>(
             // — would otherwise lack.
             AuthenticationEvidence::upstream(upstream_auth_time, Utc::now(), vec![Amr::Fed]),
             // SR10-1: no AXIAM credential was verified here — the upstream
-            // provider's assertion was — so there is no version to carry.
+            // provider's assertion was — so there is no version to carry. The
+            // account's status is still re-read after the session commits.
             None,
         )
         .await?;

@@ -28,6 +28,7 @@
 mod support;
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -131,6 +132,9 @@ struct Harness {
     sync: Sync,
     /// `(tenant, user)` for every decision-cache flush the mapper made.
     flushes: Arc<Mutex<Vec<(Uuid, Uuid)>>>,
+    /// When set, the next flush first lets a sign-in land: a session for the
+    /// user the flush names, as a concurrent login would write it.
+    sign_in_at_flush: Arc<AtomicBool>,
     /// What the job reported to the SSF port (G-5, T23.5.3).
     ssf: Arc<RecordingAccountSink>,
     staff: Uuid,
@@ -271,12 +275,20 @@ async fn build(setup: Setup) -> Harness {
         Arc::new(support::loopback_client(client_limits())),
     ));
     let flushes = Arc::new(Mutex::new(Vec::new()));
+    let sign_in_at_flush = Arc::new(AtomicBool::new(false));
     let slot = MembershipChangeSlot::new();
     {
         let flushes = Arc::clone(&flushes);
+        let sign_in = Arc::clone(&sign_in_at_flush);
+        let sessions = sessions.clone();
         slot.set(Arc::new(move |tenant, user| {
             let flushes = Arc::clone(&flushes);
+            let sign_in = sign_in.swap(false, Ordering::SeqCst);
+            let sessions = sessions.clone();
             Box::pin(async move {
+                if sign_in {
+                    write_session(&sessions, tenant, user).await;
+                }
                 flushes.lock().unwrap().push((tenant, user));
             })
         }));
@@ -309,10 +321,37 @@ async fn build(setup: Setup) -> Harness {
         config_repo,
         sync,
         flushes,
+        sign_in_at_flush,
         ssf,
         staff,
         ops,
     }
+}
+
+/// A live session for `user_id`, as a sign-in writes it: `(id, token_hash)`.
+async fn write_session(
+    sessions: &SurrealSessionRepository<Db>,
+    tenant_id: Uuid,
+    user_id: Uuid,
+) -> (Uuid, String) {
+    let token_hash = Uuid::new_v4().to_string();
+    let id = sessions
+        .create(CreateSession {
+            tenant_id,
+            user_id,
+            token_hash: token_hash.clone(),
+            ip_address: None,
+            user_agent: None,
+            expires_at: Utc::now() + Age::hours(1),
+            authenticated_at: Utc::now(),
+            amr: vec![],
+            browser_token_hash: None,
+            lineage_id: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    (id, token_hash)
 }
 
 impl Harness {
@@ -458,25 +497,7 @@ impl Harness {
     }
 
     async fn live_session(&self, user_id: Uuid) -> (Uuid, String) {
-        let token_hash = Uuid::new_v4().to_string();
-        let id = self
-            .sessions
-            .create(CreateSession {
-                tenant_id: self.tenant_id,
-                user_id,
-                token_hash: token_hash.clone(),
-                ip_address: None,
-                user_agent: None,
-                expires_at: Utc::now() + Age::hours(1),
-                authenticated_at: Utc::now(),
-                amr: vec![],
-                browser_token_hash: None,
-                lineage_id: None,
-            })
-            .await
-            .unwrap()
-            .id;
-        (id, token_hash)
+        write_session(&self.sessions, self.tenant_id, user_id).await
     }
 
     async fn live_refresh_token(&self, user_id: Uuid) -> String {
@@ -618,6 +639,37 @@ async fn a_vanished_entry_deactivates_the_account_and_takes_back_what_the_direct
     assert!(
         h.rows_for(AUDIT_ACCOUNT_DEACTIVATED, bob_id)
             .await
+            .is_empty()
+    );
+}
+
+/// S1 gate A: a sign-in that lands after the job's first revocation and before
+/// the status change must not leave a session on the deactivated account.
+#[tokio::test]
+async fn a_sign_in_during_the_deactivation_leaves_no_session() {
+    let mut setup = Setup::open_ldap(vec![bob()]);
+    setup.mapped = true;
+    let h = build(setup).await;
+    let alice_id = h.account("alice", ALICE_UUID).await;
+    h.account("bob", BOB_UUID).await;
+    h.groups
+        .add_directory_member(h.tenant_id, alice_id, h.staff)
+        .await
+        .unwrap();
+    h.sign_in_at_flush.store(true, Ordering::SeqCst);
+
+    h.run_one().await;
+
+    assert!(
+        !h.sign_in_at_flush.load(Ordering::SeqCst),
+        "the interleaving must have been exercised"
+    );
+    assert_eq!(h.status(alice_id).await, UserStatus::Inactive);
+    assert!(
+        h.sessions
+            .list_by_user(h.tenant_id, alice_id)
+            .await
+            .unwrap()
             .is_empty()
     );
 }

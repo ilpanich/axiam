@@ -1863,14 +1863,16 @@ impl<
         // sufficient under snapshot isolation. A reset commits its credential
         // BEFORE it revokes, so a rotation row committed before the revocation
         // is removed by it, and one committed after is caught by this re-read.
-        // Removed through the logout path, like the sign-in re-check, so the
-        // row's id reaches the revocation feed for a session no client held.
-        let stored_version = self
+        // A disable or a lock has the same order, so its status is asked here
+        // too (S1 gate A). Removed through the logout path, like the sign-in
+        // re-check, so the row's id reaches the revocation feed for a session
+        // no client held.
+        let stands = self
             .user_repo
             .get_by_id(input.tenant_id, session.user_id)
             .await
-            .map(|u| u.credential_version);
-        if stored_version.as_ref().ok() != Some(&rotation_version) {
+            .is_ok_and(|u| account_may_act(&u).is_ok() && u.credential_version == rotation_version);
+        if !stands {
             if let Err(e) = self
                 .session_repo
                 .invalidate(input.tenant_id, new_session.id)
@@ -1879,7 +1881,7 @@ impl<
                 tracing::error!(
                     session_id = %new_session.id,
                     error = %e,
-                    "could not delete a rotated session refused by the post-commit credential re-check"
+                    "could not delete a rotated session refused by the post-commit account re-check"
                 );
             }
             return Err(
@@ -2523,6 +2525,10 @@ impl<
         // WebAuthn rows whose flag was never turned on, exactly as the WebAuthn
         // setup twins do.
         let user = self.user_repo.get_by_id(tenant_id, user_id).await?;
+        // The token outlives the sign-in that issued it: the status is asked
+        // again, as when the token is spent (S1 gate N).
+        self.admit_account_to_sign_in(&user, "mfa_setup", None)
+            .await?;
         if user.mfa_enabled {
             return Err(AuthError::MfaAlreadyConfigured.into());
         }
@@ -2775,6 +2781,10 @@ impl<
     /// is `None` only where AXIAM verified no credential of its own: a
     /// federated sign-in, whose upstream assertion has no AXIAM password
     /// behind it to be reset.
+    ///
+    /// In every case the user is read again after the session is committed,
+    /// and an account that may no longer act ([`account_may_act`]) is refused
+    /// the same way (S1 gate A).
     pub async fn create_session_and_tokens(
         &self,
         user_id: Uuid,
@@ -2845,33 +2855,39 @@ impl<
         // any token is built: a reset commits its credential before its
         // revocations, so a session committed before the revocation is removed
         // by it, and one committed after is caught here.
-        if let Some(version) = credential_version {
-            let stored = self
-                .user_repo
-                .get_by_id(tenant_id, user_id)
-                .await
-                .map(|u| u.credential_version);
-            if stored.as_ref().ok() != Some(&version) {
-                // The row is also the refresh token. Whatever the cause (moved
-                // version, or an unreadable user), never return tokens for it.
-                // The row is removed through the logout path
-                // (`session_repo.invalidate`), so its id is published on the
-                // revocation feed and, with an SSF sink, emitted as
-                // `session-revoked`, for a session no client ever held.
-                if let Err(e) = self.session_repo.invalidate(tenant_id, session.id).await {
-                    // Left behind: an unreturned session row whose secret was
-                    // never disclosed; it expires on its own and
-                    // `cleanup_expired` removes it. Nothing can present it.
-                    tracing::error!(
-                        session_id = %session.id,
-                        error = %e,
-                        "could not delete a session refused by the post-commit credential re-check"
-                    );
-                }
-                return Err(AxiamError::AuthenticationFailed {
-                    reason: "invalid credentials".into(),
-                });
+        //
+        // S1 gate A: the same holds for a disable or a lock, which writes the
+        // status and then revokes, so the status is asked on this read too, and
+        // a federated sign-in, which carries no version, is read as well.
+        // Uncached: the cached read may be a TTL old.
+        let stands = self
+            .user_repo
+            .get_by_id(tenant_id, user_id)
+            .await
+            .is_ok_and(|u| {
+                account_may_act(&u).is_ok()
+                    && credential_version.is_none_or(|version| u.credential_version == version)
+            });
+        if !stands {
+            // The row is also the refresh token. Whatever the cause (moved
+            // version, a status that shuts out, or an unreadable user), never
+            // return tokens for it. The row is removed through the logout path
+            // (`session_repo.invalidate`), so its id is published on the
+            // revocation feed and, with an SSF sink, emitted as
+            // `session-revoked`, for a session no client ever held.
+            if let Err(e) = self.session_repo.invalidate(tenant_id, session.id).await {
+                // Left behind: an unreturned session row whose secret was
+                // never disclosed; it expires on its own and
+                // `cleanup_expired` removes it. Nothing can present it.
+                tracing::error!(
+                    session_id = %session.id,
+                    error = %e,
+                    "could not delete a session refused by the post-commit account re-check"
+                );
             }
+            return Err(AxiamError::AuthenticationFailed {
+                reason: "invalid credentials".into(),
+            });
         }
 
         // jti = session.id per D-15 (session-based revocation).

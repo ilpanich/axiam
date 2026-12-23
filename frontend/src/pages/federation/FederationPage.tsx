@@ -25,6 +25,7 @@ import { useAuthStore } from "@/stores/auth";
 import { TokenExchangeTrustEditor } from "./TokenExchangeTrustEditor";
 import { NativeLoginTrustEditor } from "./NativeLoginTrustEditor";
 import {
+  parseAudiences,
   parseScopeMap,
   stringifyAudiences,
   stringifyScopeMap,
@@ -1319,6 +1320,12 @@ export function FederationPage() {
       }
       const trust: TokenExchangeTrust = {
         ...editForm.tokenExchange,
+        // The box keeps the lines as typed; what is sent is one trimmed ID per
+        // entry. Always sent, because omitting it keeps the stored list.
+        allowed_client_ids: parseAudiences(
+          stringifyAudiences(editForm.tokenExchange.allowed_client_ids ?? []),
+        ),
+        single_use: editForm.tokenExchange.single_use ?? false,
         scope_map: scopeMapResult.value,
       };
       const trustError = validateTokenExchangeTrust(trust);

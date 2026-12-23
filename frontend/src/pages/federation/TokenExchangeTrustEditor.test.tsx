@@ -355,4 +355,38 @@ describe("TokenExchangeTrustEditor", () => {
       expect.objectContaining({ max_lifetime_secs: 600 }),
     );
   });
+
+  it("takes one allowed client per line and clears back to any client", () => {
+    const onTrust = vi.fn();
+    render(<Harness onTrust={onTrust} />);
+    const clients = screen.getByLabelText(/Allowed OAuth2 clients/);
+    expect(clients).toHaveValue("");
+
+    fireEvent.change(clients, { target: { value: "oa_gateway\noa_edge" } });
+    expect(onTrust).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        allowed_client_ids: ["oa_gateway", "oa_edge"],
+      }),
+    );
+
+    // An explicit empty list, not an absent one: absent keeps what is stored.
+    fireEvent.change(clients, { target: { value: "" } });
+    expect(onTrust).toHaveBeenLastCalledWith(
+      expect.objectContaining({ allowed_client_ids: [] }),
+    );
+  });
+
+  it("offers single use as an explicit choice, off by default", async () => {
+    const onTrust = vi.fn();
+    render(<Harness onTrust={onTrust} />);
+    const toggle = screen.getByLabelText(
+      "Accept each token for one exchange only",
+    );
+    expect(toggle).not.toBeChecked();
+    await userEvent.click(toggle);
+    expect(onTrust).toHaveBeenLastCalledWith({
+      ...DEFAULT_TOKEN_EXCHANGE_TRUST,
+      single_use: true,
+    });
+  });
 });

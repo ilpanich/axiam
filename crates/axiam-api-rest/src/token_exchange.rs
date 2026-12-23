@@ -19,8 +19,10 @@ use std::sync::Arc;
 
 use axiam_auth::machine::MachineAdmission;
 use axiam_auth::token::SubjectKind;
+use axiam_core::error::AxiamError;
+use axiam_core::models::federation::SubjectTokenUse;
 use axiam_core::models::permission::PermissionEffect;
-use axiam_core::repository::{PermissionRepository, RoleRepository};
+use axiam_core::repository::{ExternalTokenReplayRepository, PermissionRepository, RoleRepository};
 use axiam_federation::oidc::OidcFederationService;
 use axiam_federation::token_exchange::ExternalSubjectError;
 use axiam_oauth2::token_exchange::{
@@ -101,18 +103,20 @@ where
 /// signature is checked, which user an `(issuer, sub)` pair means — belongs to
 /// [`OidcFederationService::verify_external_subject_token`], where it sits
 /// beside the login path that answers the same questions.
-pub struct FederationSubjectResolver<FC, FL, UR> {
+pub struct FederationSubjectResolver<FC, FL, UR, RP> {
     federation: OidcFederationService<FC, FL, UR>,
+    replay: RP,
 }
 
-impl<FC, FL, UR> FederationSubjectResolver<FC, FL, UR> {
-    pub fn new(federation: OidcFederationService<FC, FL, UR>) -> Self {
-        Self { federation }
+impl<FC, FL, UR, RP> FederationSubjectResolver<FC, FL, UR, RP> {
+    pub fn new(federation: OidcFederationService<FC, FL, UR>, replay: RP) -> Self {
+        Self { federation, replay }
     }
 }
 
-impl<FC, FL, UR> ExternalSubjectResolver for FederationSubjectResolver<FC, FL, UR>
+impl<FC, FL, UR, RP> ExternalSubjectResolver for FederationSubjectResolver<FC, FL, UR, RP>
 where
+    RP: ExternalTokenReplayRepository,
     FC: axiam_core::repository::FederationConfigRepository,
     FL: axiam_core::repository::FederationLinkRepository,
     UR: axiam_core::repository::UserRepository,
@@ -120,6 +124,7 @@ where
     fn resolve<'a>(
         &'a self,
         tenant_id: Uuid,
+        client_id: &'a str,
         subject_token: &'a str,
     ) -> Pin<
         Box<
@@ -132,7 +137,7 @@ where
             let now = chrono::Utc::now().timestamp();
             match self
                 .federation
-                .verify_external_subject_token(tenant_id, subject_token, now)
+                .verify_external_subject_token(tenant_id, client_id, subject_token, now)
                 .await
             {
                 Ok(s) => Ok(ResolvedExternalSubject {
@@ -147,6 +152,7 @@ where
                     candidate_scopes: s.candidate_scopes,
                     subject_exp: s.subject_exp,
                     max_lifetime_secs: s.max_lifetime_secs,
+                    single_use: s.single_use,
                 }),
                 Err(e) => Err(rejection(e)),
             }
@@ -179,12 +185,42 @@ where
             })
         })
     }
+
+    fn consume<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        issuer: &'a str,
+        token: &'a SubjectTokenUse,
+    ) -> Pin<Box<dyn Future<Output = Result<(), ExternalSubjectRejection>> + Send + 'a>> {
+        Box::pin(async move {
+            self.replay
+                .insert_subject_token(tenant_id, issuer, &token.token_key, token.expires_at)
+                .await
+                .map_err(|e| match e {
+                    AxiamError::ReplayDetected => {
+                        tracing::info!(
+                            target: "axiam::audit",
+                            event = "oauth2.token_exchange.subject_token_replayed",
+                            tenant_id = %tenant_id,
+                            issuer,
+                            "a single-use subject token was presented again"
+                        );
+                        ExternalSubjectRejection::Rejected("token_replayed".into())
+                    }
+                    other => ExternalSubjectRejection::Server(other.to_string()),
+                })
+        })
+    }
 }
 
 /// `axiam-federation`'s refusal in the exchange's vocabulary.
 fn rejection(e: ExternalSubjectError) -> ExternalSubjectRejection {
     match e {
-        ExternalSubjectError::IssuerNotTrusted => ExternalSubjectRejection::IssuerNotTrusted,
+        // A client kept from a provider learns what it would learn if there
+        // were no such provider (H-092).
+        ExternalSubjectError::IssuerNotTrusted | ExternalSubjectError::ClientNotAllowed => {
+            ExternalSubjectRejection::IssuerNotTrusted
+        }
         ExternalSubjectError::Server(m) => ExternalSubjectRejection::Server(m),
         // "Not linked", "not active" and every token-level failure
         // collapse to one wire answer on purpose: they are all facts
@@ -324,8 +360,9 @@ where
 }
 
 /// Boxed pair, as the exchange service takes them.
-pub fn external_collaborators<FC, FL, UR, RR, PR>(
+pub fn external_collaborators<FC, FL, UR, RP, RR, PR>(
     federation: OidcFederationService<FC, FL, UR>,
+    replay: RP,
     role_repo: RR,
     permission_repo: PR,
 ) -> (
@@ -336,11 +373,12 @@ where
     FC: axiam_core::repository::FederationConfigRepository + 'static,
     FL: axiam_core::repository::FederationLinkRepository + 'static,
     UR: axiam_core::repository::UserRepository + 'static,
+    RP: ExternalTokenReplayRepository + 'static,
     RR: RoleRepository + Send + Sync + 'static,
     PR: PermissionRepository + Send + Sync + 'static,
 {
     (
-        Arc::new(FederationSubjectResolver::new(federation)),
+        Arc::new(FederationSubjectResolver::new(federation, replay)),
         Arc::new(RbacScopeAuthority::new(role_repo, permission_repo)),
     )
 }

@@ -192,6 +192,14 @@ export interface TokenExchangeTrust {
   scope_map: Record<string, string[]>;
   max_token_age_secs: number;
   max_lifetime_secs?: number | null;
+  /**
+   * H-092: the OAuth2 `client_id`s that may exchange this provider's tokens.
+   * Empty means any client that holds the token-exchange grant. An update that
+   * omits it leaves the stored list, so clearing it takes an explicit `[]`.
+   */
+  allowed_client_ids?: string[];
+  /** H-092: accept each of this provider's tokens for one exchange only. */
+  single_use?: boolean;
 }
 
 /** Server default: off, trusting nothing. Mirrors `TokenExchangeTrust::default()`. */
@@ -202,6 +210,8 @@ export const DEFAULT_TOKEN_EXCHANGE_TRUST: TokenExchangeTrust = {
   scope_map: {},
   max_token_age_secs: 300,
   max_lifetime_secs: null,
+  allowed_client_ids: [],
+  single_use: false,
 };
 
 /** Server-side bounds on `max_token_age_secs` (`axiam_core::models::federation`). */

@@ -25,7 +25,7 @@
 //! `provision_or_link_identity` a browser login uses.
 
 use axiam_core::error::AxiamError;
-use axiam_core::models::federation::{FederationConfig, SubjectMapping};
+use axiam_core::models::federation::{FederationConfig, SubjectMapping, SubjectTokenUse};
 use axiam_core::models::federation_claims::MappedIdentity;
 use axiam_core::models::user::{User, UserStatus};
 use axiam_core::repository::{
@@ -37,6 +37,7 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::error::FederationError;
+use crate::native_login::{replay_key, sha256_hex};
 use crate::oidc::{
     OidcFederationService, find_jwk, map_algorithm_strings, reject_alg_none_raw,
     unverified_issuer_of,
@@ -57,6 +58,8 @@ struct ExternalClaims {
     aud: Option<serde_json::Value>,
     exp: Option<i64>,
     iat: Option<i64>,
+    /// Untyped: a `jti` that is not a string is ignored, not a parse failure.
+    jti: Option<serde_json::Value>,
     // ---- scope-bearing claims (see `asserted_values`) -------------------
     scope: Option<String>,
     scp: Option<serde_json::Value>,
@@ -106,6 +109,9 @@ pub struct ExternalSubject {
     pub subject_exp: i64,
     /// Per-provider ceiling on the issued token's lifetime, if configured.
     pub max_lifetime_secs: Option<i64>,
+    /// Set when the provider accepts each token once: what the exchange must
+    /// record, as its last step before a token exists (H-092).
+    pub single_use: Option<SubjectTokenUse>,
 }
 
 /// The account an external subject resolved to when it had none before.
@@ -131,6 +137,11 @@ pub enum ExternalSubjectError {
     /// No enabled, exchange-enabled provider in this tenant claims this
     /// issuer — or the token has no readable `iss` at all.
     IssuerNotTrusted,
+    /// Every provider that claims this issuer restricts which clients may
+    /// exchange its tokens, and this one is not listed (H-092). On the wire it
+    /// is [`Self::IssuerNotTrusted`], so a client cannot tell which providers
+    /// it is kept from.
+    ClientNotAllowed,
     /// Signature, claim, age, audience or shape check failed. The string is
     /// for the audit record and the server log, **not** for the wire.
     Rejected(String),
@@ -147,6 +158,9 @@ impl std::fmt::Display for ExternalSubjectError {
         match self {
             Self::IssuerNotTrusted => {
                 write!(f, "issuer is not configured for token exchange")
+            }
+            Self::ClientNotAllowed => {
+                write!(f, "the client may not exchange this provider's tokens")
             }
             Self::Rejected(why) => write!(f, "external subject token rejected: {why}"),
             Self::SubjectNotLinked => write!(f, "external subject is not linked to an AXIAM user"),
@@ -165,6 +179,7 @@ impl ExternalSubjectError {
     pub const fn reason_code(&self) -> &'static str {
         match self {
             Self::IssuerNotTrusted => "issuer_not_trusted",
+            Self::ClientNotAllowed => "client_not_allowed",
             Self::Rejected(_) => "token_rejected",
             Self::SubjectNotLinked => "subject_not_linked",
             Self::UserNotActive => "user_not_active",
@@ -332,6 +347,33 @@ fn check_age(iat: Option<i64>, now: i64, max_age_secs: i64) -> Result<(), Extern
     Ok(())
 }
 
+/// What spends `token` on a single-use provider (H-092).
+///
+/// Keyed on the `jti`, which RFC 7519 §4.1.7 makes unique per issuer, or on the
+/// token's signing input when it has none. The record is kept to `exp` plus
+/// *twice* the leeway, like native sign-in's: `exp` is checked against this
+/// node's clock and swept by the database's.
+fn single_use_record(
+    token: &str,
+    jti: Option<&serde_json::Value>,
+    exp: i64,
+) -> Result<SubjectTokenUse, ExternalSubjectError> {
+    let token_key = match jti.and_then(serde_json::Value::as_str) {
+        Some(jti) if !jti.trim().is_empty() => format!("jti:{}", sha256_hex(jti)),
+        _ => format!(
+            "token:{}",
+            replay_key(token).ok_or_else(|| ExternalSubjectError::rejected("not a compact JWS"))?
+        ),
+    };
+    let expires_at =
+        chrono::DateTime::from_timestamp(exp.saturating_add(2 * LEEWAY_SECS as i64), 0)
+            .ok_or_else(|| ExternalSubjectError::rejected("'exp' is not a date"))?;
+    Ok(SubjectTokenUse {
+        token_key,
+        expires_at,
+    })
+}
+
 /// A suspended, locked or anonymized user is not resurrected by a partner's
 /// token.
 ///
@@ -381,6 +423,7 @@ where
     pub async fn verify_external_subject_token(
         &self,
         tenant_id: Uuid,
+        client_id: &str,
         token: &str,
         now: i64,
     ) -> Result<ExternalSubject, ExternalSubjectError> {
@@ -391,7 +434,7 @@ where
             unverified_issuer_of(token).ok_or(ExternalSubjectError::IssuerNotTrusted)?;
 
         let (config, discovery) = self
-            .resolve_trusted_provider(tenant_id, &claimed_issuer)
+            .resolve_trusted_provider(tenant_id, client_id, &claimed_issuer)
             .await?;
         let trust = &config.token_exchange;
 
@@ -503,6 +546,11 @@ where
             return Err(ExternalSubjectError::rejected("token has an empty 'sub'"));
         }
 
+        let single_use = trust
+            .single_use
+            .then(|| single_use_record(token, claims.jti.as_ref(), subject_exp))
+            .transpose()?;
+
         // --- 4. Which AXIAM user? -------------------------------------------
         //
         // Reading only. An identity with no account yet is answered with the
@@ -555,6 +603,7 @@ where
             candidate_scopes,
             subject_exp,
             max_lifetime_secs: trust.max_lifetime_secs,
+            single_use,
         })
     }
 
@@ -617,9 +666,13 @@ where
     /// from an admin-typed field, so trust follows the same source of truth
     /// the login path verifies against. Matching is exact — no trailing-slash
     /// forgiveness, no case folding, no normalisation.
+    ///
+    /// A provider whose client list leaves `client_id` out is passed over
+    /// before its keys are fetched or the token is verified (H-092).
     async fn resolve_trusted_provider(
         &self,
         tenant_id: Uuid,
+        client_id: &str,
         claimed_issuer: &str,
     ) -> Result<(FederationConfig, crate::oidc::OidcDiscoveryDocument), ExternalSubjectError> {
         let candidates = self
@@ -628,6 +681,7 @@ where
             .await
             .map_err(|e| ExternalSubjectError::Server(e.to_string()))?;
 
+        let mut client_refused = false;
         for config in candidates {
             // A row can be enabled and still be unusable; a misconfigured
             // provider must not take the whole exchange path down with it, so
@@ -656,8 +710,22 @@ where
                 }
             };
             if discovery.issuer == claimed_issuer {
-                return Ok((config, discovery));
+                if config.token_exchange.allows_client(client_id) {
+                    return Ok((config, discovery));
+                }
+                client_refused = true;
+                info!(
+                    target: "axiam::audit",
+                    event = "oauth2.token_exchange.client_not_allowed",
+                    tenant_id = %tenant_id,
+                    federation_config_id = %config.id,
+                    client_id,
+                    "the client is not on the provider's token-exchange client list"
+                );
             }
+        }
+        if client_refused {
+            return Err(ExternalSubjectError::ClientNotAllowed);
         }
         Err(ExternalSubjectError::IssuerNotTrusted)
     }
@@ -680,6 +748,7 @@ mod tests {
             aud: Some(json!("https://api.axiam.example")),
             exp: Some(0),
             iat: Some(0),
+            jti: None,
             scope: None,
             scp: None,
             roles: None,
@@ -691,6 +760,29 @@ mod tests {
             ext_exchange: None,
             typ: None,
         }
+    }
+
+    /// H-092: the `jti` is the key when there is one, whatever else the token
+    /// says; without a usable one the token's signing input is, so a second
+    /// encoding of its signature is the same token. The two never collide.
+    #[test]
+    fn a_single_use_token_is_keyed_on_its_jti_or_else_on_itself() {
+        let key = |token: &str, jti: Option<serde_json::Value>| {
+            single_use_record(token, jti.as_ref(), 1_000).unwrap()
+        };
+        let by_jti = key("a.b.c", Some(json!("id-1")));
+        assert_eq!(by_jti, key("x.y.z", Some(json!("id-1"))));
+        assert_ne!(by_jti, key("a.b.c", Some(json!("id-2"))));
+        assert_eq!(by_jti.expires_at.timestamp(), 1_000 + 120);
+
+        let by_token = key("a.b.c", None);
+        assert_eq!(by_token, key("a.b.other-signature", None));
+        assert_ne!(by_token, key("a.x.c", None));
+        for unusable in [json!(""), json!("  "), json!(7), json!(null)] {
+            assert_eq!(by_token, key("a.b.c", Some(unusable)));
+        }
+        assert_ne!(by_token.token_key, by_jti.token_key);
+        assert!(single_use_record("a.b.c", None, i64::MAX).is_err());
     }
 
     // -----------------------------------------------------------------
@@ -706,6 +798,7 @@ mod tests {
     fn reason_codes_are_stable_and_carry_no_token_detail() {
         let cases = [
             (ExternalSubjectError::IssuerNotTrusted, "issuer_not_trusted"),
+            (ExternalSubjectError::ClientNotAllowed, "client_not_allowed"),
             (
                 ExternalSubjectError::Rejected("aud mismatch".into()),
                 "token_rejected",

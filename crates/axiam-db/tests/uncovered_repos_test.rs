@@ -446,6 +446,8 @@ async fn a_trust_block_round_trips_through_the_datastore() {
         scope_map,
         max_token_age_secs: 120,
         max_lifetime_secs: Some(600),
+        allowed_client_ids: vec!["oa_gateway".into(), "oa_batch".into()],
+        single_use: true,
     };
 
     let cfg = repo

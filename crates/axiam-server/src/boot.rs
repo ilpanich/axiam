@@ -3189,6 +3189,9 @@ where
         Arc::new(axiam_db::SurrealProviderIdTokenReplayRepository::new(
             db_handle.clone(),
         )),
+        Arc::new(axiam_db::SurrealExternalTokenReplayRepository::new(
+            db_handle.clone(),
+        )),
         Arc::new(user_repo.clone()),
         Arc::new(auth_service.clone()),
         Arc::new(audit_repo.clone()),
@@ -3506,6 +3509,10 @@ where
             // G-A (W2.3) — the native sign-in grant's replay guard; the same
             // table the cleanup sweep above prunes.
             provider_id_token_replay_repo: axiam_db::SurrealProviderIdTokenReplayRepository::new(
+                db_handle.clone(),
+            ),
+            // H-092 — the external exchange's single-use guard; swept above too.
+            external_token_replay_repo: axiam_db::SurrealExternalTokenReplayRepository::new(
                 db_handle.clone(),
             ),
             // U-2b — administrators' invitations to link a provider.

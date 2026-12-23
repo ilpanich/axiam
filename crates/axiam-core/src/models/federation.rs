@@ -494,6 +494,8 @@ pub const MAX_TOKEN_AGE_CEILING_SECS: i64 = 3600;
 /// per-request cost an admin can set.
 pub const MAX_ACCEPTED_AUDIENCES: usize = 64;
 pub const MAX_SCOPE_MAP_ENTRIES: usize = 256;
+/// Bound on [`TokenExchangeTrust::allowed_client_ids`], for the same reason.
+pub const MAX_ALLOWED_CLIENTS: usize = 64;
 
 /// Per-provider trust configuration for RFC 8693 exchange of that provider's
 /// tokens (X4).
@@ -529,6 +531,26 @@ pub struct TokenExchangeTrust {
     /// applied on top of "never outlives its subject" and the server-wide
     /// exchange maximum.
     pub max_lifetime_secs: Option<i64>,
+    /// The OAuth2 clients (`client_id`) that may exchange this provider's
+    /// tokens (H-092). Empty means every client of the tenant that is
+    /// registered for the exchange grant.
+    #[serde(default)]
+    pub allowed_client_ids: Vec<String>,
+    /// Accept each of this provider's tokens for one exchange only (H-092).
+    /// Off by default: a gateway legitimately exchanges one token again for
+    /// another audience.
+    #[serde(default)]
+    pub single_use: bool,
+}
+
+/// What an exchange must record to spend a subject token of a
+/// [`TokenExchangeTrust::single_use`] provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubjectTokenUse {
+    /// Identifies the token among its issuer's: a digest, never the token.
+    pub token_key: String,
+    /// When no node can accept the token any more, so its record may go.
+    pub expires_at: DateTime<Utc>,
 }
 
 impl Default for TokenExchangeTrust {
@@ -540,6 +562,8 @@ impl Default for TokenExchangeTrust {
             scope_map: BTreeMap::new(),
             max_token_age_secs: DEFAULT_MAX_TOKEN_AGE_SECS,
             max_lifetime_secs: None,
+            allowed_client_ids: Vec::new(),
+            single_use: false,
         }
     }
 }
@@ -556,6 +580,8 @@ pub enum TrustConfigError {
     BlankScopeMapKey,
     EmptyScopeMapValue(String),
     BlankScopeName(String),
+    TooManyAllowedClients(usize),
+    BlankAllowedClient,
 }
 
 impl std::fmt::Display for TrustConfigError {
@@ -601,6 +627,15 @@ impl std::fmt::Display for TrustConfigError {
             Self::BlankScopeName(k) => write!(
                 f,
                 "token_exchange.scope_map entry '{k}' maps to a blank scope name"
+            ),
+            Self::TooManyAllowedClients(n) => write!(
+                f,
+                "token_exchange.allowed_client_ids has {n} entries; \
+                 the maximum is {MAX_ALLOWED_CLIENTS}"
+            ),
+            Self::BlankAllowedClient => write!(
+                f,
+                "token_exchange.allowed_client_ids contains a blank entry"
             ),
         }
     }
@@ -652,7 +687,21 @@ impl TokenExchangeTrust {
                 return Err(TrustConfigError::BlankScopeName(key.clone()));
             }
         }
+        if self.allowed_client_ids.len() > MAX_ALLOWED_CLIENTS {
+            return Err(TrustConfigError::TooManyAllowedClients(
+                self.allowed_client_ids.len(),
+            ));
+        }
+        if self.allowed_client_ids.iter().any(|c| c.trim().is_empty()) {
+            return Err(TrustConfigError::BlankAllowedClient);
+        }
         Ok(())
+    }
+
+    /// Whether the OAuth2 client `client_id` may exchange this provider's
+    /// tokens. An empty list allows every client; the comparison is exact.
+    pub fn allows_client(&self, client_id: &str) -> bool {
+        self.allowed_client_ids.is_empty() || self.allowed_client_ids.iter().any(|c| c == client_id)
     }
 
     /// Whether `aud` (already flattened to a list) names an accepted audience.
@@ -2006,7 +2055,32 @@ mod tests {
             scope_map: BTreeMap::new(),
             max_token_age_secs: 300,
             max_lifetime_secs: None,
+            allowed_client_ids: Vec::new(),
+            single_use: false,
         }
+    }
+
+    /// H-092: no list means every client, a list means exactly its entries,
+    /// and a block stored before the fields existed restricts nothing.
+    #[test]
+    fn an_empty_client_list_allows_any_client_and_a_list_only_its_own() {
+        let open = a_valid_trust();
+        assert!(open.allows_client("oa_gateway"));
+        let listed = TokenExchangeTrust {
+            allowed_client_ids: vec!["oa_gateway".into()],
+            ..a_valid_trust()
+        };
+        assert!(listed.allows_client("oa_gateway"));
+        for other in ["oa_other", "OA_GATEWAY", "oa_gateway ", ""] {
+            assert!(!listed.allows_client(other), "{other:?}");
+        }
+
+        let mut stored = serde_json::to_value(&listed).unwrap();
+        let block = stored.as_object_mut().unwrap();
+        block.remove("allowed_client_ids");
+        block.remove("single_use");
+        let read: TokenExchangeTrust = serde_json::from_value(stored).unwrap();
+        assert!(read.allowed_client_ids.is_empty() && !read.single_use);
     }
 
     #[test]
@@ -2086,6 +2160,20 @@ mod tests {
                 TrustConfigError::EmptyScopeMapValue("upstream".to_string()),
                 TokenExchangeTrust {
                     scope_map: BTreeMap::from([("upstream".to_string(), Vec::new())]),
+                    ..a_valid_trust()
+                },
+            ),
+            (
+                TrustConfigError::TooManyAllowedClients(MAX_ALLOWED_CLIENTS + 1),
+                TokenExchangeTrust {
+                    allowed_client_ids: vec!["oa_x".into(); MAX_ALLOWED_CLIENTS + 1],
+                    ..a_valid_trust()
+                },
+            ),
+            (
+                TrustConfigError::BlankAllowedClient,
+                TokenExchangeTrust {
+                    allowed_client_ids: vec![" ".into()],
                     ..a_valid_trust()
                 },
             ),

@@ -410,7 +410,7 @@ impl NativeLoginError {
 
 /// Lowercase hex SHA-256 — the nonce form the token carries (D-N16), and
 /// the replay key over a token's signing input ([`replay_key`]).
-fn sha256_hex(input: &str) -> String {
+pub(crate) fn sha256_hex(input: &str) -> String {
     hex::encode(Sha256::digest(input.as_bytes()))
 }
 
@@ -422,7 +422,7 @@ fn sha256_hex(input: &str) -> String {
 /// valid encoding (`s` → `n − s`): hashing it too would key one token under
 /// two strings. `None` for a string with fewer than two dots, which cannot
 /// have passed verification.
-fn replay_key(token: &str) -> Option<String> {
+pub(crate) fn replay_key(token: &str) -> Option<String> {
     let mut dots = token.match_indices('.').map(|(i, _)| i);
     dots.next()?;
     let second = dots.next()?;

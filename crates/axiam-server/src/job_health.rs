@@ -62,6 +62,8 @@ pub const SWEEP_JOBS: &[&str] = &[
     "amqp_nonce_replay",
     // G-A (#816, D-N10): the native sign-in replay store.
     "federation_id_token_replay",
+    // H-092: the external exchange's single-use store.
+    "external_token_exchange_replay",
     "gdpr_purge",
     "gdpr_export",
     "audit_retention",
@@ -264,6 +266,7 @@ mod tests {
             "ciba_request",
             // G-A (#816): the native sign-in replay store.
             "federation_id_token_replay",
+            "external_token_exchange_replay",
             // #753: the refresh-token rows past the replay-detection retention.
             "oauth2_refresh_token",
             // #638: the shared rate-limit table's sweep.

@@ -673,6 +673,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "federation_provisioned_marker_and_invitation_revocation",
         sql: SCHEMA_V128,
     },
+    Migration {
+        version: 129,
+        name: "external_token_exchange_clients_and_single_use",
+        sql: SCHEMA_V129,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -6245,9 +6250,59 @@ DEFINE FIELD IF NOT EXISTS federation_provisioned_at ON TABLE user TYPE option<d
 DEFINE FIELD IF NOT EXISTS revoked_at ON TABLE federation_link_invitation TYPE option<datetime>;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v129 — who may exchange a provider's tokens, and how often (H-092)
+// -----------------------------------------------------------------------
+//
+// Additive DDL only, nothing backfilled:
+//
+// * `federation_config.token_exchange_allowed_client_ids` and
+//   `token_exchange_single_use`, both `option<…>` with no `DEFAULT`: a row
+//   written before v129 reads `NONE`, which is "any client" and "not
+//   single-use", what it already was.
+// * `external_token_exchange_replay` — the subject tokens an exchange spent on
+//   a single-use provider, by issuer and token key (a digest of the `jti`, or
+//   of the token when it has none). Spent by `CREATE`, replay by violation of
+//   the UNIQUE index, no read in the path. A row lives until the token's `exp`
+//   plus twice the 60 s skew allowance and is then swept, or goes with its
+//   tenant (`TENANT_PURGE_ORDER`).
+const SCHEMA_V129: &str = "\
+DEFINE FIELD IF NOT EXISTS token_exchange_allowed_client_ids ON TABLE federation_config
+    TYPE option<array<string>>;
+DEFINE FIELD IF NOT EXISTS token_exchange_single_use ON TABLE federation_config
+    TYPE option<bool>;
+DEFINE TABLE IF NOT EXISTS external_token_exchange_replay SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS tenant_id ON TABLE external_token_exchange_replay TYPE string;
+DEFINE FIELD IF NOT EXISTS issuer ON TABLE external_token_exchange_replay TYPE string;
+DEFINE FIELD IF NOT EXISTS token_key ON TABLE external_token_exchange_replay TYPE string;
+DEFINE FIELD IF NOT EXISTS expires_at ON TABLE external_token_exchange_replay TYPE datetime;
+DEFINE FIELD IF NOT EXISTS created_at ON TABLE external_token_exchange_replay TYPE datetime
+    DEFAULT time::now();
+DEFINE INDEX IF NOT EXISTS idx_external_token_exchange_replay_uniq
+    ON TABLE external_token_exchange_replay COLUMNS tenant_id, issuer, token_key UNIQUE;
+DEFINE INDEX IF NOT EXISTS idx_external_token_exchange_replay_expires_at
+    ON TABLE external_token_exchange_replay COLUMNS expires_at;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// H-092 — v129 adds two optional fields and one table, `IF NOT EXISTS`,
+    /// and restates, rewrites or backfills nothing.
+    #[test]
+    fn v129_is_additive_and_backfills_nothing() {
+        for statement in SCHEMA_V129.split(';').map(str::trim) {
+            assert!(
+                statement.is_empty() || statement.contains(" IF NOT EXISTS "),
+                "{statement}"
+            );
+        }
+        for forbidden in ["UPDATE", "REMOVE", "DELETE", "OVERWRITE"] {
+            assert!(!SCHEMA_V129.contains(forbidden), "{forbidden}");
+        }
+        assert!(is_additive(SCHEMA_V129));
+    }
 
     /// U-bundle review — v128 adds two optional fields, `IF NOT EXISTS`, and
     /// restates, rewrites or backfills nothing.
@@ -8722,8 +8777,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&128),
-            "v128 is the newest migration (U-bundle review: \
+            Some(&129),
+            "v129 is the newest migration (H-092: two optional fields on `federation_config` and \
+             the `external_token_exchange_replay` table, additive, no backfill); v128 was \
+             (U-bundle review: \
              `user.federation_provisioned_at` and `federation_link_invitation.revoked_at`, \
              optional, additive, no backfill); v127 was (U-2b: `federation_login_state.link_user_id`, \
              optional, and the `federation_link_invitation` table, additive, no backfill); \

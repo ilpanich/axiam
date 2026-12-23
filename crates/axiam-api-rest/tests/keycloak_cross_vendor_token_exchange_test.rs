@@ -630,6 +630,8 @@ async fn setup(keycloak_user_id: Uuid) -> Fixture {
                 scope_map,
                 max_token_age_secs: 300,
                 max_lifetime_secs: None,
+                allowed_client_ids: Vec::new(),
+                single_use: false,
             }),
             provider_kind: None,
             provider_slug: None,

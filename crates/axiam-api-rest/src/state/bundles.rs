@@ -283,6 +283,9 @@ pub struct FederationState<C: Connection + Clone> {
     /// guard for the same reason: what it guards is an upstream provider's
     /// assertion, and the native sign-in grant is its only writer.
     pub provider_id_token_replay_repo: axiam_db::SurrealProviderIdTokenReplayRepository<C>,
+    /// H-092 — where an external token exchange spends a subject token of a
+    /// single-use provider (`external_token_exchange_replay`).
+    pub external_token_replay_repo: axiam_db::SurrealExternalTokenReplayRepository<C>,
     /// U-2b — administrators' invitations to link a provider to an account.
     pub federation_link_invitation_repo: axiam_db::SurrealFederationLinkInvitationRepository<C>,
     /// `None` when `AXIAM__AUTH__FEDERATION_ENCRYPTION_KEY` is unset — the

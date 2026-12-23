@@ -23,6 +23,7 @@ use axiam_auth::token::{
     AUD_M2M, AUD_USER, AccessTokenClaims, ActClaim, ExtExchangeClaim, MAX_ACT_CHAIN_DEPTH,
     SubjectKind, decode_access_token, exchanged_token_spec, unverified_issuer_of,
 };
+use axiam_core::models::federation::SubjectTokenUse;
 use axiam_core::models::oauth2_client::OAuth2Client;
 use axiam_core::repository::TenantRepository;
 use chrono::Utc;
@@ -201,6 +202,8 @@ pub struct ResolvedExternalSubject {
     /// The external token's `exp`, so the issued token cannot outlive it.
     pub subject_exp: i64,
     pub max_lifetime_secs: Option<i64>,
+    /// Set when the provider accepts each token once (H-092).
+    pub single_use: Option<SubjectTokenUse>,
 }
 
 /// Why an external subject token was refused, in the shape this crate answers.
@@ -236,10 +239,12 @@ pub struct ProvisionedAccount {
 
 /// Resolves an external IdP's token to an AXIAM subject (X4).
 pub trait ExternalSubjectResolver: Send + Sync {
-    /// Verify `subject_token` and name its subject. Writes nothing.
+    /// Verify the `subject_token` that `client_id` presented and name its
+    /// subject. Writes nothing.
     fn resolve<'a>(
         &'a self,
         tenant_id: Uuid,
+        client_id: &'a str,
         subject_token: &'a str,
     ) -> Pin<
         Box<
@@ -258,6 +263,15 @@ pub trait ExternalSubjectResolver: Send + Sync {
     ) -> Pin<
         Box<dyn Future<Output = Result<ProvisionedAccount, ExternalSubjectRejection>> + Send + 'a>,
     >;
+
+    /// Spend a single-use subject token of `issuer`: refused when it is
+    /// already spent, and a server error when that cannot be recorded.
+    fn consume<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        issuer: &'a str,
+        token: &'a SubjectTokenUse,
+    ) -> Pin<Box<dyn Future<Output = Result<(), ExternalSubjectRejection>> + Send + 'a>>;
 }
 
 /// Answers "which of these scope names does this subject actually hold" (X4).
@@ -1251,7 +1265,7 @@ where
         }
 
         let mut external = resolver
-            .resolve(tenant_id, &req.subject_token)
+            .resolve(tenant_id, &client.client_id, &req.subject_token)
             .await
             .map_err(external_refusal)?;
 
@@ -1434,6 +1448,16 @@ where
             &granted,
         )
         .await?;
+
+        // H-092: spent last, after everything that can refuse the exchange, so
+        // a refused one does not burn the token; and before a token exists, so
+        // of two concurrent exchanges only one is issued.
+        if let Some(token) = &external.single_use {
+            resolver
+                .consume(tenant_id, &external.issuer, token)
+                .await
+                .map_err(external_refusal)?;
+        }
         let access_token = exchanged_token_spec(
             &external.user_id.to_string(),
             // The subject is an AXIAM user — resolved through the federation
@@ -1858,6 +1882,7 @@ mod tests {
             fn resolve<'a>(
                 &'a self,
                 _tenant_id: Uuid,
+                _client_id: &'a str,
                 _subject_token: &'a str,
             ) -> Pin<
                 Box<
@@ -1883,6 +1908,16 @@ mod tests {
                 >,
             > {
                 unreachable!("every stubbed subject has an account")
+            }
+
+            fn consume<'a>(
+                &'a self,
+                _tenant_id: Uuid,
+                _issuer: &'a str,
+                _token: &'a SubjectTokenUse,
+            ) -> Pin<Box<dyn Future<Output = Result<(), ExternalSubjectRejection>> + Send + 'a>>
+            {
+                unreachable!("no stubbed provider is single-use")
             }
         }
 
@@ -1940,6 +1975,7 @@ mod tests {
                 candidate_scopes: candidates.iter().map(|s| (*s).to_string()).collect(),
                 subject_exp: Utc::now().timestamp() + 600,
                 max_lifetime_secs: None,
+                single_use: None,
             }
         }
 

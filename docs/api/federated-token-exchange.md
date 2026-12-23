@@ -54,7 +54,7 @@ Miss any one and the exchange is refused. That is the design.
 
 ## Trust configuration
 
-`PATCH /api/v1/federation/configs/{id}` (admin, `federation:update`):
+`PUT /api/v1/federation-configs/{id}` (admin, `federation:update`):
 
 ```json
 {
@@ -67,14 +67,19 @@ Miss any one and the exchange is refused. That is the design.
       "Orders.ReadWrite.All": ["read:orders", "write:orders"]
     },
     "max_token_age_secs": 300,
-    "max_lifetime_secs": 600
+    "max_lifetime_secs": 600,
+    "allowed_client_ids": ["oa_orders_gateway"],
+    "single_use": false
   }
 }
 ```
 
 The block is **replaced wholesale**, never merged field by field — a partial
 merge of a trust configuration is how you end up keeping an
-`accepted_audiences` entry you believed you had removed.
+`accepted_audiences` entry you believed you had removed. `allowed_client_ids`
+and `single_use` are the exception: omitted, they keep their stored value, so a
+caller written before they existed cannot lift a restriction by re-sending the
+block. Send `[]` and `false` to clear them.
 
 | Field | Default | What it does |
 |---|---|---|
@@ -84,6 +89,11 @@ merge of a trust configuration is how you end up keeping an
 | `scope_map` | `{}` | Partner assertion → AXIAM scopes. Deny-by-default. |
 | `max_token_age_secs` | `300` | Bound on `now - iat`, independent of `exp`. 1…3600. |
 | `max_lifetime_secs` | unset | Per-provider ceiling on the *issued* token's life. |
+| `allowed_client_ids` | `[]` | The OAuth2 clients (`client_id`) that may exchange this provider's tokens. Empty: any client registered for the exchange grant. At most 64. |
+| `single_use` | `false` | Accept each token of this provider for one exchange only. |
+
+A change of either of the last two is audited as
+`federation.token_exchange_restrictions_changed`, with the old and the new value.
 
 ### Why there is no "accept any audience"
 
@@ -101,6 +111,40 @@ minted for `https://api.example.com.attacker.test` gets accepted as
 
 Put your own API's audience identifier here — the value the partner configures
 on their side when they mint a token *for you*.
+
+### Which clients may exchange, and how often
+
+By default any client of the tenant that is registered for the token-exchange
+grant may present any trusted partner's token, as often as the token is valid.
+
+`allowed_client_ids` narrows the first part, per provider. Each entry must be a
+client of the same tenant when it is added. Deleting a client later leaves its
+id in the list, so a list never empties itself into "any client". A client that
+is not listed gets the answer of an issuer that no provider claims, before the
+token is verified or a user provisioned: it does not learn that the provider
+exists.
+
+`single_use` narrows the second part. Leave it off when a gateway exchanges one
+partner token several times, for instance once per audience. With it on:
+
+- a token is identified by its issuer and `jti`, or by the token itself when it
+  carries no `jti`, so the partner's `jti` values must be unique, as RFC 7519
+  requires;
+- the token is spent as the last step before the AXIAM token is issued. A
+  refused exchange (a scope, an audience, a reactor's veto) does not spend it;
+- a second presentation is `invalid_grant`, `subject token is not valid`; of two
+  concurrent ones, one succeeds;
+- a client whose response was lost cannot retry with the same token;
+- when the use cannot be recorded, the exchange fails with `server_error` and no
+  token is issued.
+
+The record holds a digest, never the token, and is removed two minutes after the
+token's `exp`, or with the tenant.
+
+**Inherited providers.** An exchange looks only at the providers of the tenant
+it runs in. A provider that a tenant inherits from its organization signs users
+in, but its tokens are not exchangeable in the inheriting tenant, so neither
+field is inherited: a client list applies in the tenant that owns the provider.
 
 ### The scope map is deny-by-default
 
@@ -258,8 +302,8 @@ A deployment with no reactor registered is unaffected.
 
 | Condition | `error` | Description |
 |---|---|---|
-| Issuer matches no exchange-enabled provider | `invalid_grant` | **`the subject token's issuer is not configured for token exchange`** |
-| Signature, claims, age, audience, token shape, unlinked subject, inactive user | `invalid_grant` | `subject token is not valid` |
+| Issuer matches no exchange-enabled provider, or only ones whose `allowed_client_ids` leaves the client out | `invalid_grant` | **`the subject token's issuer is not configured for token exchange`** |
+| Signature, claims, age, audience, token shape, unlinked subject, inactive user, or a `single_use` provider's token presented again | `invalid_grant` | `subject token is not valid` |
 | `subject_token_type` is a refresh or ID token type | `invalid_request` | names the type |
 | `actor_token` supplied | `invalid_request` | v1 unsupported |
 | Subject token already the product of an exchange | `invalid_request` | "exchanges do not compose" |

@@ -11,8 +11,8 @@ use axiam_core::models::federation::{
 };
 use axiam_core::models::session::{Amr, AuthenticationEvidence};
 use axiam_core::repository::{
-    AuditLogRepository, FederationConfigRepository, FederationLinkRepository, PaginatedResult,
-    Pagination, UserRepository,
+    AuditLogRepository, FederationConfigRepository, FederationLinkRepository,
+    OAuth2ClientRepository, PaginatedResult, Pagination, UserRepository,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -60,6 +60,11 @@ pub const AUDIT_IDP_SIGNING_CERT_CHANGED: &str = "federation.idp_signing_cert_ch
 /// another host than the copy it replaced (#530, P23W3-07).
 pub const AUDIT_SAML_SSO_HOST_CHANGED: &str = "federation.saml_sso_host_changed";
 
+/// Audit action: which clients may exchange an OIDC provider's tokens, or
+/// whether each token is accepted once, was changed (H-092).
+pub const AUDIT_TOKEN_EXCHANGE_RESTRICTIONS_CHANGED: &str =
+    "federation.token_exchange_restrictions_changed";
+
 // ---------------------------------------------------------------------------
 // Request / response DTOs
 // ---------------------------------------------------------------------------
@@ -93,6 +98,17 @@ pub struct TokenExchangeTrustRequest {
     /// Per-provider ceiling on the issued AXIAM token's lifetime.
     #[serde(default)]
     pub max_lifetime_secs: Option<i64>,
+    /// The OAuth2 clients (`client_id`) that may exchange this provider's
+    /// tokens. Empty means any client registered for the exchange grant. At
+    /// most 64 entries, none blank, each a client of this tenant. **Omitted on
+    /// an update, the stored list is kept**, unlike the other members; send
+    /// `[]` to clear it.
+    #[serde(default)]
+    pub allowed_client_ids: Option<Vec<String>>,
+    /// Accept each token of this provider for one exchange only. `false` by
+    /// default. **Omitted on an update, the stored value is kept.**
+    #[serde(default)]
+    pub single_use: Option<bool>,
 }
 
 impl TokenExchangeTrustRequest {
@@ -102,7 +118,11 @@ impl TokenExchangeTrustRequest {
     /// repository: this is the only layer that can tell an operator *which*
     /// field they got wrong, and a trust block that reaches storage malformed
     /// is one an admin later enables without being told.
-    fn into_domain(self) -> Result<TokenExchangeTrust, AxiamApiError> {
+    ///
+    /// `stored` is the block the write replaces. Only the two restrictions of
+    /// H-092 are taken from it when omitted: a caller written before they
+    /// existed re-sends the block without them, and must not lift them so.
+    fn into_domain(self, stored: &TokenExchangeTrust) -> Result<TokenExchangeTrust, AxiamApiError> {
         let subject_mapping = match self.subject_mapping.as_deref() {
             None => SubjectMapping::default(),
             Some(raw) => SubjectMapping::from_wire(raw).ok_or_else(|| {
@@ -120,6 +140,10 @@ impl TokenExchangeTrustRequest {
                 .max_token_age_secs
                 .unwrap_or(axiam_core::models::federation::DEFAULT_MAX_TOKEN_AGE_SECS),
             max_lifetime_secs: self.max_lifetime_secs,
+            allowed_client_ids: self
+                .allowed_client_ids
+                .unwrap_or_else(|| stored.allowed_client_ids.clone()),
+            single_use: self.single_use.unwrap_or(stored.single_use),
         };
         trust
             .validate()
@@ -139,6 +163,9 @@ pub struct TokenExchangeTrustResponse {
     pub max_token_age_secs: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_lifetime_secs: Option<i64>,
+    /// Empty: any client registered for the exchange grant.
+    pub allowed_client_ids: Vec<String>,
+    pub single_use: bool,
 }
 
 impl From<TokenExchangeTrust> for TokenExchangeTrustResponse {
@@ -150,6 +177,8 @@ impl From<TokenExchangeTrust> for TokenExchangeTrustResponse {
             scope_map: t.scope_map,
             max_token_age_secs: t.max_token_age_secs,
             max_lifetime_secs: t.max_lifetime_secs,
+            allowed_client_ids: t.allowed_client_ids,
+            single_use: t.single_use,
         }
     }
 }
@@ -863,6 +892,83 @@ async fn audit_sha1_allowed<C: Connection + Clone>(
     }
 }
 
+/// H-092: every client id a write adds to a provider's token-exchange list must
+/// name an OAuth2 client of the provider's own tenant. One already stored is
+/// not looked up again, so deleting a client does not block later saves.
+async fn validate_allowed_clients<C: Connection + Clone>(
+    state: &AppState<C>,
+    tenant_id: Uuid,
+    trust: &TokenExchangeTrust,
+    stored: &TokenExchangeTrust,
+) -> Result<(), AxiamApiError> {
+    for client_id in &trust.allowed_client_ids {
+        if stored.allowed_client_ids.contains(client_id) {
+            continue;
+        }
+        match state
+            .oauth2_client_repo
+            .get_by_client_id(tenant_id, client_id)
+            .await
+        {
+            Ok(_) => {}
+            Err(AxiamError::NotFound { .. }) => {
+                return Err(validation_err(format!(
+                    "token_exchange.allowed_client_ids: '{client_id}' is not an OAuth2 client \
+                     of this tenant"
+                )));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
+/// H-092: the audit row for a changed client list or single-use switch, with
+/// both values. Never fails the request: the write it describes has been done.
+async fn audit_exchange_restrictions<C: Connection + Clone>(
+    state: &AppState<C>,
+    http_req: &HttpRequest,
+    user: &AuthenticatedUser,
+    config: &FederationConfig,
+    previous: &TokenExchangeTrust,
+) {
+    let current = &config.token_exchange;
+    if previous.allowed_client_ids == current.allowed_client_ids
+        && previous.single_use == current.single_use
+    {
+        return;
+    }
+    if let Err(error) = state
+        .audit_repo
+        .append(CreateAuditLogEntry {
+            tenant_id: user.tenant_id,
+            actor_id: user.user_id,
+            actor_type: ActorType::User,
+            action: AUDIT_TOKEN_EXCHANGE_RESTRICTIONS_CHANGED.to_string(),
+            resource_id: Some(config.id),
+            outcome: AuditOutcome::Success,
+            ip_address: client_ip(http_req),
+            metadata: Some(serde_json::json!({
+                "federation_config_id": config.id,
+                "provider": config.provider,
+                "previous_allowed_client_ids": previous.allowed_client_ids,
+                "allowed_client_ids": current.allowed_client_ids,
+                "previous_single_use": previous.single_use,
+                "single_use": current.single_use,
+            })),
+            organization_id: None,
+        })
+        .await
+    {
+        tracing::error!(
+            tenant_id = %user.tenant_id,
+            config_id = %config.id,
+            %error,
+            "a token-exchange restriction audit row could not be written"
+        );
+    }
+}
+
 /// Which of a SAML config's two signing certificates an audit row is about.
 #[derive(Clone, Copy)]
 enum SigningCertKind {
@@ -1067,7 +1173,11 @@ pub async fn create<C: Connection + Clone>(
     // an enabled trust block on one is not a harmless no-op — it is a claim in
     // the admin UI that tokens are being accepted when nothing could accept
     // them.
-    let token_exchange = req.token_exchange.map(|t| t.into_domain()).transpose()?;
+    let unrestricted = TokenExchangeTrust::default();
+    let token_exchange = req
+        .token_exchange
+        .map(|t| t.into_domain(&unrestricted))
+        .transpose()?;
     if let Some(ref t) = token_exchange
         && t.enabled
         && protocol != FederationProtocol::OidcConnect
@@ -1075,6 +1185,9 @@ pub async fn create<C: Connection + Clone>(
         return Err(validation_err(
             "token_exchange is only supported for OidcConnect providers",
         ));
+    }
+    if let Some(ref t) = token_exchange {
+        validate_allowed_clients(&state, user.tenant_id, t, &unrestricted).await?;
     }
 
     // G-A: the native sign-in block is validated on its own and then against
@@ -1166,6 +1279,7 @@ pub async fn create<C: Connection + Clone>(
     if config.allow_sha1_signatures {
         audit_sha1_allowed(&state, &http_req, &user, &config).await;
     }
+    audit_exchange_restrictions(&state, &http_req, &user, &config, &unrestricted).await;
 
     Ok(HttpResponse::Created().json(FederationConfigResponse::from(config)))
 }
@@ -1330,7 +1444,10 @@ pub async fn update<C: Connection + Clone>(
         }
     }
 
-    let token_exchange = req.token_exchange.map(|t| t.into_domain()).transpose()?;
+    let token_exchange = req
+        .token_exchange
+        .map(|t| t.into_domain(&existing.token_exchange))
+        .transpose()?;
     if let Some(ref t) = token_exchange
         && t.enabled
         && existing.protocol != FederationProtocol::OidcConnect
@@ -1338,6 +1455,9 @@ pub async fn update<C: Connection + Clone>(
         return Err(validation_err(
             "token_exchange is only supported for OidcConnect providers",
         ));
+    }
+    if let Some(ref t) = token_exchange {
+        validate_allowed_clients(&state, user.tenant_id, t, &existing.token_exchange).await?;
     }
 
     // G-A: checked against the block the row will hold after this write —
@@ -1499,6 +1619,7 @@ pub async fn update<C: Connection + Clone>(
     if sha1_turned_on {
         audit_sha1_allowed(&state, &http_req, &user, &config).await;
     }
+    audit_exchange_restrictions(&state, &http_req, &user, &config, &existing.token_exchange).await;
     if let Some(action) = metadata_cert_change {
         audit_signing_cert_change(
             &state,

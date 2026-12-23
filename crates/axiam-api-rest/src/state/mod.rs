@@ -498,6 +498,7 @@ impl<C: Connection + Clone> AppState<C> {
         };
         let (resolver, authority) = crate::token_exchange::external_collaborators(
             federation,
+            self.federation.external_token_replay_repo.clone(),
             self.role_repo.clone(),
             self.permission_repo.clone(),
         );
@@ -1035,6 +1036,9 @@ impl<C: Connection + Clone> AppState<C> {
                 federation_login_state_repo: SurrealFederationLoginStateRepository::new(db.clone()),
                 sso_handoff_code_repo: SurrealSsoHandoffCodeRepository::new(db.clone()),
                 assertion_replay_repo: assertion_replay_repo.clone(),
+                external_token_replay_repo: axiam_db::SurrealExternalTokenReplayRepository::new(
+                    db.clone(),
+                ),
                 provider_id_token_replay_repo: axiam_db::SurrealProviderIdTokenReplayRepository::new(
                     db.clone(),
                 ),

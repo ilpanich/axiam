@@ -3627,6 +3627,36 @@ pub trait AmqpNonceRepository: Send + Sync {
 }
 
 // ---------------------------------------------------------------------------
+// External subject-token replay (H-092)
+// ---------------------------------------------------------------------------
+
+/// Repository recording the partner tokens an external token exchange spent on
+/// a provider whose `token_exchange.single_use` is on.
+///
+/// Same insert-or-conflict semantics as the other replay stores: the UNIQUE
+/// index on `(tenant_id, issuer, token_key)` decides, with no read in the path.
+/// The rows are the tenant's and are purged with it: only that tenant's
+/// providers accept the token under them.
+pub trait ExternalTokenReplayRepository: Send + Sync {
+    /// Spend a subject token.
+    ///
+    /// `issuer` is the token's verified `iss`; `token_key` identifies the token
+    /// among that issuer's (a digest, never the token). Returns
+    /// `Err(AxiamError::ReplayDetected)` when it is already spent, and any
+    /// other error when it could not be recorded: the caller must then refuse.
+    fn insert_subject_token(
+        &self,
+        tenant_id: Uuid,
+        issuer: &str,
+        token_key: &str,
+        expires_at: chrono::DateTime<chrono::Utc>,
+    ) -> impl Future<Output = AxiamResult<()>> + Send;
+
+    /// Delete the expired rows of every tenant; answers how many.
+    fn cleanup_expired(&self) -> impl Future<Output = AxiamResult<u64>> + Send;
+}
+
+// ---------------------------------------------------------------------------
 // Provider ID-token replay (G-A, #816, D-N10)
 // ---------------------------------------------------------------------------
 

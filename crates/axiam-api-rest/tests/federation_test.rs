@@ -3736,3 +3736,123 @@ async fn n18_moving_an_oauth2_userinfo_endpoint_without_the_secret_is_refused() 
     .await;
     assert_eq!(status, 200, "{body}");
 }
+
+/// H-092: the client list and the single-use switch of a provider's
+/// `token_exchange` block. A listed client must be the tenant's own; a caller
+/// that omits the fields keeps them, `[]` and `false` clear them; every change
+/// writes one audit row with both values.
+#[actix_web::test]
+async fn h092_exchange_restrictions_are_validated_kept_when_omitted_and_audited() {
+    use axiam_core::models::oauth2_client::CreateOAuth2Client;
+    use axiam_core::repository::OAuth2ClientRepository;
+
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let app = test_app!(db, auth);
+
+    let clients = axiam_db::SurrealOAuth2ClientRepository::new(db.clone());
+    let register = |tenant_id: Uuid| {
+        let clients = clients.clone();
+        async move {
+            let input: CreateOAuth2Client = serde_json::from_value(serde_json::json!({
+                "tenant_id": tenant_id,
+                "name": "gateway",
+                "redirect_uris": [],
+                "grant_types": ["urn:ietf:params:oauth:grant-type:token-exchange"],
+                "scopes": []
+            }))
+            .expect("a client");
+            clients.create(input).await.expect("created").0
+        }
+    };
+    let ours = register(tenant_id).await;
+    let foreign = register(Uuid::new_v4()).await;
+
+    let id = create_test_config(&app, &token).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    macro_rules! put {
+        ($extra:expr) => {{
+            let mut block = serde_json::json!({
+                "enabled": true, "accepted_audiences": ["https://api.example.com"]
+            });
+            block
+                .as_object_mut()
+                .unwrap()
+                .extend($extra.as_object().unwrap().clone());
+            let req = test::TestRequest::put()
+                .uri(&format!("/api/v1/federation-configs/{id}"))
+                .insert_header(("Authorization", format!("Bearer {token}")))
+                .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+                .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+                .set_json(serde_json::json!({ "token_exchange": block }))
+                .to_request();
+            let resp = test::call_service(&app, req).await;
+            let status = resp.status().as_u16();
+            let body: serde_json::Value = test::read_body_json(resp).await;
+            (status, body["token_exchange"].clone())
+        }};
+    }
+    let audit_rows = || {
+        let db = db.clone();
+        async move {
+            db.query(
+                "SELECT * FROM audit_log \
+                 WHERE action = 'federation.token_exchange_restrictions_changed' \
+                 ORDER BY timestamp ASC",
+            )
+            .await
+            .expect("query")
+            .take::<Vec<serde_json::Value>>(0)
+            .expect("rows")
+        }
+    };
+
+    // Absent: any client, not single-use, as before the fields existed.
+    let (status, block) = put!(serde_json::json!({}));
+    assert_eq!(status, 200);
+    assert_eq!(block["allowed_client_ids"], serde_json::json!([]));
+    assert_eq!(block["single_use"], false);
+    assert!(audit_rows().await.is_empty());
+
+    // A client the tenant does not have, another tenant's, and a blank one.
+    for bad in ["oa_nobody", foreign.client_id.as_str(), " "] {
+        let (status, _) = put!(serde_json::json!({ "allowed_client_ids": [bad] }));
+        assert_eq!(status, 400, "{bad:?}");
+    }
+
+    let listed = serde_json::json!([ours.client_id]);
+    let (status, block) =
+        put!(serde_json::json!({ "allowed_client_ids": listed, "single_use": true }));
+    assert_eq!(status, 200);
+    assert_eq!(block["allowed_client_ids"], listed);
+    assert_eq!(block["single_use"], true);
+    let rows = audit_rows().await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["actor_id"], user_id.to_string());
+    assert_eq!(rows[0]["resource_id"], id);
+    let meta = &rows[0]["metadata"];
+    assert_eq!(meta["previous_allowed_client_ids"], serde_json::json!([]));
+    assert_eq!(meta["allowed_client_ids"], listed);
+    assert_eq!(meta["previous_single_use"], false);
+    assert_eq!(meta["single_use"], true);
+
+    // Omitted: kept, also when the listed client is gone, and not a change.
+    clients.delete(tenant_id, ours.id).await.unwrap();
+    let (status, block) = put!(serde_json::json!({}));
+    assert_eq!(status, 200);
+    assert_eq!(block["allowed_client_ids"], listed);
+    assert_eq!(block["single_use"], true);
+    assert_eq!(audit_rows().await.len(), 1);
+
+    // Cleared explicitly.
+    let (status, block) =
+        put!(serde_json::json!({ "allowed_client_ids": [], "single_use": false }));
+    assert_eq!(status, 200);
+    assert_eq!(block["allowed_client_ids"], serde_json::json!([]));
+    assert_eq!(block["single_use"], false);
+    assert_eq!(audit_rows().await.len(), 2);
+}

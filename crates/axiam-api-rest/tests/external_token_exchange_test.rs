@@ -167,6 +167,8 @@ struct TrustSpec {
     link_subject: bool,
     /// AXIAM actions granted to the seeded user, as `(action, deny)`.
     grants: Vec<(&'static str, bool)>,
+    allowed_client_ids: Vec<String>,
+    single_use: bool,
 }
 
 impl Default for TrustSpec {
@@ -185,6 +187,8 @@ impl Default for TrustSpec {
             max_lifetime_secs: None,
             link_subject: true,
             grants: vec![("read:orders", false)],
+            allowed_client_ids: Vec::new(),
+            single_use: false,
         }
     }
 }
@@ -356,6 +360,8 @@ async fn setup(spec: TrustSpec) -> Fixture {
                 scope_map: spec.scope_map,
                 max_token_age_secs: spec.max_token_age_secs,
                 max_lifetime_secs: spec.max_lifetime_secs,
+                allowed_client_ids: spec.allowed_client_ids,
+                single_use: spec.single_use,
             }),
             provider_kind: None,
             provider_slug: None,
@@ -1518,4 +1524,157 @@ async fn an_account_another_exchange_provisioned_meanwhile_is_judged_itself() {
     assert_ne!(calls[0]["user_id"], users[0].id.to_string());
     assert_eq!(calls[1]["user_id"], users[0].id.to_string());
     assert_eq!(calls[1]["username"], "the-winner");
+}
+
+// ===========================================================================
+// H-092 — which clients may exchange a provider's tokens, and how often
+// ===========================================================================
+
+/// Rewrite the provider's list of clients.
+async fn allow_only(f: &Fixture, clients: &[&str]) {
+    let configs = SurrealFederationConfigRepository::new(f.db.clone());
+    let config = configs
+        .get_by_id(f.tenant_id, provider_id(f).await)
+        .await
+        .unwrap();
+    configs
+        .update(
+            f.tenant_id,
+            config.id,
+            axiam_core::models::federation::UpdateFederationConfig {
+                token_exchange: Some(TokenExchangeTrust {
+                    allowed_client_ids: clients.iter().map(|c| (*c).to_string()).collect(),
+                    ..config.token_exchange
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+}
+
+/// A provider that names its clients refuses every other one, with the very
+/// answer an issuer no provider claims gets, and before it provisions anyone.
+#[actix_web::test]
+async fn only_a_listed_client_exchanges_a_restricted_providers_token() {
+    let f = jit_fixture().await;
+    let app = test_app!(f);
+    let token = partner_token(&f, |_| {});
+
+    allow_only(&f, &["oa_another_client"]).await;
+    let refused = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+    let unknown = partner_token(&f, |c| {
+        c.insert("iss".into(), json!("https://nobody.example"));
+    });
+    let unknown = exchange!(app, f, subject_param(&unknown, TOKEN_TYPE_JWT));
+    assert_eq!(refused.0, 400, "{refused:?}");
+    assert_eq!(refused.1["error"], "invalid_grant");
+    assert_eq!(refused.1["error_description"], ISSUER_NOT_TRUSTED);
+    assert_eq!(refused, unknown, "the refusal must not name a provider");
+    assert!(provisioned_users(&f).await.is_empty());
+
+    // Control: listed, the same client gets past the provider.
+    allow_only(&f, &["oa_another_client", &f.client_id]).await;
+    let (_, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+    assert_eq!(body["error"], "invalid_scope", "{body:?}");
+    assert_eq!(provisioned_users(&f).await.len(), 1);
+}
+
+/// Without the switch a token is exchanged as often as it is valid.
+#[actix_web::test]
+async fn a_token_is_exchanged_again_unless_the_provider_is_single_use() {
+    let f = setup(TrustSpec::default()).await;
+    let app = test_app!(f);
+    let token = partner_token(&f, |c| {
+        c.insert("jti".into(), json!("a-token"));
+    });
+    for _ in 0..2 {
+        let (status, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+        assert_eq!(status, 200, "{body:?}");
+    }
+}
+
+/// With it, the second presentation is the generic `invalid_grant`, whether the
+/// token carries a `jti` or not, and another token of the same subject is not
+/// affected.
+#[actix_web::test]
+async fn a_single_use_providers_token_is_exchanged_once() {
+    for jti in [Some("first"), None] {
+        let f = setup(TrustSpec {
+            single_use: true,
+            ..Default::default()
+        })
+        .await;
+        let app = test_app!(f);
+        let with = |jti: Option<&str>, exp_in: i64| {
+            partner_token(&f, |c| {
+                if let Some(jti) = jti {
+                    c.insert("jti".into(), json!(jti));
+                }
+                c.insert("exp".into(), json!(now() + exp_in));
+            })
+        };
+        let token = with(jti, 500);
+        let (status, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+        assert_eq!(status, 200, "{body:?}");
+
+        let (status, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+        assert_eq!(status, 400, "a replay was exchanged: {body:?}");
+        assert_eq!(body["error"], "invalid_grant");
+        assert_eq!(body["error_description"], "subject token is not valid");
+
+        let other = with(jti.map(|_| "second"), 400);
+        let (status, body) = exchange!(app, f, subject_param(&other, TOKEN_TYPE_JWT));
+        assert_eq!(status, 200, "{body:?}");
+    }
+}
+
+/// A refused exchange does not spend the token: not for a scope the user does
+/// not hold, not for a veto.
+#[actix_web::test]
+async fn a_refused_exchange_leaves_a_single_use_token_usable() {
+    let f = setup(TrustSpec {
+        single_use: true,
+        ..Default::default()
+    })
+    .await;
+    let token = partner_token(&f, |_| {});
+
+    for event in ["login.post_auth", "token.pre_issue"] {
+        let (gate, _) = event_gate::denying(&[event]);
+        let app = test_app!(f, Some(gate));
+        let (status, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+        assert_eq!((status, &body["error"]), (400, &json!("invalid_grant")));
+    }
+    let app = test_app!(f);
+    let too_much = format!(
+        "{}&scope=write%3Aorders",
+        subject_param(&token, TOKEN_TYPE_JWT)
+    );
+    let (_, body) = exchange!(app, f, too_much);
+    assert_eq!(body["error"], "invalid_scope", "{body:?}");
+
+    let (status, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+    assert_eq!(status, 200, "{body:?}");
+}
+
+/// A token that cannot be recorded as spent is not exchanged.
+#[actix_web::test]
+async fn a_single_use_store_that_cannot_record_refuses_the_exchange() {
+    let f = setup(TrustSpec {
+        single_use: true,
+        ..Default::default()
+    })
+    .await;
+    f.db.query("DEFINE FIELD OVERWRITE token_key ON TABLE external_token_exchange_replay TYPE int")
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    let app = test_app!(f);
+    let token = partner_token(&f, |_| {});
+    let (status, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+    assert_eq!(status, 500, "{body:?}");
+    assert_eq!(body["error"], "server_error", "{body:?}");
+    assert!(body.get("access_token").is_none());
 }

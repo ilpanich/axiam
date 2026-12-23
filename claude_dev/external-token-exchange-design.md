@@ -49,6 +49,8 @@ token_exchange {
   scope_map: { external value -> [AXIAM scopes] }    // deny-by-default
   max_token_age_secs: int             // default 300, 1..=3600
   max_lifetime_secs: option<int>      // per-provider ceiling on the issued token
+  allowed_client_ids: [string]        // clients that may exchange; empty = any (H-092)
+  single_use: bool                    // each token exchanged once; default false (H-092)
 }
 ```
 

@@ -399,6 +399,8 @@ pub const TENANT_PURGE_ORDER: &[PurgeStep] = &[
     PurgeStep::by_tenant("oauth2_proof_replay", Grants),
     PurgeStep::by_tenant("saml_assertion_replay", Grants),
     PurgeStep::by_tenant("amqp_nonce_replay", Grants),
+    // H-092 (schema v129): spent subject tokens of the external exchange.
+    PurgeStep::by_tenant("external_token_exchange_replay", Grants),
     // Not `federation_id_token_replay`: its key is deployment-wide (D-N19),
     // it has no tenant, and its rows leave with the expiry sweep — removing a
     // purged tenant's early could re-enable a token elsewhere before `exp`.

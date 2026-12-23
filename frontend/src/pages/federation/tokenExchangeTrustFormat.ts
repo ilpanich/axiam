@@ -6,7 +6,7 @@
  * file to export only components. Both reasons point the same way.
  */
 
-/** Parse the audience textarea: one per line, blanks dropped. */
+/** Parse a textarea holding one entry per line: trimmed, blanks dropped. */
 export function parseAudiences(raw: string): string[] {
   return raw
     .split("\n")

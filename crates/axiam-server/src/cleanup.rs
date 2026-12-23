@@ -27,9 +27,9 @@ use axiam_core::models::settings::{DCR_UNAUTHORIZED_CLIENT_TTL_SECS, DynamicRegi
 use axiam_core::models::ssf::SsfSystemAccountSink;
 use axiam_core::repository::{
     AmqpNonceRepository, AssertionReplayRepository, AuditLogFilter, AuditLogRepository,
-    ConsentRepository, ErasureProofRepository, ExportJobRepository, FederationLinkRepository,
-    FederationLoginStateRepository, GroupRepository, MailPublisher, Pagination,
-    PendingSamlRequestRepository, ProviderIdTokenReplayRepository, RoleRepository,
+    ConsentRepository, ErasureProofRepository, ExportJobRepository, ExternalTokenReplayRepository,
+    FederationLinkRepository, FederationLoginStateRepository, GroupRepository, MailPublisher,
+    Pagination, PendingSamlRequestRepository, ProviderIdTokenReplayRepository, RoleRepository,
     SamlLogoutRunRepository, SamlSpSessionRepository, SessionRepository, SsfEventBufferRepository,
     SsoHandoffCodeRepository, TenantRepository, UserRepository, WebauthnCredentialRepository,
 };
@@ -111,6 +111,8 @@ pub struct CleanupTask<C: Connection> {
     // G-A (#816, D-N10): the native sign-in replay store. Rows live until the
     // consumed ID token's `exp` plus skew; the sweep is what bounds the table.
     id_token_replay_repo: Arc<axiam_db::SurrealProviderIdTokenReplayRepository<C>>,
+    // H-092: the external exchange's single-use store, bounded the same way.
+    external_token_replay_repo: Arc<axiam_db::SurrealExternalTokenReplayRepository<C>>,
     // GDPR purge sweep (D-05/D-06/D-08).
     user_repo: Arc<SurrealUserRepository<C>>,
     auth_svc: Arc<AuthSvc<C>>,
@@ -3269,6 +3271,7 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
         // G-A (#816): required, not a builder step — a forgotten setter would
         // leave the table growing with nothing to say so.
         id_token_replay_repo: Arc<axiam_db::SurrealProviderIdTokenReplayRepository<C>>,
+        external_token_replay_repo: Arc<axiam_db::SurrealExternalTokenReplayRepository<C>>,
         user_repo: Arc<SurrealUserRepository<C>>,
         auth_svc: Arc<AuthSvc<C>>,
         audit_repo: Arc<SurrealAuditLogRepository<C>>,
@@ -3329,6 +3332,7 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             saml_logout_run_repo,
             amqp_nonce_repo,
             id_token_replay_repo,
+            external_token_replay_repo,
             user_repo,
             auth_svc,
             audit_repo,
@@ -3642,6 +3646,13 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             &self.job_health,
             "federation_id_token_replay",
             self.id_token_replay_repo.cleanup_expired().await,
+            tracing::Level::DEBUG,
+        );
+        // H-092: spent subject tokens of the external exchange, likewise.
+        Self::record(
+            &self.job_health,
+            "external_token_exchange_replay",
+            self.external_token_replay_repo.cleanup_expired().await,
             tracing::Level::DEBUG,
         );
 
@@ -5301,6 +5312,9 @@ mod w1_failure_arm_tests {
             Arc::new(axiam_db::SurrealSamlLogoutRunRepository::new(db.clone())),
             Arc::new(axiam_db::SurrealAmqpNonceRepository::new(db.clone())),
             Arc::new(axiam_db::SurrealProviderIdTokenReplayRepository::new(
+                db.clone(),
+            )),
+            Arc::new(axiam_db::SurrealExternalTokenReplayRepository::new(
                 db.clone(),
             )),
             Arc::new(SurrealUserRepository::new(db.clone())),

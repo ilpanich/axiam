@@ -206,6 +206,43 @@ export function TokenExchangeTrustEditor({
           </p>
         </div>
       </div>
+
+      <div className="space-y-1.5">
+        <Label htmlFor={`${idPrefix}-tx-clients`}>
+          Allowed OAuth2 clients (one client ID per line, optional)
+        </Label>
+        <Textarea
+          id={`${idPrefix}-tx-clients`}
+          rows={3}
+          className="font-mono text-xs"
+          value={(value.allowed_client_ids ?? []).join("\n")}
+          onChange={(e) =>
+            set({
+              allowed_client_ids:
+                e.target.value === "" ? [] : e.target.value.split("\n"),
+            })
+          }
+        />
+        <p className="text-xs text-muted-foreground">
+          Only these clients of this tenant may exchange this provider&apos;s
+          tokens. Leave blank to allow every client that holds the
+          token-exchange grant.
+        </p>
+      </div>
+
+      <div className="space-y-1.5">
+        <ToggleField
+          id={`${idPrefix}-tx-single-use`}
+          label="Accept each token for one exchange only"
+          checked={value.single_use ?? false}
+          onChange={(single_use) => set({ single_use })}
+        />
+        <p className="text-xs text-muted-foreground">
+          Off by default: a gateway may exchange one token several times, for
+          example for two audiences. When on, a second exchange of the same
+          token is refused.
+        </p>
+      </div>
     </div>
   );
 }

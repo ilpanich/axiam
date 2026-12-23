@@ -607,6 +607,35 @@ describe("FederationPage", () => {
     );
   });
 
+  it("sends the token-exchange client list trimmed, and the single-use switch, as stored (H-092)", async () => {
+    const stored = {
+      ...DEFAULT_TOKEN_EXCHANGE_TRUST,
+      allowed_client_ids: ["oa_gateway"],
+      single_use: true,
+    };
+    apiMock.get.mockResolvedValue(res([{ ...configs[0], token_exchange: stored }]));
+    apiMock.put.mockResolvedValue(res(configs[0]));
+    renderWithProviders(<FederationPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Edit Okta" }));
+    const dialog = screen.getByRole("dialog");
+    const clients = within(dialog).getByLabelText(/Allowed OAuth2 clients/);
+    expect(clients).toHaveValue("oa_gateway");
+    await userEvent.type(clients, "{Enter} oa_edge {Enter}");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save Changes" }));
+
+    await waitFor(() =>
+      expect(apiMock.put).toHaveBeenCalledWith(
+        "/api/v1/federation-configs/f1",
+        expect.objectContaining({
+          token_exchange: {
+            ...stored,
+            allowed_client_ids: ["oa_gateway", "oa_edge"],
+          },
+        }),
+      ),
+    );
+  });
+
   it("prefills the stored native sign-in block when editing", async () => {
     apiMock.get.mockResolvedValue(
       res([

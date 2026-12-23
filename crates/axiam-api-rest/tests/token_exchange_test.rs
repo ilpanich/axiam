@@ -1451,6 +1451,74 @@ async fn a_locked_subject_is_refused() {
     assert_eq!(body["error"], "invalid_grant", "{body}");
 }
 
+/// H-041: a user token is live only while it names a session of its own
+/// subject. One naming another user's live session buys no exchanged token,
+/// answered exactly as a logged-out user's, and introspects as inactive.
+#[actix_web::test]
+async fn a_token_naming_another_users_session_is_not_live() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let users = SurrealUserRepository::new(f.db.clone());
+    let other = users
+        .create(CreateUser {
+            tenant_id: f.tenant_id,
+            username: "mallory".into(),
+            email: "mallory@example.test".into(),
+            password: axiam_test_support::test_password(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    users
+        .update(
+            f.tenant_id,
+            other.id,
+            UpdateUser {
+                status: Some(UserStatus::Active),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    // Mallory's subject, the seeded user's session.
+    let mismatched = issue_access_token(
+        other.id,
+        f.tenant_id,
+        f.org_id,
+        &["read".to_owned()],
+        &f.auth,
+        f.session_id.to_string(),
+        AUD_USER,
+    )
+    .unwrap();
+    let params = |token: &str| {
+        format!(
+            "&subject_token={}&subject_token_type={}&scope=read",
+            token,
+            enc(TOKEN_TYPE_ACCESS_TOKEN)
+        )
+    };
+    let own = subject_token(&f, &["read"]);
+
+    let state = introspect!(app, f, f.client_id, f.client_secret, mismatched);
+    let (status, refused) = exchange!(
+        app,
+        f,
+        f.imp_client_id,
+        f.imp_client_secret,
+        params(&mismatched)
+    );
+    assert_eq!(
+        (&state["active"], status),
+        (&Value::Bool(false), 400),
+        "introspection and exchange of a mismatched token: {refused}"
+    );
+
+    log_out(&f).await;
+    let (_, logged_out) = exchange!(app, f, f.imp_client_id, f.imp_client_secret, params(&own));
+    assert_eq!(refused, logged_out, "one answer for both");
+}
+
 /// H-026: a machine subject is held to the same rule. A disabled service
 /// account's token, and a deleted client's, buy no new token, and introspection
 /// reports each inactive at once rather than at its `exp`.

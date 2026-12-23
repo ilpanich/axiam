@@ -636,6 +636,101 @@ async fn logout_clears_cookies() {
     );
 }
 
+/// H-041: a token is admitted only on a session of its own subject. One whose
+/// `sub` is a user and whose `jti` is another user's live session is refused in
+/// the bytes a revoked session is refused with, whether or not the owner's use
+/// has warmed the validation cache; the owner is unaffected.
+#[actix_rt::test]
+async fn a_token_naming_another_users_session_is_refused_as_a_revoked_one() {
+    use axiam_auth::token::{AUD_USER, issue_access_token};
+    use axiam_core::models::session::CreateSession;
+    use axiam_core::repository::SessionRepository;
+
+    let (db, org_id, tenant_id, alice) = setup_db().await;
+    let auth = test_auth_config();
+    let users = SurrealUserRepository::new(db.clone());
+    let bob = users
+        .create(CreateUser {
+            tenant_id,
+            username: "bob".into(),
+            email: "bob@example.com".into(),
+            password: "password12345".into(),
+            metadata: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let session = SurrealSessionRepository::new(db.clone())
+        .create(CreateSession {
+            tenant_id,
+            user_id: alice,
+            token_hash: "h".into(),
+            ip_address: None,
+            user_agent: None,
+            expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+            authenticated_at: chrono::Utc::now(),
+            amr: vec![],
+            browser_token_hash: None,
+            lineage_id: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let token = |user: Uuid, session: Uuid| {
+        issue_access_token(
+            user,
+            tenant_id,
+            org_id,
+            &[],
+            &auth,
+            session.to_string(),
+            AUD_USER,
+        )
+        .unwrap()
+    };
+    let cache = Arc::new(axiam_db::SessionValidationCache::new(
+        std::time::Duration::from_secs(60),
+    ));
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(auth.clone()))
+            .app_data(web::Data::new(Arc::new(
+                SurrealSessionRepository::new(db.clone()).with_validation_cache(cache.clone()),
+            )
+                as Arc<dyn axiam_api_rest::SessionValidator>))
+            .app_data(web::Data::new(AppState::for_test(db.clone(), auth.clone())))
+            .app_data(web::Data::new(
+                Arc::new(AllowAllAuthzChecker) as Arc<dyn AuthzChecker>
+            ))
+            .configure(|cfg| register_api_v1_routes::<TestDb>(cfg, &RateLimitConfig::default())),
+    )
+    .await;
+    let me = |token: String| {
+        let req = test::TestRequest::get()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri("/api/v1/auth/me")
+            .insert_header(("Authorization", format!("Bearer {token}")))
+            .to_request();
+        let app = &app;
+        async move {
+            let resp = test::call_service(app, req).await;
+            let status = resp.status().as_u16();
+            (status, test::read_body(resp).await)
+        }
+    };
+
+    let revoked = me(token(alice, Uuid::new_v4())).await;
+    assert_eq!(revoked.0, 401);
+    let cold = me(token(bob, session)).await;
+    assert_eq!(me(token(alice, session)).await.0, 200, "the owner");
+    assert_eq!(cache.len(), 1, "the owner's request warmed the cache");
+    let warm = me(token(bob, session)).await;
+    assert_eq!((cold.0, warm.0), (401, 401), "cold and warm cache");
+    assert_eq!(cold, revoked);
+    assert_eq!(warm, revoked);
+    assert_eq!(me(token(alice, session)).await.0, 200, "still the owner's");
+}
+
 // ---------------------------------------------------------------------------
 // Refresh test — cookie rotation (01-01-05)
 // ---------------------------------------------------------------------------

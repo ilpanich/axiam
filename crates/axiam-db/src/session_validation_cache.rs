@@ -84,7 +84,8 @@ type Key = (Uuid, Uuid);
 
 #[derive(Debug, Clone)]
 struct Entry {
-    /// The owning user, so `invalidate_user` can find this entry.
+    /// The owning user: `invalidate_user` finds this entry by it, and `get`
+    /// answers for nobody else.
     user_id: Uuid,
     /// The session's own expiry, copied from the row. Enforced exactly.
     expires_at: DateTime<Utc>,
@@ -185,11 +186,12 @@ impl SessionValidationCache {
 
     /// Look up a previously-recorded *positive* validity result.
     ///
-    /// Returns `Some(true)` only when the entry is younger than the TTL **and**
-    /// the session's own `expires_at` is still in the future. Never returns
+    /// Returns `Some(true)` only when the entry is younger than the TTL, the
+    /// session's own `expires_at` is still in the future **and** the session is
+    /// `user_id`'s (H-041); for any other user it is a miss. Never returns
     /// `Some(false)`: negatives are not cached, so a miss always means "ask the
     /// database".
-    pub fn get(&self, tenant_id: Uuid, session_id: Uuid) -> Option<bool> {
+    pub fn get(&self, tenant_id: Uuid, session_id: Uuid, user_id: Uuid) -> Option<bool> {
         if self.ttl.is_zero() {
             return None;
         }
@@ -201,7 +203,7 @@ impl SessionValidationCache {
             stripe.remove(key);
             return None;
         }
-        Some(true)
+        (entry.user_id == user_id).then_some(true)
     }
 
     /// Record that `session_id` was observed alive, owned by `user_id` and
@@ -307,9 +309,9 @@ mod tests {
     fn a_hit_requires_an_insert() {
         let cache = SessionValidationCache::new(Duration::from_secs(5));
         let (t, s, u) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-        assert_eq!(cache.get(t, s), None, "an unseen session must miss");
+        assert_eq!(cache.get(t, s, u), None, "an unseen session must miss");
         cache.insert_valid(t, s, u, future());
-        assert_eq!(cache.get(t, s), Some(true));
+        assert_eq!(cache.get(t, s, u), Some(true));
     }
 
     #[test]
@@ -317,7 +319,7 @@ mod tests {
         let cache = SessionValidationCache::new(Duration::ZERO);
         let (t, s, u) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         cache.insert_valid(t, s, u, future());
-        assert_eq!(cache.get(t, s), None);
+        assert_eq!(cache.get(t, s, u), None);
         assert!(cache.is_empty(), "a zero-TTL cache must not even store");
     }
 
@@ -326,7 +328,7 @@ mod tests {
         let cache = SessionValidationCache::new(Duration::from_secs(5));
         let (t, s, u) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         cache.insert_valid(t, s, u, Utc::now() - chrono::Duration::seconds(1));
-        assert_eq!(cache.get(t, s), None);
+        assert_eq!(cache.get(t, s, u), None);
     }
 
     #[test]
@@ -341,7 +343,7 @@ mod tests {
             stripe.entries.get_mut(&(t, s)).unwrap().expires_at =
                 Utc::now() - chrono::Duration::seconds(1);
         }
-        assert_eq!(cache.get(t, s), None);
+        assert_eq!(cache.get(t, s, u), None);
         assert!(
             cache.is_empty(),
             "the expired entry must be evicted on read"
@@ -354,7 +356,7 @@ mod tests {
         let (t, s, u) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         cache.insert_valid(t, s, u, future());
         std::thread::sleep(Duration::from_millis(5));
-        assert_eq!(cache.get(t, s), None);
+        assert_eq!(cache.get(t, s, u), None);
     }
 
     #[test]
@@ -365,8 +367,8 @@ mod tests {
         cache.insert_valid(t, a, u, future());
         cache.insert_valid(t, b, u, future());
         cache.invalidate(t, a);
-        assert_eq!(cache.get(t, a), None);
-        assert_eq!(cache.get(t, b), Some(true));
+        assert_eq!(cache.get(t, a, u), None);
+        assert_eq!(cache.get(t, b, u), Some(true));
     }
 
     #[test]
@@ -379,9 +381,9 @@ mod tests {
         cache.insert_valid(t, b, u1, future());
         cache.insert_valid(t, c, u2, future());
         cache.invalidate_user(t, u1, None);
-        assert_eq!(cache.get(t, a), None);
-        assert_eq!(cache.get(t, b), None);
-        assert_eq!(cache.get(t, c), Some(true), "another user is untouched");
+        assert_eq!(cache.get(t, a, u1), None);
+        assert_eq!(cache.get(t, b, u1), None);
+        assert_eq!(cache.get(t, c, u2), Some(true), "another user is untouched");
     }
 
     #[test]
@@ -392,8 +394,8 @@ mod tests {
         cache.insert_valid(t, a, u, future());
         cache.insert_valid(t, b, u, future());
         cache.invalidate_user(t, u, Some(b));
-        assert_eq!(cache.get(t, a), None);
-        assert_eq!(cache.get(t, b), Some(true));
+        assert_eq!(cache.get(t, a, u), None);
+        assert_eq!(cache.get(t, b, u), Some(true));
     }
 
     /// Tenant isolation: the same session UUID under a different tenant is a
@@ -404,12 +406,23 @@ mod tests {
         let (t1, t2) = (Uuid::new_v4(), Uuid::new_v4());
         let (s, u) = (Uuid::new_v4(), Uuid::new_v4());
         cache.insert_valid(t1, s, u, future());
-        assert_eq!(cache.get(t1, s), Some(true));
+        assert_eq!(cache.get(t1, s, u), Some(true));
         assert_eq!(
-            cache.get(t2, s),
+            cache.get(t2, s, u),
             None,
             "a session id must never resolve under a foreign tenant"
         );
+    }
+
+    /// H-041: an entry answers for the session's own user only, and a question
+    /// about somebody else does not cost the owner the entry.
+    #[test]
+    fn an_entry_answers_only_for_the_sessions_own_user() {
+        let cache = SessionValidationCache::new(Duration::from_secs(5));
+        let (t, s, u) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        cache.insert_valid(t, s, u, future());
+        assert_eq!(cache.get(t, s, Uuid::new_v4()), None);
+        assert_eq!(cache.get(t, s, u), Some(true));
     }
 
     #[test]
@@ -420,8 +433,8 @@ mod tests {
         cache.insert_valid(t1, a, u, future());
         cache.insert_valid(t2, b, u, future());
         cache.invalidate_tenant(t1);
-        assert_eq!(cache.get(t1, a), None);
-        assert_eq!(cache.get(t2, b), Some(true));
+        assert_eq!(cache.get(t1, a, u), None);
+        assert_eq!(cache.get(t2, b, u), Some(true));
     }
 
     #[test]

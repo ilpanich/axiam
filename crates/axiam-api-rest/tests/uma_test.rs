@@ -1596,6 +1596,48 @@ async fn the_grant_refuses_a_claim_token_whose_session_is_revoked() {
     assert_eq!(body["error"], "invalid_grant");
 }
 
+/// H-041: a `claim_token` naming another user's live session is refused as one
+/// whose session is revoked.
+#[actix_web::test]
+async fn the_grant_refuses_a_claim_token_naming_another_users_session() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let ticket = mint_view_ticket!(app, f);
+    // The requesting party's own token, over a session that is somebody else's.
+    let foreign = SurrealSessionRepository::new(f.db.clone())
+        .create(CreateSession {
+            tenant_id: f.tenant_id,
+            user_id: Uuid::new_v4(),
+            token_hash: Uuid::new_v4().to_string(),
+            ip_address: None,
+            user_agent: None,
+            expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+            authenticated_at: chrono::Utc::now(),
+            amr: vec![],
+            browser_token_hash: None,
+            lineage_id: None,
+        })
+        .await
+        .unwrap();
+    let claim = issue_access_token(
+        f.user_id,
+        f.tenant_id,
+        f.org_id,
+        &[],
+        &f.auth,
+        foreign.id.to_string(),
+        AUD_USER,
+    )
+    .unwrap();
+
+    let (status, body) = redeem!(app, f, f.rs_client_id, f.rs_client_secret, ticket, claim);
+    assert_eq!(
+        status, 400,
+        "a mismatched claim_token minted an RPT: {body}"
+    );
+    assert_eq!(body["error"], "invalid_grant");
+}
+
 /// **N3.** A locked account's token is refused too, so a resource server that
 /// verifies RPTs locally never receives one.
 #[actix_web::test]

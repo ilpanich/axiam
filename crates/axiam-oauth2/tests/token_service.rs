@@ -1253,6 +1253,7 @@ fn build(
 /// token that is meant to be active needs a real session row behind it).
 fn build_with_live_session(
     session_id: Uuid,
+    user_id: Uuid,
     client: ClientOutcome,
     code: MockCodeRepo,
     tenant: TenantOutcome,
@@ -1267,7 +1268,10 @@ fn build_with_live_session(
         refresh,
         MockUserRepo::default(),
         MockSessionRepo(
-            Some(sa41_session(session_id, chrono::Duration::hours(1))),
+            Some(axiam_core::models::session::Session {
+                user_id,
+                ..sa41_session(session_id, chrono::Duration::hours(1))
+            }),
             Arc::new(Mutex::new(Vec::new())),
             Arc::new(Mutex::new(Vec::new())),
             false,
@@ -2894,7 +2898,7 @@ async fn introspect_valid_access_token_same_tenant_active() {
     // A sign-in token's `jti` is its session's id; the session is live.
     let session_id = Uuid::new_v4();
     let token = issue_access_token(
-        Uuid::new_v4(),
+        sa41_user(),
         tenant_id,
         Uuid::new_v4(),
         &["profile".to_string()],
@@ -2906,6 +2910,7 @@ async fn introspect_valid_access_token_same_tenant_active() {
 
     let svc = build_with_live_session(
         session_id,
+        sa41_user(),
         ClientOutcome::Found(make_client(&["refresh_token"], &[])),
         dummy_code_repo(),
         TenantOutcome::Found,
@@ -3023,6 +3028,7 @@ async fn p23w1_12_introspection_reports_a_suspended_accounts_tokens_inactive() {
         .unwrap();
         let svc = build_with_live_session(
             session_id,
+            user,
             ClientOutcome::Found(make_client(&["refresh_token"], &[])),
             dummy_code_repo(),
             TenantOutcome::Found,
@@ -7266,7 +7272,7 @@ async fn introspection_decides_on_the_account_read_with_the_client() {
     // live, so only the account decides (SA-41).
     let sid = Uuid::new_v4();
     let token = issue_access_token(
-        Uuid::new_v4(),
+        sa41_user(),
         tenant_id,
         Uuid::new_v4(),
         &["profile".to_string()],
@@ -7378,11 +7384,16 @@ async fn sa41_a_verifier_for_a_code_with_no_stored_challenge_is_refused() {
     );
 }
 
+/// The user [`sa41_session`] belongs to.
+fn sa41_user() -> Uuid {
+    Uuid::from_u128(0x41)
+}
+
 fn sa41_session(id: Uuid, expires_in: chrono::Duration) -> axiam_core::models::session::Session {
     axiam_core::models::session::Session {
         id,
         tenant_id: client_tenant(),
-        user_id: Uuid::new_v4(),
+        user_id: sa41_user(),
         token_hash: "t".into(),
         ip_address: None,
         user_agent: None,
@@ -7407,7 +7418,7 @@ async fn sa41_introspection_reports_a_token_of_a_dead_session_inactive() {
     let cfg = test_config();
     let sid = Uuid::new_v4();
     let token = axiam_auth::token::AccessTokenSpec::user(
-        Uuid::new_v4(),
+        sa41_user(),
         tenant_id,
         Uuid::new_v4(),
         Uuid::new_v4().to_string(),
@@ -7424,6 +7435,15 @@ async fn sa41_introspection_reports_a_token_of_a_dead_session_inactive() {
             "live",
         ),
         (None, false, "logged out"),
+        // H-041: live, but not the token's subject's.
+        (
+            Some(axiam_core::models::session::Session {
+                user_id: Uuid::new_v4(),
+                ..sa41_session(sid, chrono::Duration::hours(1))
+            }),
+            false,
+            "another user's",
+        ),
         (
             Some(sa41_session(sid, chrono::Duration::seconds(-5))),
             false,
@@ -7480,7 +7500,7 @@ async fn qr1_1_introspection_reads_a_sign_in_tokens_session_from_jti() {
     // The shape `AuthService::create_session_and_tokens` mints: `jti` is the
     // session id, no `sid`, no `client_id`.
     let sign_in = axiam_auth::token::AccessTokenSpec::user(
-        Uuid::new_v4(),
+        sa41_user(),
         tenant_id,
         org_id,
         session_id.to_string(),

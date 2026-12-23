@@ -74,11 +74,16 @@ async fn without_a_cache_every_check_reads_the_database() {
     let (tenant_id, user_id) = (Uuid::new_v4(), Uuid::new_v4());
     let session_id = make_session(&repo, tenant_id, user_id).await;
 
-    assert!(repo.is_session_active_checked(tenant_id, session_id).await);
+    assert!(
+        repo.is_session_active_checked(tenant_id, session_id, user_id)
+            .await
+    );
 
     delete_row_behind_the_repositorys_back(&db, tenant_id, session_id).await;
     assert!(
-        !repo.is_session_active_checked(tenant_id, session_id).await,
+        !repo
+            .is_session_active_checked(tenant_id, session_id, user_id)
+            .await,
         "with no cache attached the check must see the deleted row immediately"
     );
     assert!(repo.validation_cache().is_none());
@@ -91,14 +96,18 @@ async fn a_warm_entry_is_served_without_a_database_read() {
     let (tenant_id, user_id) = (Uuid::new_v4(), Uuid::new_v4());
     let session_id = make_session(&repo, tenant_id, user_id).await;
 
-    assert!(repo.is_session_active_checked(tenant_id, session_id).await);
+    assert!(
+        repo.is_session_active_checked(tenant_id, session_id, user_id)
+            .await
+    );
     assert_eq!(cache.len(), 1, "the first check must populate the cache");
 
     // Row vanishes without the repository knowing. A cached answer is the only
     // way the next check can still say "active".
     delete_row_behind_the_repositorys_back(&db, tenant_id, session_id).await;
     assert!(
-        repo.is_session_active_checked(tenant_id, session_id).await,
+        repo.is_session_active_checked(tenant_id, session_id, user_id)
+            .await,
         "the second check must be answered from the cache, not the database"
     );
 }
@@ -107,9 +116,13 @@ async fn a_warm_entry_is_served_without_a_database_read() {
 async fn a_miss_is_never_cached() {
     let db = setup().await;
     let (repo, cache) = cached(db, 60);
-    let (tenant_id, session_id) = (Uuid::new_v4(), Uuid::new_v4());
+    let (tenant_id, session_id, user_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
 
-    assert!(!repo.is_session_active_checked(tenant_id, session_id).await);
+    assert!(
+        !repo
+            .is_session_active_checked(tenant_id, session_id, user_id)
+            .await
+    );
     assert!(
         cache.is_empty(),
         "a negative answer must never be stored — a session created a moment \
@@ -124,10 +137,15 @@ async fn invalidate_through_the_repository_drops_the_cached_entry() {
     let (tenant_id, user_id) = (Uuid::new_v4(), Uuid::new_v4());
     let session_id = make_session(&repo, tenant_id, user_id).await;
 
-    assert!(repo.is_session_active_checked(tenant_id, session_id).await);
+    assert!(
+        repo.is_session_active_checked(tenant_id, session_id, user_id)
+            .await
+    );
     repo.invalidate(tenant_id, session_id).await.unwrap();
     assert!(
-        !repo.is_session_active_checked(tenant_id, session_id).await,
+        !repo
+            .is_session_active_checked(tenant_id, session_id, user_id)
+            .await,
         "logout must take effect immediately on this replica"
     );
 }
@@ -139,9 +157,16 @@ async fn consume_drops_the_cached_entry() {
     let (tenant_id, user_id) = (Uuid::new_v4(), Uuid::new_v4());
     let session_id = make_session(&repo, tenant_id, user_id).await;
 
-    assert!(repo.is_session_active_checked(tenant_id, session_id).await);
+    assert!(
+        repo.is_session_active_checked(tenant_id, session_id, user_id)
+            .await
+    );
     assert!(repo.consume(tenant_id, session_id).await.unwrap());
-    assert!(!repo.is_session_active_checked(tenant_id, session_id).await);
+    assert!(
+        !repo
+            .is_session_active_checked(tenant_id, session_id, user_id)
+            .await
+    );
 }
 
 #[tokio::test]
@@ -153,18 +178,18 @@ async fn invalidate_user_sessions_drops_every_cached_entry_for_that_user() {
     let a1 = make_session(&repo, tenant_id, alice).await;
     let a2 = make_session(&repo, tenant_id, alice).await;
     let b1 = make_session(&repo, tenant_id, bob).await;
-    for s in [a1, a2, b1] {
-        assert!(repo.is_session_active_checked(tenant_id, s).await);
+    for (s, user) in [(a1, alice), (a2, alice), (b1, bob)] {
+        assert!(repo.is_session_active_checked(tenant_id, s, user).await);
     }
 
     repo.invalidate_user_sessions(tenant_id, alice)
         .await
         .unwrap();
 
-    assert!(!repo.is_session_active_checked(tenant_id, a1).await);
-    assert!(!repo.is_session_active_checked(tenant_id, a2).await);
+    assert!(!repo.is_session_active_checked(tenant_id, a1, alice).await);
+    assert!(!repo.is_session_active_checked(tenant_id, a2, alice).await);
     assert!(
-        repo.is_session_active_checked(tenant_id, b1).await,
+        repo.is_session_active_checked(tenant_id, b1, bob).await,
         "another user's sessions must survive"
     );
 }
@@ -176,8 +201,14 @@ async fn invalidate_user_sessions_except_keeps_the_current_session_cached() {
     let (tenant_id, user_id) = (Uuid::new_v4(), Uuid::new_v4());
     let keep = make_session(&repo, tenant_id, user_id).await;
     let drop = make_session(&repo, tenant_id, user_id).await;
-    assert!(repo.is_session_active_checked(tenant_id, keep).await);
-    assert!(repo.is_session_active_checked(tenant_id, drop).await);
+    assert!(
+        repo.is_session_active_checked(tenant_id, keep, user_id)
+            .await
+    );
+    assert!(
+        repo.is_session_active_checked(tenant_id, drop, user_id)
+            .await
+    );
 
     let deleted = repo
         .invalidate_user_sessions_except(tenant_id, user_id, keep)
@@ -185,8 +216,15 @@ async fn invalidate_user_sessions_except_keeps_the_current_session_cached() {
         .unwrap();
     assert_eq!(deleted, 1);
 
-    assert!(repo.is_session_active_checked(tenant_id, keep).await);
-    assert!(!repo.is_session_active_checked(tenant_id, drop).await);
+    assert!(
+        repo.is_session_active_checked(tenant_id, keep, user_id)
+            .await
+    );
+    assert!(
+        !repo
+            .is_session_active_checked(tenant_id, drop, user_id)
+            .await
+    );
 }
 
 /// Tenant isolation: a warm entry for `(tenant_a, session)` must never answer a
@@ -200,9 +238,14 @@ async fn cached_entries_do_not_leak_across_tenants() {
     let user_id = Uuid::new_v4();
     let session_id = make_session(&repo, tenant_a, user_id).await;
 
-    assert!(repo.is_session_active_checked(tenant_a, session_id).await);
     assert!(
-        !repo.is_session_active_checked(tenant_b, session_id).await,
+        repo.is_session_active_checked(tenant_a, session_id, user_id)
+            .await
+    );
+    assert!(
+        !repo
+            .is_session_active_checked(tenant_b, session_id, user_id)
+            .await,
         "a foreign tenant must never see this session as active"
     );
 }
@@ -216,13 +259,21 @@ async fn the_ttl_expires_a_warm_entry() {
     let (tenant_id, user_id) = (Uuid::new_v4(), Uuid::new_v4());
     let session_id = make_session(&repo, tenant_id, user_id).await;
 
-    assert!(repo.is_session_active_checked(tenant_id, session_id).await);
+    assert!(
+        repo.is_session_active_checked(tenant_id, session_id, user_id)
+            .await
+    );
     delete_row_behind_the_repositorys_back(&db, tenant_id, session_id).await;
-    assert!(repo.is_session_active_checked(tenant_id, session_id).await);
+    assert!(
+        repo.is_session_active_checked(tenant_id, session_id, user_id)
+            .await
+    );
 
     tokio::time::sleep(Duration::from_millis(120)).await;
     assert!(
-        !repo.is_session_active_checked(tenant_id, session_id).await,
+        !repo
+            .is_session_active_checked(tenant_id, session_id, user_id)
+            .await,
         "past the TTL the check must fall back to the database"
     );
 }
@@ -252,6 +303,56 @@ async fn an_expired_session_is_not_cached() {
         .unwrap()
         .id;
 
-    assert!(!repo.is_session_active_checked(tenant_id, session_id).await);
+    assert!(
+        !repo
+            .is_session_active_checked(tenant_id, session_id, user_id)
+            .await
+    );
     assert!(cache.is_empty());
+}
+
+/// H-041: a session answers for the user it belongs to and nobody else. The
+/// refusal is the plain `false` of a revoked session, whether the row, the warm
+/// cache or the combined read with the account answers, and asking for the wrong
+/// user does not cost the owner the session.
+#[tokio::test]
+async fn a_session_is_active_only_for_its_own_user() {
+    let db = setup().await;
+    let (tenant_id, owner, other) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let uncached = SurrealSessionRepository::new(db.clone());
+    let (warm, cache) = cached(db, 60);
+    let session = make_session(&uncached, tenant_id, owner).await;
+
+    let mut admitted = Vec::new();
+    // Uncached, then with a cache: cold (the row answers), then warm.
+    for (what, repo, warm_up) in [
+        ("uncached", &uncached, false),
+        ("cold cache", &warm, false),
+        ("warm cache", &warm, true),
+    ] {
+        if warm_up {
+            assert!(
+                repo.is_session_active_checked(tenant_id, session, owner)
+                    .await
+            );
+            assert_eq!(cache.len(), 1);
+        }
+        if repo
+            .is_session_active_checked(tenant_id, session, other)
+            .await
+        {
+            admitted.push(what.to_owned());
+        }
+        let (active, account) = repo
+            .is_session_active_checked_with_account(tenant_id, session, other)
+            .await;
+        if active || account.is_some() {
+            admitted.push(format!("{what}, with the account"));
+        }
+    }
+    assert!(admitted.is_empty(), "{admitted:?}");
+    assert!(
+        warm.is_session_active_checked(tenant_id, session, owner)
+            .await
+    );
 }

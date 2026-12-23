@@ -483,12 +483,13 @@ fn pre_issue_subject_kind(kind: SubjectKind) -> &'static str {
 /// (`axiam_api_rest::SessionValidator`), and the account read is the cached one
 /// every grant makes. The REST state implements it over both.
 pub trait SubjectLiveness: Send + Sync {
-    /// Whether a non-expired, non-revoked session `session_id` exists in
-    /// `tenant_id`.
+    /// Whether a non-expired, non-revoked session `session_id` of `user_id`
+    /// exists in `tenant_id`.
     fn session_is_live<'a>(
         &'a self,
         tenant_id: Uuid,
         session_id: Uuid,
+        user_id: Uuid,
     ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 
     /// The account `user_id` names in `tenant_id`, as the user repository
@@ -649,8 +650,11 @@ where
             Some(Ok(session_id)) => session_id,
             _ => return Err(refuse("the token names no session")),
         };
-        if !liveness.session_is_live(tenant_id, session_id).await {
-            return Err(refuse("the session is revoked or expired"));
+        if !liveness
+            .session_is_live(tenant_id, session_id, user_id)
+            .await
+        {
+            return Err(refuse("the session is revoked, expired or another user's"));
         }
         match liveness.account(tenant_id, user_id).await {
             Ok(account) => {
@@ -1931,6 +1935,7 @@ mod tests {
                 &'a self,
                 _tenant_id: Uuid,
                 _session_id: Uuid,
+                _user_id: Uuid,
             ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
                 Box::pin(async { true })
             }

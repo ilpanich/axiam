@@ -561,8 +561,8 @@ impl<C: Connection> SurrealSessionRepository<C> {
         Ok(counted.first().map_or(0, |r| r.total))
     }
 
-    /// Is the session behind an access token's `jti` still usable? (D-15 /
-    /// REQ-7.)
+    /// Is the session behind an access token still usable, by `user_id`, the
+    /// token's subject? (D-15 / REQ-7.)
     ///
     /// Named `_checked` rather than `is_session_active` so it can never be
     /// confused with `axiam_api_rest::SessionValidator::is_session_active`,
@@ -575,17 +575,25 @@ impl<C: Connection> SurrealSessionRepository<C> {
     /// request. With one attached, a repeat check inside the TTL is answered in
     /// process.
     ///
+    /// Another user's session is not usable (H-041): the answer is the `false`
+    /// of a revoked one, from the cache and from the database alike.
+    ///
     /// Negative answers are never cached (see the module docs), so a revoked or
     /// unknown session always costs a read and can never be resurrected.
-    pub async fn is_session_active_checked(&self, tenant_id: Uuid, session_id: Uuid) -> bool {
+    pub async fn is_session_active_checked(
+        &self,
+        tenant_id: Uuid,
+        session_id: Uuid,
+        user_id: Uuid,
+    ) -> bool {
         if let Some(cache) = &self.validation_cache
-            && cache.get(tenant_id, session_id) == Some(true)
+            && cache.get(tenant_id, session_id, user_id) == Some(true)
         {
             return true;
         }
 
         match self.get_by_id(tenant_id, session_id).await {
-            Ok(session) if session.expires_at > Utc::now() => {
+            Ok(session) if usable_by(&session, user_id) => {
                 if let Some(cache) = &self.validation_cache {
                     cache.insert_valid(tenant_id, session_id, session.user_id, session.expires_at);
                 }
@@ -611,7 +619,7 @@ impl<C: Connection> SurrealSessionRepository<C> {
         user_id: Uuid,
     ) -> (bool, Option<AxiamResult<User>>) {
         if let Some(cache) = &self.validation_cache
-            && cache.get(tenant_id, session_id) == Some(true)
+            && cache.get(tenant_id, session_id, user_id) == Some(true)
         {
             return (true, None);
         }
@@ -635,7 +643,7 @@ impl<C: Connection> SurrealSessionRepository<C> {
             .map_err(DbError::from)
             .and_then(|rows| session_in_tenant_from_rows(rows, &tenant_id.to_string(), session_id));
         match session {
-            Ok(session) if session.expires_at > Utc::now() => {
+            Ok(session) if usable_by(&session, user_id) => {
                 if let Some(cache) = &self.validation_cache {
                     cache.insert_valid(tenant_id, session_id, session.user_id, session.expires_at);
                 }
@@ -649,6 +657,11 @@ impl<C: Connection> SurrealSessionRepository<C> {
             _ => (false, None),
         }
     }
+}
+
+/// Whether `session` is unexpired and `user_id`'s own (H-041).
+fn usable_by(session: &Session, user_id: Uuid) -> bool {
+    session.user_id == user_id && session.expires_at > Utc::now()
 }
 
 /// `get_by_id`'s statement: the bare record fetch; the tenant is checked on
@@ -2037,7 +2050,8 @@ mod tests {
             for i in 0..n {
                 let s = seed_session(&repo, tenant_id, user_id, &format!("{i}")).await;
                 assert!(
-                    repo.is_session_active_checked(tenant_id, s.id).await,
+                    repo.is_session_active_checked(tenant_id, s.id, s.user_id)
+                        .await,
                     "session must warm the cache before the delete path runs"
                 );
                 sessions.push(s);
@@ -2201,7 +2215,10 @@ mod tests {
         let repo = SurrealSessionRepository::new(db).with_validation_cache(cache.clone());
 
         let s = seed_session(&repo, tenant_id, Uuid::new_v4(), "cached").await;
-        assert!(repo.is_session_active_checked(tenant_id, s.id).await);
+        assert!(
+            repo.is_session_active_checked(tenant_id, s.id, s.user_id)
+                .await
+        );
         assert_eq!(cache.len(), 1, "the positive answer is cached");
 
         repo.consume_by_token_hash(tenant_id, "hash-cached")
@@ -2273,7 +2290,10 @@ mod tests {
         let b = seed_session(&repo, tenant_id, user_id, "2").await;
         let c = seed_session(&repo, tenant_id, user_id, "3").await;
         for s in [&a, &b, &c] {
-            assert!(repo.is_session_active_checked(tenant_id, s.id).await);
+            assert!(
+                repo.is_session_active_checked(tenant_id, s.id, s.user_id)
+                    .await
+            );
         }
         assert_eq!(cache.len(), 3);
 

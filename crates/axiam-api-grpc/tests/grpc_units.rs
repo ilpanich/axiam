@@ -1777,6 +1777,7 @@ impl axiam_api_grpc::middleware::strict_revocation::SessionRevocationCheck for F
         &self,
         _tenant_id: Uuid,
         _session_id: Uuid,
+        _user_id: Uuid,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>> {
         let live = self.0;
         Box::pin(async move { live })
@@ -1819,6 +1820,7 @@ impl axiam_api_grpc::middleware::strict_revocation::SessionRevocationCheck for O
         &self,
         _tenant_id: Uuid,
         session_id: Uuid,
+        _user_id: Uuid,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + '_>> {
         let live = session_id == self.0;
         Box::pin(async move { live })

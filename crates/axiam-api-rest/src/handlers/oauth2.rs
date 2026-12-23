@@ -4904,7 +4904,7 @@ async fn handle_uma_ticket<C: Connection + Clone>(
     };
     if !state
         .session_validator
-        .is_session_active(tenant_id, session_id)
+        .is_session_active(tenant_id, session_id, subject_id)
         .await
     {
         return refuse("session revoked or expired");

@@ -1118,6 +1118,7 @@ impl SessionValidator for Sessions {
         &'a self,
         tenant_id: Uuid,
         session_id: Uuid,
+        _user_id: Uuid,
     ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
         let active = self.0.lock().unwrap().contains(&(tenant_id, session_id));
         Box::pin(async move { active })

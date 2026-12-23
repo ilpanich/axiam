@@ -39,12 +39,14 @@ use crate::error::AxiamApiError;
 /// underlying repository methods are native `async fn` (RPITIT, not dyn-safe).
 pub trait SessionValidator: Send + Sync {
     /// Returns `true` if a non-expired session with `session_id` exists for
-    /// `tenant_id`. A revoked session (row deleted) or an expired one is
-    /// considered inactive.
+    /// `tenant_id` and belongs to `user_id`, the token's subject (H-041). A
+    /// revoked session (row deleted), an expired one or another user's is
+    /// considered inactive, without saying which.
     fn is_session_active<'a>(
         &'a self,
         tenant_id: Uuid,
         session_id: Uuid,
+        user_id: Uuid,
     ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 
     /// [`Self::is_session_active`] — the same check, the same answer — and,
@@ -62,8 +64,10 @@ pub trait SessionValidator: Send + Sync {
         session_id: Uuid,
         user_id: Uuid,
     ) -> SessionAndAccount<'a> {
-        let _ = user_id;
-        Box::pin(async move { (self.is_session_active(tenant_id, session_id).await, None) })
+        Box::pin(async move {
+            let active = self.is_session_active(tenant_id, session_id, user_id).await;
+            (active, None)
+        })
     }
 }
 
@@ -287,13 +291,14 @@ impl<C: Connection> SessionValidator for SurrealSessionRepository<C> {
         &'a self,
         tenant_id: Uuid,
         session_id: Uuid,
+        user_id: Uuid,
     ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
         // I6: delegate to the repository, which answers from its optional
         // short-TTL validity cache when one is attached and otherwise performs
         // exactly the read this used to inline. Keeping the logic there is what
         // guarantees the cache is invalidated by the same methods that delete
         // the rows — see `axiam_db::session_validation_cache`.
-        Box::pin(self.is_session_active_checked(tenant_id, session_id))
+        Box::pin(self.is_session_active_checked(tenant_id, session_id, user_id))
     }
 
     fn is_session_active_with_account<'a>(
@@ -858,7 +863,7 @@ async fn admit_credential(
             active
         } else {
             validator
-                .is_session_active(user.principal_tenant_id, user.session_id)
+                .is_session_active(user.principal_tenant_id, user.session_id, user.user_id)
                 .await
         };
         if !active {
@@ -3083,6 +3088,7 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=\n\
             &'a self,
             _tenant_id: Uuid,
             _session_id: Uuid,
+            _user_id: Uuid,
         ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
             self.plain.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Box::pin(async move { self.active })

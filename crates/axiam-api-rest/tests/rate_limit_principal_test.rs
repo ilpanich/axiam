@@ -301,6 +301,7 @@ impl SessionValidator for LiveSessions {
         &'a self,
         _tenant_id: Uuid,
         session_id: Uuid,
+        _user_id: Uuid,
     ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
         let live = self.0.contains(&session_id);
         Box::pin(async move { live })
@@ -324,6 +325,7 @@ impl SessionValidator for RevokedInFlight {
         &'a self,
         _tenant_id: Uuid,
         session_id: Uuid,
+        _user_id: Uuid,
     ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
         let live = session_id != self.session
             || self

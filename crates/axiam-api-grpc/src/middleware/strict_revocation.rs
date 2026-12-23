@@ -80,7 +80,9 @@ use uuid::Uuid;
 /// instance, holding the same validation cache, so both transports observe the
 /// same invalidations.
 pub trait SessionRevocationCheck: Send + Sync + 'static {
-    /// `true` when the session is still usable.
+    /// `true` when the session is still usable, and `user_id`'s: the session of
+    /// anybody but the token's subject answers `false`, like a revoked one
+    /// (H-041).
     ///
     /// Implementations MUST fail **open** on a datastore error — returning
     /// `false` for "I could not tell" would turn a datastore blip into a mesh-
@@ -89,6 +91,7 @@ pub trait SessionRevocationCheck: Send + Sync + 'static {
         &self,
         tenant_id: Uuid,
         session_id: Uuid,
+        user_id: Uuid,
     ) -> Pin<Box<dyn Future<Output = bool> + Send + '_>>;
 }
 
@@ -97,8 +100,12 @@ impl<C: surrealdb::Connection> SessionRevocationCheck for axiam_db::SurrealSessi
         &self,
         tenant_id: Uuid,
         session_id: Uuid,
+        user_id: Uuid,
     ) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
-        Box::pin(async move { self.is_session_active_checked(tenant_id, session_id).await })
+        Box::pin(async move {
+            self.is_session_active_checked(tenant_id, session_id, user_id)
+                .await
+        })
     }
 }
 
@@ -156,8 +163,11 @@ pub struct GrpcStrictRevocationService<S> {
     auth_config: AuthConfig,
 }
 
-/// The `(tenant_id, session_id)` a request's bearer token names, or `None`
-/// when there is nothing to check.
+/// The `(tenant_id, session_id, user_id)` a request's bearer token names, or
+/// `None` when there is nothing to check.
+///
+/// A `sub` that is no user id (an OAuth2 client's) reads as the nil user, whose
+/// session none is: what such a token's fresh `jti` already named.
 ///
 /// `None` covers every "cannot tell" case — no header, no `Bearer ` prefix,
 /// undecodable token, unparseable claim — and every one of them means *fall
@@ -165,7 +175,7 @@ pub struct GrpcStrictRevocationService<S> {
 pub(crate) fn session_ref_from_request<T>(
     req: &Request<T>,
     auth_config: &AuthConfig,
-) -> Option<(Uuid, Uuid)> {
+) -> Option<(Uuid, Uuid, Uuid)> {
     let token = req
         .headers()
         .get("authorization")
@@ -176,7 +186,8 @@ pub(crate) fn session_ref_from_request<T>(
     // D-15: `jti` IS the session id on this token family.
     let session_id = Uuid::parse_str(&claims.jti).ok()?;
     let tenant_id = Uuid::parse_str(&claims.tenant_id).ok()?;
-    Some((tenant_id, session_id))
+    let user_id = Uuid::parse_str(&claims.sub).unwrap_or(Uuid::nil());
+    Some((tenant_id, session_id, user_id))
 }
 
 impl<S> Service<Request<tonic::body::Body>> for GrpcStrictRevocationService<S>
@@ -205,8 +216,10 @@ where
         let checker = Arc::clone(&self.checker);
 
         Box::pin(async move {
-            if let Some((tenant_id, session_id)) = session_ref
-                && !checker.is_session_active(tenant_id, session_id).await
+            if let Some((tenant_id, session_id, user_id)) = session_ref
+                && !checker
+                    .is_session_active(tenant_id, session_id, user_id)
+                    .await
             {
                 tracing::debug!(
                     %tenant_id,
@@ -263,7 +276,7 @@ mod tests {
 
         assert_eq!(
             extracted,
-            Some((tenant_id, session_id)),
+            Some((tenant_id, session_id, user_id)),
             "jti is the session id (D-15) and must be read as such"
         );
     }
@@ -337,6 +350,7 @@ mod tests {
             &self,
             _tenant_id: Uuid,
             _session_id: Uuid,
+            _user_id: Uuid,
         ) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
             let active = self.0;
             Box::pin(async move { active })

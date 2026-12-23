@@ -88,6 +88,7 @@ impl SessionValidator for LiveSessions {
         &'a self,
         _tenant_id: Uuid,
         _session_id: Uuid,
+        _user_id: Uuid,
     ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
         Box::pin(async { true })
     }

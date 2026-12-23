@@ -999,15 +999,20 @@ where
     }
 
     /// SA-41 — whether the session a token's `sid` names is still live: a
-    /// missing or expired row is not. A read that fails otherwise is a server
-    /// error, not a guess.
+    /// missing or expired row is not, nor is one that is not the token's
+    /// subject's (H-041). A read that fails otherwise is a server error, not a
+    /// guess.
     async fn introspected_session_is_live(
         &self,
         tenant_id: Uuid,
         session_id: Uuid,
+        subject: &str,
     ) -> Result<bool, OAuth2Error> {
         match self.session_repo.get_by_id(tenant_id, session_id).await {
-            Ok(session) => Ok(session.expires_at > chrono::Utc::now()),
+            Ok(session) => {
+                Ok(session.expires_at > chrono::Utc::now()
+                    && session.user_id.to_string() == subject)
+            }
             Err(AxiamError::NotFound { .. }) => Ok(false),
             Err(e) => Err(OAuth2Error::ServerError(e.to_string())),
         }
@@ -3890,7 +3895,10 @@ where
             if claims.sub_kind == axiam_auth::token::SubjectKind::User
                 && let Some(reference) = claims.session_reference()
                 && !match Uuid::parse_str(reference) {
-                    Ok(sid) => self.introspected_session_is_live(tenant_id, sid).await?,
+                    Ok(sid) => {
+                        self.introspected_session_is_live(tenant_id, sid, &claims.sub)
+                            .await?
+                    }
                     Err(_) => false,
                 }
             {

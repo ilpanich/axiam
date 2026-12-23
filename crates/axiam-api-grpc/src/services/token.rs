@@ -93,7 +93,8 @@ impl<U: UserRepository> TokenServiceImpl<U> {
     /// session id in `jti` and no `sid`. Only a user token can name a session;
     /// a client-credentials or service-account token, and a token of a grant
     /// that names none (exchanged, RPT, device), is unaffected. A user token
-    /// whose reference is not a session id cannot be live.
+    /// whose reference is not a session id cannot be live, nor can one that
+    /// names somebody else's session (H-041).
     async fn session_is_live(&self, claims: &axiam_auth::token::AccessTokenClaims) -> bool {
         let Some(check) = &self.session_check else {
             return true;
@@ -104,12 +105,14 @@ impl<U: UserRepository> TokenServiceImpl<U> {
         let Some(reference) = claims.session_reference() else {
             return true;
         };
-        let (Ok(sid), Ok(tenant_id)) =
-            (Uuid::parse_str(reference), claims.tenant_id.parse::<Uuid>())
-        else {
+        let (Ok(sid), Ok(tenant_id), Ok(user_id)) = (
+            Uuid::parse_str(reference),
+            claims.tenant_id.parse::<Uuid>(),
+            claims.sub.parse::<Uuid>(),
+        ) else {
             return false;
         };
-        check.is_session_active(tenant_id, sid).await
+        check.is_session_active(tenant_id, sid, user_id).await
     }
 
     /// Whether the account a user token names may still act (#520,

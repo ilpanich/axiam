@@ -1267,3 +1267,123 @@ async fn an_unreadable_machine_principal_is_unavailable() {
     let status = tonic::Status::from_header_map(response.headers()).expect("a refusal");
     assert_eq!(status.code(), tonic::Code::Unavailable, "{status:?}");
 }
+
+/// H-041 on this transport, over the real session repository: strict revocation
+/// refuses a token naming another user's live session exactly as one whose
+/// session is revoked, and `IntrospectToken` reports it inactive.
+#[tokio::test]
+async fn a_token_naming_another_users_session_is_refused_as_a_revoked_one() {
+    use axiam_api_grpc::middleware::strict_revocation::GrpcStrictRevocationLayer;
+    use axiam_api_grpc::proto::IntrospectTokenRequest;
+    use axiam_api_grpc::proto::token_service_server::TokenService;
+    use axiam_api_grpc::services::TokenServiceImpl;
+    use axiam_auth::token::{AUD_USER, validate_access_token};
+    use axiam_core::models::session::CreateSession;
+    use axiam_core::models::user::UpdateUser;
+    use axiam_core::repository::SessionRepository;
+    use tower::{Layer, ServiceExt};
+
+    let (db, tenant_id, owner) = setup().await;
+    let auth_config = test_auth_config();
+    let users = SurrealUserRepository::new(db.clone());
+    let other = users
+        .create(CreateUser {
+            tenant_id,
+            username: "mallory".into(),
+            email: "mallory@example.test".into(),
+            password: axiam_test_support::test_password(),
+            metadata: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    for user in [owner, other] {
+        users
+            .update(
+                tenant_id,
+                user,
+                UpdateUser {
+                    status: Some(UserStatus::Active),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let sessions = std::sync::Arc::new(axiam_db::SurrealSessionRepository::new(db.clone()));
+    let session = sessions
+        .create(CreateSession {
+            tenant_id,
+            user_id: owner,
+            token_hash: "h".into(),
+            ip_address: None,
+            user_agent: None,
+            expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+            authenticated_at: chrono::Utc::now(),
+            amr: vec![],
+            browser_token_hash: None,
+            lineage_id: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let token = |user: Uuid, session: Uuid| {
+        issue_access_token(
+            user,
+            tenant_id,
+            Uuid::nil(),
+            &[],
+            &auth_config,
+            session.to_string(),
+            AUD_USER,
+        )
+        .unwrap()
+    };
+
+    let layer = GrpcStrictRevocationLayer::new(sessions.clone(), auth_config.clone());
+    let introspection =
+        TokenServiceImpl::new(auth_config.clone(), users).with_session_check(sessions);
+    // What the listener answers (the status, `None` when passed on), and
+    // whether introspection reports the token active.
+    let mut answers = Vec::new();
+    for token in [
+        token(owner, session),
+        token(owner, Uuid::new_v4()),
+        token(other, session),
+    ] {
+        let service = layer.layer(tower::service_fn(
+            |_req: http::Request<tonic::body::Body>| async {
+                Ok::<_, std::convert::Infallible>(http::Response::new(tonic::body::Body::empty()))
+            },
+        ));
+        let request = http::Request::builder()
+            .header("authorization", format!("Bearer {token}"))
+            .body(tonic::body::Body::empty())
+            .unwrap();
+        let response = service.oneshot(request).await.unwrap();
+        let refusal = tonic::Status::from_header_map(response.headers())
+            .map(|s| (s.code(), s.message().to_owned()));
+
+        let claims = validate_access_token(&token, &auth_config).unwrap();
+        let mut request = tonic::Request::new(IntrospectTokenRequest {
+            access_token: token,
+        });
+        request.extensions_mut().insert(claims);
+        let active = introspection
+            .introspect_token(request)
+            .await
+            .unwrap()
+            .into_inner()
+            .active;
+        answers.push((refusal, active));
+    }
+    assert_eq!(answers[0], (None, true), "the owner's token");
+    assert_eq!(
+        answers[1].0.as_ref().map(|r| r.0),
+        Some(tonic::Code::Unauthenticated)
+    );
+    assert_eq!(
+        answers[2], answers[1],
+        "another user's session, as a revoked one"
+    );
+}

@@ -65,8 +65,10 @@ where
         &'a self,
         tenant_id: Uuid,
         session_id: Uuid,
+        user_id: Uuid,
     ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
-        self.sessions.is_session_active(tenant_id, session_id)
+        self.sessions
+            .is_session_active(tenant_id, session_id, user_id)
     }
 
     fn account<'a>(

@@ -54,26 +54,25 @@ pub struct TokenServiceImpl<U: UserRepository> {
     session_check: Option<Arc<dyn SessionRevocationCheck>>,
     /// Read by `IntrospectToken` only (H-026): the token of a disabled or
     /// deleted service account, or of a deleted client, reports
-    /// `active: false`. `None` skips the check.
-    machine_admission: Option<Arc<dyn MachineAdmission>>,
+    /// `active: false`.
+    machine_admission: Arc<dyn MachineAdmission>,
 }
 
 impl<U: UserRepository> TokenServiceImpl<U> {
-    pub fn new(config: AuthConfig, user_repo: U) -> Self {
+    /// `machine_admission` has `IntrospectToken` report a machine token
+    /// inactive once its principal may no longer act (H-026). Required, so the
+    /// check cannot be forgotten.
+    pub fn new(
+        config: AuthConfig,
+        user_repo: U,
+        machine_admission: Arc<dyn MachineAdmission>,
+    ) -> Self {
         Self {
             config,
             user_repo,
             session_check: None,
-            machine_admission: None,
+            machine_admission,
         }
-    }
-
-    /// Have `IntrospectToken` report a machine token inactive once its
-    /// principal may no longer act (H-026).
-    #[must_use]
-    pub fn with_machine_admission(mut self, admission: Arc<dyn MachineAdmission>) -> Self {
-        self.machine_admission = Some(admission);
-        self
     }
 
     /// Have `IntrospectToken` report a token inactive once the session its
@@ -128,13 +127,11 @@ impl<U: UserRepository> TokenServiceImpl<U> {
         claims: &axiam_auth::token::AccessTokenClaims,
     ) -> Result<bool, Status> {
         if claims.sub_kind != axiam_auth::token::SubjectKind::User {
-            let Some(machines) = &self.machine_admission else {
-                return Ok(true);
-            };
             let Ok(tenant_id) = claims.tenant_id.parse::<Uuid>() else {
                 return Ok(false);
             };
-            return match machines
+            return match self
+                .machine_admission
                 .admit(tenant_id, claims.sub_kind, &claims.sub)
                 .await
             {
@@ -159,6 +156,12 @@ impl<U: UserRepository> TokenServiceImpl<U> {
 
 #[tonic::async_trait]
 impl<U: UserRepository + 'static> TokenService for TokenServiceImpl<U> {
+    /// A local check: signature, expiry, issuer, audience and tenant, and
+    /// nothing else. `valid: true` does **not** say that the token is still
+    /// honoured: it asks neither whether the session it names was revoked, nor
+    /// whether the user, service account or OAuth2 client behind it was
+    /// disabled or deleted. A caller that must know asks `IntrospectToken`,
+    /// which checks all of them.
     async fn validate_token(
         &self,
         request: Request<ValidateTokenRequest>,

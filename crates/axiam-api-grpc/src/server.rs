@@ -337,9 +337,9 @@ where
     // holds no cache (see `middleware::tenant_admission`).
     let tenant_admission_layer = GrpcTenantAdmissionLayer::new(
         Arc::new(axiam_db::SurrealTenantRepository::new(db.clone())),
+        Arc::clone(&machine_admission),
         auth_config.clone(),
-    )
-    .with_machine_admission(Arc::clone(&machine_admission));
+    );
     let shared_rate_limit_layer =
         GrpcSharedRateLimitLayer::new_method_scoped(db, rate_limits, trusted_hops);
     let governor_layer = build_grpc_method_scoped_governor_layer(rate_limits);
@@ -394,11 +394,10 @@ where
     // validation cache, so a revoked session is never answered from memory.
     let token_svc = InterceptedService::new(
         TokenServiceServer::new(
-            TokenServiceImpl::new(auth_config.clone(), user_repo)
+            TokenServiceImpl::new(auth_config.clone(), user_repo, machine_admission)
                 .with_session_check(Arc::new(axiam_db::SurrealSessionRepository::new(
                     introspection_db,
-                )))
-                .with_machine_admission(machine_admission),
+                ))),
         )
         .max_decoding_message_size(MAX_DECODING_MESSAGE_BYTES),
         AuthInterceptor::new(auth_config.clone()),

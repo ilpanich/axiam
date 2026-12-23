@@ -3176,6 +3176,13 @@ where
     });
     let cleanup_federation_link_repo =
         axiam_db::SurrealFederationLinkRepository::new(db_handle.clone());
+    let cleanup_opaque_credential_repo = {
+        let repo = axiam_db::SurrealOpaqueCredentialRepository::new(db_handle.clone());
+        match &record_caches {
+            Some(c) => repo.with_record_caches(Arc::clone(c)),
+            None => repo,
+        }
+    };
     let cleanup = cleanup::CleanupTask::new(
         Arc::new(assertion_replay_repo.clone()),
         Arc::new(federation_login_state_repo.clone()),
@@ -3201,9 +3208,8 @@ where
         // #533: an erased account's certificates are revoked by the purge.
         Arc::new(cert_repo.clone()),
         // SB-14 (N13): and its OPAQUE record and SCIM provisioning tokens.
-        Arc::new(axiam_db::SurrealOpaqueCredentialRepository::new(
-            db_handle.clone(),
-        )),
+        // It shares the record caches, so its writes drop the cached user.
+        Arc::new(cleanup_opaque_credential_repo),
         Arc::new(axiam_db::SurrealScimTokenRepository::new(db_handle.clone())),
         Arc::new(export_job_repo.clone()),
         Arc::new(consent_repo.clone()),

@@ -964,12 +964,12 @@ async fn start_admitting_test_server(
     );
     let admission = GrpcTenantAdmissionLayer::new(
         std::sync::Arc::new(SurrealTenantRepository::new(db.clone())),
+        std::sync::Arc::new(MachinePrincipals::new(
+            SurrealServiceAccountRepository::new(db.clone()),
+            SurrealOAuth2ClientRepository::new(db.clone()),
+        )),
         auth_config,
-    )
-    .with_machine_admission(std::sync::Arc::new(MachinePrincipals::new(
-        SurrealServiceAccountRepository::new(db.clone()),
-        SurrealOAuth2ClientRepository::new(db.clone()),
-    )));
+    );
     tokio::spawn(
         Server::builder()
             .layer(admission)
@@ -1251,9 +1251,9 @@ async fn an_unreadable_machine_principal_is_unavailable() {
     .unwrap();
     let service = GrpcTenantAdmissionLayer::new(
         std::sync::Arc::new(SurrealTenantRepository::new(db)),
+        std::sync::Arc::new(Unreadable),
         auth_config,
     )
-    .with_machine_admission(std::sync::Arc::new(Unreadable))
     .layer(tower::service_fn(
         |_req: http::Request<tonic::body::Body>| async {
             Ok::<_, std::convert::Infallible>(http::Response::new(tonic::body::Body::empty()))
@@ -1341,8 +1341,13 @@ async fn a_token_naming_another_users_session_is_refused_as_a_revoked_one() {
     };
 
     let layer = GrpcStrictRevocationLayer::new(sessions.clone(), auth_config.clone());
+    let principals = MachinePrincipals::new(
+        SurrealServiceAccountRepository::new(db.clone()),
+        SurrealOAuth2ClientRepository::new(db.clone()),
+    );
     let introspection =
-        TokenServiceImpl::new(auth_config.clone(), users).with_session_check(sessions);
+        TokenServiceImpl::new(auth_config.clone(), users, std::sync::Arc::new(principals))
+            .with_session_check(sessions);
     // What the listener answers (the status, `None` when passed on), and
     // whether introspection reports the token active.
     let mut answers = Vec::new();

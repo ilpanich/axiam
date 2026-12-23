@@ -276,7 +276,14 @@ async fn start_test_server<U: UserRepository + Clone + 'static>(
         AuthInterceptor::new(auth_config.clone()),
     );
     let token_svc = TokenServiceServer::with_interceptor(
-        TokenServiceImpl::new(auth_config.clone(), user_repo),
+        TokenServiceImpl::new(
+            auth_config.clone(),
+            user_repo,
+            std::sync::Arc::new(axiam_auth::machine::MachinePrincipals::new(
+                axiam_db::SurrealServiceAccountRepository::new(db.clone()),
+                axiam_db::SurrealOAuth2ClientRepository::new(db.clone()),
+            )),
+        ),
         AuthInterceptor::new(auth_config),
     );
 

@@ -41,7 +41,7 @@
 //!
 //! # A datastore error refuses
 //!
-//! Unlike `strict_revocation`, this layer **fails closed**: when the tenant
+//! This layer **fails closed**, as `strict_revocation` does: when the tenant
 //! or the machine principal cannot be read the call is answered `UNAVAILABLE` with a generic message
 //! (the error itself is logged). No service behind the listener re-checks the
 //! tenant's status, so passing the call on would admit a possibly suspended
@@ -107,27 +107,25 @@ fn unavailable_response() -> Response<tonic::body::Body> {
 #[derive(Clone)]
 pub struct GrpcTenantAdmissionLayer {
     tenants: Arc<dyn TenantAdmission>,
-    machines: Option<Arc<dyn MachineAdmission>>,
+    machines: Arc<dyn MachineAdmission>,
     auth_config: AuthConfig,
 }
 
 impl GrpcTenantAdmissionLayer {
     /// Build the layer over the tenant lookup (the tenant repository in
-    /// production).
-    pub fn new(tenants: Arc<dyn TenantAdmission>, auth_config: AuthConfig) -> Self {
+    /// production) and the machine-principal lookup, which refuses the token of
+    /// a disabled or deleted service account, or of a deleted OAuth2 client
+    /// (H-026). Both are required: neither check has an "off".
+    pub fn new(
+        tenants: Arc<dyn TenantAdmission>,
+        machines: Arc<dyn MachineAdmission>,
+        auth_config: AuthConfig,
+    ) -> Self {
         Self {
             tenants,
-            machines: None,
+            machines,
             auth_config,
         }
-    }
-
-    /// Also refuse the token of a disabled or deleted service account, or of a
-    /// deleted OAuth2 client (H-026). The production listener always sets it.
-    #[must_use]
-    pub fn with_machine_admission(mut self, machines: Arc<dyn MachineAdmission>) -> Self {
-        self.machines = Some(machines);
-        self
     }
 }
 
@@ -138,7 +136,7 @@ impl<S> Layer<S> for GrpcTenantAdmissionLayer {
         GrpcTenantAdmissionService {
             inner,
             tenants: Arc::clone(&self.tenants),
-            machines: self.machines.clone(),
+            machines: Arc::clone(&self.machines),
             auth_config: self.auth_config.clone(),
         }
     }
@@ -149,7 +147,7 @@ impl<S> Layer<S> for GrpcTenantAdmissionLayer {
 pub struct GrpcTenantAdmissionService<S> {
     inner: S,
     tenants: Arc<dyn TenantAdmission>,
-    machines: Option<Arc<dyn MachineAdmission>>,
+    machines: Arc<dyn MachineAdmission>,
     auth_config: AuthConfig,
 }
 
@@ -192,7 +190,7 @@ where
 
         let caller = caller_of_request(&req, &self.auth_config);
         let tenants = Arc::clone(&self.tenants);
-        let machines = self.machines.clone();
+        let machines = Arc::clone(&self.machines);
 
         Box::pin(async move {
             // Admitted: passed on. Suspended or not stored: refused. Not
@@ -223,27 +221,25 @@ where
                         return Ok(unavailable_response());
                     }
                 }
-                if let Some(machines) = machines {
-                    match machines
-                        .admit(tenant_id, claims.sub_kind, &claims.sub)
-                        .await
-                    {
-                        Ok(()) => {}
-                        Err(AxiamError::AuthenticationFailed { .. }) => {
-                            tracing::debug!(
-                                %tenant_id,
-                                "grpc: denying a machine principal that may no longer act (H-026)"
-                            );
-                            return Ok(refused_token_response());
-                        }
-                        Err(error) => {
-                            tracing::error!(
-                                %tenant_id,
-                                %error,
-                                "grpc: a call's machine principal could not be read; refusing it (H-026)"
-                            );
-                            return Ok(unavailable_response());
-                        }
+                match machines
+                    .admit(tenant_id, claims.sub_kind, &claims.sub)
+                    .await
+                {
+                    Ok(()) => {}
+                    Err(AxiamError::AuthenticationFailed { .. }) => {
+                        tracing::debug!(
+                            %tenant_id,
+                            "grpc: denying a machine principal that may no longer act (H-026)"
+                        );
+                        return Ok(refused_token_response());
+                    }
+                    Err(error) => {
+                        tracing::error!(
+                            %tenant_id,
+                            %error,
+                            "grpc: a call's machine principal could not be read; refusing it (H-026)"
+                        );
+                        return Ok(unavailable_response());
                     }
                 }
             }
@@ -328,13 +324,27 @@ mod tests {
             .map(str::to_owned)
     }
 
+    /// Admits every machine principal: these tests are about the tenant.
+    struct EveryMachine;
+
+    impl MachineAdmission for EveryMachine {
+        fn admit<'a>(
+            &'a self,
+            _tenant_id: Uuid,
+            _kind: axiam_auth::token::SubjectKind,
+            _subject: &'a str,
+        ) -> Pin<Box<dyn Future<Output = axiam_core::error::AxiamResult<()>> + Send + 'a>> {
+            Box::pin(std::future::ready(Ok(())))
+        }
+    }
+
     async fn through_the_layer(
         tenants: Arc<dyn TenantAdmission>,
         req: Request<tonic::body::Body>,
         config: AuthConfig,
     ) -> (Option<String>, Option<String>, usize) {
         let reached = Arc::new(AtomicUsize::new(0));
-        let layer = GrpcTenantAdmissionLayer::new(tenants, config);
+        let layer = GrpcTenantAdmissionLayer::new(tenants, Arc::new(EveryMachine), config);
         let mut service = layer.layer(Downstream(Arc::clone(&reached)));
         let response = service.call(req).await.expect("infallible downstream");
         let message = response

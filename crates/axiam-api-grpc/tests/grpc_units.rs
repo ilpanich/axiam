@@ -66,12 +66,33 @@ fn claims_for(tenant_id: Uuid) -> ValidatedClaims {
 /// A `TokenServiceImpl` whose account read finds an active user, so the
 /// introspection tests below are about the token and not the account (#520).
 fn token_service() -> TokenServiceImpl<MockUserRepo> {
+    token_service_over(Arc::new(Answering(|| Ok(()))))
+}
+
+fn token_service_over(
+    machines: Arc<dyn axiam_auth::machine::MachineAdmission>,
+) -> TokenServiceImpl<MockUserRepo> {
     TokenServiceImpl::new(
         auth_config(),
         MockUserRepo {
             user: Some(active_user(Uuid::new_v4(), String::new())),
         },
+        machines,
     )
+}
+
+/// A machine-principal lookup that always gives the same answer.
+struct Answering(fn() -> AxiamResult<()>);
+
+impl axiam_auth::machine::MachineAdmission for Answering {
+    fn admit<'a>(
+        &'a self,
+        _tenant_id: Uuid,
+        _kind: axiam_auth::token::SubjectKind,
+        _subject: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = AxiamResult<()>> + Send + 'a>> {
+        Box::pin(std::future::ready((self.0)()))
+    }
 }
 
 /// A **sender-constrained** token for `tenant_id` (X5.1).
@@ -548,6 +569,7 @@ async fn p23w1_12_introspection_reports_a_suspended_accounts_token_inactive() {
                     ..active_user(tenant, String::new())
                 }),
             },
+            Arc::new(Answering(|| Ok(()))),
         )
     };
     for (status, active) in [
@@ -1753,6 +1775,7 @@ async fn n10_validate_token_reports_a_webauthn_state_token_invalid() {
         MockUserRepo {
             user: Some(active_user(Uuid::new_v4(), String::new())),
         },
+        Arc::new(Answering(|| Ok(()))),
     );
     let mut req = Request::new(ValidateTokenRequest {
         access_token: token,
@@ -1831,21 +1854,6 @@ impl axiam_api_grpc::middleware::strict_revocation::SessionRevocationCheck for O
 /// may no longer act, and answers INTERNAL, not a guess, when it cannot tell.
 #[tokio::test]
 async fn introspection_reports_a_refused_machine_principals_token_inactive() {
-    use axiam_core::error::{AxiamError, AxiamResult};
-
-    struct Answering(fn() -> AxiamResult<()>);
-    impl axiam_auth::machine::MachineAdmission for Answering {
-        fn admit<'a>(
-            &'a self,
-            _tenant_id: Uuid,
-            _kind: axiam_auth::token::SubjectKind,
-            _subject: &'a str,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = AxiamResult<()>> + Send + 'a>>
-        {
-            Box::pin(std::future::ready((self.0)()))
-        }
-    }
-
     let tenant = Uuid::new_v4();
     let token = axiam_auth::token::AccessTokenSpec::service_account(
         Uuid::new_v4(),
@@ -1861,8 +1869,7 @@ async fn introspection_reports_a_refused_machine_principals_token_inactive() {
         });
         req.extensions_mut().insert(claims_for(tenant));
         async move {
-            token_service()
-                .with_machine_admission(Arc::new(Answering(answer)))
+            token_service_over(Arc::new(Answering(answer)))
                 .introspect_token(req)
                 .await
         }
@@ -1998,6 +2005,7 @@ async fn a_logout_token_is_not_a_bearer_access_token() {
             MockUserRepo {
                 user: Some(active_user(Uuid::new_v4(), String::new())),
             },
+            Arc::new(Answering(|| Ok(()))),
         );
         for aud in ["oa_0123456789abcdef0123456789abcdef", AUD_USER] {
             let token = logout_token(aud, &config);

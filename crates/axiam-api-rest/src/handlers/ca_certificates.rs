@@ -1035,10 +1035,12 @@ pub async fn generate_intermediate<C: Connection + Clone>(
         (status = 400, description = "The request is not a valid PKCS#10 CSR, its signature \
                                       does not verify, its key is outside AXIAM's policy \
                                       (Ed25519, ECDSA P-384 or P-521, or RSA with a modulus of \
-                                      at least 4096 bits), under a `vault_pki` parent it states \
-                                      an `O` other than the organization's name or an `OU` \
-                                      other than the tenant's name (under other parents those \
-                                      are dropped), or the parent CA cannot sign"),
+                                      at least 4096 bits), its common name contains `=`, under \
+                                      a `vault_pki` parent it states a `C` that is not one \
+                                      two-letter code in capitals, an `O` other than the \
+                                      organization's name, an `OU` other than the tenant's \
+                                      name, or either of them starting with `system:` (under \
+                                      other parents those are dropped), or the parent CA cannot sign"),
         (status = 404, description = "The organization has no such tenant, or no such parent CA"),
     ),
     security(("bearer" = []))

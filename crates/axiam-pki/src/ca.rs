@@ -637,7 +637,11 @@ impl<R: CaCertificateRepository> CaService<R> {
                         subject: csr_subject,
                         // `sign-intermediate` reads nothing off the CSR's
                         // subject, so what is kept has to be stated.
-                        country: csr_names.country.clone(),
+                        country: csr_names
+                            .kept_country()
+                            .map(str::to_owned)
+                            .into_iter()
+                            .collect(),
                         organization: csr_names.kept_organization(names).map(str::to_owned),
                         organizational_unit: csr_names.kept_unit(names).map(str::to_owned),
                         ttl_seconds: (not_after - not_before).num_seconds(),
@@ -1492,7 +1496,8 @@ fn window_days(not_before: DateTime<Utc>, not_after: DateTime<Utc>) -> u32 {
 /// reach one of the facts without having verified anything at all.
 #[derive(Debug)]
 pub(crate) struct CsrFacts {
-    /// The `C`, `O` and `OU` the request states (H-056).
+    /// Every attribute the request's subject states besides the common name
+    /// (H-056).
     pub(crate) subject: CsrSubject,
     /// The common name the request asks for. Non-empty: a subject is what
     /// distinguishes one certificate from another in every list that shows
@@ -1601,10 +1606,9 @@ pub(crate) fn inspect_csr(pem: &str) -> AxiamResult<CsrFacts> {
     // #649 — the other way a name reaches a certificate. The name is the CSR's
     // and is not rewritten (a remote signer signs these very bytes), so it is
     // refused, not repaired, by the rules a request's `subject` meets.
-    crate::subject::check_common_name_value(
-        &common_name,
-        "the certificate signing request's common name",
-    )?;
+    let what = "the certificate signing request's common name";
+    crate::subject::check_common_name_value(&common_name, what)?;
+    crate::subject::check_no_dn_metacharacter(&common_name, what)?;
     // R110W1-02 — and so is every other attribute of the subject. The local
     // signing paths rebuild the DN ([`CsrSubject::distinguished_name`]), but
     // `sign-verbatim` writes the subject into the certificate as given, so a
@@ -1628,12 +1632,7 @@ pub(crate) fn inspect_csr(pem: &str) -> AxiamResult<CsrFacts> {
             message: format!("{what} is not a text string"),
         })?;
         crate::subject::check_common_name_value(value, &what)?;
-        match attr.attr_type().to_id_string().as_str() {
-            "2.5.4.6" => csr_subject.country.push(value.to_owned()),
-            "2.5.4.10" => csr_subject.organization.push(value.to_owned()),
-            "2.5.4.11" => csr_subject.organizational_unit.push(value.to_owned()),
-            _ => {}
-        }
+        csr_subject.push(&attr.attr_type().to_id_string(), value);
     }
 
     let spki = &csr.certification_request_info.subject_pki;

@@ -274,6 +274,14 @@ Surrounding whitespace on the registered value is trimmed, because a DN pasted
 from a terminal routinely carries a leading space and no two certificates differ
 only by outer whitespace.
 
+Two orders are accepted: the one `-nameopt rfc2253` prints (last attribute
+first, joined by `,`) and the certificate's own (joined by `, `). A character
+that separates attributes is written with a backslash, as `openssl` does
+(`O=Acme\, Inc`). It may be left unescaped only where the value cannot be read as
+further attributes: `O=Acme, Inc` matches, but a certificate whose single common
+name is `gw,O=Partner` is never the one registered as `CN=gw,O=Partner`. A value
+that is not text matches nothing; bind such a certificate by a SAN.
+
 **Wildcards are not supported and never will be.** A `*.example.com` registered
 here would authenticate every certificate that CA ever issued under that suffix
 *as this client* — an authorization decision nobody should be able to make by

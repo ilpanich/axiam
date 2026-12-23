@@ -431,10 +431,15 @@ pub(crate) async fn subject_names<C: Connection + Clone>(
                                       key is outside AXIAM's policy (Ed25519, ECDSA P-384 or \
                                       P-521, or RSA with a modulus of at least 4096 bits), its \
                                       subject has no common name, more than one, or a value \
-                                      that is not acceptable text, under a `vault_pki` CA it \
-                                      states an `O` other than the organization's name or an \
-                                      `OU` other than the tenant's name (under other CAs those \
-                                      are dropped), it requests any extension \
+                                      that is not acceptable text, its common name contains \
+                                      `=`, under a `vault_pki` CA it states a `C` that is not \
+                                      one two-letter code in capitals, an `O` other than the \
+                                      organization's name, an `OU` other than the tenant's \
+                                      name, either of them starting with `system:`, or any \
+                                      attribute but these, `L`, `ST` and `street` \
+                                      (`serialNumber`, `UID`, `emailAddress`, `DC`, ...; under \
+                                      other CAs all of those are dropped), it requests any \
+                                      extension \
                                       other than `basicConstraints` and a \
                                       `subjectKeyIdentifier` naming its own key, the validity \
                                       exceeds the tenant cap, the \

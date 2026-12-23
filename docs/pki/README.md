@@ -66,8 +66,11 @@ certificate in that organization chains to.
 > `vault_pki` CA signs the CSR's subject as given, so what AXIAM would not let
 > through in a name it must not let through in an `OU` either; a CA whose key
 > AXIAM holds keeps only the common name, so the other attributes are checked
-> and then dropped. A `vault_pki` root with no `intermediate_subject`
-> takes `<subject> Intermediate Authority`; if that would pass 64 characters the
+> and then dropped, except a `C`, `O` or `OU` it can vouch for
+> ([which attributes](#which-csr-subject-attributes-are-certified)). The common
+> name must not contain `=`, as in the API's `subject` field: rendered without
+> escaping, `gw,O=Partner` reads as two attributes. A `vault_pki` root with no
+> `intermediate_subject` takes `<subject> Intermediate Authority`; if that would pass 64 characters the
 > request is refused and asks for `intermediate_subject`.
 >
 > **Recommended for a `Device` or `Service` name that another system reads:**
@@ -1044,11 +1047,14 @@ The rule is the same for `certificates/sign-csr` and `signing-cas/sign-csr`:
 | CSR attribute | CA whose key AXIAM holds (`database`, `vault`) | `vault_pki` CA |
 |---|---|---|
 | `CN` (exactly one) | kept | kept |
-| `C` | kept (the first, if repeated) | kept |
+| `C`, one value of two capital letters | kept | kept |
+| any other `C` | dropped | refused with `400` |
 | `O` equal to the AXIAM organization's name | kept | kept |
 | `OU` equal to the tenant's name | kept | kept |
 | any other `O` or `OU` | dropped | refused with `400` |
-| any other attribute (`L`, `ST`, `serialNumber`, `UID`, `DC`, `emailAddress`, ...) | dropped | leaf: **copied by Vault's `sign-verbatim`**; signing CA: dropped |
+| `O` or `OU` that starts with `system:`, even as the organization's or tenant's name | dropped | refused with `400` |
+| `L`, `ST`, `street` | dropped | leaf: **copied by Vault's `sign-verbatim`**, refused with `400` if the value contains `=`; signing CA: dropped |
+| any other attribute (`serialNumber`, `UID`, `emailAddress`, `DC`, ...) | dropped | leaf: refused with `400`, naming it; signing CA: dropped |
 
 - The comparison is exact: case, spacing and Unicode normalisation all count.
 - Where `O` or `OU` is repeated, every value must match, or the attribute is
@@ -1056,10 +1062,13 @@ The rule is the same for `certificates/sign-csr` and `signing-cas/sign-csr`:
 - The tenant is the one the certificate is issued in (for a signing CA, the one
   it is for). The organization's own scope is not a tenant, so no `OU` matches
   there.
+- Kubernetes gives names that start with `system:` rights of their own
+  (`O=system:masters` is cluster administrator). An organization or a tenant
+  may be called that, but no certificate carries the name as `O` or `OU`. The
+  test ignores case and surrounding spaces.
 - **`vault_pki` leaves:** `sign-verbatim` signs the CSR's subject as it is, so
-  attributes outside `C`, `O`, `OU` and `CN` reach the certificate unchecked
-  against anything (their values must still be printable text). A relying
-  party must not authorize on them.
+  `L`, `ST` and `street` reach the certificate unchecked against anything. They
+  name a place, not a holder: a relying party must not authorize on them.
 
 **Upgrading.** Under a CA AXIAM holds the key for, certificates signed from a
 CSR now carry `C`, and a matching `O`/`OU`, where they used to carry the common
@@ -1067,6 +1076,12 @@ name only. Under `vault_pki`, a `sign-csr` request with any other `O` or `OU`
 (for example `openssl req -subj "/O=Acme Ltd/..."` where the organization is
 named `Acme`) is now refused, and a signing CA signed from a CSR now carries
 `C` and the matching `O`/`OU`.
+
+**Upgrading past 1.7.1.** Under `vault_pki`, a leaf CSR whose subject has a
+`serialNumber`, `UID`, `emailAddress`, `DC` or any other attribute that is not
+in the table above is refused with `400`: remove it from the CSR. A `C` that is
+not two capital letters is refused there and dropped elsewhere, and a common
+name that contains `=` is refused everywhere.
 
 ## Bind a certificate for mTLS
 

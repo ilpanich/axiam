@@ -2757,3 +2757,172 @@ async fn h056_the_kept_subject_is_stated_to_sign_intermediate() {
     assert_eq!(body["ou"], json!(["Factory"]));
     assert_eq!(body["use_csr_values"], json!(false));
 }
+
+// ---------------------------------------------------------------------------
+// S1 gate B F1 / F2: `sign-verbatim` copies the subject, so what AXIAM cannot
+// vouch for is refused
+// ---------------------------------------------------------------------------
+
+/// `sign_csr` under a `vault_pki` CA whose `sign-verbatim` must be asked
+/// `calls` times.
+async fn sign_through_vault(
+    subject: &[(DnType, &str)],
+    names: &axiam_pki::SubjectNames,
+    calls: u64,
+) -> axiam_core::error::AxiamResult<axiam_core::models::certificate::Certificate> {
+    let (certs, org, ca_id, _seen, _server) = vault_fixture(calls).await;
+    certs
+        .sign_csr(
+            org,
+            IssuingScope::Organization,
+            axiam_core::models::certificate::SignCertificateCsr {
+                tenant_id: Uuid::new_v4(),
+                issuer_ca_id: ca_id,
+                csr_pem: support::csr_with_names(subject),
+                cert_type: CertificateType::Device,
+                validity_days: 30,
+                metadata: None,
+                subject_alt_names: vec![],
+                user_id: None,
+            },
+            Some(90),
+            &[],
+            names,
+        )
+        .await
+}
+
+#[tokio::test]
+async fn an_attribute_axiam_cannot_verify_never_reaches_sign_verbatim() {
+    let custom = |oid: &[u64]| DnType::CustomDnType(oid.to_vec());
+    for (kind, named) in [
+        (custom(&[2, 5, 4, 5]), "serialNumber"),
+        (custom(&[0, 9, 2342, 19_200_300, 100, 1, 1]), "UID"),
+        (custom(&[1, 2, 840, 113_549, 1, 9, 1]), "emailAddress"),
+        (custom(&[0, 9, 2342, 19_200_300, 100, 1, 25]), "DC"),
+        (custom(&[2, 5, 4, 12]), "2.5.4.12"),
+        (custom(&[2, 5, 4, 97]), "2.5.4.97"),
+    ] {
+        let err = sign_through_vault(
+            &[(kind, "somebody-else"), (DnType::CommonName, "device-001")],
+            &Default::default(),
+            0,
+        )
+        .await
+        .expect_err(named);
+        assert!(
+            matches!(&err, AxiamError::Validation { message } if message.contains(named)),
+            "{named}: a 400 naming the attribute (text withheld)"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_attribute_that_reads_as_two_never_reaches_sign_verbatim() {
+    for (kind, value) in [
+        (DnType::CountryName, "IT, O=Partner"),
+        (DnType::CountryName, "it"),
+        (DnType::LocalityName, "Rome, O=Partner"),
+        (DnType::StateOrProvinceName, "RM, O=Partner"),
+        (
+            DnType::CustomDnType(vec![2, 5, 4, 9]),
+            "Via Appia 1, O=Partner",
+        ),
+    ] {
+        let err = sign_through_vault(
+            &[(kind.clone(), value), (DnType::CommonName, "gw")],
+            &Default::default(),
+            0,
+        )
+        .await
+        .expect_err(value);
+        assert!(
+            matches!(err, AxiamError::Validation { .. }),
+            "{kind:?} {value}: {err:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_address_and_the_known_names_still_reach_sign_verbatim() {
+    let issued = sign_through_vault(
+        &[
+            (DnType::CountryName, "IT"),
+            (DnType::StateOrProvinceName, "Roma"),
+            (DnType::LocalityName, "Rome, EUR"),
+            (DnType::CustomDnType(vec![2, 5, 4, 9]), "Via Appia 1"),
+            (DnType::OrganizationName, "Acme Corp"),
+            (DnType::OrganizationalUnitName, "Factory"),
+            (DnType::CommonName, "device-001"),
+        ],
+        &axiam_pki::SubjectNames {
+            organization: Some("Acme Corp".into()),
+            tenant: Some("Factory".into()),
+        },
+        1,
+    )
+    .await
+    .expect("signed");
+    assert_eq!(issued.subject, "device-001");
+}
+
+#[tokio::test]
+async fn a_system_name_never_reaches_vault_even_when_it_is_the_organizations() {
+    for name in ["system:masters", "SYSTEM:masters"] {
+        for kind in [DnType::OrganizationName, DnType::OrganizationalUnitName] {
+            let err = sign_through_vault(
+                &[(kind, name), (DnType::CommonName, "device-001")],
+                &axiam_pki::SubjectNames {
+                    organization: Some(name.into()),
+                    tenant: Some(name.into()),
+                },
+                0,
+            )
+            .await
+            .expect_err(name);
+            assert!(matches!(err, AxiamError::Validation { .. }), "{err:?}");
+        }
+    }
+}
+
+/// The CSR paths of a tenant signing CA: the same `O` and `C` rules, before
+/// Vault is asked.
+#[tokio::test]
+async fn a_system_name_or_a_forged_country_never_reaches_sign_intermediate() {
+    let server = MockServer::start().await;
+    let root = ca_pair("Acme Root", None);
+    let int = ca_pair("Acme Intermediate", Some(&root));
+    mount_org_ca(&server, &root, &int).await;
+    let svc = ca_service(setup_db().await, &server);
+    let org = Uuid::new_v4();
+    let parent = svc
+        .generate(create_ca("Acme Root", org))
+        .await
+        .unwrap()
+        .certificate;
+    let before = server.received_requests().await.unwrap().len();
+
+    for (kind, value) in [
+        (DnType::OrganizationName, "system:masters"),
+        (DnType::CountryName, "IT, O=Partner"),
+    ] {
+        let err = svc
+            .sign_intermediate_csr(
+                axiam_core::models::certificate::SignIntermediateCsr {
+                    organization_id: org,
+                    tenant_id: Uuid::new_v4(),
+                    parent_ca_id: parent.id,
+                    csr_pem: csr_with_subject(&[(kind, value), (DnType::CommonName, "Tenant CA")]),
+                    validity_days: 365,
+                },
+                &axiam_pki::SubjectNames {
+                    organization: Some("system:masters".into()),
+                    tenant: None,
+                },
+            )
+            .await
+            .expect_err(value);
+        assert!(matches!(err, AxiamError::Validation { .. }), "{err:?}");
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), before);
+}

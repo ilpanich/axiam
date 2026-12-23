@@ -823,7 +823,7 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
         }
 
         let (public_cert_pem, fingerprint, chain_pem, issued_window) = if store.signs_remotely() {
-            facts.subject.refuse_foreign(names)?;
+            facts.subject.refuse_uncertifiable(names)?;
             let key_ref = CaService::<CA>::key_ref(&ca_cert);
             let signed = store
                 .sign_csr(

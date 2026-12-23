@@ -1691,3 +1691,116 @@ async fn h056_a_near_match_or_a_second_value_drops_the_attribute() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// S1 gate B F1 / F2: a CSR's subject cannot be read as another one
+// ---------------------------------------------------------------------------
+
+async fn sign_locally(
+    subject: &[(rcgen::DnType, &str)],
+    names: &axiam_pki::SubjectNames,
+) -> axiam_core::error::AxiamResult<axiam_core::models::certificate::Certificate> {
+    let f = fixture().await;
+    f.certs
+        .sign_csr(
+            f.org_id,
+            IssuingScope::Organization,
+            f.request(support::csr_with_names(subject)),
+            None,
+            &[],
+            names,
+        )
+        .await
+}
+
+/// `gw,O=Partner,C=IT` as one common name renders like three attributes. The
+/// rule is the one the API's own `subject` field has.
+#[tokio::test]
+async fn a_csr_common_name_that_reads_as_a_distinguished_name_is_refused() {
+    for cn in ["gw,O=Partner,C=IT", "gw + O=Partner", "O=Partner", "CN=gw"] {
+        let err = sign_locally(&[(rcgen::DnType::CommonName, cn)], &Default::default())
+            .await
+            .expect_err(cn);
+        assert!(validation_message(&err).contains("common name"), "{cn}");
+    }
+    // A comma alone separates nothing.
+    let cert = sign_locally(
+        &[(rcgen::DnType::CommonName, "Acme, Inc gateway")],
+        &Default::default(),
+    )
+    .await
+    .expect("signed");
+    assert_eq!(cert.subject, "Acme, Inc gateway");
+}
+
+/// Signed by AXIAM, a `C` that is not one two-letter code is dropped, like a
+/// foreign `O`.
+#[tokio::test]
+async fn a_csr_country_that_is_not_two_capital_letters_is_dropped_locally() {
+    let second_c = rcgen::DnType::CustomDnType(vec![2, 5, 4, 6]);
+    for countries in [
+        vec![(rcgen::DnType::CountryName, "IT, O=Partner")],
+        vec![(rcgen::DnType::CountryName, "it")],
+        vec![(rcgen::DnType::CountryName, "ITA")],
+        vec![(rcgen::DnType::CountryName, "IT"), (second_c, "GB")],
+    ] {
+        let mut subject = countries.clone();
+        subject.push((rcgen::DnType::CommonName, "gw"));
+        let cert = sign_locally(&subject, &Default::default())
+            .await
+            .expect("signed");
+        assert_eq!(
+            support::subject_of(&cert.public_cert_pem),
+            support::attributes(&[(support::CN, "gw")]),
+            "{countries:?}"
+        );
+    }
+}
+
+/// `system:` names are never certified, not even when the organization or the
+/// tenant is called that.
+#[tokio::test]
+async fn a_system_name_is_never_certified_locally() {
+    for name in ["system:masters", "System:Masters", "SYSTEM:"] {
+        let cert = sign_locally(
+            &[
+                (rcgen::DnType::OrganizationName, name),
+                (rcgen::DnType::OrganizationalUnitName, name),
+                (rcgen::DnType::CommonName, "device-001"),
+            ],
+            &axiam_pki::SubjectNames {
+                organization: Some(name.into()),
+                tenant: Some(name.into()),
+            },
+        )
+        .await
+        .expect("signed");
+        assert_eq!(
+            support::subject_of(&cert.public_cert_pem),
+            support::attributes(&[(support::CN, "device-001")]),
+            "{name}"
+        );
+    }
+}
+
+/// AXIAM drops, when it signs itself, what it refuses under Vault.
+#[tokio::test]
+async fn an_unverifiable_identity_attribute_is_still_dropped_locally() {
+    let cert = sign_locally(
+        &[
+            (
+                rcgen::DnType::CustomDnType(vec![2, 5, 4, 5]),
+                "SN-of-somebody-else",
+            ),
+            (rcgen::DnType::LocalityName, "a=b"),
+            (rcgen::DnType::CommonName, "device-001"),
+        ],
+        &Default::default(),
+    )
+    .await
+    .expect("signed");
+    assert_eq!(
+        support::subject_of(&cert.public_cert_pem),
+        support::attributes(&[(support::CN, "device-001")])
+    );
+}

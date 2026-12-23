@@ -376,7 +376,10 @@ optional:
    receiver behind a redirect must be registered with its final URL.
 5. **Cloud metadata endpoints stay unreachable**, even for an allowlisted host:
    `169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`, `100.100.100.200`,
-   `192.0.0.192`, and the deprecated `::/96` encoding of any of them. An
+   `192.0.0.192`, Azure WireServer `168.63.129.16`, and the deprecated `::/96`
+   encoding of any of them. The IPv4 ones are refused in their NAT64, 6to4 and
+   IPv4-translated IPv6 forms too (a NAT64 prefix of the network's own choosing
+   cannot be recognised). An
    operator asking for their `10.x` IdP is not asking for `169.254.169.254`,
    and an allowlisted name whose DNS has been poisoned onto a metadata endpoint
    is exactly the attack this would otherwise re-open. The IPv4-mapped IPv6

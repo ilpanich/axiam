@@ -84,6 +84,10 @@ pub fn classify(ip: IpAddr) -> IpClass {
     }
 }
 
+/// Azure's WireServer: the platform's own endpoint on every Azure VM. It is
+/// outside every reserved range, so it has to be named.
+const AZURE_WIRESERVER: Ipv4Addr = Ipv4Addr::new(168, 63, 129, 16);
+
 /// IPv4 classification.
 ///
 /// | Range | RFC | Class |
@@ -99,6 +103,7 @@ pub fn classify(ip: IpAddr) -> IpClass {
 /// | `192.88.99.0/24` | RFC 7526 | special (deprecated 6to4 relay anycast) |
 /// | `198.18.0.0/15` | RFC 2544 | special (benchmarking) |
 /// | `240.0.0.0/4` | RFC 1112 | special (reserved, incl. `255.255.255.255`) |
+/// | `168.63.129.16` | Azure | special (WireServer, a platform endpoint) |
 ///
 /// `Ipv4Addr::is_shared`, `is_documentation`, `is_benchmarking` and
 /// `is_reserved` are still unstable, hence the octet arithmetic.
@@ -114,7 +119,8 @@ fn classify_v4(v4: Ipv4Addr) -> IpClass {
         IpClass::Multicast
     } else if v4.is_private() || (o[0] == 100 && (o[1] & 0xc0) == 0x40) {
         IpClass::Private
-    } else if (o[0] == 192 && o[1] == 0 && o[2] == 0) // 192.0.0.0/24
+    } else if v4 == AZURE_WIRESERVER
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0) // 192.0.0.0/24
         || (o[0] == 192 && o[1] == 0 && o[2] == 2) // 192.0.2.0/24
         || (o[0] == 192 && o[1] == 88 && o[2] == 99) // 192.88.99.0/24
         || (o[0] == 198 && (o[1] & 0xfe) == 18) // 198.18.0.0/15
@@ -231,23 +237,64 @@ pub fn is_disallowed_ip(ip: IpAddr) -> bool {
 /// | `fd00:ec2::254` | AWS IMDS over IPv6 (inside the unique-local range a directory allow-list may admit) |
 /// | `100.100.100.200` | Alibaba Cloud metadata (inside CGNAT, likewise) |
 /// | `192.0.0.192` | Oracle Cloud metadata |
+/// | `168.63.129.16` | Azure WireServer |
 /// | `::/96` | the deprecated IPv4-compatible encoding — a second spelling of everything above |
 ///
-/// Canonicalisation runs first, so `::ffff:169.254.169.254` is refused too.
+/// The IPv4 rows are judged on every address that carries one of them: the
+/// IPv4-mapped form (folded by [`canonical`]), and NAT64, 6to4 and
+/// IPv4-translated addresses (see [`embedded_v4s`]).
 #[must_use]
 pub fn is_never_allowed(ip: IpAddr) -> bool {
     match canonical(ip) {
-        IpAddr::V4(v4) => {
-            v4.is_link_local()
-                || v4 == Ipv4Addr::new(100, 100, 100, 200)
-                || v4 == Ipv4Addr::new(192, 0, 0, 192)
-        }
+        IpAddr::V4(v4) => is_never_allowed_v4(v4),
         IpAddr::V6(v6) => {
             let s = v6.segments();
             (s[0] & 0xffc0 == 0xfe80)
                 || s[..6].iter().all(|&segment| segment == 0)
                 || v6 == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254)
+                || embedded_v4s(v6)
+                    .into_iter()
+                    .flatten()
+                    .any(is_never_allowed_v4)
         }
+    }
+}
+
+fn is_never_allowed_v4(v4: Ipv4Addr) -> bool {
+    v4.is_link_local()
+        || v4 == Ipv4Addr::new(100, 100, 100, 200)
+        || v4 == Ipv4Addr::new(192, 0, 0, 192)
+        || v4 == AZURE_WIRESERVER
+}
+
+/// The IPv4 addresses a translator or tunnel would deliver `v6` to.
+///
+/// Teredo (`2001::/32`) is left out on purpose: what it carries is the UDP
+/// endpoint of a tunnel relay or client, never the destination of the
+/// connection, and the whole prefix is already [`IpClass::SpecialPurpose`].
+/// A NAT64 prefix of the network's own choosing cannot be recognised here.
+fn embedded_v4s(v6: Ipv6Addr) -> [Option<Ipv4Addr>; 4] {
+    let s = v6.segments();
+    let b = v6.octets();
+    let v4 = |i: usize, j: usize, k: usize, l: usize| Some(Ipv4Addr::new(b[i], b[j], b[k], b[l]));
+    let one = |address| [address, None, None, None];
+    match (s[0], s[1], s[2]) {
+        // 6to4 (RFC 3056).
+        (0x2002, ..) => one(v4(2, 3, 4, 5)),
+        // NAT64 local-use (RFC 8215): the operator picks the prefix length
+        // inside the /48, so all of RFC 6052's layouts are read.
+        (0x0064, 0xff9b, 0x0001) => [
+            v4(6, 7, 9, 10),
+            v4(7, 9, 10, 11),
+            v4(9, 10, 11, 12),
+            v4(12, 13, 14, 15),
+        ],
+        // NAT64 well-known prefix (RFC 6052), and IPv4-translated
+        // `::ffff:0:0/96` (RFC 2765).
+        _ if s[..6] == [0x0064, 0xff9b, 0, 0, 0, 0] || s[..6] == [0, 0, 0, 0, 0xffff, 0] => {
+            one(v4(12, 13, 14, 15))
+        }
+        _ => one(None),
     }
 }
 
@@ -611,6 +658,58 @@ mod tests {
         }
         for literal in ["10.0.0.1", "192.168.1.10", "172.16.0.5", "fd12:3456::1"] {
             assert!(!is_never_allowed(ip(literal)), "{literal}");
+        }
+    }
+
+    /// H-097 — a metadata address stays one inside every IPv6 form that carries
+    /// an IPv4 address.
+    #[test]
+    fn h097_embedded_metadata_addresses_are_never_allowed() {
+        for literal in [
+            "64:ff9b::a9fe:a9fe",            // NAT64, IMDS
+            "64:ff9b::a9fe:aa02",            // NAT64, ECS task role endpoint
+            "64:ff9b::6464:64c8",            // NAT64, Alibaba
+            "64:ff9b::c000:c0",              // NAT64, Oracle
+            "64:ff9b:1::a9fe:a9fe",          // local-use NAT64, /96 layout
+            "64:ff9b:1:a9fe:a9:fe00::",      // local-use NAT64, /48 layout
+            "64:ff9b:1:ffa9:fe:a9fe::",      // local-use NAT64, /56 layout
+            "64:ff9b:1:ffff:a9:fea9:fe00:0", // local-use NAT64, /64 layout
+            "2002:a9fe:a9fe::1",             // 6to4
+            "::ffff:0:a9fe:a9fe",            // IPv4-translated (SIIT)
+            "::a9fe:a9fe",                   // IPv4-compatible
+        ] {
+            assert!(is_never_allowed(ip(literal)), "{literal}");
+        }
+        // An embedded private or public address is left to the class rules, so
+        // an operator's private-network exception keeps working.
+        for literal in [
+            "64:ff9b::a00:1",
+            "64:ff9b::5db8:d822",
+            "64:ff9b:1::a00:1",
+            "64:ff9b:1::c0a8:101",
+            "2002:a00:1::1",
+            "::ffff:0:a00:1",
+        ] {
+            assert!(!is_never_allowed(ip(literal)), "{literal}");
+        }
+    }
+
+    /// H-101 — Azure WireServer is a public-looking address that only ever
+    /// means the platform, however it is spelt.
+    #[test]
+    fn h101_azure_wireserver_is_never_allowed_and_not_global() {
+        for literal in [
+            "168.63.129.16",
+            "::ffff:168.63.129.16",
+            "64:ff9b::a83f:8110",
+            "2002:a83f:8110::1",
+        ] {
+            assert!(is_never_allowed(ip(literal)), "{literal}");
+            assert_eq!(classify(ip(literal)), IpClass::SpecialPurpose, "{literal}");
+        }
+        for neighbour in ["168.63.129.15", "168.63.129.17"] {
+            assert!(!is_never_allowed(ip(neighbour)), "{neighbour}");
+            assert_eq!(classify(ip(neighbour)), IpClass::Global, "{neighbour}");
         }
     }
 

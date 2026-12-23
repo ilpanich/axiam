@@ -508,6 +508,24 @@ mod tests {
         ));
     }
 
+    /// H-097 / H-101 — neither seam reaches a platform endpoint: not through an
+    /// IPv6 form that embeds it, and not by Azure's public-looking address.
+    #[test]
+    fn h097_embedded_and_azure_platform_addresses_are_refused_by_every_policy() {
+        for literal in ["64:ff9b::a9fe:a9fe", "2002:a9fe:a9fe::1", "168.63.129.16"] {
+            let answer: IpAddr = literal.parse().unwrap();
+            for allow_private in [true, false] {
+                assert!(
+                    matches!(
+                        pick_address("h", &[answer], allow_private),
+                        Err(SsrfError::Blocked)
+                    ),
+                    "{literal} allow_private={allow_private}"
+                );
+            }
+        }
+    }
+
     /// SEC-094 — end-to-end: the mapped form must be rejected by
     /// `resolve_and_pick`, i.e. before `pinned_client` can pin it. Uses a
     /// literal host (no DNS) so the test is hermetic; a hostile `AAAA` record

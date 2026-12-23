@@ -303,15 +303,12 @@ describe("UserDetailPage", () => {
   });
 
   it("surfaces the server's own sentence when an assignment is refused", async () => {
-    // The failure that actually happens here is a 409: `has_role` is unique on
-    // (subject, role), so re-assigning a role the user already holds is
-    // refused whichever scope was asked for — and "already assigned" is a
-    // different thing from a failure, worth saying in the server's words.
+    // Anything but the duplicate `409` is worth the server's own words.
     routeGet(defaults());
     apiMock.post.mockRejectedValue({
       response: {
-        status: 409,
-        data: { error: "already_exists", message: "User already has this role" },
+        status: 400,
+        data: { error: "validation_error", message: "Role is not assignable here" },
       },
     });
     renderPage();
@@ -319,7 +316,25 @@ describe("UserDetailPage", () => {
     const dialog = screen.getByRole("dialog");
     await userEvent.selectOptions(within(dialog).getByLabelText("Role"), "r2");
     await userEvent.click(within(dialog).getByRole("button", { name: "Assign" }));
-    expect(await screen.findByText("User already has this role")).toBeInTheDocument();
+    expect(await screen.findByText("Role is not assignable here")).toBeInTheDocument();
+  });
+
+  it("words the duplicate 409 for a user", async () => {
+    routeGet(defaults());
+    apiMock.post.mockRejectedValue({
+      response: {
+        status: 409,
+        data: { error: "already_exists", message: "Entity already exists: role_assignment" },
+      },
+    });
+    renderPage();
+    await userEvent.click(await screen.findByRole("button", { name: "Assign Role" }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.selectOptions(within(dialog).getByLabelText("Role"), "r2");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Assign" }));
+    expect(
+      await screen.findByText("This user already has this role on the selected scope.")
+    ).toBeInTheDocument();
   });
 
   it("falls back to a written sentence when the request never landed", async () => {
@@ -769,5 +784,102 @@ describe("UserDetailPage", () => {
       await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
       expect(apiMock.delete).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe("UserDetailPage — one role on several scopes (RS-1)", () => {
+  const viewer = { id: "r2", name: "Viewer", is_global: false, created_at: "t" };
+  const resources = {
+    "/api/v1/resources": [
+      { id: "res1", name: "Billing", created_at: "t" },
+      { id: "res2", name: "Reports", created_at: "t" },
+    ],
+  };
+  const rows = (...held: object[]) =>
+    defaults({ ...resources, "/api/v1/users/u1/roles": held });
+  const direct = (resource_id: string | null) => ({
+    role: viewer,
+    resource_id,
+    source: "direct",
+  });
+
+  async function openFor(role: string) {
+    await userEvent.click(await screen.findByRole("button", { name: "Assign Role" }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.selectOptions(await within(dialog).findByLabelText("Role"), role);
+    await within(dialog).findByRole("option", { name: /Reports/ });
+    return dialog;
+  }
+
+  it("assigns a held role on a second scope, with the held one disabled", async () => {
+    routeGet(rows(direct("res1")));
+    apiMock.post.mockResolvedValue(res(undefined));
+    renderPage();
+    await screen.findAllByText("Viewer");
+    const dialog = await openFor("r2");
+    expect(
+      within(dialog).getByRole("option", { name: "Billing (already assigned)" })
+    ).toBeDisabled();
+    expect(within(dialog).getByRole("option", { name: /Tenant-wide/ })).toBeEnabled();
+    await userEvent.selectOptions(within(dialog).getByLabelText("Scope"), "res2");
+    expect(within(dialog).queryByRole("note")).not.toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Assign" }));
+    await waitFor(() =>
+      expect(apiMock.post).toHaveBeenCalledWith("/api/v1/roles/r2/users", {
+        user_id: "u1",
+        resource_id: "res2",
+      })
+    );
+  });
+
+  it("refuses the taken unscoped default, and hints on a scoped one under it", async () => {
+    routeGet(rows(direct(null)));
+    apiMock.post.mockResolvedValue(res(undefined));
+    renderPage();
+    await screen.findAllByText("Viewer");
+    const dialog = await openFor("r2");
+    expect(
+      within(dialog).getByRole("option", { name: /Tenant-wide.*already assigned/ })
+    ).toBeDisabled();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Assign" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "This user already has this role on the selected scope."
+    );
+    expect(apiMock.post).not.toHaveBeenCalled();
+
+    await userEvent.selectOptions(within(dialog).getByLabelText("Scope"), "res1");
+    expect(within(dialog).getByRole("note")).toHaveTextContent(/adds nothing unless a deny/);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Assign" }));
+    await waitFor(() => expect(apiMock.post).toHaveBeenCalledTimes(1));
+  });
+
+  it("does not block a direct assignment of a role inherited through a group", async () => {
+    routeGet(rows({ role: viewer, resource_id: "res1", source: "group", group_id: "g1" }));
+    renderPage();
+    await screen.findAllByText("Viewer");
+    const dialog = await openFor("r2");
+    expect(within(dialog).getByRole("option", { name: "Billing" })).toBeEnabled();
+  });
+
+  it("removes the chosen one of two rows of a role", async () => {
+    routeGet(rows(direct("res1"), direct("res2")));
+    apiMock.delete.mockResolvedValue(res(undefined));
+    renderPage();
+    expect(
+      await screen.findByRole("button", { name: "Unassign Viewer under Billing" })
+    ).toBeInTheDocument();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Unassign Viewer under Reports" })
+    );
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent(/under "Reports"/);
+    expect(dialog).toHaveTextContent(/other assignments of this role are left alone/);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Unassign" }));
+    await waitFor(() =>
+      expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/roles/r2/users/u1", {
+        params: { resource_id: "res2" },
+      })
+    );
+    expect(apiMock.delete).toHaveBeenCalledTimes(1);
   });
 });

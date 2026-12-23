@@ -468,3 +468,46 @@ describe("GroupDetailPage — inherit (S-10b)", () => {
     );
   });
 });
+
+describe("GroupDetailPage — one role on several scopes (RS-1)", () => {
+  const twoRows = {
+    "/api/v1/resources": [
+      { id: "res1", name: "Billing", created_at: "t" },
+      { id: "res2", name: "Reports", created_at: "t" },
+    ],
+    [URLS.roles]: [
+      { role: deployRole, resource_id: "res1" },
+      { role: deployRole, resource_id: "res2" },
+    ],
+  };
+
+  it("removes the chosen row and leaves the other", async () => {
+    routeGet(defaults(twoRows));
+    apiMock.delete.mockResolvedValue(res(undefined));
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Unassign role Deploy under Reports" })
+    );
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent(/other assignments of this role are left alone/);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() =>
+      expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/roles/r1/groups/g1", {
+        params: { resource_id: "res2" },
+      })
+    );
+    expect(apiMock.delete).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables the scopes already held in the assign dialog", async () => {
+    routeGet(defaults(twoRows));
+    renderPage();
+    await screen.findAllByText("Deploy");
+    await userEvent.click(screen.getByRole("button", { name: "Assign Role" }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.selectOptions(await within(dialog).findByLabelText("Role"), "r1");
+    for (const name of ["Billing (already assigned)", "Reports (already assigned)"]) {
+      expect(await within(dialog).findByRole("option", { name })).toBeDisabled();
+    }
+  });
+});

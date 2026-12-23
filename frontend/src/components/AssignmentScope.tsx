@@ -35,10 +35,22 @@ export interface AssignmentScopeBadgeProps {
    * before the field existed.
    */
   inherit?: boolean;
+  /**
+   * A global role applies everywhere whatever its assignments name, so the
+   * resource badge must not say it is confined to one.
+   */
+  roleIsGlobal?: boolean;
 }
 
 /** The resource badge's tooltip, which must not promise descendants it does not reach. */
-function resourceTitle(name: string, inherit: boolean): string {
+function resourceTitle(
+  name: string,
+  inherit: boolean,
+  roleIsGlobal: boolean,
+): string {
+  if (roleIsGlobal) {
+    return `Assigned on the resource "${name}", but the role is global: it applies to every resource`;
+  }
   return inherit
     ? `Applies only under the resource "${name}" and its descendants`
     : `Applies at the resource "${name}" only — not at its descendants (inherit: false)`;
@@ -67,12 +79,13 @@ export function AssignmentScopeBadge({
   nameFor,
   tenantScope,
   inherit = true,
+  roleIsGlobal = false,
 }: AssignmentScopeBadgeProps) {
   const organizationScope = useIsOrganizationScope();
   const restricted = Array.isArray(tenantScope) && tenantScope.length > 0;
   // The flag only means something on a resource-scoped row; the server refuses
   // it anywhere else, so a stray `false` elsewhere is not rendered as a claim.
-  const hereOnly = Boolean(resourceId) && inherit === false;
+  const hereOnly = Boolean(resourceId) && inherit === false && !roleIsGlobal;
   if (restricted) {
     // The reach badge replaces "Organization-wide" outright when the
     // assignment is confined, because that label would be exactly wrong: the
@@ -84,7 +97,7 @@ export function AssignmentScopeBadge({
         {resourceId && (
           <span
             className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium uppercase tracking-wide bg-cyan-500/10 text-cyan-400 border border-cyan-500/25"
-            title={resourceTitle(nameFor(resourceId), !hereOnly)}
+            title={resourceTitle(nameFor(resourceId), !hereOnly, roleIsGlobal)}
           >
             <Target size={9} aria-hidden="true" />
             {nameFor(resourceId)}
@@ -114,7 +127,7 @@ export function AssignmentScopeBadge({
     <span className="inline-flex items-center gap-1">
       <span
         className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium uppercase tracking-wide bg-cyan-500/10 text-cyan-400 border border-cyan-500/25"
-        title={resourceTitle(name, !hereOnly)}
+        title={resourceTitle(name, !hereOnly, roleIsGlobal)}
       >
         <Target size={9} aria-hidden="true" />
         {name}
@@ -181,6 +194,11 @@ export interface ResourceScopePickerProps {
   /** What the empty option means for this dialog. */
   subject: "user" | "group" | "service account";
   disabled?: boolean;
+  /**
+   * The scopes the subject already holds the chosen role on (`null` is the
+   * unscoped one). They stay listed, marked and not choosable.
+   */
+  heldScopes?: ReadonlySet<string | null>;
 }
 
 /**
@@ -195,6 +213,7 @@ export function ResourceScopePicker({
   onChange,
   subject,
   disabled,
+  heldScopes,
 }: ResourceScopePickerProps) {
   const organizationScope = useIsOrganizationScope();
   const { resources } = useResourceNames();
@@ -219,14 +238,16 @@ export function ResourceScopePicker({
           disabled && "opacity-50"
         )}
       >
-        <option value="">
+        <option value="" disabled={heldScopes?.has(null)}>
           {organizationScope
             ? "Organization-wide — every resource in every tenant"
             : "Tenant-wide — every resource in this tenant"}
+          {heldScopes?.has(null) ? " (already assigned)" : ""}
         </option>
         {resources.map((r) => (
-          <option key={r.id} value={r.id}>
+          <option key={r.id} value={r.id} disabled={heldScopes?.has(r.id)}>
             {r.name}
+            {heldScopes?.has(r.id) ? " (already assigned)" : ""}
           </option>
         ))}
       </select>
@@ -237,6 +258,41 @@ export function ResourceScopePicker({
       </p>
     </div>
   );
+}
+
+/**
+ * One line saying that a further assignment of a role the subject already holds
+ * would change nothing. It informs and never blocks.
+ */
+export function AssignmentRedundancyHint({
+  subject,
+  held,
+  resourceId,
+  roleIsGlobal,
+}: {
+  subject: "user" | "group" | "service account";
+  /** The subject's direct assignments of the chosen role. */
+  held: readonly { resource_id: string | null; tenant_scope?: string[] | null }[];
+  resourceId: string;
+  roleIsGlobal: boolean;
+}) {
+  const organizationScope = useIsOrganizationScope();
+  if (!resourceId || held.some((a) => a.resource_id === resourceId)) return null;
+
+  let text: string | null = null;
+  if (roleIsGlobal && held.length > 0) {
+    text = `This role is global and the ${subject} already holds it, so it already applies to every resource: another resource adds nothing.`;
+  } else if (
+    held.some((a) => a.resource_id === null && !a.tenant_scope?.length)
+  ) {
+    const wide = organizationScope ? "organization-wide" : "tenant-wide";
+    text = `This ${subject} already holds this role ${wide}, so a scoped assignment adds nothing unless a deny or “this resource only” is involved.`;
+  }
+  return text ? (
+    <p role="note" className="text-xs text-amber-300/90">
+      {text}
+    </p>
+  ) : null;
 }
 
 /**

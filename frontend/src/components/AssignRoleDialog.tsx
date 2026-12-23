@@ -4,12 +4,18 @@ import { Loader2 } from "lucide-react";
 import { FormDialog } from "@/components/FormDialog";
 import { Label } from "@/components/ui/label";
 import {
+  AssignmentRedundancyHint,
   InheritToggle,
   ResourceScopePicker,
   TenantScopePicker,
 } from "@/components/AssignmentScope";
-import { roleService, type Role } from "@/services/roles";
-import { getApiErrorMessage } from "@/lib/apiError";
+import {
+  alreadyAssignedMessage,
+  assignErrorMessage,
+  roleService,
+  type Role,
+  type RoleAssignment,
+} from "@/services/roles";
 import { cn } from "@/lib/utils";
 
 /**
@@ -46,6 +52,12 @@ export interface AssignRoleDialogProps {
   /** What kind of principal is being granted the role. Wording only. */
   subject: "user" | "group" | "service account";
   /**
+   * The assignments the subject holds **directly**. A role can be held on
+   * several scopes; the ones already taken for the chosen role are not offered
+   * again. Roles reaching the subject through a group do not belong here.
+   */
+  held?: readonly RoleAssignment[];
+  /**
    * Performs the assignment. Given the role and the two scopes the operator
    * chose — an empty `resourceId` and an empty `tenantScope` are the defaults,
    * and mean "unscoped" on both axes — and `inherit`, which is `false` only
@@ -70,6 +82,7 @@ export function AssignRoleDialog({
   open,
   onClose,
   subject,
+  held = [],
   onAssign,
   onAssigned,
   errorId = "assign-role-error",
@@ -96,6 +109,8 @@ export function AssignRoleDialog({
   const selectedRole = roles.find((r: Role) => r.id === selectedRoleId);
   const inheritOffered =
     Boolean(resourceScope) && selectedRole !== undefined && !selectedRole.is_global;
+  const heldForRole = held.filter((a) => a.role.id === selectedRoleId);
+  const heldScopes = new Set(heldForRole.map((a) => a.resource_id));
 
   function reset() {
     setSelectedRoleId("");
@@ -117,6 +132,12 @@ export function AssignRoleDialog({
       setError("Please select a role.");
       return;
     }
+    // The picker's value can be a disabled option: the role was chosen after
+    // the scope, or the unscoped default is already taken.
+    if (heldScopes.has(resourceScope || null)) {
+      setError(alreadyAssignedMessage(subject));
+      return;
+    }
     setSubmitting(true);
     try {
       await onAssign(
@@ -129,11 +150,9 @@ export function AssignRoleDialog({
       reset();
       onClose();
     } catch (err: unknown) {
-      // Verbatim from the server where it wrote a sentence: a 409 means the
-      // principal already holds this role, which is a different thing from a
-      // failure and worth saying so. `has_role` is unique on (subject, role),
-      // so that answer comes back whichever scope was asked for.
-      setError(getApiErrorMessage(err, "Failed to assign role."));
+      // A 409 means the principal already holds the role on this scope, which
+      // is a different thing from a failure and worth saying so.
+      setError(assignErrorMessage(err, subject, "Failed to assign role."));
     } finally {
       setSubmitting(false);
     }
@@ -199,6 +218,13 @@ export function AssignRoleDialog({
           onChange={setResourceScope}
           subject={subject}
           disabled={submitting}
+          heldScopes={heldScopes}
+        />
+        <AssignmentRedundancyHint
+          subject={subject}
+          held={heldForRole}
+          resourceId={resourceScope}
+          roleIsGlobal={selectedRole?.is_global ?? false}
         />
         {inheritOffered && (
           <InheritToggle

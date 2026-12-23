@@ -1,5 +1,9 @@
 import api from "@/lib/api";
-import { getApiErrorMessage } from "@/lib/apiError";
+import {
+  getApiErrorCode,
+  getApiErrorMessage,
+  getApiErrorStatus,
+} from "@/lib/apiError";
 import { fetchAllPages } from "@/services/_pagination";
 import type { PermissionEffect, PermissionGrant } from "@/services/permissions";
 import type { User } from "@/services/users";
@@ -149,6 +153,26 @@ export function canChangeInherit(
 /** Which kind of principal an assignment belongs to. */
 export type AssignmentSubjectKind = "user" | "group" | "service account";
 
+/** What is said when the role is already held on the scope that was asked for. */
+export function alreadyAssignedMessage(kind: AssignmentSubjectKind): string {
+  return `This ${kind} already has this role on the selected scope.`;
+}
+
+/**
+ * The sentence for a refused assignment: the duplicate `409` is reworded, and
+ * every other refusal (a stale write included) is the server's own.
+ */
+export function assignErrorMessage(
+  err: unknown,
+  kind: AssignmentSubjectKind,
+  fallback?: string
+): string {
+  return getApiErrorStatus(err) === 409 &&
+    getApiErrorCode(err) === "already_exists"
+    ? alreadyAssignedMessage(kind)
+    : getApiErrorMessage(err, fallback);
+}
+
 /** One non-inheritable assignment of a role, named for a confirmation. */
 export interface NonInheritableAssignment {
   kind: AssignmentSubjectKind;
@@ -244,8 +268,9 @@ export const roleService = {
    * Assign a role to a user, optionally scoped to a resource.
    *
    * Omitting `resourceId` creates a global assignment — the pre-scoping
-   * behaviour. Note the server holds `has_role` unique on (subject, role): a
-   * user already holding this role gets a 409, whichever scope is asked for.
+   * behaviour. The server holds `has_role` unique on (subject, role,
+   * resource): a role can be held on several scopes, and repeating one of them
+   * is a 409.
    */
   assignToUser: (
     roleId: string,
@@ -423,12 +448,11 @@ export const roleService = {
   /**
    * Change an assignment's `inherit` flag: **unassign, then assign again**.
    *
-   * There is no update endpoint, and a second assign is refused with 409 by
-   * design — `has_role` is `UNIQUE(in, out)`, so a subject holds a role once —
-   * so the change is two calls, each of which flushes the subject's cached
-   * decisions server-side. Between them the subject does not hold the role at
-   * all; that is the cost of the model, stated in the confirmation that
-   * precedes this call.
+   * There is no update endpoint, and a second assign on the same resource is
+   * refused with 409 by design, so the change is two calls, each of which
+   * flushes the subject's cached decisions server-side. Between them the
+   * subject does not hold the role on that resource; that is the cost of the
+   * model, stated in the confirmation that precedes this call.
    *
    * What this never does is leave the subject without the role **silently**:
    *

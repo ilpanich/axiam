@@ -33,6 +33,11 @@ import {
   type InheritChangeTarget,
 } from "@/components/AssignmentInheritChange";
 import { AssignRoleDialog } from "@/components/AssignRoleDialog";
+import {
+  otherAssignmentsNote,
+  unassignLabelSuffix,
+} from "@/lib/assignmentText";
+import { useIsOrganizationScope } from "@/lib/grantReach";
 import { useResourceNames } from "@/hooks/useResourceNames";
 import { useToast } from "@/hooks/useToast";
 import { getApiErrorMessage } from "@/lib/apiError";
@@ -283,6 +288,9 @@ export function GroupDetailPage() {
   const [inheritTarget, setInheritTarget] =
     useState<InheritChangeTarget | null>(null);
   const { nameFor } = useResourceNames();
+  const organizationScope = useIsOrganizationScope();
+  const roleCount = (roleId: string) =>
+    groupRoles.filter((a) => a.role.id === roleId).length;
 
   const unassignRoleMutation = useMutation({
     mutationFn: (a: RoleAssignment) =>
@@ -448,6 +456,7 @@ export function GroupDetailPage() {
                       nameFor={nameFor}
                       tenantScope={a.tenant_scope}
                       inherit={a.inherit}
+                      roleIsGlobal={a.role.is_global}
                     />
                   </div>
                   {a.role.description && (
@@ -470,7 +479,11 @@ export function GroupDetailPage() {
                     />
                   )}
                   <button
-                    aria-label={`Unassign role ${a.role.name}`}
+                    aria-label={`Unassign role ${a.role.name}${unassignLabelSuffix(
+                      roleCount(a.role.id),
+                      a.resource_id,
+                      nameFor,
+                    )}`}
                     onClick={() => setUnassignRole(a)}
                     className="p-1.5 rounded hover:bg-destructive/20 text-muted-foreground hover:text-destructive transition-colors"
                   >
@@ -591,6 +604,7 @@ export function GroupDetailPage() {
         open={assignRoleOpen}
         onClose={() => setAssignRoleOpen(false)}
         subject="group"
+        held={groupRoles}
         errorId="group-assign-role-error"
         onAssign={(roleId, resourceId, tenantScope, inherit) =>
           roleService.assignToGroup(roleId, groupId!, resourceId, tenantScope, inherit)
@@ -615,9 +629,18 @@ export function GroupDetailPage() {
         onConfirm={() => unassignRole && unassignRoleMutation.mutate(unassignRole)}
         title="Unassign Role"
         description={
-          unassignRole?.resource_id
-            ? `Remove role "${unassignRole.role.name}" from this group under "${nameFor(unassignRole.resource_id)}"?`
-            : `Remove role "${unassignRole?.role.name}" from this group?`
+          unassignRole
+            ? `Remove role "${unassignRole.role.name}" from this group${
+                unassignRole.resource_id
+                  ? ` under "${nameFor(unassignRole.resource_id)}"`
+                  : ""
+              }?${otherAssignmentsNote(
+                roleCount(unassignRole.role.id) - 1,
+                unassignRole.resource_id,
+                unassignRole.role.is_global,
+                organizationScope,
+              )}`
+            : ""
         }
         isLoading={unassignRoleMutation.isPending}
       />

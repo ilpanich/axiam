@@ -507,12 +507,15 @@ impl<C: Connection> AuthorizationCodeRepository for SurrealAuthorizationCodeRepo
     }
 
     async fn delete_expired(&self) -> AxiamResult<u64> {
+        // On `expires_at` alone: a spent code's row is what tells a replay from
+        // an unknown code (RFC 6749 §10.5), so it stays as long as the code
+        // could still be presented, and a short grace past that.
         let mut result = self
             .db
             .current()
             .query(
                 "SELECT count() AS total FROM oauth2_auth_code \
-                 WHERE expires_at < time::now() OR used = true GROUP ALL",
+                 WHERE expires_at < time::now() - 5m GROUP ALL",
             )
             .await
             .map_err(DbError::from)?;
@@ -524,7 +527,7 @@ impl<C: Connection> AuthorizationCodeRepository for SurrealAuthorizationCodeRepo
             .current()
             .query(
                 "DELETE FROM oauth2_auth_code \
-                 WHERE expires_at < time::now() OR used = true",
+                 WHERE expires_at < time::now() - 5m",
             )
             .await
             .map_err(DbError::from)?;

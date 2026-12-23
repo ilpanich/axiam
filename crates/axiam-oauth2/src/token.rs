@@ -2289,7 +2289,8 @@ where
     /// A confidential client has authenticated by now. A public client has not,
     /// and its code alone must not end anybody's session, so its replay revokes
     /// only when it proves every binding the code carries: the PKCE verifier and
-    /// the DPoP key. Anything less is refused and logged.
+    /// the DPoP key. Anything less is refused and logged, a code that carries no
+    /// PKCE challenge included: its replay has nothing to prove.
     ///
     /// # Not an oracle
     ///
@@ -2332,7 +2333,7 @@ where
                 .dpop_jkt
                 .as_deref()
                 .is_none_or(|jkt| presented_jkt == Some(jkt))
-                && replayed.code_challenge.as_deref().is_none_or(|challenge| {
+                && replayed.code_challenge.as_deref().is_some_and(|challenge| {
                     code_verifier.is_some_and(|v| pkce::verify_pkce(v, challenge))
                 }));
         let session_id = replayed.session_id;

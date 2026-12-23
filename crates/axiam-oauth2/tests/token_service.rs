@@ -4684,7 +4684,18 @@ async fn h013_replay(
     ctx: TokenRequestContext,
     session_id: Uuid,
 ) -> (usize, usize) {
-    let mut code = make_auth_code(&["openid"], Some(H013_CHALLENGE));
+    replay_code_with_challenge(client, Some(H013_CHALLENGE), jkt, verifier, ctx, session_id).await
+}
+
+async fn replay_code_with_challenge(
+    client: Box<OAuth2Client>,
+    challenge: Option<&str>,
+    jkt: Option<&str>,
+    verifier: Option<&str>,
+    ctx: TokenRequestContext,
+    session_id: Uuid,
+) -> (usize, usize) {
+    let mut code = make_auth_code(&["openid"], challenge);
     code.session_id = Some(session_id);
     code.dpop_jkt = jkt.map(str::to_owned);
     code.used = true;
@@ -4759,6 +4770,25 @@ async fn h013_a_replay_without_the_clients_binding_revokes_nothing() {
             h013_replay(client, jkt, verifier, ctx, Uuid::new_v4()).await,
             (0, 0),
             "{label}"
+        );
+    }
+}
+
+/// S1 gate B F6: a public client's code that carries no PKCE challenge has
+/// nothing its replay could prove, so the replay revokes nothing.
+#[tokio::test]
+async fn f6_a_public_clients_code_without_a_challenge_proves_nothing() {
+    for (client, jkt, ctx) in [
+        (public_registered(&["authorization_code"]), None, no_cert()),
+        (
+            public_dpop_client(&["authorization_code"]),
+            Some(KEY_A),
+            proof_for(KEY_A),
+        ),
+    ] {
+        assert_eq!(
+            replay_code_with_challenge(client, None, jkt, None, ctx, Uuid::new_v4()).await,
+            (0, 0)
         );
     }
 }

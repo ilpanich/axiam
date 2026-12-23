@@ -5,6 +5,7 @@ import type {
   AssignmentSubjectKind,
   GlobalWidening,
   ScopedAssignment,
+  UnscopedAssignment,
 } from "@/services/roles";
 import type { PendingMakeGlobal } from "@/hooks/useMakeRoleGlobalGuard";
 
@@ -18,10 +19,10 @@ const KINDS: Record<AssignmentSubjectKind, [string, string]> = {
 };
 
 /** "2 to users and 1 to a group", or nothing when only one kind is involved. */
-function byKind(scoped: ScopedAssignment[]): string {
+function byKind(rows: { kind: AssignmentSubjectKind }[]): string {
   const parts = (Object.keys(KINDS) as AssignmentSubjectKind[]).flatMap(
     (kind) => {
-      const n = scoped.filter((a) => a.kind === kind).length;
+      const n = rows.filter((a) => a.kind === kind).length;
       return n === 0 ? [] : [`${n} to ${KINDS[kind][n === 1 ? 0 : 1]}`];
     },
   );
@@ -30,13 +31,14 @@ function byKind(scoped: ScopedAssignment[]): string {
 }
 
 /** The effect on the scoped assignments that were counted. */
-function counted(
+function scopedEffect(
   roleName: string,
-  { scoped, unscoped }: GlobalWidening,
+  scoped: ScopedAssignment[],
   organizationScope: boolean,
   nameFor: (id: string) => string,
-): string {
+): string[] {
   const count = scoped.length;
+  if (count === 0) return [];
   const one = count === 1;
   const reach = organizationScope
     ? "every resource of the organization scope"
@@ -44,24 +46,10 @@ function counted(
   const sentences = [
     `Making "${roleName}" global widens ${count} scoped assignment${one ? "" : "s"} to ${reach}${byKind(scoped)}.`,
   ];
-
   if (organizationScope) {
     sentences.push(
       "An assignment that names a resource is not carried into the tenants.",
     );
-    const restricted = scoped.filter((a) => a.tenantRestricted).length;
-    if (restricted > 0) {
-      sentences.push(
-        `Of these, ${restricted} ${restricted === 1 ? "is" : "are"} limited to particular tenants and gain${restricted === 1 ? "s" : ""} nothing.`,
-      );
-    }
-    if (unscoped > 0) {
-      sentences.push(
-        unscoped === 1
-          ? "The 1 assignment that names no resource would also start to apply in the tenants."
-          : `The ${unscoped} assignments that name no resource would also start to apply in the tenants.`,
-      );
-    }
   }
 
   const stopped = scoped.filter((a) => !a.inherit);
@@ -87,18 +75,62 @@ function counted(
       `${one ? "It then applies" : "Each then applies"} to every resource, not only the one it names, because a global role ignores where it is assigned.`,
     );
   }
-  sentences.push("A deny among its grants would then deny there too.");
-  return sentences.join(" ");
+  return sentences;
+}
+
+/**
+ * At organization scope, the assignments naming no resource: a global role
+ * carries them into the tenants, or into those a tenant limit selects.
+ */
+function carriedEffect(
+  roleName: string,
+  unscoped: UnscopedAssignment[],
+  alsoScoped: boolean,
+): string[] {
+  const count = unscoped.length;
+  if (count === 0) return [];
+  const one = count === 1;
+  const lead = `${alsoScoped ? "It also" : `Making "${roleName}" global`} carries ${count} assignment${one ? " that names" : "s that name"} no resource`;
+  const limited = unscoped.filter((a) => a.tenantRestricted).length;
+  const all = count - limited;
+  if (limited === 0) {
+    return [`${lead} into every tenant of the organization${byKind(unscoped)}.`];
+  }
+  if (all === 0) {
+    return [
+      `${lead} into the tenants ${one ? "it selects" : "they select"}${byKind(unscoped)}.`,
+    ];
+  }
+  return [
+    `${lead} into the tenants${byKind(unscoped)}.`,
+    `Of those, ${all} ${all === 1 ? "reaches" : "reach"} every tenant of the organization and ${limited} only the tenants selected for ${limited === 1 ? "it" : "them"}.`,
+  ];
+}
+
+/** Every effect that was counted, as one paragraph. */
+function counted(
+  roleName: string,
+  { scoped, unscoped }: GlobalWidening,
+  organizationScope: boolean,
+  nameFor: (id: string) => string,
+): string {
+  return [
+    ...scopedEffect(roleName, scoped, organizationScope, nameFor),
+    ...(organizationScope
+      ? carriedEffect(roleName, unscoped, scoped.length > 0)
+      : []),
+    "A deny among its grants would then deny there too.",
+  ].join(" ");
 }
 
 /** What is said when the listings could not be read: the count is unknown. */
 function uncounted(roleName: string, organizationScope: boolean): string {
-  const reach = organizationScope
-    ? "every resource of the organization scope; assignments that name no resource would also start to apply in the tenants"
-    : "the whole tenant";
+  const widens = organizationScope
+    ? "Making the role global widens any scoped assignment not limited to particular tenants to every resource of the organization scope, and carries assignments that name no resource into the tenants. "
+    : "Making the role global widens any scoped assignment to the whole tenant. ";
   return (
     `Could not check the assignments of "${roleName}", so the number of scoped assignments is unknown. ` +
-    `Making the role global widens any scoped assignment to ${reach}. ` +
+    widens +
     `That includes one made to stop at its resource (inherit: false), because a global role ignores where it ` +
     `is assigned. A deny among its grants would then deny there too.`
   );

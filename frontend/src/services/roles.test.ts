@@ -232,16 +232,16 @@ describe("roleService.assignmentsWidenedByGlobal", () => {
         );
       return Promise.reject(new Error(`unexpected GET ${url}`));
     });
-    const row = (kind: string, name: string, resource_id: string, inherit = true, tenantRestricted = false) =>
-      ({ kind, name, resource_id, inherit, tenantRestricted });
+    const row = (kind: string, name: string, resource_id: string, inherit = true) =>
+      ({ kind, name, resource_id, inherit });
     expect(await roleService.assignmentsWidenedByGlobal("r1")).toEqual({
+      // bob's is scoped AND limited to a tenant: it gains nothing.
       scoped: [
         row("user", "Alice A", "res1", false),
-        row("user", "bob", "res2", true, true),
         row("group", "Ops", "res2"),
         row("service account", "ingest", "res1"),
       ],
-      unscoped: 1,
+      unscoped: [{ kind: "user", tenantRestricted: false }],
     });
   });
 

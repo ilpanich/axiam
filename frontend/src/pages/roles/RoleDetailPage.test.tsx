@@ -1431,7 +1431,7 @@ describe("RoleDetailPage — making a role global (S-10b)", () => {
     expect(apiMock.put).not.toHaveBeenCalled();
   });
 
-  it("stays truthful for an organization-scope role", async () => {
+  function atOrganizationScope() {
     useAuthStore.setState({
       user: {
         id: "admin",
@@ -1447,22 +1447,75 @@ describe("RoleDetailPage — making a role global (S-10b)", () => {
       isAuthenticated: true,
       isInitializing: false,
     });
+  }
+
+  const limited = { tenant_scope: ["t2"] };
+
+  it("stays truthful for an organization-scope role with both kinds of row", async () => {
+    atOrganizationScope();
     const dialog = await question({
       [URLS.users]: [
-        { user: users[0], resource_id: "res1", tenant_scope: ["t2"] },
+        // Scoped and tenant-limited: gains nothing, so it is not counted or named.
+        { user: users[0], resource_id: "res1", inherit: false, ...limited },
         { user: users[0], resource_id: null },
       ],
       [URLS.groups]: [{ group: groups[0], resource_id: "res2", inherit: false }],
       [URLS.serviceAccounts]: [],
     });
     expect(dialog).toHaveTextContent(
-      "widens 2 scoped assignments to every resource of the organization scope: 1 to a user and 1 to a group."
+      "widens 1 scoped assignment to every resource of the organization scope. An assignment that names a resource is not carried into the tenants."
     );
-    expect(dialog).toHaveTextContent("An assignment that names a resource is not carried into the tenants.");
-    expect(dialog).toHaveTextContent("Of these, 1 is limited to particular tenants and gains nothing.");
-    expect(dialog).toHaveTextContent("The 1 assignment that names no resource would also start to apply in the tenants.");
+    expect(dialog).toHaveTextContent('1 assignment made to stop at its resource (inherit: false): group "Admins" at "Reports".');
     expect(dialog).toHaveTextContent("applies it at every resource of the organization scope, including");
-    expect(dialog).not.toHaveTextContent(/whole tenant/);
+    expect(dialog).toHaveTextContent("It also carries 1 assignment that names no resource into every tenant of the organization.");
+    expect(dialog).not.toHaveTextContent(/Alice A|whole tenant/);
+  });
+
+  it.each([
+    [
+      "unlimited rows",
+      {
+        [URLS.users]: [{ user: users[0], resource_id: null }],
+        [URLS.groups]: [{ group: groups[0], resource_id: null }],
+      },
+      'Making "Editor" global carries 2 assignments that name no resource into every tenant of the organization: 1 to a user and 1 to a group.',
+    ],
+    [
+      "a tenant-limited row",
+      { [URLS.users]: [{ user: users[0], resource_id: null, ...limited }] },
+      'Making "Editor" global carries 1 assignment that names no resource into the tenants it selects.',
+    ],
+    [
+      "both",
+      {
+        [URLS.users]: [
+          { user: users[0], resource_id: null },
+          { user: { ...users[0], id: "u2" }, resource_id: null, ...limited },
+        ],
+      },
+      "carries 2 assignments that name no resource into the tenants. Of those, 1 reaches every tenant of the organization and 1 only the tenants selected for it.",
+    ],
+  ])("asks at organization scope about %s naming no resource", async (_, rows, text) => {
+    atOrganizationScope();
+    const dialog = await question({ ...nothing, ...rows });
+    expect(dialog).toHaveTextContent(text);
+    expect(dialog).not.toHaveTextContent(/scoped assignment/);
+    expect(apiMock.put).not.toHaveBeenCalled();
+  });
+
+  it("asks nothing at organization scope when the assignments gain nothing", async () => {
+    atOrganizationScope();
+    routeGet(
+      defaultData({
+        ...nothing,
+        [URLS.users]: [{ user: users[0], resource_id: "res1", inherit: false, ...limited }],
+      })
+    );
+    apiMock.put.mockResolvedValue(res({ ...role, is_global: true }));
+    renderPage();
+    await toggleGlobalAndSave();
+    await waitFor(() => expect(apiMock.put).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("dialog", { name: "Make this role global?" })).not.toBeInTheDocument();
   });
 
   it("with no scoped assignment, saves at once with no question", async () => {

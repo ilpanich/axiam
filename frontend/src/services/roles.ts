@@ -180,18 +180,29 @@ export interface ScopedAssignment {
   resource_id: string;
   /** `false`: made to stop at its resource. */
   inherit: boolean;
+}
+
+/** An assignment of a role that names no resource. */
+export interface UnscopedAssignment {
+  kind: AssignmentSubjectKind;
   /** Confined to particular tenants (organization scope only). */
   tenantRestricted: boolean;
 }
 
 /** What `is_global` would change for a role's current assignments. */
 export interface GlobalWidening {
+  /**
+   * The scoped assignments that would widen. One also limited to particular
+   * tenants is not among them: it names a resource of the organization scope,
+   * which its tenant limit excludes, so it grants nothing before or after.
+   */
   scoped: ScopedAssignment[];
   /**
-   * Assignments naming no resource. Nothing changes for them inside a tenant;
-   * at organization scope a global role carries them into the tenants.
+   * Assignments naming no resource. Nothing changes for them in an ordinary
+   * tenant; at organization scope a global role carries them into the tenants
+   * (only the selected ones for a tenant-limited assignment).
    */
-  unscoped: number;
+  unscoped: UnscopedAssignment[];
 }
 
 /**
@@ -449,20 +460,25 @@ export const roleService = {
         name: a.service_account.name,
       })),
     ];
-    const scoped = rows.flatMap((a) =>
-      a.resource_id === null
-        ? []
-        : [
-            {
-              kind: a.kind,
-              name: a.name,
-              resource_id: a.resource_id,
-              inherit: assignmentInherits(a),
-              tenantRestricted: Boolean(a.tenant_scope?.length),
-            },
-          ]
-    );
-    return { scoped, unscoped: rows.length - scoped.length };
+    const restricted = (a: { tenant_scope?: string[] | null }) =>
+      Boolean(a.tenant_scope?.length);
+    return {
+      scoped: rows.flatMap((a) =>
+        a.resource_id === null || restricted(a)
+          ? []
+          : [
+              {
+                kind: a.kind,
+                name: a.name,
+                resource_id: a.resource_id,
+                inherit: assignmentInherits(a),
+              },
+            ]
+      ),
+      unscoped: rows
+        .filter((a) => a.resource_id === null)
+        .map((a) => ({ kind: a.kind, tenantRestricted: restricted(a) })),
+    };
   },
 
   // ─── Changing `inherit` on an existing assignment ─────────────────────────

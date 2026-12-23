@@ -598,3 +598,22 @@ plan did not anticipate.
 > name that itself contains `=` is still certified; `CN=system:...` is not covered; two concurrent
 > migrations of one CA can release a copy in use; a CA whose row creation fails leaves an orphan key; does
 > the service-account update accept the terminal statuses? **S1 is closed.**
+
+> **S2a EXECUTED (2026-12-23).** RPT and F1 `aa61dc8` ([#999](https://github.com/ilpanich/axiam/issues/999),
+> medium): an RPT is refused on gRPC, as `claim_token`, and as subject or actor token. H-153 `9e7337d`
+> ([#1000](https://github.com/ilpanich/axiam/issues/1000), medium): an external exchange asks
+> `login.post_auth` before it writes a new account; a veto leaves nothing. H-092 `5f5a39e`:
+> `token_exchange.allowed_client_ids` and `single_use` on the provider, migration v129, admin UI fields; a
+> field omitted on update keeps its value. **Before:** the new tests failed (the actor-token half was not
+> separately seen failing). **After:** lib and integration suites of core, db, auth, oauth2, federation,
+> api-grpc, api-rest and server pass except one: `the_route_map_admits_a_service_account_exactly_on_the_d5_families`
+> gets 400 instead of 401 on `POST /api/v1/network/decide`, because the body extractor can answer before
+> authentication. Older than this batch (400 of 400 probes on `e33a6f6`); fixed in the next batch.
+> **Not anticipated:** no just-in-time path runs `user.pre_create`, only `POST /api/v1/users`; put to the
+> maintainer. First SAML, OIDC, OAuth2 and native sign-ins still create the account before the veto
+> (documented).
+
+> **RS-1 frontend EXECUTED (2026-12-23).** The Assign Role dialog and the role page offer a held role on
+> free scopes only, the 409 is a sentence, every row acts on its own scope; the unlock message for an
+> Inactive account and two false texts about roles are corrected. vitest 2624 passed, line coverage 96.8%.
+> Not tried in a browser; ships with the server half.

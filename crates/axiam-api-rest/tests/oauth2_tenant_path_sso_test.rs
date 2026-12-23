@@ -2115,3 +2115,112 @@ async fn d11_a_revoked_sessions_tenant_cookie_resolves_to_nothing() {
     .await;
     assert!(is_code_for_rp(&location(&own)), "{}", location(&own));
 }
+
+// ---------------------------------------------------------------------------
+// H-010 — an organization-level principal that names an acted-on tenant
+// ---------------------------------------------------------------------------
+
+/// `X-Axiam-Tenant` changes what an organization-level principal administers,
+/// never who they are: an authorization code is issued in the tenant the
+/// principal lives in, where its record is, so it can be redeemed.
+#[actix_rt::test]
+async fn h010_the_active_tenant_header_does_not_move_an_authorization_code() {
+    let (db, org_id, tenant_a, _alice) = setup_db().await;
+    let org_tenant = SurrealTenantRepository::new(db.clone())
+        .create(CreateTenant {
+            organization_id: org_id,
+            kind: TenantKind::Organization,
+            name: "H-010 organization scope".into(),
+            slug: "h010-org".into(),
+            metadata: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let root_user = create_user(&db, org_tenant, "root").await;
+    let auth = test_auth_config();
+    let app = test_app!(db, auth);
+    let token = admin_jwt(&auth, root_user, org_tenant, org_id);
+    let (client_id, secret) = create_client(&app, &token, plain_client(false)).await;
+    let secret = secret.unwrap();
+
+    let req = test::TestRequest::get()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri(&format!(
+            "/oauth2/authorize?response_type=code&client_id={client_id}\
+             &redirect_uri={REDIRECT_URI}&scope=openid"
+        ))
+        .insert_header(("Authorization", format!("Bearer {token}")))
+        .insert_header(("X-Axiam-Tenant", tenant_a.to_string()))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(
+        resp.status().as_u16(),
+        302,
+        "a code, in the principal's tenant"
+    );
+    let location = resp.headers().get("Location").unwrap().to_str().unwrap();
+    let code = url::Url::parse(location)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .map(|(_, v)| v.into_owned())
+        .expect("code in the redirect");
+
+    let req = test::TestRequest::post()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri(&format!("/oauth2/token?tenant_id={org_tenant}"))
+        .insert_header(("Content-Type", "application/x-www-form-urlencoded"))
+        .set_payload(format!(
+            "grant_type=authorization_code&code={code}&redirect_uri={REDIRECT_URI}\
+             &client_id={client_id}&client_secret={secret}"
+        ))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    let status = resp.status().as_u16();
+    let body: serde_json::Value = test::read_body_json(resp).await;
+    assert_eq!(status, 200, "redemption: {body}");
+    assert!(body["access_token"].is_string());
+}
+
+/// The other half: a client of the acted-on tenant gets no code for a principal
+/// that has no account there (it could never have been redeemed).
+#[actix_rt::test]
+async fn h010_no_code_is_minted_in_a_tenant_the_principal_does_not_live_in() {
+    let (db, org_id, tenant_a, alice) = setup_db().await;
+    let org_tenant = SurrealTenantRepository::new(db.clone())
+        .create(CreateTenant {
+            organization_id: org_id,
+            kind: TenantKind::Organization,
+            name: "H-010 organization scope".into(),
+            slug: "h010-org".into(),
+            metadata: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let root_user = create_user(&db, org_tenant, "root").await;
+    let auth = test_auth_config();
+    let app = test_app!(db, auth);
+    let tenant_a_admin = admin_jwt(&auth, alice, tenant_a, org_id);
+    let (client_id, _) = create_client(&app, &tenant_a_admin, plain_client(false)).await;
+
+    let req = test::TestRequest::get()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri(&format!(
+            "/oauth2/authorize?response_type=code&client_id={client_id}\
+             &redirect_uri={REDIRECT_URI}&scope=openid"
+        ))
+        .insert_header((
+            "Authorization",
+            format!("Bearer {}", admin_jwt(&auth, root_user, org_tenant, org_id)),
+        ))
+        .insert_header(("X-Axiam-Tenant", tenant_a.to_string()))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert!(
+        resp.headers().get("Location").is_none(),
+        "a code was minted that could never be redeemed"
+    );
+    assert_eq!(resp.status().as_u16(), 401);
+}

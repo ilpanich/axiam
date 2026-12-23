@@ -670,8 +670,13 @@ async fn resolve_authorize_principal<C: Connection + Clone>(
             // the tenant a token was minted for is the tenant it acts in, and
             // letting a query parameter move that would be a tenant-crossing
             // primitive handed to whoever holds the browser.
+            //
+            // H-010: the tenant the principal LIVES in, not the one
+            // `X-Axiam-Tenant` acts on. The account, the session and the code's
+            // redemption are all there; a code stored elsewhere cannot be
+            // redeemed.
             return Ok(AuthorizePrincipal {
-                tenant_id: user.tenant_id,
+                tenant_id: user.principal_tenant_id,
                 user_id: user.user_id,
                 session_id: user.session_id,
             });

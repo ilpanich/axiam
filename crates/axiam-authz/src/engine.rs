@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use axiam_core::error::AxiamResult;
+use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::permission::PermissionGrant;
 use axiam_core::models::role::RoleAssignment;
 use axiam_core::repository::{
@@ -914,8 +914,7 @@ where
         //     the order is what makes scope-name resolution deterministic —
         //     nearest ancestor wins, and the single-check path promises the
         //     same, so the two must agree.
-        let mut ancestors_by_resource: HashMap<(Uuid, Uuid), (Vec<Uuid>, HashSet<Uuid>)> =
-            HashMap::new();
+        let mut ancestors_by_resource: AncestorsByResource = HashMap::new();
         for req in requests.iter().filter(|r| has_roles(r)) {
             let key = (req.tenant_id, req.resource_id);
             if let std::collections::hash_map::Entry::Vacant(slot) =
@@ -1025,33 +1024,8 @@ where
             }
             let assignments = reaching.as_slice();
 
-            // WIDENING fallback: a miss here silently yields "no ancestors",
-            // which can only ever *shrink* `applicable_role_ids` below —
-            // dropping an ancestor-scoped grant. If that dropped grant was a
-            // DENY, this would silently widen access (an ancestor-scoped deny
-            // would fail to apply). It is unreachable today only because this
-            // lookup key, `(req.tenant_id, req.resource_id)`, is populated by
-            // the round-trip-2 loop above under the exact same gate that
-            // guards this call site: the round-trip-2 loop runs over
-            // `requests.iter().filter(|r| has_roles(r))` (the `has_roles`
-            // closure defined above, keyed off `assignments_by_subject`), and
-            // this call site is reached only when the `assignments.is_empty()`
-            // check just above did NOT `continue` — i.e. only when
-            // `assignments_by_subject.get(&(req.assignment_tenant_id(), req.subject_id))`
-            // is non-empty for this same `req`, which is exactly `has_roles`'s
-            // condition. So every `req` that reaches this line already had its
-            // `(tenant_id, resource_id)` key inserted into `ancestors_by_resource`
-            // by round-trip 2, and `.unwrap_or(&empty_ancestors)` never actually
-            // fires. If that population gate (`has_roles`) and this consumption
-            // gate (`assignments.is_empty()`) are ever allowed to diverge —
-            // e.g. by filtering round-trip 2 on something other than
-            // `has_roles`, or by reordering this block above the
-            // `assignments.is_empty()` check — a missed lookup here would
-            // silently drop an ancestor-scoped DENY instead of failing loudly.
-            let empty_ancestors = (Vec::new(), HashSet::new());
-            let (ancestor_order, ancestor_ids) = ancestors_by_resource
-                .get(&(req.tenant_id, req.resource_id))
-                .unwrap_or(&empty_ancestors);
+            let (ancestor_order, ancestor_ids) =
+                ancestors_of(&ancestors_by_resource, req.tenant_id, req.resource_id)?;
 
             // Same rule as the single-check path: across a tenant boundary
             // only global assignments carry. Sharing `global_role_ids` with
@@ -1199,6 +1173,30 @@ where
     }
 }
 
+/// A resource's ancestors: nearest-first for scope resolution, and as a set
+/// for role applicability.
+type Ancestors = (Vec<Uuid>, HashSet<Uuid>);
+
+/// The ancestors a batch has read, by `(tenant_id, resource_id)`.
+type AncestorsByResource = HashMap<(Uuid, Uuid), Ancestors>;
+
+/// The ancestors [`AuthorizationEngine::evaluate_batch`] read for a resource.
+///
+/// A resource with no entry was not read, which is not the same as a root:
+/// deciding without its ancestors would drop an ancestor's deny. It is the
+/// error a failed `get_ancestors` is, and like that one it fails the call.
+fn ancestors_of(
+    read: &AncestorsByResource,
+    tenant_id: Uuid,
+    resource_id: Uuid,
+) -> AxiamResult<&Ancestors> {
+    read.get(&(tenant_id, resource_id)).ok_or_else(|| {
+        AxiamError::Internal(format!(
+            "the ancestors of resource {resource_id} were not read"
+        ))
+    })
+}
+
 /// The scope facts a set of grants is evaluated against.
 ///
 /// Built once per request from the target resource's lineage, and passed to
@@ -1230,7 +1228,10 @@ enum ScopeResolution {
 
 #[cfg(test)]
 mod tests {
-    use super::{GrantOutcome, ScopeContext, applicable_role_ids, decision_for, evaluate_grants};
+    use super::{
+        GrantOutcome, ScopeContext, ancestors_of, applicable_role_ids, decision_for,
+        evaluate_grants,
+    };
     use crate::types::AccessDecision;
     use axiam_core::models::permission::{PermissionEffect, PermissionGrant};
     use axiam_core::models::role::{Role, RoleAssignment};
@@ -1292,6 +1293,59 @@ mod tests {
             map.insert(id, grants);
         }
         (ids, map)
+    }
+
+    // -----------------------------------------------------------------
+    // H-042 — a batch never guesses a resource's ancestors
+    // -----------------------------------------------------------------
+
+    /// A resource the batch holds no ancestor entry for is not a root. Read as
+    /// one, the ancestor-scoped deny below stops applying and the global allow
+    /// answers.
+    #[test]
+    fn a_missing_ancestor_entry_is_an_error_and_never_an_allow() {
+        let (tenant_id, target, parent) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let now = Utc::now();
+        let assignment = |resource_id: Option<Uuid>| RoleAssignment {
+            role: Role {
+                id: Uuid::new_v4(),
+                tenant_id,
+                name: String::new(),
+                description: String::new(),
+                is_global: resource_id.is_none(),
+                created_at: now,
+                updated_at: now,
+            },
+            resource_id,
+            tenant_scope: None,
+            inherit: true,
+        };
+        let assignments = [assignment(None), assignment(Some(parent))];
+        let grants = HashMap::from([
+            (assignments[0].role.id, vec![allow("read")]),
+            (assignments[1].role.id, vec![deny("read")]),
+        ]);
+
+        let decided = ancestors_of(&HashMap::new(), tenant_id, target).map(|(_, ids)| {
+            let roles = applicable_role_ids(&assignments, target, ids);
+            evaluate_grants(&roles, &grants, "read", &unscoped())
+        });
+
+        assert!(
+            decided.is_err(),
+            "decided without the ancestors: {decided:?}"
+        );
+    }
+
+    /// A root (or a resource that does not exist) is an entry holding no
+    /// ancestors, and reads as before.
+    #[test]
+    fn an_empty_ancestor_entry_is_a_root() {
+        let (tenant_id, root) = (Uuid::new_v4(), Uuid::new_v4());
+        let read = HashMap::from([((tenant_id, root), Default::default())]);
+
+        let (ordered, ids) = ancestors_of(&read, tenant_id, root).unwrap();
+        assert!(ordered.is_empty() && ids.is_empty());
     }
 
     // -----------------------------------------------------------------

@@ -390,6 +390,8 @@ async fn shutting_an_account_out_drops_its_reset_token() {
     for (n, (status, dropped)) in [
         (Some(UserStatus::Locked), true),
         (Some(UserStatus::Inactive), true),
+        (Some(UserStatus::Deleted), true),
+        (Some(UserStatus::Anonymized), true),
         (Some(UserStatus::Active), false),
         // `None`: the account asks for its own deletion.
         (None, true),

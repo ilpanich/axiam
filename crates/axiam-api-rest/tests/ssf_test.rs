@@ -3735,6 +3735,92 @@ async fn an_administrators_status_writes_are_account_disabled_and_enabled_and_a_
     assert_eq!(w.submitted_of(SsfEventType::AccountDisabled).len(), 1);
 }
 
+/// Records every mail handed to the outbound queue.
+#[derive(Clone, Default)]
+struct RecordedMail(Arc<Mutex<Vec<axiam_core::models::mail::MailType>>>);
+
+impl axiam_core::repository::MailPublisher for RecordedMail {
+    async fn publish(
+        &self,
+        msg: axiam_core::models::mail::OutboundMailMessage,
+    ) -> axiam_core::error::AxiamResult<()> {
+        self.0.lock().unwrap().push(msg.mail_type);
+        Ok(())
+    }
+}
+
+/// S1 gate B: the status is stored before the sessions are ended, so a
+/// revocation that fails must cost none of what announces the change (a retry
+/// sees no change and would announce nothing), and the answer still says that
+/// it failed.
+#[actix_rt::test]
+async fn a_failed_revocation_does_not_swallow_what_a_disable_announces() {
+    use axiam_core::models::mail::MailType;
+
+    let w = world().await;
+    all_events_stream(&w, SsfDeliveryMethod::Push, SsfSubjectFormat::IssSub).await;
+    let user = active_user(&w.db, w.tenant_id, "alice").await;
+    let users = SurrealUserRepository::new(w.db.clone());
+    users
+        .update(
+            w.tenant_id,
+            user,
+            UpdateUser {
+                email_verified_at: Some(Some(Utc::now())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    session_row(&w, user).await;
+    let mails = RecordedMail::default();
+    let mut state = w.state();
+    state.mail.mail_outbound_publisher = Arc::new(mails.clone());
+    let app = app!(state, w);
+    let admin = w.admin_token();
+    let put = || {
+        request(Method::PUT, &format!("/api/v1/users/{user}"), Some(&admin))
+            .set_json(json!({ "status": "Inactive", "email": "alice.new@example.com" }))
+    };
+
+    w.db.query(
+        "DEFINE EVENT session_delete_poison ON TABLE session \
+         WHEN $event = 'DELETE' THEN { THROW 'poisoned delete' }",
+    )
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+    let (code, _) = send(&app, put()).await;
+    assert_eq!(code, 500, "the caller is told the revocation failed");
+    assert_eq!(w.submitted_of(SsfEventType::AccountDisabled).len(), 1);
+    let sent = mails.0.lock().unwrap().clone();
+    for expected in [MailType::EmailVerification, MailType::EmailChangeNotice] {
+        assert_eq!(
+            sent.iter().filter(|m| **m == expected).count(),
+            1,
+            "{expected:?} in {sent:?}"
+        );
+    }
+
+    // The retry ends the sessions and announces nothing twice.
+    w.db.query("REMOVE EVENT session_delete_poison ON TABLE session")
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    assert_eq!(send(&app, put()).await.0, 200);
+    assert!(
+        SurrealSessionRepository::new(w.db.clone())
+            .list_by_user(w.tenant_id, user)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(w.submitted_of(SsfEventType::AccountDisabled).len(), 1);
+    assert_eq!(mails.0.lock().unwrap().len(), sent.len());
+}
+
 /// D-52: the subject of an `account-purged` is captured **before** the write —
 /// afterwards the account has no address — so an `email` stream still names it.
 #[actix_rt::test]

@@ -507,10 +507,7 @@ pub async fn update<C: Connection + Clone>(
 
     // H-025: asked of the status being written, not of a transition, so that
     // repeating the request retries a revocation that failed.
-    let shuts_out = matches!(
-        input.status,
-        Some(UserStatus::Inactive | UserStatus::Locked)
-    );
+    let shuts_out = input.status.as_ref().is_some_and(UserStatus::shuts_out);
 
     let updated = state.user_repo.update(scope, target_id, input).await?;
 
@@ -531,21 +528,29 @@ pub async fn update<C: Connection + Clone>(
     // the flush is a single targeted per-subject removal, and gating it on which
     // field moved is exactly the kind of reasoning that goes stale as the update
     // surface grows.
-    authz
+    //
+    // The update is committed, so from here every step is attempted and the
+    // first failure is answered last (S1 gate B): a retry sees no change, and
+    // would never announce this one.
+    let mut failed: Option<AxiamApiError> = authz
         .get_ref()
         .as_ref()
         .invalidate_subject(scope, target_id)
-        .await?;
+        .await
+        .err()
+        .map(Into::into);
 
     // H-025: a disabled or locked account keeps nothing it is signed in with,
     // as after SCIM `active: false` and `DELETE`: sessions and both kinds of
     // refresh token. G-5 (D-52): the change and the revocations are one cause.
     with_cause(Some(InitiatingEntity::Admin), async {
-        if shuts_out {
-            state
+        if shuts_out
+            && let Err(e) = state
                 .auth_service
                 .revoke_all_sessions(scope, target_id)
-                .await?;
+                .await
+        {
+            failed.get_or_insert(e.into());
         }
         if let Some(before) = status_before {
             match (before, updated.status.clone()) {
@@ -566,9 +571,8 @@ pub async fn update<C: Connection + Clone>(
                 _ => {}
             }
         }
-        Ok::<(), AxiamApiError>(())
     })
-    .await?;
+    .await;
 
     // CQ-B22: dispatch the domain event to subscribed webhooks (best-effort).
     state
@@ -612,7 +616,12 @@ pub async fn update<C: Connection + Clone>(
         .await;
     }
 
-    Ok(HttpResponse::Ok().json(UserResponse::from(updated)))
+    // The same request again retries what failed: the flush always runs, and
+    // the revocation follows the status written.
+    match failed {
+        Some(e) => Err(e),
+        None => Ok(HttpResponse::Ok().json(UserResponse::from(updated))),
+    }
 }
 
 /// Audit action: deleting a user revoked the `User` certificates issued for

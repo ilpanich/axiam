@@ -255,6 +255,8 @@ async fn disabling_or_locking_a_user_ends_its_sessions() {
     for (status, ends) in [
         (Some(UserStatus::Inactive), true),
         (Some(UserStatus::Locked), true),
+        (Some(UserStatus::Deleted), true),
+        (Some(UserStatus::Anonymized), true),
         (Some(UserStatus::Active), false),
         (None, false),
     ] {

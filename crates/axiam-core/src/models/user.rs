@@ -369,6 +369,21 @@ impl CollisionAttribute {
     }
 }
 
+impl UserStatus {
+    /// Whether this status shuts the account out: nothing it is signed in with
+    /// is kept, and no password-reset link is issued for it or honoured.
+    ///
+    /// `PendingVerification` does not (`axiam_auth::service::account_may_act`),
+    /// and a failed-login lockout is `locked_until`, not a status.
+    #[must_use]
+    pub const fn shuts_out(&self) -> bool {
+        match self {
+            Self::Locked | Self::Inactive | Self::Deleted | Self::Anonymized => true,
+            Self::Active | Self::PendingVerification => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, utoipa::ToSchema)]
 pub struct UpdateUser {
     pub username: Option<String>,

@@ -46,7 +46,7 @@
 use actix_web::http::StatusCode;
 use actix_web::{HttpRequest, HttpResponse, web};
 use axiam_auth::password;
-use axiam_core::error::AxiamError;
+use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::user::{Address, CreateUser, UpdateUser, User, UserStatus};
 use axiam_core::repository::{AccountLockReportRepository, Pagination, UserRepository};
 use chrono::{DateTime, Utc};
@@ -853,19 +853,24 @@ pub async fn replace<C: Connection + Clone>(
         .await?;
 
     // D7 parity with handlers::users::update: a PUT can narrow access via
-    // `status`, so flush this subject's cached authz decisions.
-    authz
+    // `status`, so flush this subject's cached authz decisions. The write is
+    // committed: a failure from here on is answered after the events are out.
+    let mut failed: Option<AxiamError> = authz
         .get_ref()
         .as_ref()
         .invalidate_subject(user.tenant_id(), id)
-        .await?;
+        .await
+        .err();
 
     // SEC-098: a PUT carrying `active: false` is the RFC 7644 §3.5.1 spelling
     // of a deactivation and must revoke on the same terms as the PATCH one.
     // G-5 (D-52): the deactivation, and the sessions it revokes, are one cause.
     with_cause(Some(InitiatingEntity::Admin), async {
-        if status == UserStatus::Inactive {
-            revoke_live_credentials(&state, user.tenant_id(), id, "scim.deactivated").await;
+        if status == UserStatus::Inactive
+            && let Err(e) =
+                revoke_live_credentials(&state, user.tenant_id(), id, "scim.deactivated").await
+        {
+            failed.get_or_insert(e);
         }
         emit_account_state(&state, &current.status, &updated).await;
     })
@@ -878,6 +883,9 @@ pub async fn replace<C: Connection + Clone>(
             json!({ "id": updated.id, "username": updated.username }),
         )
         .await;
+    if let Some(e) = failed {
+        return Err(e.into());
+    }
 
     Ok(HttpResponse::Ok().json(ScimUser::from_user(&updated, &http_req)))
 }
@@ -903,46 +911,48 @@ pub async fn replace<C: Connection + Clone>(
 /// person is gone as of now", and the immediacy is the whole reason the
 /// integration exists.
 ///
-/// Best-effort by design: a revocation failure is logged at ERROR and does not
-/// fail the SCIM write. The write itself is the durable half (the password is
-/// changed, the account is deactivated, and the refresh path re-reads
-/// `check_user_status`); refusing the whole operation because the session
-/// table blipped would leave the IdP retrying a deprovisioning that has in
-/// fact already been applied.
+/// Both tables are attempted, and the first failure is returned, so the write
+/// is answered as failed and the provider retries (S1 gate B). The retry runs
+/// this again: it is asked of the status or password the request writes, not
+/// of a change, and both writes are repeatable.
 async fn revoke_live_credentials<C: Connection + Clone>(
     state: &AppState<C>,
     tenant_id: Uuid,
     user_id: Uuid,
     reason: &'static str,
-) {
+) -> AxiamResult<()> {
     use axiam_core::repository::{RefreshTokenRepository, SessionRepository};
 
-    if let Err(e) = state
+    let sessions = state
         .session_repo
         .invalidate_user_sessions(tenant_id, user_id)
-        .await
-    {
+        .await;
+    if let Err(e) = &sessions {
         tracing::error!(
             %tenant_id, %user_id, reason, error = %e,
             "SCIM: could not invalidate sessions after a credential-affecting write"
         );
     }
-    match state
+    let refresh_tokens = state
         .refresh_token_repo
         .revoke_all_for_user(tenant_id, user_id)
-        .await
-    {
+        .await;
+    match &refresh_tokens {
         Ok(revoked) => tracing::info!(
             target: "axiam::audit",
             event = "scim.credentials_revoked",
             %tenant_id, %user_id, reason, oauth2_tokens_revoked = revoked,
-            "SCIM write revoked every live session and OAuth2 refresh token for the user"
+            sessions_revoked = sessions.is_ok(),
+            "SCIM write revoked the user's OAuth2 refresh tokens"
         ),
         Err(e) => tracing::error!(
             %tenant_id, %user_id, reason, error = %e,
             "SCIM: could not revoke OAuth2 refresh tokens after a credential-affecting write"
         ),
     }
+    sessions?;
+    refresh_tokens?;
+    Ok(())
 }
 
 /// G-5 (D-52): the RISC event a status written through SCIM amounts to —
@@ -1123,16 +1133,20 @@ pub async fn patch<C: Connection + Clone>(
     } else {
         let password_written = update.password_hash.is_some();
         let u = state.user_repo.update(user.tenant_id(), id, update).await?;
-        authz
+        // Committed: a failure from here on is answered after the events are out.
+        let mut failed: Option<AxiamError> = authz
             .get_ref()
             .as_ref()
             .invalidate_subject(user.tenant_id(), id)
-            .await?;
+            .await
+            .err();
         // G-5 (D-52): the change, the credentials it revokes and the events they
         // produce are one cause.
         with_cause(Some(InitiatingEntity::Admin), async {
-            if let Some(reason) = revocation_reason {
-                revoke_live_credentials(&state, user.tenant_id(), id, reason).await;
+            if let Some(reason) = revocation_reason
+                && let Err(e) = revoke_live_credentials(&state, user.tenant_id(), id, reason).await
+            {
+                failed.get_or_insert(e);
             }
             if password_written {
                 state
@@ -1158,6 +1172,9 @@ pub async fn patch<C: Connection + Clone>(
                 json!({ "id": u.id, "username": u.username }),
             )
             .await;
+        if let Some(e) = failed {
+            return Err(e.into());
+        }
         u
     };
 

@@ -980,10 +980,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
             // password-reset link with it, for every writer of the status. A
             // failed-login lockout is `locked_until`, not a status, and keeps
             // the reset as its way out.
-            let shuts_out = matches!(
-                input.status,
-                Some(UserStatus::Locked | UserStatus::Inactive)
-            );
+            let shuts_out = input.status.as_ref().is_some_and(UserStatus::shuts_out);
             let (query, update_slot) = if email_changes || rotates_hash || writes_status {
                 let mut q = String::from("BEGIN TRANSACTION; ");
                 // BEGIN occupies slot 0; each `LET` below shifts the UPDATE.

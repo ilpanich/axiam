@@ -699,8 +699,8 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
     /// - **Possession** is proved by the request's own self-signature, checked
     ///   by [`ca::inspect_csr`] before anything else happens. Without it a
     ///   caller could have a certificate minted over somebody else's public key.
-    /// - **The key** must be Ed25519, or RSA with a modulus of at least
-    ///   `MIN_CSR_RSA_MODULUS_BITS` bits. The modulus is measured, not
+    /// - **The key** must be Ed25519, ECDSA P-384 or P-521, or RSA with a
+    ///   modulus of at least `MIN_CSR_RSA_MODULUS_BITS` bits. The modulus is measured, not
     ///   taken from a label.
     /// - **The extensions** are AXIAM's. A CSR requesting any extension other
     ///   than `basicConstraints` and a `subjectKeyIdentifier` naming its own

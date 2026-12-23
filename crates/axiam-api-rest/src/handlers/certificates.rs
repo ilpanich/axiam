@@ -410,10 +410,13 @@ pub struct SignCertificateCsrRequest {
          body = Certificate),
         (status = 400, description = "The request is not a PEM PKCS#10 CSR, its signature \
                                       does not verify against the public key it carries, its \
-                                      key is outside AXIAM's policy (Ed25519, or RSA with a \
-                                      modulus of at least 4096 bits), it asks for a \
-                                      `subjectAltName`, `keyUsage` or `extendedKeyUsage` \
-                                      extension, the validity exceeds the tenant cap, the \
+                                      key is outside AXIAM's policy (Ed25519, ECDSA P-384 or \
+                                      P-521, or RSA with a modulus of at least 4096 bits), its \
+                                      subject has no common name, more than one, or a value \
+                                      that is not acceptable text, it requests any extension \
+                                      other than `basicConstraints` and a \
+                                      `subjectKeyIdentifier` naming its own key, the validity \
+                                      exceeds the tenant cap, the \
                                       825-day hard cap, or the issuer's own expiry, or the \
                                       names are refused (see `POST /api/v1/certificates`; a \
                                       `Server` request is also refused under a `vault_pki` CA), \

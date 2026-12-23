@@ -1032,7 +1032,9 @@ pub async fn generate_intermediate<C: Connection + Clone>(
         (status = 503, description = "`service_unavailable`: no crypto permit was free within the bounded wait; nothing was written. Retry later; the answer carries no `reason_code`"),
         (status = 201, description = "CSR signed as a tenant signing CA", body = CaCertificate),
         (status = 400, description = "The request is not a valid PKCS#10 CSR, its signature \
-                                      does not verify, or the parent CA cannot sign"),
+                                      does not verify, its key is outside AXIAM's policy \
+                                      (Ed25519, ECDSA P-384 or P-521, or RSA with a modulus of \
+                                      at least 4096 bits), or the parent CA cannot sign"),
     ),
     security(("bearer" = []))
 )]

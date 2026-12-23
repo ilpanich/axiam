@@ -160,9 +160,10 @@ where
     /// Initiate a password reset for the given email.
     ///
     /// Returns `Ok(Some((raw_token, user_id, expires_at)))` on success,
-    /// `Ok(None)` if the email doesn't exist, the user is federated or a
-    /// directory account, or the address is not verified (SB-08) — all
-    /// answered alike to prevent user enumeration.
+    /// `Ok(None)` if the email doesn't exist, the account is locked, disabled,
+    /// deleted or anonymized by status, the user is federated or a directory
+    /// account, or the address is not verified (SB-08) — all answered alike to
+    /// prevent user enumeration.
     ///
     /// Returns `Err(RateLimited)` if the daily limit is exceeded.
     ///
@@ -194,6 +195,15 @@ where
             }
             Err(e) => return Err(e),
         };
+
+        // A status that shuts the account out is answered exactly as the
+        // unknown address above, after the same reads: a link minted now would
+        // wait for the account to be reactivated, and the requests would use
+        // up its daily allowance. A failed-login lockout is `locked_until` on
+        // an `Active` account, so the reset stays its way back in.
+        if user.status.shuts_out() {
+            return Ok(None);
+        }
 
         // Federated users cannot reset passwords — return None to
         // prevent enumeration.
@@ -370,13 +380,7 @@ where
         // H-147: nor on an account a status shuts out. A failed-login lockout
         // is `locked_until` on an `Active` account, so the reset stays its way
         // back in.
-        if matches!(
-            user.status,
-            axiam_core::models::user::UserStatus::Deleted
-                | axiam_core::models::user::UserStatus::Anonymized
-                | axiam_core::models::user::UserStatus::Locked
-                | axiam_core::models::user::UserStatus::Inactive
-        ) {
+        if user.status.shuts_out() {
             return Err(AuthError::ResetTokenInvalid.into());
         }
 
@@ -486,10 +490,17 @@ where
                     failed_login_attempts: Some(0),
                     locked_until: Some(None),
                     last_failed_login_at: Some(None),
+                    // The status was read before the Argon2 work above: asked
+                    // again by the write itself, in its transaction.
+                    refuse_if_shut_out: true,
                     ..Default::default()
                 },
             )
-            .await?;
+            .await
+            .map_err(|e| match e {
+                AxiamError::AuthenticationFailed { .. } => AuthError::ResetTokenInvalid.into(),
+                other => other,
+            })?;
 
         // Invalidate all active sessions for the user (D-16: password reset
         // caller is unauthenticated, so there is no current session to preserve —
@@ -1111,8 +1122,219 @@ mod tests {
         assert!(updated.last_failed_login_at.is_none());
     }
 
+    /// A live reset link written past [`PasswordResetService::initiate_reset`],
+    /// which mints none for an account a status shuts out.
+    async fn plant_link(
+        tokens: &SurrealPasswordResetTokenRepository<Db>,
+        tenant_id: Uuid,
+        user_id: Uuid,
+    ) -> String {
+        let raw = token::generate_refresh_token();
+        tokens
+            .create(CreatePasswordResetToken {
+                tenant_id,
+                user_id,
+                token_hash: token::hash_refresh_token(&raw),
+                expires_at: Utc::now() + Duration::hours(1),
+            })
+            .await
+            .unwrap();
+        raw
+    }
+
+    /// S1 gate E: a status that shuts the account out is answered as an unknown
+    /// address is — the same dummy verify, no token, nothing off the daily
+    /// allowance — so no link waits for the account to be reactivated.
+    #[tokio::test]
+    async fn initiate_reset_answers_a_shut_out_account_as_an_unknown_address() {
+        use axiam_core::models::user::UserStatus;
+        use std::sync::atomic::Ordering;
+
+        for status in [
+            UserStatus::Locked,
+            UserStatus::Inactive,
+            UserStatus::Deleted,
+            UserStatus::Anonymized,
+        ] {
+            let (users, tokens, fed, hist, sessions, refresh, tid, user) = full_setup().await;
+            users
+                .update(
+                    tid,
+                    user.id,
+                    UpdateUser {
+                        status: Some(status.clone()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            let svc = PasswordResetService::new(
+                users,
+                tokens.clone(),
+                fed,
+                hist,
+                sessions,
+                refresh,
+                Arc::new(Semaphore::new(4)),
+                5,
+            );
+            for _ in 0..=MAX_RESETS_PER_DAY {
+                let answer = svc.initiate_reset(tid, &user.email, 1, None).await;
+                assert!(matches!(answer, Ok(None)), "{status:?}: {answer:?}");
+            }
+            assert_eq!(
+                svc.dummy_verify_count.load(Ordering::SeqCst) as u64,
+                MAX_RESETS_PER_DAY + 1,
+                "{status:?}: the same timing work as for an unknown address"
+            );
+            assert_eq!(
+                tokens.count_today(tid, user.id).await.unwrap(),
+                0,
+                "{status:?}: the request used up the daily allowance"
+            );
+        }
+    }
+
+    /// Control: a failed-login lockout is `locked_until` on an `Active`
+    /// account, and the reset is its way back in.
+    #[tokio::test]
+    async fn an_account_locked_out_by_failed_attempts_still_resets() {
+        let (users, tokens, fed, hist, sessions, refresh, tid, user) = full_setup().await;
+        users
+            .update(
+                tid,
+                user.id,
+                UpdateUser {
+                    status: Some(axiam_core::models::user::UserStatus::Active),
+                    failed_login_attempts: Some(9),
+                    locked_until: Some(Some(Utc::now() + Duration::hours(1))),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let svc = PasswordResetService::new(
+            users.clone(),
+            tokens,
+            fed,
+            hist,
+            sessions,
+            refresh,
+            Arc::new(Semaphore::new(4)),
+            5,
+        );
+        let (raw, _, _) = svc
+            .initiate_reset(tid, &user.email, 1, None)
+            .await
+            .unwrap()
+            .expect("a link");
+        svc.confirm_reset(
+            tid,
+            &raw,
+            "NewStr0ngPassword",
+            &relaxed_policy(),
+            None,
+            None,
+        )
+        .await
+        .expect("the link works");
+        let after = users.get_by_id(tid, user.id).await.unwrap();
+        assert!(after.locked_until.is_none());
+    }
+
+    /// A password history whose write lets an administrator's status change
+    /// land first: `confirm_reset` stores the old hash right before the new.
+    #[derive(Clone)]
+    struct SuspendingHistory {
+        inner: SurrealPasswordHistoryRepository<Db>,
+        users: SurrealUserRepository<Db>,
+        status: axiam_core::models::user::UserStatus,
+    }
+
+    impl PasswordHistoryRepository for SuspendingHistory {
+        async fn create(
+            &self,
+            input: CreatePasswordHistoryEntry,
+        ) -> AxiamResult<axiam_core::models::password_history::PasswordHistoryEntry> {
+            self.users
+                .update(
+                    input.tenant_id,
+                    input.user_id,
+                    UpdateUser {
+                        status: Some(self.status.clone()),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            self.inner.create(input).await
+        }
+        async fn get_recent(
+            &self,
+            tenant_id: Uuid,
+            user_id: Uuid,
+            count: u32,
+        ) -> AxiamResult<Vec<axiam_core::models::password_history::PasswordHistoryEntry>> {
+            self.inner.get_recent(tenant_id, user_id, count).await
+        }
+        async fn prune(&self, tenant_id: Uuid, user_id: Uuid, keep: u32) -> AxiamResult<u64> {
+            self.inner.prune(tenant_id, user_id, keep).await
+        }
+    }
+
+    /// S1 gate D: a status written between the reset's check and its hash write
+    /// refuses the write.
+    #[tokio::test]
+    async fn confirm_reset_refuses_a_status_written_after_its_check() {
+        use axiam_core::models::user::UserStatus;
+
+        for status in [
+            UserStatus::Locked,
+            UserStatus::Inactive,
+            UserStatus::Deleted,
+            UserStatus::Anonymized,
+        ] {
+            let (users, tokens, fed, hist, sessions, refresh, tid, user) = full_setup().await;
+            let svc = PasswordResetService::new(
+                users.clone(),
+                tokens,
+                fed,
+                SuspendingHistory {
+                    inner: hist,
+                    users: users.clone(),
+                    status: status.clone(),
+                },
+                sessions,
+                refresh,
+                Arc::new(Semaphore::new(4)),
+                5,
+            );
+            let (raw, _, _) = svc
+                .initiate_reset(tid, &user.email, 1, None)
+                .await
+                .unwrap()
+                .unwrap();
+            let result = svc
+                .confirm_reset(
+                    tid,
+                    &raw,
+                    "NewStr0ngPassword",
+                    &relaxed_policy(),
+                    None,
+                    None,
+                )
+                .await;
+            assert_eq!(
+                result.map_err(|e| e.to_string()),
+                Err(AxiamError::from(AuthError::ResetTokenInvalid).to_string()),
+                "{status:?}: answered as an invalid link"
+            );
+            let after = users.get_by_id(tid, user.id).await.unwrap();
+            assert_eq!(after.password_hash, user.password_hash, "{status:?}");
+        }
+    }
+
     /// H-147: a link does not set a password on an account that is disabled or
-    /// locked by status, even one requested after the status was written.
+    /// locked by status, even one stored after the status was written.
     #[tokio::test]
     async fn confirm_reset_refuses_a_locked_or_inactive_account() {
         for status in [
@@ -1141,6 +1363,7 @@ mod tests {
                 .await
                 .unwrap();
             let before = user_repo.get_by_id(tid, user.id).await.unwrap();
+            let raw_token = plant_link(&token_repo, tid, user.id).await;
             let svc = PasswordResetService::new(
                 user_repo.clone(),
                 token_repo,
@@ -1151,11 +1374,6 @@ mod tests {
                 Arc::new(Semaphore::new(4)),
                 5,
             );
-            let (raw_token, _uid, _exp) = svc
-                .initiate_reset(tid, &user.email, 1, None)
-                .await
-                .unwrap()
-                .unwrap();
 
             let result = svc
                 .confirm_reset(

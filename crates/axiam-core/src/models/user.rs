@@ -429,6 +429,13 @@ pub struct UpdateUser {
     #[serde(skip)]
     #[schema(ignore = true)]
     pub resolves_lock_report: bool,
+    /// Set only by the password reset's hash write: the repository refuses the
+    /// write (`AuthenticationFailed`), inside its own transaction, when the
+    /// stored status shuts the account out ([`UserStatus::shuts_out`]). Read
+    /// only alongside `password_hash`. Internal-only.
+    #[serde(skip)]
+    #[schema(ignore = true)]
+    pub refuse_if_shut_out: bool,
 }
 
 // ---------------------------------------------------------------------------

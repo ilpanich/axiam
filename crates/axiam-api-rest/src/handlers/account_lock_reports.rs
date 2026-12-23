@@ -169,7 +169,8 @@ pub struct UnlockResponse {
     pub account_status: UserStatus,
     /// Whether a password-reset mail was enqueued to the address `outcome`
     /// chose. `false` for an account whose password is not AXIAM's (directory
-    /// or federated) and when the daily reset limit refused it.
+    /// or federated), for one the unlock leaves disabled (`account_status` is
+    /// `Inactive`), and when the daily reset limit refused it.
     pub password_reset_sent: bool,
 }
 

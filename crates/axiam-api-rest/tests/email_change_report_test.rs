@@ -667,7 +667,8 @@ async fn a_locked_user_cannot_sign_in_or_unlock_through_a_password_reset() {
         "a locked account cannot sign in"
     );
 
-    // Self-service reset: the mail still arrives, and its link is refused on a
+    // Self-service reset: no mail is sent (S1 gate E), and the answer is the one
+    // an unknown address gets. A link stored all the same is refused on a
     // locked account (H-147), as an invalid one is.
     recorder.sent.lock().unwrap().clear();
     let resp = test::call_service(
@@ -680,10 +681,11 @@ async fn a_locked_user_cannot_sign_in_or_unlock_through_a_password_reset() {
     )
     .await;
     assert_eq!(resp.status().as_u16(), 200);
-    let tokens = reset_tokens(&recorder.sent);
-    let reset = tokens
-        .first()
-        .expect("a locked account is still sent a reset mail");
+    assert!(
+        reset_tokens(&recorder.sent).is_empty(),
+        "a locked account is sent no reset mail"
+    );
+    let reset = generated_link(&f).await;
     let resp = test::call_service(
         &app,
         test::TestRequest::post()
@@ -711,6 +713,25 @@ async fn a_locked_user_cannot_sign_in_or_unlock_through_a_password_reset() {
         200,
         "nor does the new password sign in"
     );
+}
+
+/// A live reset link of the fixture's user, stored without the request path.
+async fn generated_link(f: &Fixture) -> String {
+    use axiam_core::repository::PasswordResetTokenRepository;
+
+    let raw = axiam_auth::token::generate_refresh_token();
+    axiam_db::SurrealPasswordResetTokenRepository::new(f.db.clone())
+        .create(
+            axiam_core::models::password_reset::CreatePasswordResetToken {
+                tenant_id: f.tenant_id,
+                user_id: f.user_id,
+                token_hash: axiam_auth::token::hash_refresh_token(&raw),
+                expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+            },
+        )
+        .await
+        .unwrap();
+    raw
 }
 
 fn reset_tokens(sent: &Sent) -> Vec<String> {
@@ -889,6 +910,54 @@ async fn unlock_resolves_the_report_and_the_user_gets_in_after_the_reset() {
     for action in ["account.lock_report_resolved", "account.unlocked"] {
         assert_eq!(audit_count(&f.db, f.tenant_id, action).await, 1, "{action}");
     }
+}
+
+/// S1 gate E: an account an administrator disabled meanwhile stays disabled
+/// through the unlock, and no reset link waits for its reactivation.
+#[actix_rt::test]
+async fn unlocking_a_disabled_account_sends_no_reset_mail() {
+    let f = setup(true).await;
+    let auth = test_auth_config();
+    let recorder = RecordingPublisher::default();
+    let app = test_app!(f.db, auth, recorder);
+    change_own_email(&app, &f).await;
+    let (tenant, change, token) = notice_link(&recorder.sent);
+    test::call_service(&app, report_request(&tenant, &change, &token)).await;
+    SurrealUserRepository::new(f.db.clone())
+        .update(
+            f.tenant_id,
+            f.user_id,
+            UpdateUser {
+                status: Some(UserStatus::Inactive),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let admin = admin_session(&app, &f).await;
+    let report = the_report(&app, &admin).await;
+    let report_id = report["id"].as_str().unwrap();
+
+    recorder.sent.lock().unwrap().clear();
+    let resp = test::call_service(
+        &app,
+        admin
+            .request(
+                test::TestRequest::post()
+                    .uri(&format!("/api/v1/account-lock-reports/{report_id}/unlock")),
+            )
+            .set_json(json!({
+                "resolution_note": "confirmed by phone with the owner",
+                "outcome": "restore_previous",
+            }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 200);
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!(body["account_status"], "Inactive");
+    assert_eq!(body["password_reset_sent"], false);
+    assert!(reset_tokens(&recorder.sent).is_empty());
 }
 
 // ---------------------------------------------------------------------------

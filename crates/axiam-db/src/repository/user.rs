@@ -280,6 +280,13 @@ const OPEN_LOCK_REPORT: &str = "axiam:open_lock_report";
 /// The statuses of a tombstone, as SurrealQL.
 const TOMBSTONE_STATUSES: &str = "['Deleted', 'Anonymized']";
 
+/// The statuses of [`UserStatus::shuts_out`], as the store spells them.
+pub(crate) const SHUT_OUT_STATUSES: &str = "['Locked', 'Inactive', 'Deleted', 'Anonymized']";
+
+/// What `update`'s transaction `THROW`s when `refuse_if_shut_out` meets such a
+/// status (S1 gate D).
+const SHUT_OUT_WRITE: &str = "axiam:shut_out_write";
+
 /// SR3-1 (N11): the statement every writer of a user's `status` runs in the
 /// same transaction as its write. It records the new status (`$status`) as the
 /// `prior_status` of the account's pending erasure request, if it has one, so
@@ -994,6 +1001,14 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                     "LET $standing = (SELECT VALUE status FROM type::record('user', $id) \
                          WHERE tenant_id = $tenant_id)[0]; ",
                 );
+                if input.refuse_if_shut_out {
+                    // Before the tombstone refusal, so that every such status
+                    // has the one answer.
+                    q.push_str(&format!(
+                        "IF $standing IN {SHUT_OUT_STATUSES} {{ THROW '{SHUT_OUT_WRITE}'; }}; "
+                    ));
+                    slot += 1;
+                }
                 q.push_str(&format!(
                     "IF $standing IN {TOMBSTONE_STATUSES} {{ THROW '{TOMBSTONE_WRITE}'; }}; "
                 ));
@@ -1192,6 +1207,11 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 if thrown(&combined, TOMBSTONE_WRITE) {
                     return Err(TxFail::Refused(AxiamError::Conflict {
                         reason: TOMBSTONE_WRITE_REASON.into(),
+                    }));
+                }
+                if thrown(&combined, SHUT_OUT_WRITE) {
+                    return Err(TxFail::Refused(AxiamError::AuthenticationFailed {
+                        reason: "the account may not act".into(),
                     }));
                 }
                 if thrown(&combined, OPEN_LOCK_REPORT) {

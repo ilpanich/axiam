@@ -30,8 +30,11 @@ use crate::helpers::classify_write_error;
 const MAIL_DAILY_CAP_REACHED: &str = "axiam:mail_daily_cap_reached";
 
 /// `THROW`n by a capped mint whose account is not the tenant's (or no longer
-/// exists): there is no row to claim, so nothing is minted.
-const MAIL_CAP_NO_USER: &str = "axiam:mail_cap_no_user";
+/// exists): there is no row to claim, so nothing is minted. A reset mint also
+/// `THROW`s it for an account a status shuts out (S1 gate E): the claim writes
+/// the user row, so a status written meanwhile is seen by the mint, or its own
+/// deletion of the account's links sees the minted one.
+pub(crate) const MAIL_CAP_NO_USER: &str = "axiam:mail_cap_no_user";
 
 /// How many result slots [`claim`] fills.
 pub(crate) const CLAIM_SLOTS: usize = 6;

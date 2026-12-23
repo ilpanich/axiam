@@ -621,3 +621,31 @@ plan did not anticipate.
 > free scopes only, the 409 is a sentence, every row acts on its own scope; the unlock message for an
 > Inactive account and two false texts about roles are corrected. vitest 2624 passed, line coverage 96.8%.
 > Not tried in a browser; ships with the server half.
+
+> **RS-1 server half EXECUTED (2026-12-23).** `d159bed`: a role is unique per subject, role and scope.
+> SurrealDB exempts any tuple with `NONE` from a composite unique index, so the key is a derived column
+> `has_role.scope_key` (resource id, or `''` for tenant-wide). **Two migrations, not one**: v130 adds the
+> column and the new unique index, v131 backfills and drops the old index; one of the two indexes enforces
+> at every point, an interrupted upgrade resumes, no row is deleted. No reader needed a change; role
+> listings return one row per assignment. **Rewritten test:** `a_subject_holds_a_role_at_most_once` is now
+> `a_subject_holds_a_role_once_per_scope`. `d0804be`
+> ([#1001](https://github.com/ilpanich/axiam/issues/1001)): `network/decide` judges the caller before the
+> body, so 401 and 403 come before 400. **After:** 7,498 passed, 0 failed, 15 ignored over db, authz, auth,
+> core, api-rest, scim, directory, federation, oauth2 and server. **Not verified:** a real 1.7 binary in a
+> rolling upgrade or rollback (emulated). **Residuals:** unassign answers 204 when nothing matched; about
+> 105 handlers can answer a body error before a refusal that needs the datastore (schema detail that
+> OpenAPI publishes; belongs in a shared extractor).
+
+> **RS-2 EXECUTED (2026-12-23).** `feat(frontend)` and `fix(frontend)` (RS-2): making a role global asks
+> whenever assignments widen, with counts per kind, at organization scope too. vitest 2637 passed, line
+> coverage 96.82%. Not tried in a browser; done with the S2 gate.
+
+> **SDK early items EXECUTED locally (2026-12-23), before the contract fan-out.** Go, C, C++, TypeScript,
+> Python, PHP, C# and Swift: H-043, H-045, H-046, H-047, H-049, H-052, H-054, H-058 and H-117, one signed
+> commit per item, each SDK's own suite green
+> ([#1002](https://github.com/ilpanich/axiam/issues/1002) to
+> [#1009](https://github.com/ilpanich/axiam/issues/1009),
+> [#1012](https://github.com/ilpanich/axiam/issues/1012)). H-053 needed no binding change. H-043 breaks C++
+> cookie users on purpose (approved 2026-12-23): the one-argument extractor returns nothing. **For the
+> fan-out:** an empty AMQP signing key is accepted by C#, Go and Swift; Python's skew clamp lets NaN
+> through.

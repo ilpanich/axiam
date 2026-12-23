@@ -45,10 +45,23 @@
 //! rejected by the next one. There is no path by which unverified claims grant
 //! access.
 //!
-//! Concretely, a request is denied if and only if its claims decode to a
-//! `(tenant_id, jti)` pair naming a session that is **known to be gone**. An
-//! undecodable token, a malformed claim, or a datastore error all fall
-//! through to the interceptor, which is stricter than this layer, not weaker.
+//! # What is denied
+//!
+//! The rule is REST's, read from the token by the same function
+//! (`AccessTokenClaims::session_reference`: `sid`, else `jti` for a first-party
+//! sign-in token):
+//!
+//! - a **user's** token whose session is gone, is somebody else's, or cannot be
+//!   read: a datastore error **fails closed** here, as on REST;
+//! - a **user's** token that names no session (the device grant): nothing could
+//!   end it before its `exp`, and REST refuses it at every session-validated
+//!   route;
+//! - never a **machine** token (client credentials, service account): it names
+//!   no session by design, and `middleware::tenant_admission` checks its
+//!   principal on every call, strict mode or not.
+//!
+//! A request with no token, or one that does not decode, falls through to the
+//! interceptor, which is stricter than this layer, not weaker.
 //!
 //! # Cost
 //!
@@ -67,7 +80,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use axiam_auth::config::AuthConfig;
-use axiam_auth::token::decode_access_token;
+use axiam_auth::token::{SubjectKind, decode_access_token};
 use http::{Request, Response};
 use tower::{Layer, Service};
 use uuid::Uuid;
@@ -84,9 +97,10 @@ pub trait SessionRevocationCheck: Send + Sync + 'static {
     /// anybody but the token's subject answers `false`, like a revoked one
     /// (H-041).
     ///
-    /// Implementations MUST fail **open** on a datastore error — returning
-    /// `false` for "I could not tell" would turn a datastore blip into a mesh-
-    /// wide outage. Denying is reserved for sessions known to be gone.
+    /// Implementations MUST fail **closed**: a session that could not be read
+    /// answers `false`. The caller cannot tell the two apart, and a "could not
+    /// tell" that admitted would let a revoked session through whenever the
+    /// datastore is unwell. The REST session check does the same.
     fn is_session_active(
         &self,
         tenant_id: Uuid,
@@ -163,31 +177,54 @@ pub struct GrpcStrictRevocationService<S> {
     auth_config: AuthConfig,
 }
 
-/// The `(tenant_id, session_id, user_id)` a request's bearer token names, or
-/// `None` when there is nothing to check.
-///
-/// A `sub` that is no user id (an OAuth2 client's) reads as the nil user, whose
-/// session none is: what such a token's fresh `jti` already named.
-///
-/// `None` covers every "cannot tell" case — no header, no `Bearer ` prefix,
-/// undecodable token, unparseable claim — and every one of them means *fall
-/// through to the interceptor*, which will reject anything genuinely invalid.
+/// What a request's bearer token says about its session.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SessionRef {
+    /// Nothing for this layer to decide: no readable token (the interceptor
+    /// refuses that), or a machine token, which names no session and whose
+    /// principal [`super::tenant_admission`] checks.
+    NotApplicable,
+    /// A user's token that names no usable session, so nothing could revoke it.
+    Missing,
+    /// The session a user's token names.
+    Named {
+        tenant_id: Uuid,
+        session_id: Uuid,
+        user_id: Uuid,
+    },
+}
+
+/// Read [`SessionRef`] from a request, by the rule the REST extractor and
+/// introspection share (`AccessTokenClaims::session_reference`): `sid`, else
+/// `jti` for a first-party sign-in token.
 pub(crate) fn session_ref_from_request<T>(
     req: &Request<T>,
     auth_config: &AuthConfig,
-) -> Option<(Uuid, Uuid, Uuid)> {
-    let token = req
+) -> SessionRef {
+    let Some(claims) = req
         .headers()
         .get("authorization")
         .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))?;
-
-    let claims = decode_access_token(token, auth_config).ok()?;
-    // D-15: `jti` IS the session id on this token family.
-    let session_id = Uuid::parse_str(&claims.jti).ok()?;
-    let tenant_id = Uuid::parse_str(&claims.tenant_id).ok()?;
-    let user_id = Uuid::parse_str(&claims.sub).unwrap_or(Uuid::nil());
-    Some((tenant_id, session_id, user_id))
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .and_then(|token| decode_access_token(token, auth_config).ok())
+    else {
+        return SessionRef::NotApplicable;
+    };
+    if claims.sub_kind != SubjectKind::User {
+        return SessionRef::NotApplicable;
+    }
+    match (
+        Uuid::parse_str(&claims.tenant_id),
+        claims.session_reference().map(Uuid::parse_str),
+        Uuid::parse_str(&claims.sub),
+    ) {
+        (Ok(tenant_id), Some(Ok(session_id)), Ok(user_id)) => SessionRef::Named {
+            tenant_id,
+            session_id,
+            user_id,
+        },
+        _ => SessionRef::Missing,
+    }
 }
 
 impl<S> Service<Request<tonic::body::Body>> for GrpcStrictRevocationService<S>
@@ -216,14 +253,23 @@ where
         let checker = Arc::clone(&self.checker);
 
         Box::pin(async move {
-            if let Some((tenant_id, session_id, user_id)) = session_ref
-                && !checker
-                    .is_session_active(tenant_id, session_id, user_id)
-                    .await
-            {
+            let live = match session_ref {
+                SessionRef::NotApplicable => true,
+                SessionRef::Missing => false,
+                SessionRef::Named {
+                    tenant_id,
+                    session_id,
+                    user_id,
+                } => {
+                    checker
+                        .is_session_active(tenant_id, session_id, user_id)
+                        .await
+                }
+            };
+            if !live {
                 tracing::debug!(
-                    %tenant_id,
-                    "grpc strict revocation: denying a request whose session is gone"
+                    "grpc strict revocation: denying a user token whose session is gone, \
+                     or that names none"
                 );
                 return Ok(revoked_response());
             }
@@ -235,7 +281,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axiam_auth::token::{AUD_USER, issue_access_token};
+    use axiam_auth::token::{AUD_M2M, AUD_USER, AccessTokenSpec, issue_access_token};
 
     fn test_config() -> AuthConfig {
         AuthConfig {
@@ -276,14 +322,18 @@ mod tests {
 
         assert_eq!(
             extracted,
-            Some((tenant_id, session_id, user_id)),
+            SessionRef::Named {
+                tenant_id,
+                session_id,
+                user_id
+            },
             "jti is the session id (D-15) and must be read as such"
         );
     }
 
-    /// Every "cannot tell" case must yield `None` — i.e. fall through to the
-    /// verifying interceptor rather than deny. This layer only ever denies
-    /// sessions it can positively identify as gone.
+    /// Every "cannot tell" case must be `NotApplicable` — i.e. fall through to the
+    /// verifying interceptor rather than deny: only a token this layer can read
+    /// is its to refuse.
     #[test]
     fn unreadable_credentials_fall_through_rather_than_denying() {
         let config = test_config();
@@ -299,16 +349,16 @@ mod tests {
         ] {
             assert_eq!(
                 session_ref_from_request(&req_with_auth(header), &config),
-                None,
+                SessionRef::NotApplicable,
                 "{label}: must fall through to the interceptor, not be denied here"
             );
         }
     }
 
     /// A token whose `jti` is not a UUID names no session, so there is nothing
-    /// to check — fall through rather than invent a session id.
+    /// to check — REST refuses it, and so does this layer.
     #[test]
-    fn non_uuid_jti_falls_through() {
+    fn non_uuid_jti_names_no_session() {
         let config = test_config();
         let token = issue_access_token(
             Uuid::new_v4(),
@@ -323,7 +373,7 @@ mod tests {
 
         assert_eq!(
             session_ref_from_request(&req_with_auth(Some(&format!("Bearer {token}"))), &config),
-            None
+            SessionRef::Missing
         );
     }
 
@@ -480,5 +530,156 @@ mod tests {
             reached, 1,
             "an unauthenticated call is not this layer's to refuse"
         );
+    }
+
+    // -----------------------------------------------------------------
+    // Every kind of token (S1 gate F)
+    // -----------------------------------------------------------------
+
+    /// Exactly one live session, as the session repository answers it.
+    struct OneSession(Uuid);
+
+    impl SessionRevocationCheck for OneSession {
+        fn is_session_active(
+            &self,
+            _tenant_id: Uuid,
+            session_id: Uuid,
+            _user_id: Uuid,
+        ) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+            let active = session_id == self.0;
+            Box::pin(async move { active })
+        }
+    }
+
+    /// Whether a call carrying `token` reaches the service while `live` is the
+    /// only live session.
+    async fn admitted(token: &str, live: Uuid) -> bool {
+        let reached = Arc::new(AtomicUsize::new(0));
+        let layer = GrpcStrictRevocationLayer::new(Arc::new(OneSession(live)), test_config());
+        let request = Request::builder()
+            .header("authorization", format!("Bearer {token}"))
+            .body(tonic::body::Body::empty())
+            .expect("request builds");
+        layer
+            .layer(Downstream(Arc::clone(&reached)))
+            .call(request)
+            .await
+            .expect("the downstream is infallible");
+        reached.load(Ordering::SeqCst) == 1
+    }
+
+    /// A user's token whose `jti` is minted for it alone, as every OAuth2 grant
+    /// mints it; `session` is the session the grant ran in.
+    fn grant_token(session: Option<Uuid>, client: Option<&str>) -> AccessTokenSpec {
+        AccessTokenSpec::user(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4().to_string(),
+        )
+        .client_id(client)
+        .session(session)
+    }
+
+    #[tokio::test]
+    async fn a_client_credentials_token_is_not_asked_for_a_session() {
+        let token = axiam_auth::token::issue_client_credentials_token(
+            "client-1",
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            &[],
+            &test_config(),
+        )
+        .unwrap();
+        assert!(admitted(&token, Uuid::new_v4()).await);
+    }
+
+    #[tokio::test]
+    async fn a_service_account_token_is_not_asked_for_a_session() {
+        let spec = AccessTokenSpec::service_account(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4().to_string(),
+        );
+        let token = spec.issue(&test_config()).unwrap();
+        assert!(admitted(&token, Uuid::new_v4()).await);
+    }
+
+    /// The code grant (and its refresh) and the CIBA grant mint the same shape:
+    /// the client in `client_id`, the session in `sid`.
+    #[tokio::test]
+    async fn a_code_grant_or_ciba_token_is_admitted_while_its_session_lives() {
+        let session = Uuid::new_v4();
+        let token = grant_token(Some(session), Some("client-1"))
+            .issue(&test_config())
+            .unwrap();
+        assert!(admitted(&token, session).await);
+        assert!(!admitted(&token, Uuid::new_v4()).await, "revoked session");
+    }
+
+    #[tokio::test]
+    async fn an_exchanged_token_is_admitted_while_its_subjects_session_lives() {
+        let session = Uuid::new_v4();
+        let user = AccessTokenSpec::exchanged(
+            &Uuid::new_v4().to_string(),
+            SubjectKind::User,
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4().to_string(),
+            AUD_USER,
+        )
+        .client_id(Some("client-1"))
+        .session(Some(session))
+        .issue(&test_config())
+        .unwrap();
+        assert!(admitted(&user, session).await);
+        assert!(!admitted(&user, Uuid::new_v4()).await, "revoked session");
+
+        let machine = AccessTokenSpec::exchanged(
+            &Uuid::new_v4().to_string(),
+            SubjectKind::ServiceAccount,
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4().to_string(),
+            AUD_M2M,
+        )
+        .client_id(Some("client-1"))
+        .issue(&test_config())
+        .unwrap();
+        assert!(admitted(&machine, Uuid::new_v4()).await);
+    }
+
+    /// A device-grant token is a user's and names no session. REST refuses it
+    /// at every session-validated route, so strict mode does too: nothing could
+    /// end it before its `exp`.
+    #[tokio::test]
+    async fn a_user_token_that_names_no_session_is_refused_as_on_rest() {
+        let device = grant_token(None, Some("client-1"))
+            .issue(&test_config())
+            .unwrap();
+        assert!(!admitted(&device, Uuid::new_v4()).await);
+
+        // Nor one whose session identifier is not a session id.
+        let unusable =
+            AccessTokenSpec::user(Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), "not-a-uuid")
+                .issue(&test_config())
+                .unwrap();
+        assert!(!admitted(&unusable, Uuid::new_v4()).await);
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_token_is_admitted_while_the_session_in_its_jti_lives() {
+        let session = Uuid::new_v4();
+        let token = AccessTokenSpec::user(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            session.to_string(),
+        )
+        .issue(&test_config())
+        .unwrap();
+        assert!(admitted(&token, session).await);
+        assert!(!admitted(&token, Uuid::new_v4()).await, "revoked session");
     }
 }

@@ -256,7 +256,12 @@ analysis.
 AXIAM__GRPC__STRICT_REVOCATION=true
 ```
 
-Every gRPC request then re-checks session validity, matching REST.
+Every gRPC request that carries a user's token then re-checks session validity,
+matching REST: the session the token's `sid` names, or its `jti` for a
+first-party sign-in. A user's token that names no session (the device grant's)
+is refused, as REST refuses it. A service account's or OAuth2 client's token has
+no session and is not asked for one; the account or client is checked on every
+call in either mode.
 
 **Keep the session-validation cache on alongside it** (the default since v1.4),
 or you are choosing one datastore read per gRPC request:

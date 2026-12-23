@@ -1563,7 +1563,8 @@ documents are fetched over `https` only unless this is `true` **and** the
 tenant's `cimd.allow_http` is on. Development only: with both on, the first hop
 may also resolve to a private or loopback address. **Upgrade note:** a tenant
 that already stores `cimd.allow_http: true` stops fetching over `http` until the
-variable is set. See
+variable is set, and a client registered from an `http` document can neither
+authorize nor obtain or refresh a token until then; its record is kept. See
 [client ID metadata documents](../admin/client-id-metadata-documents.md#cimdallow_http-does-more-than-its-name-says).
 
 ## Access-token type (`typ: at+jwt`) and upgrading

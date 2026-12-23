@@ -354,6 +354,14 @@ loopback address**. Cloud metadata endpoints (`169.254.169.254` among them) stay
 refused, and redirect hops are still validated strictly. Use it on a
 development deployment and nowhere else.
 
+**A client registered over `http` works only while both are on.** With either
+off it is refused as an unknown client (`invalid_client`) by
+`/oauth2/authorize`, `/oauth2/par` and `/oauth2/token`, a refresh included.
+Nothing is deleted or spent: its row, its codes and its refresh tokens stay, and
+work again within their lifetime once both are on. An access token it already
+holds is valid until its `exp`; to end it sooner, end the user's session. A
+client an administrator registered is not affected.
+
 ---
 
 ## Cleaning up

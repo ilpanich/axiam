@@ -30,6 +30,11 @@
 //! into one that fails, because the only thing it can do is add a row that did
 //! not exist.
 //!
+//! # The one refusal
+//!
+//! [`plain_http_not_permitted`] is separate and does refuse: a client whose
+//! document was fetched over `http` works only while plain HTTP is permitted.
+//!
 //! # The row it will not touch
 //!
 //! A client whose `managed_by` is not `cimd` is left exactly as it is, and the
@@ -40,6 +45,7 @@
 //! `AND managed_by = 'cimd'` in its `WHERE` — so it is refused twice, once
 //! where it can be explained and once where it cannot be bypassed.
 
+use axiam_core::error::AxiamError;
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::oauth2_client::ManagedBy;
 use axiam_core::repository::{
@@ -237,6 +243,54 @@ pub async fn materialise_if_cimd<C: Connection + Clone>(
             );
         }
     }
+}
+
+/// Whether `client_id` is a client registered from a document at an `http://`
+/// URL, on a server or in a tenant that does not permit plain HTTP (any more).
+///
+/// Such a document could be rewritten in transit, and the registration it left
+/// with it, so the client may neither authorize nor obtain or refresh a token.
+/// Its row is left alone: with [`cimd::ALLOW_HTTP_ENV`] and the tenant's
+/// `cimd.allow_http` both on again it works as before. A client an
+/// administrator registered is not one, whatever its `client_id` looks like.
+///
+/// `true` as well when the row or the tenant's settings cannot be read. For any
+/// other `client_id`, one `starts_with`.
+pub async fn plain_http_not_permitted<C: Connection + Clone>(
+    state: &AppState<C>,
+    tenant_id: Uuid,
+    client_id: &str,
+) -> bool {
+    if !client_id
+        .get(..7)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("http://"))
+    {
+        return false;
+    }
+    match state
+        .oauth2_client_repo
+        .get_by_client_id(tenant_id, client_id)
+        .await
+    {
+        Ok(row) if row.managed_by != ManagedBy::Cimd => return false,
+        Ok(_) => {}
+        // Nothing to refuse: the lookup that follows answers this one.
+        Err(AxiamError::NotFound { .. }) => return false,
+        Err(_) => return true,
+    }
+    if !state.oauth2.cimd_cache.operator_allows_http() {
+        return true;
+    }
+    let Ok(tenant) = state.tenant_repo.get_by_id(tenant_id).await else {
+        return true;
+    };
+    !SettingsRepository::get_effective_settings(
+        &state.settings_repo,
+        tenant.organization_id,
+        tenant_id,
+    )
+    .await
+    .is_ok_and(|settings| settings.oidc.cimd.allow_http)
 }
 
 /// Record a refusal because the tenant is at its CIMD ceiling (T21.8 / MCP-04).

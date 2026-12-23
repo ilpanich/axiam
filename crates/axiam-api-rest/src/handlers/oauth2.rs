@@ -1716,6 +1716,13 @@ pub async fn authorize<C: Connection + Clone>(
     // tenant that has enabled the mechanism. It returns nothing and cannot
     // refuse the request — see `crate::cimd`.
     crate::cimd::materialise_if_cimd(&state, &http_req, user.tenant_id, &q.client_id).await;
+    // S1 gate B F13. The answer an unknown client gets.
+    if crate::cimd::plain_http_not_permitted(&state, user.tenant_id, &q.client_id).await {
+        return authorize_error_response(
+            &http_req,
+            &OAuth2Error::InvalidClient("client not found".into()),
+        );
+    }
 
     // X7 G12 (plan §4.10). Classify request objects FIRST, before the PAR
     // branch below: a `request_uri` that is not a PAR handle would otherwise
@@ -2499,6 +2506,15 @@ async fn token_inner<C: Connection + Clone>(
         Ok(ctx) => ctx.with_assertion_from(&form),
         Err(response) => return *response,
     };
+    // S1 gate B F13. Before every grant, refresh included, so a refusal spends
+    // nothing; on the id the request resolves to, which the body need not name.
+    if let Ok(client_id) = axiam_oauth2::token::resolve_client_id(form.client_id.as_deref(), &ctx)
+        && crate::cimd::plain_http_not_permitted(&state, tenant_id, client_id).await
+    {
+        return build_oauth2_error_response(&OAuth2Error::InvalidClient(
+            axiam_oauth2::token::CLIENT_AUTH_FAILED.into(),
+        ));
+    }
     let ctx = match dpop_from_request(&req, &state, tenant_id, ctx).await {
         Ok(ctx) => ctx,
         Err(response) => return *response,
@@ -6444,6 +6460,11 @@ async fn pushed_authorization_request_inner<C: Connection + Clone>(
 
     // T21.5 — before client authentication, as at the token endpoint.
     crate::cimd::materialise_if_cimd(&state, &http_req, tenant_id, &req.client_id).await;
+    if crate::cimd::plain_http_not_permitted(&state, tenant_id, &req.client_id).await {
+        return build_oauth2_error_response(&OAuth2Error::InvalidClient(
+            axiam_oauth2::token::CLIENT_AUTH_FAILED.into(),
+        ));
+    }
 
     // One client-authentication path in the codebase, shared with the token
     // endpoint, rather than a second one to keep correct — and since SEC-093

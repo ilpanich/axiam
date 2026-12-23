@@ -570,6 +570,26 @@ where
             .await
             .map_err(|e| OAuth2Error::ServerError(e.to_string()))?;
 
+        // S1 gate A, as every sign-in: the account is read again, uncached,
+        // after the session is committed. A disable or a lock writes the status
+        // and then revokes, so a session committed after that revocation is
+        // caught here. No credential version: AXIAM verified no credential.
+        let stands = self
+            .user_repo
+            .get_by_id(tenant_id, user_id)
+            .await
+            .is_ok_and(|u| axiam_auth::service::account_may_act(&u).is_ok());
+        if !stands {
+            if let Err(e) = self.session_repo.invalidate(tenant_id, session.id).await {
+                tracing::error!(
+                    session_id = %session.id,
+                    error = %e,
+                    "could not delete a native session refused by the post-commit account re-check"
+                );
+            }
+            return Err(OAuth2Error::InvalidGrant(PUBLIC_REFUSAL_DESCRIPTION.into()));
+        }
+
         // W4 — the class this evidence earns, recorded only for a client on
         // the honour lane, as the authorization code records it.
         let acr = crate::fapi::honours_authn_params(client)

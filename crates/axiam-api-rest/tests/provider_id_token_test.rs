@@ -1172,6 +1172,43 @@ async fn a_login_post_auth_veto_refuses_the_native_grant() {
     }
 }
 
+/// The rule of every sign-in (S1 gate A): an account shut out while its session
+/// was being created holds no session and no token.
+#[actix_web::test]
+async fn an_account_disabled_during_the_sign_in_gets_no_session() {
+    for status in ["Inactive", "Locked", "Deleted"] {
+        let f = setup().await;
+        let app = test_app!(f);
+        let app_client = native_client(&f, "ios-app").await;
+        // The disable and its revocation land just before the session's row:
+        // the revocation has nothing to remove yet.
+        f.db.query(format!(
+            "DEFINE EVENT disabled ON TABLE session WHEN $event = 'CREATE' \
+             THEN (UPDATE type::record('user', $after.user_id) SET status = '{status}')"
+        ))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+
+        let nonce = "nonce-in-flight";
+        let token = id_token(&f, nonce, "ada", json!({}));
+        let (http, body) = token_endpoint!(
+            app,
+            f,
+            grant_body(&app_client, SLUG, &token, nonce, "openid")
+        );
+        assert_generic_invalid_grant(http, &body, status);
+        assert_refused_without_a_token(http, &body, status);
+        assert_eq!(session_rows(&f).await, 0, "{status}");
+        let mut refresh =
+            f.db.query("SELECT VALUE meta::id(id) FROM oauth2_refresh_token")
+                .await
+                .unwrap();
+        assert!(refresh.take::<Vec<String>>(0).unwrap().is_empty());
+    }
+}
+
 /// An allowing gate is consulted with the user the token signed in, and the
 /// sign-in proceeds exactly as without one.
 #[actix_web::test]

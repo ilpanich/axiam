@@ -521,3 +521,21 @@ plan did not anticipate.
 > RabbitMQ, the axiam-server tests (three lines of wiring, compiled only), the bindings themselves.
 > **Not anticipated:** a dead-lettered event cannot be replayed as is (nonce used, stale) and must be
 > re-signed; the FFI fix reaches the SDKs only with a new axiam-opaque library release.
+
+> **S1d EXECUTED (2026-12-23): batch B2, all seven reproduced and fixed.** H-008 `72e8572`
+> ([#979](https://github.com/ilpanich/axiam/issues/979)): a failure before the client and redirect URI are
+> validated is a direct 500; every `server_error` description is now generic. H-010 `e2a10e2`
+> ([#980](https://github.com/ilpanich/axiam/issues/980)): authorize uses `principal_tenant_id` throughout.
+> H-013 `150d631` ([#981](https://github.com/ilpanich/axiam/issues/981)): a public client's replayed code
+> revokes only when it proves the PKCE verifier and `dpop_jkt` the code carries (PKCE had the same flaw).
+> H-016 and H-019 `9fefef2` ([#982](https://github.com/ilpanich/axiam/issues/982),
+> [#983](https://github.com/ilpanich/axiam/issues/983)): overflow-safe age arithmetic, also in
+> `private_key_jwt`; replay rows outlive the window by 60 s. H-014 `ef40bc8`
+> ([#984](https://github.com/ilpanich/axiam/issues/984)): without an absolute http(s) issuer every
+> assertion is refused, with a startup warning. H-121 `223ea2b`
+> ([#985](https://github.com/ilpanich/axiam/issues/985)): 400 on update, judged on the merged client.
+> **Before:** each new test failed. **After:** FULL tier over core, db, oauth2 and api-rest: 5249 passed,
+> 1 failed (its control case pinned H-121; rewritten, that binary then 46/46), 14 ignored. axiam-server
+> compiled only. **For the wave gate (same defects elsewhere):** the JWKS handler still puts internal text
+> in its error body; `axiam-federation` `check_age` has the H-016 overflow on an external `iat`; the CIBA
+> signed-request replay row has the H-019 edge; discovery may advertise `private_key_jwt` with no issuer.

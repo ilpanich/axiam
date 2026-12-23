@@ -508,3 +508,16 @@ plan did not anticipate.
 > a deleted client live as long as their session; `rotate-secret` ends no issued token; a disabled service
 > account named as the *subject* of CheckAccess is still evaluated; `docs/admin/README.md` (about line 379)
 > is out of date on tenant deletion.
+
+> **S1c EXECUTED (2026-12-23).** H-036 `16a3884` ([#977](https://github.com/ilpanich/axiam/issues/977)):
+> the audit consumer takes the authz consumer's tenant admission as a mandatory argument; an event for a
+> suspended, deleted, unknown or unreadable tenant is dead-lettered. The server's own audit rows never use
+> this queue. H-042 `000e524`: a missing ancestor entry is an internal error, never "no ancestors". It was
+> **not reachable** (the engine fills the map itself), so the red test needed the lookup extracted first,
+> and no issue was opened. H-053 `4e9a292` ([#978](https://github.com/ilpanich/axiam/issues/978)):
+> `*_finish` takes the state before checking any other argument, as documented; by reading, none of the
+> eight bindings passes a NULL `ksf`, so none can free twice. **After:** amqp and authz 568 passed, 0
+> failed, 11 ignored (live broker); opaque-ffi 12 passed. **Not run:** the consumer against a real
+> RabbitMQ, the axiam-server tests (three lines of wiring, compiled only), the bindings themselves.
+> **Not anticipated:** a dead-lettered event cannot be replayed as is (nonce used, stale) and must be
+> re-signed; the FFI fix reaches the SDKs only with a new axiam-opaque library release.

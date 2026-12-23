@@ -678,6 +678,16 @@ static MIGRATIONS: &[Migration] = &[
         name: "external_token_exchange_clients_and_single_use",
         sql: SCHEMA_V129,
     },
+    Migration {
+        version: 130,
+        name: "role_assignment_scope_key",
+        sql: SCHEMA_V130,
+    },
+    Migration {
+        version: 131,
+        name: "role_assignment_unique_per_scope",
+        sql: SCHEMA_V131,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -1607,6 +1617,7 @@ DEFINE FIELD IF NOT EXISTS request_id ON TABLE federation_login_state \
 
 // -----------------------------------------------------------------------
 // Schema v19 — unique (in, out) indexes on edge tables (CQ-B17)
+// (`has_role` alone moved on: v130 and v131 key it on the resource as well)
 // -----------------------------------------------------------------------
 //
 // Without unique constraints, duplicate edges (e.g. user → role assigned
@@ -2771,8 +2782,8 @@ impl Default for MigrationLease {
 /// (#729, R111W4-05). The runner therefore **refuses to boot**, naming the
 /// version, rather than apply a non-additive migration below the highest
 /// recorded one; an operator resolves that gap by hand. A released build
-/// never leaves such a gap — every migration added since 1.1.0 is additive,
-/// which a unit test over [`MIGRATIONS`] holds — so the refusal is reached only
+/// never leaves such a gap — every migration added since 1.1.0 is additive but
+/// v122 and v131, which a unit test over [`MIGRATIONS`] holds — so the refusal is reached only
 /// by a datastore that ran a branch build. Each pending
 /// migration is applied atomically: the schema DDL and the version-record
 /// `CREATE` are wrapped in a single `BEGIN TRANSACTION … COMMIT TRANSACTION`
@@ -6284,9 +6295,79 @@ DEFINE INDEX IF NOT EXISTS idx_external_token_exchange_replay_expires_at
     ON TABLE external_token_exchange_replay COLUMNS expires_at;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v130 and v131 — one role on several scopes (RS-1)
+// -----------------------------------------------------------------------
+//
+// v19 keyed `has_role` on `(in, out)`, so a subject held a role at most once.
+// The key is now (subject, role, resource): the same role on another resource
+// is another assignment, the same role on the same resource is still refused,
+// and so is a second tenant-wide one.
+//
+// **Why a derived column.** The obvious key, `(in, out, resource_id)`, does
+// not hold: SurrealDB exempts a tuple with a `NONE` in it from uniqueness, so
+// any number of tenant-wide assignments of one role would be accepted
+// (`a_none_in_a_composite_unique_index_is_not_enforced`). `NULLS NOT DISTINCT`
+// covers `NULL` only, SurrealDB 4.0.0 has no partial index, and a `COMPUTED`
+// field cannot be indexed. `scope_key` is the resource id, or `''` for a
+// tenant-wide assignment, and never `NONE`. It is a `VALUE` clause, so the
+// datastore writes it whoever writes the edge: this release, a 1.7 replica
+// still running, the bootstrap transaction.
+//
+// **Why two migrations.** SurrealDB builds an index outside the transaction
+// that defines it, and refuses to combine the definition with a write of the
+// table's rows in one transaction. The order is what keeps a rolling upgrade
+// safe:
+//
+// * v130 defines the column **and** the new index. Existing edges have no key
+//   yet and are exempt. The index is defined here for its side effect as well:
+//   it makes an assignment in flight on an older replica, which read the table
+//   without the column, fail its commit with a write conflict, and be retried
+//   with it. Without that, an edge written during the backfill would keep no
+//   key and stay outside the index.
+// * v131 gives every existing edge its key and removes the old index, in one
+//   transaction.
+//
+// Until v131 commits the old index is in force; from then on the new one is,
+// over every edge. An interruption at any point leaves one of them enforcing,
+// and the next start continues from the first version not recorded. No edge is
+// removed, and nothing but `scope_key` is written.
+//
+// v131 is not additive (#729): it removes an index and writes rows. Applied
+// late it would still be right, but the rule that refuses it is a whitelist and
+// is not bent for one migration.
+const SCHEMA_V130: &str = "\
+DEFINE FIELD IF NOT EXISTS scope_key ON TABLE has_role TYPE option<string>
+    VALUE (resource_id ?? '');
+DEFINE INDEX IF NOT EXISTS idx_has_role_scope_unique ON TABLE has_role
+    FIELDS in, out, scope_key UNIQUE;
+";
+
+const SCHEMA_V131: &str = "\
+UPDATE has_role SET scope_key = (resource_id ?? '') WHERE scope_key = NONE RETURN NONE;
+REMOVE INDEX IF EXISTS idx_has_role_unique ON TABLE has_role;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RS-1 — v130 only adds; v131 writes the derived column and nothing else,
+    /// removes no row, and drops the old index after the backfill.
+    #[test]
+    fn v130_is_additive_and_v131_only_backfills_the_key_and_drops_the_old_index() {
+        assert!(is_additive(SCHEMA_V130));
+        let statements = migration_statements(SCHEMA_V131).expect("readable");
+        assert_eq!(
+            statements,
+            [
+                "UPDATE has_role SET scope_key = (resource_id ?? '') \
+                 WHERE scope_key = NONE RETURN NONE",
+                "REMOVE INDEX IF EXISTS idx_has_role_unique ON TABLE has_role",
+            ]
+        );
+        assert!(!is_additive(SCHEMA_V131));
+    }
 
     /// H-092 — v129 adds two optional fields and one table, `IF NOT EXISTS`,
     /// and restates, rewrites or backfills nothing.
@@ -8777,8 +8858,11 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&129),
-            "v129 is the newest migration (H-092: two optional fields on `federation_config` and \
+            Some(&131),
+            "v131 is the newest migration (RS-1: it writes `has_role.scope_key` on the edges \
+             older than v130 and removes `idx_has_role_unique`; no other column is touched); \
+             v130 was (RS-1: the derived `has_role.scope_key` and the unique index on \
+             (in, out, scope_key), additive); v129 was (H-092: two optional fields on `federation_config` and \
              the `external_token_exchange_replay` table, additive, no backfill); v128 was \
              (U-bundle review: \
              `user.federation_provisioned_at` and `federation_link_invitation.revoked_at`, \
@@ -9148,9 +9232,13 @@ mod tests {
         // v122 is the reviewed exception: widening an assertion needs
         // `OVERWRITE`, and refusing it late is the right answer (see its
         // comment and `the_additive_rule_refuses_exactly_the_reviewed_migrations`).
+        // v131 is the second (RS-1): it backfills the key of v130's index and
+        // removes the index that one replaces.
         let newer: Vec<&Migration> = MIGRATIONS
             .iter()
-            .filter(|m| m.version > NEWEST_RELEASED_BEFORE_1_1_1 && m.version != 122)
+            .filter(|m| {
+                m.version > NEWEST_RELEASED_BEFORE_1_1_1 && ![122, 131].contains(&m.version)
+            })
             .collect();
         assert!(
             newer.iter().any(|m| m.version == 109),
@@ -9169,8 +9257,9 @@ mod tests {
     /// The rule read over the whole list gives the review's classes (#729):
     /// v1 … v14 plain `DEFINE`, the `UPDATE` backfills (24, 41 … 45, 53),
     /// v42's `REMOVE`, and every `OVERWRITE` (15, 16, 23, 46, 48, 52, 67, 81,
-    /// 82, 102, 122) — the twice-overwritten fields among them. Old migrations do
-    /// not change, so this set does not either.
+    /// 82, 102, 122) — the twice-overwritten fields among them — and RS-1's v131,
+    /// an `UPDATE` and a `REMOVE`. Old migrations do not change, so this set
+    /// does not either.
     #[test]
     fn the_additive_rule_refuses_exactly_the_reviewed_migrations() {
         let refused: Vec<u32> = MIGRATIONS
@@ -9182,7 +9271,7 @@ mod tests {
             refused,
             [
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 23, 24, 35, 41, 42, 43, 44,
-                45, 46, 48, 52, 53, 67, 81, 82, 102, 122
+                45, 46, 48, 52, 53, 67, 81, 82, 102, 122, 131
             ]
         );
         // The #704 case stays applicable late.

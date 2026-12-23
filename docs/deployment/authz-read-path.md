@@ -15,8 +15,8 @@ these **sequential** SurrealDB round-trips:
 | # | Operation | Query shape | Plan |
 |---|---|---|---|
 | 0 | Session-revocation check (**REST only**) | `SELECT * FROM session:<jti> WHERE tenant_id = …` | Direct record fetch |
-| 1a | Direct role assignments | `SELECT … FROM has_role WHERE in = user:<subject> AND out.tenant_id = …` | `IndexScan idx_has_role_unique` |
-| 1b | Group-inherited role assignments | `LET $group_records = (SELECT VALUE out FROM member_of WHERE in = user:<subject>); SELECT … FROM has_role WHERE in IN $group_records AND …` | `IndexScan idx_member_of_unique` + `IndexScan idx_has_role_unique` |
+| 1a | Direct role assignments | `SELECT … FROM has_role WHERE in = user:<subject> AND out.tenant_id = …` | `IndexScan idx_has_role_scope_unique` |
+| 1b | Group-inherited role assignments | `LET $group_records = (SELECT VALUE out FROM member_of WHERE in = user:<subject>); SELECT … FROM has_role WHERE in IN $group_records AND …` | `IndexScan idx_member_of_unique` + `IndexScan idx_has_role_scope_unique` |
 | 2 | Resource ancestors | `…->child_of->(resource WHERE tenant_id = …)` recursive walk | Graph traversal (index-free by construction) |
 | 3 | Scope resolution (**only when a scope is requested**) | `SELECT … FROM scope WHERE resource_id = …` | `idx_scope_resource_name` |
 | 4 | Permission grants for every applicable role | `SELECT … FROM grants WHERE in IN $role_records AND out.tenant_id = …` | `IndexScan idx_grants_unique` |

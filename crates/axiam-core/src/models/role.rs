@@ -209,12 +209,12 @@ impl RoleAssignment {
 /// One `has_role` edge seen from the *role's* side: which subject holds the
 /// assignment, and the resource it is scoped to.
 ///
-/// `has_role` carries a `UNIQUE(in, out)` index, so a subject holds a given
-/// role at most once — this is one row per subject, same as listing subject
-/// ids. What it adds is `resource_id`, and that field is not decoration: an
-/// unassign that does not name it deletes the edge whose `resource_id` is
-/// `NONE`, so revoking a resource-scoped grant without it silently deletes
-/// nothing.
+/// An assignment is keyed on (subject, role, resource), so this is one row per
+/// assignment, not per subject: a subject holding the role on two resources is
+/// listed twice (RS-1). `resource_id` is what tells the rows apart, and what an
+/// unassign must name: one that does not name it deletes the edge whose
+/// `resource_id` is `NONE`, so revoking a resource-scoped grant without it
+/// silently deletes nothing.
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct RoleSubjectAssignment {
     /// The user or group holding the assignment.

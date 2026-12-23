@@ -671,63 +671,96 @@ async fn revoking_a_scoped_assignment_needs_the_resource_id_the_listing_now_carr
     );
 }
 
-/// `has_role` is `UNIQUE(in, out)`: a subject holds a given role once, globally
-/// **or** under one resource, never both and never under two resources. Pinned
-/// because it is what makes one row per subject the right shape for the members
-/// table — and because the admin UI has to render the 409 rather than pretend
-/// the second assignment landed.
+/// RS-1: an assignment is keyed on (subject, role, resource). A user, a group
+/// and a service account may each hold one role tenant-wide and on several
+/// resources; the same scope again is a `409` whatever `inherit` says, and an
+/// unassign removes the scope it names and leaves the others.
 #[actix_rt::test]
-async fn a_subject_holds_a_role_at_most_once() {
+async fn a_subject_holds_a_role_once_per_scope() {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
-    let admin = create_user(&db, tenant_id).await;
-    let member = create_user(&db, tenant_id).await;
-    let fx = Fixture {
-        token: mint_token(&auth, admin, tenant_id, org_id),
-    };
     let app = test_app!(db, auth);
-
-    let resource = post_json(
+    let f = inherit_fixture(&app, &db, &auth, org_id, tenant_id).await;
+    let site_2 = post_json(
         &app,
-        &fx,
+        &f.fx,
         "/api/v1/resources",
-        json!({ "name": "ap-south", "resource_type": "region" }),
+        json!({ "name": "site-2", "resource_type": "region" }),
         201,
     )
     .await;
-    let resource_id = resource["id"].as_str().unwrap();
+    let site_1 = json!(f.resource_id);
+    let site_2 = site_2["id"].clone();
 
-    let role = post_json(
-        &app,
-        &fx,
-        "/api/v1/roles",
-        json!({ "name": "reviewer", "description": "d", "is_global": false }),
-        201,
-    )
-    .await;
-    let role_id = role["id"].as_str().unwrap();
+    for (collection, key, subject, held) in [
+        ("users", "user_id", f.member.to_string(), "users"),
+        ("groups", "group_id", f.group_id.clone(), "groups"),
+        (
+            "service-accounts",
+            "service_account_id",
+            f.service_account_id.clone(),
+            "service-accounts",
+        ),
+    ] {
+        let assign = format!("/api/v1/roles/{}/{collection}", f.role_id);
+        let scopes = async || {
+            let mut found: Vec<String> = get_json(&app, &f.fx, &assign)
+                .await
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["resource_id"].to_string())
+                .collect();
+            found.sort();
+            found
+        };
+        let expected = |of: &[&Value]| {
+            let mut e: Vec<String> = of.iter().map(|v| v.to_string()).collect();
+            e.sort();
+            e
+        };
 
-    post_json(
-        &app,
-        &fx,
-        &format!("/api/v1/roles/{role_id}/users"),
-        json!({ "user_id": member }),
-        204,
-    )
-    .await;
-    post_json(
-        &app,
-        &fx,
-        &format!("/api/v1/roles/{role_id}/users"),
-        json!({ "user_id": member, "resource_id": resource_id }),
-        409,
-    )
-    .await;
+        for scope in [&Value::Null, &site_1, &site_2] {
+            let body = json!({ key: subject, "resource_id": scope });
+            post_json(&app, &f.fx, &assign, body, 204).await;
+        }
+        let again = [
+            json!({ key: subject }),
+            json!({ key: subject, "resource_id": site_1 }),
+            json!({ key: subject, "resource_id": site_1, "inherit": false }),
+            json!({ key: subject, "resource_id": site_2, "inherit": true }),
+        ];
+        for body in again {
+            let refused = post_json(&app, &f.fx, &assign, body, 409).await;
+            assert_eq!(refused["error"], "already_exists", "{collection}");
+        }
+        assert_eq!(
+            scopes().await,
+            expected(&[&Value::Null, &site_1, &site_2]),
+            "{collection}"
+        );
+        // The subject's own list has a row per assignment too.
+        let own = get_json(&app, &f.fx, &format!("/api/v1/{held}/{subject}/roles")).await;
+        assert_eq!(own.as_array().unwrap().len(), 3, "{collection}");
 
-    let body = get_json(&app, &fx, &format!("/api/v1/roles/{role_id}/users")).await;
-    let rows = body.as_array().unwrap();
-    assert_eq!(rows.len(), 1, "the refused assignment must not be listed");
-    assert_eq!(rows[0]["resource_id"], Value::Null);
+        for (query, left) in [
+            (
+                format!("?resource_id={}", f.resource_id),
+                expected(&[&Value::Null, &site_2]),
+            ),
+            (String::new(), expected(&[&site_2])),
+            // Nothing tenant-wide is left: naming no resource is not "all".
+            (String::new(), expected(&[&site_2])),
+        ] {
+            let (h, v) = f.fx.bearer();
+            let req = with_csrf(test::TestRequest::delete())
+                .uri(&format!("{assign}/{subject}{query}"))
+                .insert_header((h, v))
+                .to_request();
+            assert_eq!(test::call_service(&app, req).await.status().as_u16(), 204);
+            assert_eq!(scopes().await, left, "{collection}{query}");
+        }
+    }
 }
 
 #[actix_rt::test]
@@ -1175,8 +1208,9 @@ impl AuthzChecker for RecordingAuthzChecker {
     }
 }
 
-/// Changing the flag is unassign-then-assign: `has_role` is `UNIQUE(in, out)`,
-/// so re-assigning with the other value is a 409, not an update. Both halves of
+/// Changing the flag is unassign-then-assign: an assignment is keyed on
+/// (subject, role, resource), so re-assigning it with the other value is a 409,
+/// not an update. Both halves of
 /// the change flush the subject's cached decisions. The flag moves access in
 /// both directions — `false` on an allow narrows it, `false` on a deny widens it
 /// (§2.2 row 10) — and a cached allow that outlived a narrowing change would be

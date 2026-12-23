@@ -300,7 +300,7 @@ async fn duplicate_permission_grant_returns_409() {
 }
 
 /// QUAL-03/D-09: a duplicate has_role RELATE (assigning a role to a user that
-/// already has it) violates the idx_has_role_unique UNIQUE(in,out) index and
+/// already has it) violates the idx_has_role_scope_unique UNIQUE(in,out,scope_key) index and
 /// must return 409, not 500.
 #[actix_rt::test]
 async fn duplicate_role_assignment_returns_409() {

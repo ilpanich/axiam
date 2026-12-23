@@ -5340,6 +5340,59 @@ async fn two_concurrent_role_passes_over_one_network_role_write_one_row() {
     }
 }
 
+/// RS-1: an account may hold one role on several scopes. Two overlapping
+/// passes remove every one of them and record each once, under its own node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_concurrent_role_passes_record_each_scope_of_one_role_once() {
+    let (db, _dir) = setup_serialising_db().await;
+    let tenant_id = Uuid::new_v4();
+    let network = role_granting(&db, tenant_id, "net", "network:join").await;
+    let role_repo = SurrealRoleRepository::new(db.clone());
+    let mut expected = Vec::new();
+    for round in 0..8 {
+        let user = user_due_for_erasure(&db, tenant_id, &format!("racer{round}")).await;
+        let nodes = [None, Some(Uuid::new_v4()), Some(Uuid::new_v4())];
+        for node in nodes {
+            role_repo
+                .assign_to_user(tenant_id, user.id, network, node.into())
+                .await
+                .expect("assign");
+        }
+        let pass = || {
+            let db = db.clone();
+            tokio::spawn(async move {
+                remove_erased_users_roles(
+                    &SurrealRoleRepository::new(db.clone()),
+                    &SurrealPermissionRepository::new(db.clone()),
+                    &SurrealAuditLogRepository::new(db),
+                    None,
+                    tenant_id,
+                    user.id,
+                )
+                .await
+            })
+        };
+        let (a, b) = (pass(), pass());
+        let (a, b) = (a.await.unwrap(), b.await.unwrap());
+        let (a, b) = (a.expect("first pass"), b.expect("second pass"));
+        assert_eq!(a + b, 3, "round {round}: each removal recorded once");
+        expected.extend(nodes);
+        expected.sort();
+        let mut recorded: Vec<Option<Uuid>> = rows_of(&db, tenant_id, "network_role.unassigned")
+            .await
+            .iter()
+            .map(|r| r.resource_id)
+            .collect();
+        recorded.sort();
+        assert_eq!(recorded, expected, "round {round}");
+        let left = role_repo
+            .get_user_role_assignments(tenant_id, user.id)
+            .await
+            .unwrap();
+        assert!(left.is_empty(), "round {round}: {left:?}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // #758 (f) — two recoveries over one store record each owed erasure once
 // ---------------------------------------------------------------------------

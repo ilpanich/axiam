@@ -173,11 +173,25 @@ export function assignErrorMessage(
     : getApiErrorMessage(err, fallback);
 }
 
-/** One non-inheritable assignment of a role, named for a confirmation. */
-export interface NonInheritableAssignment {
+/** One assignment of a role that names a resource, named for a confirmation. */
+export interface ScopedAssignment {
   kind: AssignmentSubjectKind;
   name: string;
   resource_id: string;
+  /** `false`: made to stop at its resource. */
+  inherit: boolean;
+  /** Confined to particular tenants (organization scope only). */
+  tenantRestricted: boolean;
+}
+
+/** What `is_global` would change for a role's current assignments. */
+export interface GlobalWidening {
+  scoped: ScopedAssignment[];
+  /**
+   * Assignments naming no resource. Nothing changes for them inside a tenant;
+   * at organization scope a global role carries them into the tenants.
+   */
+  unscoped: number;
 }
 
 /**
@@ -404,43 +418,51 @@ export const roleService = {
       .then(() => undefined),
 
   /**
-   * The role's non-inheritable assignments, across all three kinds of
-   * principal, read from the server's own listings.
+   * The role's assignments as making it global would affect them, across all
+   * three kinds of principal and every page of each listing.
    *
-   * What making the role global would widen (S-10 item 6, T-285): `is_global`
-   * applies a role everywhere whatever its assignments say, so each of these —
-   * made to stop at its resource — would then reach every resource. The server
-   * does not refuse that change, deliberately; the console asks first.
+   * `is_global` applies a role everywhere whatever its assignments say, so
+   * each scoped one would widen (S-10 item 6, T-285). The server does not
+   * refuse that change, deliberately; the console asks first. Rejects if any
+   * listing fails: a partial count would be a wrong one.
    */
-  nonInheritableAssignments: async (
-    roleId: string
-  ): Promise<NonInheritableAssignment[]> => {
+  assignmentsWidenedByGlobal: async (roleId: string): Promise<GlobalWidening> => {
     const [users, groups, serviceAccounts] = await Promise.all([
       roleService.listUsers(roleId),
       roleService.listGroups(roleId),
       roleService.listServiceAccounts(roleId),
     ]);
-    const stopped = <T extends { resource_id: string | null; inherit?: boolean }>(
-      a: T
-    ): a is T & { resource_id: string } =>
-      a.resource_id !== null && !assignmentInherits(a);
-    return [
-      ...users.filter(stopped).map((a) => ({
+    const rows = [
+      ...users.map((a) => ({
+        ...a,
         kind: "user" as const,
         name: a.user.display_name ?? a.user.username,
-        resource_id: a.resource_id,
       })),
-      ...groups.filter(stopped).map((a) => ({
+      ...groups.map((a) => ({
+        ...a,
         kind: "group" as const,
         name: a.group.name,
-        resource_id: a.resource_id,
       })),
-      ...serviceAccounts.filter(stopped).map((a) => ({
+      ...serviceAccounts.map((a) => ({
+        ...a,
         kind: "service account" as const,
         name: a.service_account.name,
-        resource_id: a.resource_id,
       })),
     ];
+    const scoped = rows.flatMap((a) =>
+      a.resource_id === null
+        ? []
+        : [
+            {
+              kind: a.kind,
+              name: a.name,
+              resource_id: a.resource_id,
+              inherit: assignmentInherits(a),
+              tenantRestricted: Boolean(a.tenant_scope?.length),
+            },
+          ]
+    );
+    return { scoped, unscoped: rows.length - scoped.length };
   },
 
   // ─── Changing `inherit` on an existing assignment ─────────────────────────

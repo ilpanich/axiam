@@ -217,7 +217,7 @@ export function RolesPage() {
     setEditError("");
   }
 
-  // S-10b — see RoleDetailPage: ask before non-inheritable assignments are
+  // S-10b, RS-2 — see RoleDetailPage: ask before scoped assignments are
   // widened to everywhere, and otherwise save exactly as before.
   const makeGlobalGuard = useMakeRoleGlobalGuard();
 

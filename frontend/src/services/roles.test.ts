@@ -213,43 +213,58 @@ describe("roleService.setAssignmentInherit", () => {
 
 // ─── S-10b — what making a role global would widen ────────────────────────────
 
-describe("roleService.nonInheritableAssignments", () => {
-  it("collects the non-inheritable, resource-scoped rows of all three listings", async () => {
+describe("roleService.assignmentsWidenedByGlobal", () => {
+  it("collects the resource-scoped rows of all three listings", async () => {
     apiMock.get.mockImplementation((url: string) => {
       if (url === "/api/v1/roles/r1/users")
         return Promise.resolve(
           res([
             { user: { id: "u1", username: "alice", display_name: "Alice A" }, resource_id: "res1", inherit: false },
-            { user: { id: "u2", username: "bob" }, resource_id: "res1", inherit: true },
-            { user: { id: "u3", username: "carol" }, resource_id: "res2" },
-            { user: { id: "u4", username: "dan" }, resource_id: null, inherit: false },
+            { user: { id: "u2", username: "bob" }, resource_id: "res2", tenant_scope: ["t2"] },
+            { user: { id: "u4", username: "dan" }, resource_id: null },
           ])
         );
       if (url === "/api/v1/roles/r1/groups")
-        return Promise.resolve(res([{ group: { id: "g1", name: "Ops" }, resource_id: "res2", inherit: false }]));
+        return Promise.resolve(res([{ group: { id: "g1", name: "Ops" }, resource_id: "res2", inherit: true }]));
       if (url === "/api/v1/roles/r1/service-accounts")
         return Promise.resolve(
-          res([{ service_account: { id: "sa1", name: "ingest" }, resource_id: "res1", inherit: false }])
+          res([{ service_account: { id: "sa1", name: "ingest" }, resource_id: "res1" }])
         );
       return Promise.reject(new Error(`unexpected GET ${url}`));
     });
-    expect(await roleService.nonInheritableAssignments("r1")).toEqual([
-      { kind: "user", name: "Alice A", resource_id: "res1" },
-      { kind: "group", name: "Ops", resource_id: "res2" },
-      { kind: "service account", name: "ingest", resource_id: "res1" },
-    ]);
+    const row = (kind: string, name: string, resource_id: string, inherit = true, tenantRestricted = false) =>
+      ({ kind, name, resource_id, inherit, tenantRestricted });
+    expect(await roleService.assignmentsWidenedByGlobal("r1")).toEqual({
+      scoped: [
+        row("user", "Alice A", "res1", false),
+        row("user", "bob", "res2", true, true),
+        row("group", "Ops", "res2"),
+        row("service account", "ingest", "res1"),
+      ],
+      unscoped: 1,
+    });
   });
 
-  it("I4 twin: a role whose assignments all cascade has none", async () => {
-    apiMock.get.mockImplementation((url: string) =>
-      Promise.resolve(
-        res(
-          url.endsWith("/users")
-            ? [{ user: { id: "u1", username: "alice" }, resource_id: "res1" }]
-            : []
-        )
-      )
+  it("counts every page of a paginated listing", async () => {
+    apiMock.get.mockImplementation(
+      (url: string, config?: { params?: { offset?: number } }) => {
+        if (!url.endsWith("/users")) return Promise.resolve(res([]));
+        const offset = config?.params?.offset ?? 0;
+        const items = Array.from({ length: offset === 0 ? 200 : 3 }, (_, i) => ({
+          user: { id: `u${offset + i}`, username: `u${offset + i}` },
+          resource_id: "res1",
+        }));
+        return Promise.resolve(res({ items, total: 203, offset, limit: 200 }));
+      }
     );
-    expect(await roleService.nonInheritableAssignments("r1")).toEqual([]);
+    const { scoped } = await roleService.assignmentsWidenedByGlobal("r1");
+    expect(scoped).toHaveLength(203);
+  });
+
+  it("rejects when one listing fails, rather than counting the others", async () => {
+    apiMock.get.mockImplementation((url: string) =>
+      url.endsWith("/groups") ? Promise.reject(new Error("offline")) : Promise.resolve(res([]))
+    );
+    await expect(roleService.assignmentsWidenedByGlobal("r1")).rejects.toThrow("offline");
   });
 });

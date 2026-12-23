@@ -1,29 +1,27 @@
 import { useState } from "react";
 import {
   roleService,
-  type NonInheritableAssignment,
+  type GlobalWidening,
   type Role,
 } from "@/services/roles";
 
 /**
- * S-10b — ask before a role with non-inheritable assignments is made global.
+ * S-10b, RS-2 — ask before a role with scoped assignments is made global.
  *
- * Making a role global widens every assignment of it to every resource, and a
- * non-inheritable one most visibly: it was made to stop at its resource, and
- * afterwards it stops nowhere. That is what `is_global` means, so the server
- * accepts the change (S-10 item 6, T-285's residual); this is the confirmation
- * that names the effect, not a refusal.
+ * Making a role global widens every scoped assignment of it to every resource.
+ * That is what `is_global` means, so the server accepts the change (S-10 item
+ * 6, T-285's residual); this is the confirmation that names the effect, not a
+ * refusal.
  *
  * `guard` runs `proceed` straight away — no read, no dialog, exactly today's
  * save — unless the change moves `is_global` from false to true. Then it reads
- * the role's assignments from the server and asks only if one of them is
- * non-inheritable, or if the read failed (an unanswered question is not a
- * "no").
+ * the role's assignments from the server and asks only if one of them names a
+ * resource, or if the read failed (an unanswered question is not a "no").
  */
 export interface PendingMakeGlobal {
   roleName: string;
   /** `null` when the listings could not be read. */
-  assignments: NonInheritableAssignment[] | null;
+  widening: GlobalWidening | null;
   proceed: () => void;
 }
 
@@ -41,19 +39,19 @@ export function useMakeRoleGlobalGuard() {
       return;
     }
     setChecking(true);
-    let assignments: NonInheritableAssignment[] | null;
+    let widening: GlobalWidening | null;
     try {
-      assignments = await roleService.nonInheritableAssignments(role.id);
+      widening = await roleService.assignmentsWidenedByGlobal(role.id);
     } catch {
-      assignments = null;
+      widening = null;
     } finally {
       setChecking(false);
     }
-    if (assignments !== null && assignments.length === 0) {
+    if (widening !== null && widening.scoped.length === 0) {
       proceed();
       return;
     }
-    setPending({ roleName: role.name, assignments, proceed });
+    setPending({ roleName: role.name, widening, proceed });
   }
 
   function confirm() {

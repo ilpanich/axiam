@@ -11,6 +11,7 @@ vi.mock("@/lib/api", () => ({ default: apiMock }));
 import { RoleDetailPage } from "./RoleDetailPage";
 import { makeClient } from "@/test/renderWithProviders";
 import { setToastDispatch } from "@/hooks/useToast";
+import { useAuthStore } from "@/stores/auth";
 
 const role = {
   id: "r1",
@@ -1377,16 +1378,95 @@ describe("RoleDetailPage — making a role global (S-10b)", () => {
     await toggleGlobalAndSave();
     expect(
       await screen.findByRole("dialog", { name: "Make this role global?" })
-    ).toHaveTextContent(/Could not check whether "Editor" has assignments made to stop/);
+    ).toHaveTextContent(/Could not check the assignments of "Editor", so the number of scoped assignments is unknown\..*Make it global anyway\?/);
     expect(apiMock.put).not.toHaveBeenCalled();
   });
 
-  it("I4 twin: with only cascading assignments, saves at once with no question", async () => {
-    routeGet(
-      defaultData({
-        [URLS.users]: [{ user: users[0], resource_id: "res1" }],
-      })
+  async function question(overrides: Record<string, unknown>) {
+    routeGet(defaultData(overrides));
+    renderPage();
+    await toggleGlobalAndSave();
+    return screen.findByRole("dialog", { name: "Make this role global?" });
+  }
+
+  const nothing = { [URLS.users]: [], [URLS.groups]: [], [URLS.serviceAccounts]: [] };
+
+  afterEach(() => useAuthStore.setState({ user: null, isAuthenticated: false }));
+
+  it("counts cascading scoped assignments of one kind, with no split", async () => {
+    const dialog = await question({
+      ...nothing,
+      [URLS.users]: [
+        { user: users[0], resource_id: "res1" },
+        { user: users[0], resource_id: "res2" },
+        { user: users[0], resource_id: null },
+      ],
+    });
+    expect(dialog).toHaveAccessibleDescription(
+      'Making "Editor" global widens 2 scoped assignments to the whole tenant. ' +
+        "Each then applies to every resource, not only the one it names, because a global role ignores where it is assigned. " +
+        "A deny among its grants would then deny there too. Make it global anyway?"
     );
+    expect(within(dialog).getByRole("button", { name: "Keep it scoped" })).toHaveFocus();
+  });
+
+  it("splits the count when more than one kind is involved", async () => {
+    const dialog = await question({
+      [URLS.users]: [
+        { user: users[0], resource_id: "res1" },
+        { user: users[0], resource_id: "res2" },
+      ],
+      [URLS.groups]: [{ group: groups[0], resource_id: "res1" }],
+      [URLS.serviceAccounts]: [{ service_account: serviceAccounts[0], resource_id: "res2" }],
+    });
+    expect(dialog).toHaveTextContent(
+      "widens 4 scoped assignments to the whole tenant: 2 to users, 1 to a group and 1 to a service account."
+    );
+  });
+
+  it("cancelling leaves the role unchanged", async () => {
+    const dialog = await question({ [URLS.users]: [{ user: users[0], resource_id: "res1" }] });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Keep it scoped" }));
+    expect(await screen.findByRole("dialog", { name: "Edit Role" })).toBeInTheDocument();
+    expect(apiMock.put).not.toHaveBeenCalled();
+  });
+
+  it("stays truthful for an organization-scope role", async () => {
+    useAuthStore.setState({
+      user: {
+        id: "admin",
+        username: "org-admin",
+        email: "o@x.io",
+        permissions: ["*"],
+        tenant_id: "org-tenant",
+        principal_tenant_id: "org-tenant",
+        org_id: "o1",
+        organization_level: true,
+      },
+      activeTenantId: null,
+      isAuthenticated: true,
+      isInitializing: false,
+    });
+    const dialog = await question({
+      [URLS.users]: [
+        { user: users[0], resource_id: "res1", tenant_scope: ["t2"] },
+        { user: users[0], resource_id: null },
+      ],
+      [URLS.groups]: [{ group: groups[0], resource_id: "res2", inherit: false }],
+      [URLS.serviceAccounts]: [],
+    });
+    expect(dialog).toHaveTextContent(
+      "widens 2 scoped assignments to every resource of the organization scope: 1 to a user and 1 to a group."
+    );
+    expect(dialog).toHaveTextContent("An assignment that names a resource is not carried into the tenants.");
+    expect(dialog).toHaveTextContent("Of these, 1 is limited to particular tenants and gains nothing.");
+    expect(dialog).toHaveTextContent("The 1 assignment that names no resource would also start to apply in the tenants.");
+    expect(dialog).toHaveTextContent("applies it at every resource of the organization scope, including");
+    expect(dialog).not.toHaveTextContent(/whole tenant/);
+  });
+
+  it("with no scoped assignment, saves at once with no question", async () => {
+    routeGet(defaultData());
     apiMock.put.mockResolvedValue(res({ ...role, is_global: true }));
     renderPage();
     await toggleGlobalAndSave();

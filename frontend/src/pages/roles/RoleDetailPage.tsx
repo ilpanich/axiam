@@ -929,7 +929,7 @@ export function RoleDetailPage() {
     setEditOpen(true);
   }
 
-  // S-10b — making a role global widens its non-inheritable assignments to
+  // S-10b, RS-2 — making a role global widens its scoped assignments to
   // everywhere; the guard asks first, and otherwise saves exactly as before.
   const makeGlobalGuard = useMakeRoleGlobalGuard();
 

@@ -1164,6 +1164,7 @@ pub async fn get<C: Connection + Clone>(
     responses(
         (status = 200, description = "OAuth2 client updated",
          body = OAuth2ClientResponse),
+        (status = 400, description = "The patch is invalid, or would leave a public client (token_endpoint_auth_method: none) holding client_credentials, token exchange or CIBA; the client is unchanged."),
         (status = 404, description = "OAuth2 client not found"),
         (status = 409, description = "The client was written by another request after this one read it; the patch was validated against the row it read, so nothing is written. Read the client again and retry."),
         (status = 422, description = "The client is managed_by dcr or cimd and the request adds a scope outside the tenant's effective dcr_allowed_scopes (`scope_exceeds_ceiling`), a grant its registration endpoint would refuse (`grant_exceeds_registration_policy`), an allowed_resources entry outside the tenant's external_client_allowed_resources (`resource_exceeds_registration_policy`), or a redirect URI (`redirect_uris`, `post_logout_redirect_uris` or `backchannel_logout_uri`) its registration would refuse: a host outside dcr_allowed_redirect_hosts for a dcr client, or one the tenant's CIMD policy (cimd.trusted_redirect_domains, restrict_same_domain, https or loopback, no fragment) does not admit for a cimd client (`redirect_exceeds_registration_policy`); the message names each, and the client is unchanged. A scope, grant, resource, redirect URI or logout URI the row already holds is not counted. An administrator-managed client is not bounded."),
@@ -1291,6 +1292,17 @@ pub async fn update<C: Connection + Clone>(
                 )));
             }
         }
+    }
+    // H-121 — the rule create applies to a public client, on the method and
+    // grants the client would have after this patch. A patch that touches
+    // neither is left alone, so a row written before this check can still be
+    // edited, and repaired by dropping the grant.
+    if req.grant_types.is_some() || req.token_endpoint_auth_method.is_some() {
+        reject_public_client_grants(
+            req.token_endpoint_auth_method
+                .unwrap_or(stored.token_endpoint_auth_method),
+            req.grant_types.as_deref().unwrap_or(&stored.grant_types),
+        )?;
     }
     if let Some(ref uris) = req.redirect_uris {
         let needs_redirects = req

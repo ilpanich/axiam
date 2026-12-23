@@ -2299,21 +2299,28 @@ async fn admin_put_of_a_grant_registration_would_refuse_is_422_on_dcr_and_cimd_r
         assert_eq!(status, 200, "{managed_by}: {body}");
     }
 
-    // The control: the same body on an administrator's own client.
+    // The control: an administrator's own client is not bounded by the
+    // registration policy. The seeded row is public, so the grant is one a
+    // public client may hold; `client_credentials` is not (H-121).
     let id = seed_managed_client(&db, tenant_id, ManagedBy::Admin, &["openid"]).await;
+    let device = "urn:ietf:params:oauth:grant-type:device_code";
+    let (status, body) = put_client!(
+        app,
+        token,
+        id,
+        serde_json::json!({ "grant_types": ["authorization_code", device] })
+    );
+    assert_eq!(status, 200, "an admin row is not bounded: {body}");
     let (status, body) = put_client!(
         app,
         token,
         id,
         serde_json::json!({ "grant_types": ["authorization_code", "client_credentials"] })
     );
-    assert_eq!(status, 200, "an admin row is not bounded: {body}");
+    assert_eq!(status, 400, "a public client, whoever manages it: {body}");
     assert_eq!(
         stored_grants(&db, tenant_id, &id).await,
-        vec![
-            "authorization_code".to_owned(),
-            "client_credentials".to_owned()
-        ]
+        vec!["authorization_code".to_owned(), device.to_owned()]
     );
 }
 

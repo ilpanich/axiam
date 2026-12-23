@@ -206,6 +206,32 @@ where
         return AuditIngestOutcome::NackDrop;
     }
 
+    // SA-13 / SB-03 at this door too: after the signature and freshness
+    // checks, before anything is written — the nonce included (S1 gate J). A
+    // tenant that could not be read admits nothing either; the dead-letter
+    // queue keeps the message, and its nonce is unspent, so it can be replayed
+    // while it is fresh. A producer gets no reply, so a replayed message
+    // learns nothing from being refused here first.
+    match tenants.admit(tenant_id).await {
+        Ok(()) => {}
+        Err(e @ (AxiamError::TenantSuspended | AxiamError::AuthenticationFailed { .. })) => {
+            warn!(
+                tenant_id = %tenant_id,
+                error = %e,
+                "AuditEventMessage for a suspended or deleted tenant — rejecting"
+            );
+            return AuditIngestOutcome::NackDrop;
+        }
+        Err(e) => {
+            error!(
+                error = %e,
+                tenant_id = %tenant_id,
+                "Could not read the tenant of an audit event — rejecting (dead-letter)"
+            );
+            return AuditIngestOutcome::NackDrop;
+        }
+    }
+
     // NEW-4: durable nonce dedup. Insert-or-conflict; a ReplayDetected
     // conflict means this exact signed message was already consumed. The
     // nonce only needs to outlive the freshness window (issued_at + skew).
@@ -228,29 +254,6 @@ where
                 error = %e,
                 tenant_id = %tenant_id,
                 "Failed to record AuditEventMessage nonce — rejecting (dead-letter, NEW-4)"
-            );
-            return AuditIngestOutcome::NackDrop;
-        }
-    }
-
-    // SA-13 / SB-03 at this door too: after the signature, freshness and
-    // replay checks, before anything is written. A tenant that could not be
-    // read admits nothing either; the dead-letter queue keeps the message.
-    match tenants.admit(tenant_id).await {
-        Ok(()) => {}
-        Err(e @ (AxiamError::TenantSuspended | AxiamError::AuthenticationFailed { .. })) => {
-            warn!(
-                tenant_id = %tenant_id,
-                error = %e,
-                "AuditEventMessage for a suspended or deleted tenant — rejecting"
-            );
-            return AuditIngestOutcome::NackDrop;
-        }
-        Err(e) => {
-            error!(
-                error = %e,
-                tenant_id = %tenant_id,
-                "Could not read the tenant of an audit event — rejecting (dead-letter)"
             );
             return AuditIngestOutcome::NackDrop;
         }

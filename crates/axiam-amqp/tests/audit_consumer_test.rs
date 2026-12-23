@@ -1141,3 +1141,54 @@ async fn an_unreadable_tenant_appends_nothing() {
     );
     assert_eq!(appended, 0);
 }
+
+/// S1 gate J: a tenant that could not be read must not cost the event its
+/// nonce, or the dead-lettered event could never be ingested.
+#[tokio::test]
+async fn an_event_refused_on_an_unreadable_tenant_can_be_replayed() {
+    let db = setup_db().await;
+    let tenant_id = seed_tenant(&db).await;
+    let nonce_repo = SurrealAmqpNonceRepository::new(db.clone());
+    let audit_repo = CountingAuditRepo {
+        count: Mutex::new(0),
+    };
+    let now = Utc::now();
+    let raw = signed_event(
+        tenant_id,
+        Uuid::new_v4(),
+        "User",
+        "Success",
+        "user.login",
+        CURRENT_KEY_VERSION,
+        now,
+        Uuid::new_v4(),
+    );
+    let tenants = SurrealTenantRepository::new(db.clone());
+
+    let refused = process_audit_event(
+        &raw,
+        &audit_repo,
+        MASTER,
+        &nonce_repo,
+        &UnreadableTenants,
+        skew(),
+        now,
+    )
+    .await;
+    assert!(matches!(refused, AuditIngestOutcome::NackDrop));
+    // The same message again, from the dead-letter queue; then a replay of it.
+    for ingested in [true, false] {
+        let outcome = process_audit_event(
+            &raw,
+            &audit_repo,
+            MASTER,
+            &nonce_repo,
+            &tenants,
+            skew(),
+            now,
+        )
+        .await;
+        assert_eq!(matches!(outcome, AuditIngestOutcome::Ack), ingested);
+    }
+    assert_eq!(*audit_repo.count.lock().unwrap(), 1);
+}

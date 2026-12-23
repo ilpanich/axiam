@@ -219,6 +219,7 @@ export function AssignRoleDialog({
           subject={subject}
           disabled={submitting}
           heldScopes={heldScopes}
+          roleIsGlobal={selectedRole?.is_global}
         />
         <AssignmentRedundancyHint
           subject={subject}

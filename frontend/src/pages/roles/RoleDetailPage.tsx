@@ -580,6 +580,7 @@ function AssignGroupDialog({
       <div className="mt-4">
         <ResourceScopePicker
           id="assign-group-scope"
+          roleIsGlobal={roleIsGlobal}
           value={scopeResourceId}
           onChange={setScopeResourceId}
           subject="group"
@@ -747,6 +748,7 @@ function AssignServiceAccountDialog({
       <div className="mt-4">
         <ResourceScopePicker
           id="assign-service-account-scope"
+          roleIsGlobal={roleIsGlobal}
           value={scopeResourceId}
           onChange={setScopeResourceId}
           subject="service account"
@@ -1512,6 +1514,7 @@ export function RoleDetailPage() {
           <div className="flex flex-col gap-4">
             <ResourceScopePicker
               id="assign-user-scope"
+              roleIsGlobal={role.is_global}
               value={assignUserScope}
               onChange={setAssignUserScope}
               subject="user"

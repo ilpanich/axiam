@@ -1568,3 +1568,24 @@ describe("RoleDetailPage — one subject on several scopes (RS-1)", () => {
     }
   );
 });
+
+describe("RoleDetailPage — scope caption of a global role", () => {
+  it.each([
+    ["users", /Assign User/, "user"],
+    ["groups", /Assign Group/, "group"],
+    ["service accounts", /Assign Service Account/, "service account"],
+  ] as const)("is truthful in the %s dialog", async (tab, open, kind) => {
+    routeGet(defaultData({ [URLS.role]: { ...role, is_global: true } }));
+    renderPage();
+    await screen.findByText("Editor");
+    await userEvent.click(screen.getByRole("button", { name: tab }));
+    await userEvent.click(screen.getByRole("button", { name: open }));
+    const dialog = screen.getByRole("dialog");
+    await within(dialog).findByRole("option", { name: /Billing/ });
+    await userEvent.selectOptions(within(dialog).getByLabelText("Scope"), "res1");
+    expect(dialog).toHaveTextContent(
+      `This role is global: the ${kind} gets it on every resource of the tenant, not only the selected one.`
+    );
+    expect(dialog).not.toHaveTextContent(/only under the selected resource/);
+  });
+});

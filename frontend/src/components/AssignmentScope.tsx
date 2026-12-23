@@ -199,6 +199,34 @@ export interface ResourceScopePickerProps {
    * unscoped one). They stay listed, marked and not choosable.
    */
   heldScopes?: ReadonlySet<string | null>;
+  /** A global role is not confined by the resource picked here. */
+  roleIsGlobal?: boolean;
+}
+
+/**
+ * What the choice in the scope picker does. For a global role the engine
+ * ignores the resource, with one difference at organization scope: only an
+ * assignment naming none carries into the other tenants.
+ */
+function scopeHelp(
+  subject: string,
+  resourceId: string,
+  roleIsGlobal: boolean,
+  organizationScope: boolean,
+): string {
+  if (!roleIsGlobal) {
+    return resourceId
+      ? `The ${subject} gets this role only under the selected resource and its descendants.`
+      : `The ${subject} gets this role everywhere in the tenant.`;
+  }
+  if (organizationScope) {
+    return resourceId
+      ? `This role is global: the ${subject} gets it on every resource of the organization scope, not only the selected one. Naming a resource keeps it from carrying into the tenants.`
+      : `This role is global: the ${subject} gets it on every resource, in every tenant of the organization or only in those selected below.`;
+  }
+  return resourceId
+    ? `This role is global: the ${subject} gets it on every resource of the tenant, not only the selected one.`
+    : `The ${subject} gets this role everywhere in the tenant.`;
 }
 
 /**
@@ -214,6 +242,7 @@ export function ResourceScopePicker({
   subject,
   disabled,
   heldScopes,
+  roleIsGlobal = false,
 }: ResourceScopePickerProps) {
   const organizationScope = useIsOrganizationScope();
   const { resources } = useResourceNames();
@@ -252,9 +281,7 @@ export function ResourceScopePicker({
         ))}
       </select>
       <p className="text-xs text-muted-foreground">
-        {value
-          ? `The ${subject} gets this role only under the selected resource and its descendants.`
-          : `The ${subject} gets this role everywhere in the tenant.`}
+        {scopeHelp(subject, value, roleIsGlobal, organizationScope)}
       </p>
     </div>
   );

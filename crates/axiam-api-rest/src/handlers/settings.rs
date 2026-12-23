@@ -324,6 +324,30 @@ async fn reconcile_tenant_overrides<C: Connection + Clone>(
     }
 }
 
+/// Refuse turning `cimd.allow_http` on (`turning_on`, as below for SSF) on a
+/// server that was not started with the operator's flag (H-099). A stored
+/// `true` may be written again unchanged, so it blocks no other change; it has
+/// no effect until the flag is set.
+fn refuse_cimd_http_without_operator_flag<C: Connection + Clone>(
+    state: &AppState<C>,
+    turning_on: bool,
+) -> Result<(), AxiamApiError> {
+    if turning_on && !state.oauth2.cimd_cache.operator_allows_http() {
+        tracing::warn!(
+            "refused a settings write turning cimd.allow_http on: {} is not set",
+            axiam_oauth2::cimd::ALLOW_HTTP_ENV
+        );
+        return Err(AxiamApiError(AxiamError::Validation {
+            message: format!(
+                "cimd.allow_http: this server fetches client ID metadata documents over https \
+                 only; the operator must set {} to true first",
+                axiam_oauth2::cimd::ALLOW_HTTP_ENV
+            ),
+        }));
+    }
+    Ok(())
+}
+
 // -----------------------------------------------------------------------
 // D-55: SSF requires per-tenant issuers in a multi-tenant deployment
 // -----------------------------------------------------------------------
@@ -426,7 +450,8 @@ pub async fn get_org_settings<C: Connection + Clone>(
          description = "Settings are internally inconsistent, enable OPAQUE \
                         on a server holding no OPAQUE keys, or turn ssf_enabled on \
                         while the deployment holds more than one tenant and serves \
-                        no per-tenant issuers (D-55)"),
+                        no per-tenant issuers (D-55), or turn cimd.allow_http on \
+                        without AXIAM__OAUTH2__CIMD_ALLOW_HTTP"),
         (status = 409,
          description = "opaque_mode `required` would coexist with an enabled \
                         directory (LDAP / Active Directory); or a tenant's \
@@ -510,12 +535,11 @@ pub async fn set_org_settings<C: Connection + Clone>(
 
     // D-55: turning SSF on while the deployment's tenants would share one
     // issuer is refused, before anything is written.
-    let ssf_was_on = state
-        .settings_repo
-        .get_org_settings(org_id)
-        .await
-        .is_ok_and(|current| current.oidc.ssf_enabled);
+    let current = state.settings_repo.get_org_settings(org_id).await;
+    let ssf_was_on = current.as_ref().is_ok_and(|c| c.oidc.ssf_enabled);
     refuse_ssf_while_issuer_shared(&state, input.ssf_enabled && !ssf_was_on).await?;
+    let http_was_on = current.as_ref().is_ok_and(|c| c.oidc.cimd.allow_http);
+    refuse_cimd_http_without_operator_flag(&state, input.cimd.allow_http && !http_was_on)?;
 
     let settings = match opaque_claims {
         Some(claims) => {
@@ -589,7 +613,8 @@ pub async fn get_tenant_settings<C: Connection + Clone>(
                                       enables OPAQUE on a server holding no \
                                       OPAQUE keys, or turns ssf_enabled on while \
                                       the deployment's tenants share one issuer \
-                                      (D-55)"),
+                                      (D-55), or turns cimd.allow_http on without \
+                                      AXIAM__OAUTH2__CIMD_ALLOW_HTTP"),
         (status = 409,
          description = "opaque_mode `required` would coexist with an enabled \
                         directory (LDAP / Active Directory); or a tenant's \
@@ -638,6 +663,14 @@ pub async fn set_tenant_settings<C: Connection + Clone>(
             .await
             .is_ok_and(|current| current.oidc.ssf_enabled);
         refuse_ssf_while_issuer_shared(&state, !was_on).await?;
+    }
+    if overrides.cimd.as_ref().is_some_and(|c| c.allow_http) {
+        let was_on = state
+            .settings_repo
+            .get_effective_settings(user.org_id, user.tenant_id)
+            .await
+            .is_ok_and(|current| current.oidc.cimd.allow_http);
+        refuse_cimd_http_without_operator_flag(&state, !was_on)?;
     }
 
     // G-3: an effective `required` and an enabled directory never coexist. The
@@ -805,6 +838,14 @@ pub async fn set_tenant_override<C: Connection + Clone>(
             .await
             .is_ok_and(|current| current.oidc.ssf_enabled);
         refuse_ssf_while_issuer_shared(&state, !was_on).await?;
+    }
+    if overrides.cimd.as_ref().is_some_and(|c| c.allow_http) {
+        let was_on = state
+            .settings_repo
+            .get_effective_settings(user.org_id, tenant_id)
+            .await
+            .is_ok_and(|current| current.oidc.cimd.allow_http);
+        refuse_cimd_http_without_operator_flag(&state, !was_on)?;
     }
     // G-3: an effective `required` and an enabled directory never coexist,
     // whichever layer made it `required`. The claim is read before the

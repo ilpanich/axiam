@@ -1556,6 +1556,16 @@ recorded status and restores `Active`, as every cancel did.
   Compose files publish SurrealDB, RabbitMQ and dev Vault on `127.0.0.1` only.
   `TRUSTED_PROXIES` is documented next to `TRUSTED_HOPS` in the ConfigMap.
 
+## Plaintext client ID metadata documents
+
+`AXIAM__OAUTH2__CIMD_ALLOW_HTTP` — default **`false`**. Client ID metadata
+documents are fetched over `https` only unless this is `true` **and** the
+tenant's `cimd.allow_http` is on. Development only: with both on, the first hop
+may also resolve to a private or loopback address. **Upgrade note:** a tenant
+that already stores `cimd.allow_http: true` stops fetching over `http` until the
+variable is set. See
+[client ID metadata documents](../admin/client-id-metadata-documents.md#cimdallow_http-does-more-than-its-name-says).
+
 ## Access-token type (`typ: at+jwt`) and upgrading
 
 Every access token AXIAM mints carries the JOSE header `typ: at+jwt`

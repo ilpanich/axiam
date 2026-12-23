@@ -3493,7 +3493,8 @@ where
             oauth2_jwks_cache_config: config.oauth2.clone(),
             // T21.5 — built once here, cloned into every worker with the
             // rest of `AppState`; see `OAuth2State::cimd_cache`.
-            cimd_cache: axiam_oauth2::cimd::ClientMetadataCache::new(),
+            cimd_cache: axiam_oauth2::cimd::ClientMetadataCache::new()
+                .with_operator_http(config.oauth2.cimd_allow_http),
         },
         federation: bundles::FederationState {
             federation_config_repo: federation_config_repo.clone(),
@@ -4189,6 +4190,15 @@ mod tests {
             .expect("build")
             .try_deserialize()
             .expect("deserialize")
+    }
+
+    /// H-099: plaintext client ID metadata documents are off unless the
+    /// operator says otherwise.
+    #[test]
+    fn the_cimd_http_flag_is_off_unless_set() {
+        assert!(!config_from(&[]).oauth2.cimd_allow_http);
+        let on = config_from(&[(axiam_oauth2::cimd::ALLOW_HTTP_ENV, "true")]);
+        assert!(on.oauth2.cimd_allow_http);
     }
 
     /// #639: `AXIAM__RATE_LIMIT__BC_AUTHORIZE_PER_HINT` is read into the hint

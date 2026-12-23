@@ -305,10 +305,13 @@ macro_rules! test_app {
         test::init_service(
             App::new()
                 .app_data(web::Data::new(auth.clone()))
-                .app_data(web::Data::new(AppState::for_test(
-                    $f.db.clone(),
-                    auth.clone(),
-                )))
+                .app_data(web::Data::new({
+                    // The loopback publisher needs the operator's flag (H-099).
+                    let mut state = AppState::for_test($f.db.clone(), auth.clone());
+                    state.oauth2.cimd_cache =
+                        axiam_oauth2::cimd::ClientMetadataCache::new().with_operator_http(true);
+                    state
+                }))
                 .app_data(web::Data::new(
                     Arc::new(AllowAllAuthzChecker) as Arc<dyn AuthzChecker>
                 ))

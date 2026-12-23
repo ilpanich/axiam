@@ -95,7 +95,7 @@ cannot be saved from any of the three.
 | Field | Default | What it does |
 | --- | --- | --- |
 | `cimd.enabled` | `false` | Whether a URL-shaped `client_id` is resolved at all. |
-| `cimd.allow_http` | `false` | Permit an `http://` `client_id` and an `http://` fetch. **Development only** — see the warning below. |
+| `cimd.allow_http` | `false` | Permit an `http://` `client_id` and an `http://` fetch. **Development only**, and without effect unless the server sets `AXIAM__OAUTH2__CIMD_ALLOW_HTTP=true` — see below. |
 | `cimd.trusted_client_id_domains` | `[]` | Hosts whose documents this tenant will fetch, as globs. An empty list resolves nothing, and enabling CIMD with an empty list is **refused**. |
 | `cimd.trusted_redirect_domains` | `[]` | Hosts a document's `redirect_uris` may point at, as globs. The loopback hosts are **always** allowed, so an empty list means "loopback only" — which is the desktop MCP profile. |
 | `cimd.restrict_same_domain` | `true` | Require every redirect host to equal the `client_id`'s host. **Turn this off for desktop clients** — see [The two profiles](#the-two-profiles). |
@@ -341,11 +341,18 @@ client stops working, which is what a withdrawn document should mean.
 
 ### `cimd.allow_http` does more than its name says
 
-AXIAM's SSRF guard couples the scheme rule to the address rule — it is the same
-seam that lets an integration test point a fetch at a loopback mock server — so
-a tenant that allows `http` **also allows the first hop to resolve to a private
-address**. Redirect hops are still validated strictly. Use it on a development
-deployment and nowhere else.
+It takes two switches. The tenant's `cimd.allow_http` has no effect unless the
+server also sets the environment variable `AXIAM__OAUTH2__CIMD_ALLOW_HTTP=true`
+(default `false`). Without it the fetch is `https` only, the address rules are
+the strict ones, and a settings write that turns `allow_http` on is refused with
+a `400`. A value stored before stays readable and does not block other changes.
+
+Where both are on, AXIAM's SSRF guard couples the scheme rule to the address
+rule — it is the same seam that lets an integration test point a fetch at a
+loopback mock server — so **the first hop may also resolve to a private or
+loopback address**. Cloud metadata endpoints (`169.254.169.254` among them) stay
+refused, and redirect hops are still validated strictly. Use it on a
+development deployment and nowhere else.
 
 ---
 

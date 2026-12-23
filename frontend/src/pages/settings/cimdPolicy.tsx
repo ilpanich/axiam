@@ -176,12 +176,12 @@ export function CimdPolicyFields({
         description={
           <>
             <strong>Development only, and it does more than its name says.</strong>{" "}
-            The shared SSRF guard couples the scheme rule to the address rule, so
-            a tenant that allows <code>http</code> also allows the first hop to
-            resolve to a private address. A public deployment that sets this has
-            removed the control that makes <code>169.254.169.254</code>{" "}
-            unreachable. Redirect hops stay strictly validated whatever this
-            says.
+            It has effect only where the server also sets{" "}
+            <code>AXIAM__OAUTH2__CIMD_ALLOW_HTTP</code>. The shared SSRF guard
+            couples the scheme rule to the address rule, so allowing{" "}
+            <code>http</code> also allows the first hop to resolve to a private
+            address. Cloud metadata endpoints and redirect hops stay strictly
+            validated whatever this says.
           </>
         }
       />

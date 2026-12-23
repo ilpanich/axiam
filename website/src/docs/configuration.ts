@@ -359,6 +359,11 @@ export const CONFIGURATION_PAGES: DocPage[] = [
             "300",
           ],
           [
+            "AXIAM__OAUTH2__CIMD_ALLOW_HTTP",
+            "Operator switch for plaintext client ID metadata documents. Default `false`: they are fetched over `https` only, whatever a tenant's stored `cimd.allow_http` says, and a settings write turning it on is refused. Set `true` on a development deployment only: with both on, the first hop may also resolve to a private or loopback address (cloud metadata endpoints stay refused).",
+            "false",
+          ],
+          [
             "AXIAM__AUTH__ALLOW_MISSING_AUD_AS_USER",
             "Compatibility switch — treat a token with no audience claim as a user token. Default `false`: such a token is refused with a `401`. Enabled only by `true`, `1` or `yes` (any case); `false`, `0`, `no`, `off` and also `on` leave it off. Like every `AXIAM__*` boolean, any other value — empty, padded with whitespace, a typo — stops the server at startup with a configuration error.",
             "false",

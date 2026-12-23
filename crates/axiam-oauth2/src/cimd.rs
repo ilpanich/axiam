@@ -52,7 +52,7 @@
 //! | Which hosts may be fetched at all | `CimdPolicy::trusted_client_id_domains`, empty refused at the settings layer |
 //! | Private/loopback addresses, IPv4-mapped IPv6, DNS rebinding | `axiam_pki::ssrf` (SEC-054, SEC-094): resolve, canonicalise, validate, **pin** |
 //! | Redirect following | the same guard: automatic redirects off, every hop re-validated, `MAX_HOPS` |
-//! | Plaintext `http` | the same guard, plus [`CimdPolicy::allow_http`] |
+//! | Plaintext `http` | the same guard, plus [`CimdPolicy::allow_http`] and [`ALLOW_HTTP_ENV`] |
 //! | Response size | `CimdPolicy::max_metadata_bytes`, applied as a **streaming** cap |
 //! | Request time | the guard's per-request client timeout |
 //! | How often a fetch may repeat | `CimdPolicy::min_cache_secs` |
@@ -177,6 +177,10 @@ impl std::error::Error for CimdError {}
 // The `client_id` URL
 // ---------------------------------------------------------------------------
 
+/// The server environment variable without which `cimd.allow_http` has no
+/// effect (H-099). Read into [`crate::jwks_cache::JwksCacheConfig`].
+pub const ALLOW_HTTP_ENV: &str = "AXIAM__OAUTH2__CIMD_ALLOW_HTTP";
+
 /// Whether a `client_id` is shaped like an absolute URL at all.
 ///
 /// **The whole of I1's cost.** This runs on every authorization, PAR and token
@@ -203,8 +207,9 @@ pub fn looks_like_url(client_id: &str) -> bool {
 /// Keycloak's list, which the plan names as the reference behaviour, plus one
 /// of AXIAM's own:
 ///
-/// * **`https` only**, unless the tenant set `cimd.allow_http`. The document
-///   *is* the registration; over plaintext it is rewritable in transit by
+/// * **`https` only**, unless the tenant set `cimd.allow_http` *and* the
+///   operator set [`ALLOW_HTTP_ENV`] (the caller passes the combined value).
+///   The document *is* the registration; over plaintext it is rewritable in transit by
 ///   anybody on the path, who would then be choosing this client's redirect
 ///   URIs.
 /// * **A path is required.** `https://example.com` identifies a *host*, and a
@@ -237,8 +242,8 @@ pub fn validate_client_id_url(client_id: &str, policy: &CimdPolicy) -> Result<Ur
         "http" if policy.allow_http => {}
         "http" => {
             return Err(refuse(
-                "http is permitted only when the tenant sets cimd.allow_http, which is a \
-                 development posture",
+                "http is permitted only when the tenant sets cimd.allow_http and the server \
+                 sets AXIAM__OAUTH2__CIMD_ALLOW_HTTP, which is a development posture",
             ));
         }
         other => return Err(refuse(&format!("scheme {other:?} is not https"))),
@@ -693,13 +698,50 @@ pub struct CachedDocument {
 ///
 /// Per process, not per worker: it lives in `AppState` and is cloned (an `Arc`
 /// clone) into every actix worker, exactly as the JWKS cache is.
+///
+/// It also carries the operator's veto over plaintext (H-099): a tenant's
+/// `cimd.allow_http` has effect only where the server was started with
+/// [`ALLOW_HTTP_ENV`] on. Off unless [`Self::with_operator_http`] says so.
 #[derive(Clone, Default)]
-pub struct ClientMetadataCache(Arc<RwLock<HashMap<(Uuid, String), CachedDocument>>>);
+pub struct ClientMetadataCache(Arc<RwLock<HashMap<(Uuid, String), CachedDocument>>>, bool);
 
 impl ClientMetadataCache {
-    /// A new, empty cache.
+    /// A new, empty cache, fetching over `https` only.
     pub fn new() -> Self {
-        Self(Arc::new(RwLock::new(HashMap::new())))
+        Self::default()
+    }
+
+    /// Set whether the operator permits plaintext fetches ([`ALLOW_HTTP_ENV`]).
+    #[must_use]
+    pub fn with_operator_http(mut self, allowed: bool) -> Self {
+        self.1 = allowed;
+        self
+    }
+
+    /// Whether the operator permits plaintext fetches.
+    pub fn operator_allows_http(&self) -> bool {
+        self.1
+    }
+
+    /// `policy` as this server will apply it: `allow_http` only where the
+    /// operator permits it too.
+    fn effective(&self, policy: &CimdPolicy) -> CimdPolicy {
+        if policy.allow_http && !self.1 {
+            // Once: a request path an unauthenticated caller drives must not be
+            // a log-flooding primitive.
+            static IGNORED: std::sync::Once = std::sync::Once::new();
+            IGNORED.call_once(|| {
+                tracing::warn!(
+                    "a tenant's cimd.allow_http is stored as true but ignored: client ID \
+                     metadata documents are fetched over https only unless {ALLOW_HTTP_ENV} \
+                     is set to true"
+                );
+            });
+        }
+        CimdPolicy {
+            allow_http: policy.allow_http && self.1,
+            ..policy.clone()
+        }
     }
 
     /// Return the document for `client_id`, fetching it if the cache has
@@ -727,6 +769,13 @@ impl ClientMetadataCache {
             {
                 return Ok(entry.document.clone());
             }
+        }
+
+        let policy = &self.effective(policy);
+        if client_id.scheme() != "https" && !policy.allow_http {
+            return Err(CimdError::Fetch(format!(
+                "plaintext fetches need both cimd.allow_http and {ALLOW_HTTP_ENV}"
+            )));
         }
 
         match fetch_document(client_id, policy).await {
@@ -834,11 +883,11 @@ async fn fetch_document(
     policy: &CimdPolicy,
 ) -> Result<(ClientMetadataDocument, u64), CimdError> {
     // `allow_private` is the guard's test/development seam and is tied here to
-    // `cimd.allow_http`, because the guard refuses a plaintext scheme on the
-    // same flag that admits a private address. That coupling is stated on
-    // `CimdPolicy::allow_http` and in the operator documentation: a deployment
-    // that allows http has also stopped refusing 169.254.169.254 on the first
-    // hop. Redirect hops are validated strictly regardless.
+    // `cimd.allow_http` (already combined with the operator's flag by the
+    // caller): the guard ties plaintext and private addresses to one flag, so
+    // where both are on, the first hop may also resolve to a private or
+    // loopback address. Cloud metadata endpoints stay refused (SA-42), and
+    // redirect hops are validated strictly regardless.
     let response =
         axiam_federation::ssrf::guarded_fetch(client_id.as_str(), policy.allow_http, |c, u| {
             c.get(u).header(reqwest::header::ACCEPT, "application/json")
@@ -954,7 +1003,7 @@ pub async fn resolve(
     if !policy.cimd.enabled {
         return Err(CimdError::Disabled);
     }
-    let url = validate_client_id_url(client_id, &policy.cimd)?;
+    let url = validate_client_id_url(client_id, &cache.effective(&policy.cimd))?;
     let document = cache.get_or_fetch(tenant_id, &url, &policy.cimd).await?;
     validate(tenant_id, &url, &document, policy)
 }
@@ -1399,6 +1448,11 @@ mod tests {
 
     // --- the cache and its bounds ------------------------------------------
 
+    /// A cache on a server whose operator permits plaintext.
+    fn operator_cache() -> ClientMetadataCache {
+        ClientMetadataCache::new().with_operator_http(true)
+    }
+
     /// Serve a document from a loopback mock server, which needs
     /// `allow_http` — the same seam every SSRF-guarded fetch's tests use.
     fn loopback_policy(server: &MockServer) -> CimdPolicy {
@@ -1429,6 +1483,34 @@ mod tests {
             .await;
     }
 
+    /// H-099 — a tenant's `allow_http` alone opens nothing: without the
+    /// operator's flag the publisher is never contacted over plaintext.
+    #[tokio::test]
+    async fn allow_http_without_the_operator_flag_fetches_nothing_over_http() {
+        let server = MockServer::start().await;
+        let policy = loopback_policy(&server);
+        let id = format!("{}/mcp.json", server.uri());
+        serve(&server, vscode_document(&id), None).await;
+
+        let err = resolve(
+            &ClientMetadataCache::new(),
+            Uuid::new_v4(),
+            &id,
+            &oidc_policy(policy.clone()),
+        )
+        .await
+        .expect_err("refused");
+        assert!(matches!(err, CimdError::UnusableClientId(_)), "got {err:?}");
+
+        // Nor through the cache's own entry point.
+        let url = Url::parse(&id).expect("parses");
+        ClientMetadataCache::new()
+            .get_or_fetch(Uuid::new_v4(), &url, &policy)
+            .await
+            .expect_err("refused");
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn a_document_is_fetched_cached_and_refreshed_after_its_ttl() {
         let server = MockServer::start().await;
@@ -1436,7 +1518,7 @@ mod tests {
         let id = format!("{}/mcp.json", server.uri());
         serve(&server, vscode_document(&id), Some("max-age=600")).await;
 
-        let cache = ClientMetadataCache::new();
+        let cache = operator_cache();
         let tenant = Uuid::new_v4();
         let url = Url::parse(&id).unwrap();
 
@@ -1503,7 +1585,7 @@ mod tests {
         let server = MockServer::start().await;
         let tenant = Uuid::new_v4();
         let policy = loopback_policy(&server);
-        let cache = ClientMetadataCache::new();
+        let cache = operator_cache();
 
         let url_of = |n: &str| {
             let id = format!("{}/{n}.json", server.uri());
@@ -1581,14 +1663,14 @@ mod tests {
             max_cache_secs: 1_000,
             ..loopback_policy(&server)
         };
-        let cache = ClientMetadataCache::new();
+        let cache = operator_cache();
         cache.get_or_fetch(tenant, &url, &policy).await.unwrap();
         assert_eq!(cache.ttl_for_test(tenant, &id).await, Some(300));
 
         // Far too long → the tenant's ceiling.
         server.reset().await;
         serve(&server, vscode_document(&id), Some("max-age=99999999")).await;
-        let cache = ClientMetadataCache::new();
+        let cache = operator_cache();
         cache.get_or_fetch(tenant, &url, &policy).await.unwrap();
         assert_eq!(cache.ttl_for_test(tenant, &id).await, Some(1_000));
 
@@ -1596,7 +1678,7 @@ mod tests {
         for header in [None, Some("no-store"), Some("no-cache, must-revalidate")] {
             server.reset().await;
             serve(&server, vscode_document(&id), header).await;
-            let cache = ClientMetadataCache::new();
+            let cache = operator_cache();
             cache.get_or_fetch(tenant, &url, &policy).await.unwrap();
             assert_eq!(
                 cache.ttl_for_test(tenant, &id).await,
@@ -1618,7 +1700,7 @@ mod tests {
             max_metadata_bytes: 5_000,
             ..loopback_policy(&server)
         };
-        let err = ClientMetadataCache::new()
+        let err = operator_cache()
             .get_or_fetch(Uuid::new_v4(), &Url::parse(&id).unwrap(), &policy)
             .await
             .expect_err("refused");
@@ -1639,7 +1721,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let err = ClientMetadataCache::new()
+        let err = operator_cache()
             .get_or_fetch(
                 Uuid::new_v4(),
                 &Url::parse(&id).unwrap(),
@@ -1660,7 +1742,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let err = ClientMetadataCache::new()
+        let err = operator_cache()
             .get_or_fetch(
                 Uuid::new_v4(),
                 &Url::parse(&id).unwrap(),
@@ -1687,7 +1769,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let err = ClientMetadataCache::new()
+        let err = operator_cache()
             .get_or_fetch(
                 Uuid::new_v4(),
                 &Url::parse(&id).unwrap(),
@@ -1705,7 +1787,7 @@ mod tests {
         let id = format!("{}/mcp.json", server.uri());
         serve(&server, vscode_document(&id), Some("max-age=300")).await;
 
-        let cache = ClientMetadataCache::new();
+        let cache = operator_cache();
         let tenant = Uuid::new_v4();
         let url = Url::parse(&id).unwrap();
         cache.get_or_fetch(tenant, &url, &policy).await.unwrap();
@@ -1741,7 +1823,7 @@ mod tests {
             enabled: false,
             ..loopback_policy(&server)
         });
-        let err = resolve(&ClientMetadataCache::new(), Uuid::new_v4(), &id, &policy)
+        let err = resolve(&operator_cache(), Uuid::new_v4(), &id, &policy)
             .await
             .expect_err("refused");
         assert_eq!(err, CimdError::Disabled);
@@ -1763,7 +1845,7 @@ mod tests {
 
         let policy = oidc_policy(loopback_policy(&server));
         let tenant = Uuid::new_v4();
-        let validated = resolve(&ClientMetadataCache::new(), tenant, &id, &policy)
+        let validated = resolve(&operator_cache(), tenant, &id, &policy)
             .await
             .expect("admitted");
         assert_eq!(validated.create.tenant_id, tenant);

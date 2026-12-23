@@ -119,8 +119,8 @@ channels:
   axiam.audit.events:
     description: >-
       Inbound audit events from external services (queue: `axiam.audit.events`,
-      durable). Consumed by AXIAM; poison messages route to
-      `axiam.audit.events.dlq` (CQ-B05).
+      durable). Consumed by AXIAM; poison messages, and events for a suspended,
+      deleted or unreadable tenant, route to `axiam.audit.events.dlq` (CQ-B05).
     bindings:
       amqp:
         is: queue

@@ -2407,6 +2407,8 @@ where
         let amqp_audit_repo = audit_repo.clone();
         let audit_nonce_repo = amqp_nonce_repo.clone();
         let audit_signing_key = amqp_signing_key.clone();
+        // A suspended or deleted tenant's audit events are refused.
+        let audit_tenant_repo = tenant_repo.clone();
         let died = fatal_stop.clone();
         tokio::spawn(async move {
             axiam_amqp::audit_consumer::start_audit_consumer(
@@ -2414,6 +2416,7 @@ where
                 amqp_audit_repo,
                 audit_signing_key,
                 audit_nonce_repo,
+                audit_tenant_repo,
                 amqp_replay_skew,
             )
             .await;

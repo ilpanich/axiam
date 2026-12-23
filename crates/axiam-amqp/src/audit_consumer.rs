@@ -4,6 +4,7 @@ use axiam_core::error::AxiamError;
 use axiam_core::models::audit::{
     ActorType, AuditOutcome, CreateAuditLogEntry, is_valid_audit_action, reserved_action_namespace,
 };
+use axiam_core::models::tenant::TenantAdmission;
 use axiam_core::repository::{AmqpNonceRepository, AuditLogRepository};
 use chrono::Utc;
 use futures_lite::StreamExt;
@@ -88,7 +89,8 @@ pub enum AuditIngestOutcome {
     /// payload, unsigned/invalid signature, key_version below the minimum,
     /// stale/future `issued_at`, an action in a namespace the server reserves
     /// for its control records (`tenants.*`, `gdpr.*`; R101W3-03), a replayed
-    /// nonce, a nonce-store error, an unknown `actor_type`/`outcome`, or a
+    /// nonce, a nonce-store error, a tenant that does not admit its principals
+    /// or could not be read, an unknown `actor_type`/`outcome`, or a
     /// persistence failure. Every one of these is the same `requeue: false`
     /// nack.
     NackDrop,
@@ -105,17 +107,23 @@ pub enum AuditIngestOutcome {
 /// [`AuditIngestOutcome::NackDrop`], matching the original `nack(requeue:
 /// false)` branches exactly; the sole success path returns
 /// [`AuditIngestOutcome::Ack`] after the append succeeds.
-pub async fn process_audit_event<A, N>(
+///
+/// `tenants` answers whether the event's tenant still admits its principals,
+/// as for an authorization request: a suspended or deleted tenant appends
+/// nothing. There is no caller to answer, so the refusal is a dead-letter.
+pub async fn process_audit_event<A, N, T>(
     raw: &[u8],
     audit_repo: &A,
     master_signing_key: &[u8],
     nonce_repo: &N,
+    tenants: &T,
     replay_skew: chrono::Duration,
     now: chrono::DateTime<Utc>,
 ) -> AuditIngestOutcome
 where
     A: AuditLogRepository,
     N: AmqpNonceRepository,
+    T: TenantAdmission + ?Sized,
 {
     let mut msg: AuditEventMessage = match serde_json::from_slice(raw) {
         Ok(m) => m,
@@ -225,6 +233,29 @@ where
         }
     }
 
+    // SA-13 / SB-03 at this door too: after the signature, freshness and
+    // replay checks, before anything is written. A tenant that could not be
+    // read admits nothing either; the dead-letter queue keeps the message.
+    match tenants.admit(tenant_id).await {
+        Ok(()) => {}
+        Err(e @ (AxiamError::TenantSuspended | AxiamError::AuthenticationFailed { .. })) => {
+            warn!(
+                tenant_id = %tenant_id,
+                error = %e,
+                "AuditEventMessage for a suspended or deleted tenant — rejecting"
+            );
+            return AuditIngestOutcome::NackDrop;
+        }
+        Err(e) => {
+            error!(
+                error = %e,
+                tenant_id = %tenant_id,
+                "Could not read the tenant of an audit event — rejecting (dead-letter)"
+            );
+            return AuditIngestOutcome::NackDrop;
+        }
+    }
+
     let actor_type = match parse_actor_type(&msg.actor_type) {
         Some(t) => t,
         None => {
@@ -286,15 +317,20 @@ where
 /// [`MIN_ACCEPTED_KEY_VERSION`], its `issued_at` is outside the ±`replay_skew`
 /// freshness window, or its `nonce` has already been consumed (a duplicate in
 /// the durable `nonce_repo` store is a replay). There is no v1 grace path.
-pub async fn start_audit_consumer<A, N>(
+///
+/// `tenants` is the tenant lifecycle check [`process_audit_event`] applies to
+/// every verified event.
+pub async fn start_audit_consumer<A, N, T>(
     channel: Channel,
     audit_repo: A,
     master_signing_key: Vec<u8>,
     nonce_repo: N,
+    tenants: T,
     replay_skew: chrono::Duration,
 ) where
     A: AuditLogRepository + 'static,
     N: AmqpNonceRepository + 'static,
+    T: TenantAdmission + 'static,
 {
     info!("Starting audit event AMQP consumer");
 
@@ -333,6 +369,7 @@ pub async fn start_audit_consumer<A, N>(
             &audit_repo,
             &master_signing_key,
             &nonce_repo,
+            &tenants,
             replay_skew,
             Utc::now(),
         )

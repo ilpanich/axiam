@@ -1796,6 +1796,36 @@ async fn an_rpt_is_never_a_user_credential_on_the_rest_api() {
     assert_eq!(introspect!(app, f, rpt)["active"], false);
 }
 
+/// An RPT is not the requesting party's sign-in, so it cannot be the
+/// `claim_token` of another ticket: a client holding one RPT could otherwise
+/// obtain further permissions of that user. The refusal comes before the
+/// ticket is consumed, so the user's own token still redeems it.
+#[actix_web::test]
+async fn the_grant_refuses_an_rpt_as_the_claim_token() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let first = mint_view_ticket!(app, f);
+    let own = user_token(&f);
+    let (status, body) = redeem!(app, f, f.rs_client_id, f.rs_client_secret, first, own);
+    assert_eq!(status, 200, "redemption failed: {body}");
+    let rpt = body["access_token"].as_str().unwrap().to_string();
+
+    let second = mint_view_ticket!(app, f);
+    let (status, body) = redeem!(app, f, f.rs_client_id, f.rs_client_secret, second, rpt);
+    assert_eq!(status, 400, "an RPT redeemed another ticket: {body}");
+    assert_eq!(body["error"], "invalid_grant", "{body}");
+    assert_eq!(
+        body["error_description"], "the claim_token is not a live user access token",
+        "the refusal must read like every other claim_token refusal"
+    );
+
+    let (status, body) = redeem!(app, f, f.rs_client_id, f.rs_client_secret, second, own);
+    assert_eq!(
+        status, 200,
+        "the refused claim_token burned the ticket: {body}"
+    );
+}
+
 /// Wave-5 review F5. Every claim_token refusal answers the same
 /// `error_description`, so a client cannot tell a locked account from a
 /// revoked session or a machine token.

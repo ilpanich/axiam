@@ -1700,7 +1700,7 @@ fn user_session_of(
     // lists and nothing else; introspection still reads it. Here, rather than
     // in one extractor, so the extractor (both carriers, and the cached path)
     // and the principal rate limiter ([`admissible_session`]) all refuse it.
-    if validated.0.permissions.is_some() {
+    if validated.0.is_rpt() {
         return Err("an RPT is not a user credential");
     }
     match validated.0.aud.as_deref() {

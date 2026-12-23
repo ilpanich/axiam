@@ -4750,8 +4750,8 @@ async fn device_authorization_inner<C: Connection + Clone>(
 }
 
 /// The one `error_description` every `claim_token` refusal answers (wave-5
-/// review F5): not a user token, no live session, or an account that may not
-/// act are indistinguishable to the client; the audit record has the reason.
+/// review F5): not a user token, an RPT, no live session, or an account that may
+/// not act are indistinguishable to the client; the audit record has the reason.
 const UMA_CLAIM_TOKEN_REFUSED: &str = "the claim_token is not a live user access token";
 
 /// The `urn:ietf:params:oauth:grant-type:token-exchange` arm of the token
@@ -4912,6 +4912,12 @@ async fn handle_uma_ticket<C: Connection + Clone>(
         );
         build_oauth2_error_response(&OAuth2Error::InvalidGrant(UMA_CLAIM_TOKEN_REFUSED.into()))
     };
+    // An RPT names a user and a live session, but it is the outcome of this
+    // grant, not a sign-in: accepting it would let a client that holds one RPT
+    // obtain further permissions of that user.
+    if claims.is_rpt() {
+        return refuse("an RPT is not a user access token");
+    }
     if claims.sub_kind != axiam_auth::token::SubjectKind::User {
         return refuse("not a user access token");
     }

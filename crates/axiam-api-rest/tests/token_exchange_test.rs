@@ -1708,3 +1708,45 @@ async fn an_exchanged_token_is_not_a_console_sign_in() {
         "an exchanged token reached a console-sign-in-only route"
     );
 }
+
+/// An RPT carries UMA permissions, not a sign-in: it buys no exchanged token
+/// and names no actor. Its session is live here, so the refusal is the RPT's.
+#[actix_web::test]
+async fn an_rpt_is_neither_a_subject_nor_an_actor() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let permissions = || {
+        vec![axiam_core::models::uma::RptPermission {
+            resource_id: Uuid::new_v4(),
+            resource_scopes: vec!["read".into()],
+            exp: chrono::Utc::now().timestamp() + 300,
+        }]
+    };
+    let rpt = axiam_auth::token::issue_rpt(
+        f.user_id,
+        f.tenant_id,
+        f.org_id,
+        permissions(),
+        300,
+        Some(f.session_id),
+        &f.auth,
+        None,
+    )
+    .unwrap();
+
+    let as_subject = |actor: String| {
+        format!(
+            "&subject_token={rpt}&subject_token_type={0}&actor_token={actor}&actor_token_type={0}",
+            enc(TOKEN_TYPE_ACCESS_TOKEN)
+        )
+    };
+    let cases = [
+        ("subject", as_subject(own_actor_token(&f))),
+        ("actor", actor_params(&f, &["read"], &rpt)),
+    ];
+    for (role, params) in cases {
+        let (status, body) = exchange!(app, f, f.client_id, f.client_secret, params);
+        assert_eq!(status, 400, "an RPT was accepted as {role}: {body}");
+        assert_eq!(body["error"], "invalid_grant", "an RPT as {role}: {body}");
+    }
+}

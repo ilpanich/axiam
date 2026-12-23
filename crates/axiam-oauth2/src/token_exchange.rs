@@ -938,6 +938,14 @@ where
             ));
         }
 
+        // An RPT carries the permissions of one UMA grant, not a sign-in, so it
+        // does not authorize an exchange in its user's name.
+        if subject.is_rpt() {
+            return Err(OAuth2Error::InvalidGrant(
+                "subject token is not valid".into(),
+            ));
+        }
+
         // Wave-5 review F2 (the N3 rule): the signature and `exp` alone would
         // let a logged-out or locked user's unexpired token buy a new one. A
         // user subject must name a live session of an account that may act,
@@ -971,7 +979,8 @@ where
                 }
                 let actor = decode_access_token(actor_token, &self.auth_config)
                     .map_err(|_| OAuth2Error::InvalidGrant("actor token is not valid".into()))?;
-                if actor.tenant_id != tenant_id.to_string() {
+                // As for the subject: an RPT is nobody's sign-in.
+                if actor.tenant_id != tenant_id.to_string() || actor.is_rpt() {
                     return Err(OAuth2Error::InvalidGrant("actor token is not valid".into()));
                 }
                 // #518 — the actor is a party the exchanging client can show

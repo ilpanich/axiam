@@ -44,6 +44,14 @@ impl Interceptor for AuthInterceptor {
         let claims = validate_access_token(token, &self.auth_config)
             .map_err(|_| Status::unauthenticated("invalid or expired token"))?;
 
+        // An RPT carries the permissions of one UMA grant, not a sign-in, so it
+        // is not a caller's credential here, as it is not one on `/api/v1`.
+        // This is about the *caller*: `ValidateToken` and `IntrospectToken`
+        // still read an RPT given to them in the request body.
+        if claims.0.is_rpt() {
+            return Err(Status::unauthenticated("an RPT is not a user credential"));
+        }
+
         // §17.2 residual 2: the audience policy on this transport used to be
         // entirely implicit. `decode_access_token` accepts both audiences, and
         // deliberately **skips** the audience check altogether when the claim

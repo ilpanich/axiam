@@ -1124,3 +1124,122 @@ async fn grpc_validate_credentials_admits_a_permitted_service_account_and_audits
     outcomes.sort();
     assert_eq!(outcomes, ["Failure", "Success"]);
 }
+
+// ---------------------------------------------------------------------------
+// F1 on gRPC: an RPT is not a caller's credential
+// ---------------------------------------------------------------------------
+
+/// An RPT for `user_id`, the shape the UMA ticket grant signs.
+fn mint_rpt(tenant_id: Uuid, user_id: Uuid, auth_config: &AuthConfig) -> String {
+    axiam_auth::token::issue_rpt(
+        user_id,
+        tenant_id,
+        Uuid::nil(),
+        vec![axiam_core::models::uma::RptPermission {
+            resource_id: Uuid::new_v4(),
+            resource_scopes: vec!["view".into()],
+            exp: chrono::Utc::now().timestamp() + 300,
+        }],
+        300,
+        Some(Uuid::new_v4()),
+        auth_config,
+        None,
+    )
+    .expect("RPT issuance must succeed")
+}
+
+/// An RPT carries the permissions of one UMA grant, not a sign-in, so it does
+/// not authenticate a gRPC caller. The controls: the user's own token passes
+/// the same two calls.
+#[tokio::test]
+async fn grpc_rejects_an_rpt_as_the_callers_credential() {
+    let (db, tenant_id, user_id) = setup().await;
+    let auth_config = test_auth_config();
+    let rpt = mint_rpt(tenant_id, user_id, &auth_config);
+    let own = mint_test_token(tenant_id, user_id, &auth_config);
+    let (endpoint, _shutdown) = start_test_server(
+        &db,
+        make_engine(&db),
+        SurrealUserRepository::new(db.clone()),
+        auth_config,
+    )
+    .await;
+
+    for (token, admitted) in [(own, true), (rpt, false)] {
+        let user = user_client_with!(endpoint.clone(), token.clone())
+            .get_user(GetUserRequest {
+                tenant_id: tenant_id.to_string(),
+                user_id: user_id.to_string(),
+            })
+            .await
+            .map(|_| ());
+
+        let channel = Channel::from_shared(endpoint.clone())
+            .unwrap()
+            .connect()
+            .await
+            .unwrap();
+        let check = AuthorizationServiceClient::with_interceptor(
+            channel,
+            move |mut req: tonic::Request<()>| {
+                req.metadata_mut()
+                    .insert("authorization", format!("Bearer {token}").parse().unwrap());
+                Ok(req)
+            },
+        )
+        .check_access(CheckAccessRequest {
+            tenant_id: tenant_id.to_string(),
+            subject_id: user_id.to_string(),
+            action: "read".into(),
+            resource_id: Uuid::new_v4().to_string(),
+            scope: None,
+        })
+        .await
+        .map(|_| ());
+
+        for (call, result) in [("GetUser", user), ("CheckAccess", check)] {
+            if admitted {
+                assert!(
+                    result.is_ok(),
+                    "{call} refused an ordinary token: {result:?}"
+                );
+            } else {
+                let err = match result {
+                    Ok(()) => panic!("{call} accepted an RPT as its caller's credential"),
+                    Err(err) => err,
+                };
+                assert_eq!(err.code(), tonic::Code::Unauthenticated, "{call}: {err:?}");
+            }
+        }
+    }
+}
+
+/// The refusal is about the caller's credential, not about the token being
+/// asked about: an ordinary caller still introspects an RPT.
+#[tokio::test]
+async fn grpc_an_ordinary_caller_can_still_introspect_an_rpt() {
+    let (db, tenant_id, user_id) = setup().await;
+    let auth_config = test_auth_config();
+    let rpt = mint_rpt(tenant_id, user_id, &auth_config);
+    let own = mint_test_token(tenant_id, user_id, &auth_config);
+    let (endpoint, _shutdown) = start_test_server(
+        &db,
+        make_engine(&db),
+        SurrealUserRepository::new(db.clone()),
+        auth_config,
+    )
+    .await;
+    let channel = Channel::from_shared(endpoint)
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
+    TokenServiceClient::with_interceptor(channel, move |mut req: tonic::Request<()>| {
+        req.metadata_mut()
+            .insert("authorization", format!("Bearer {own}").parse().unwrap());
+        Ok(req)
+    })
+    .introspect_token(IntrospectTokenRequest { access_token: rpt })
+    .await
+    .expect("an ordinary caller may introspect an RPT");
+}

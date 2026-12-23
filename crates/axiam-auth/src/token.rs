@@ -492,6 +492,21 @@ pub struct AccessTokenClaims {
 }
 
 impl AccessTokenClaims {
+    /// Whether this token is a UMA requesting party token (RPT).
+    ///
+    /// An RPT authorizes the resource-server permissions it lists and nothing
+    /// else. It names a user as `sub` and that user's session as `sid`, so
+    /// every reader that admits a token as *its user's sign-in* must ask this
+    /// first: the REST user extractor, the gRPC interceptor, the UMA grant's
+    /// `claim_token`, and the token exchange's subject and actor tokens. An
+    /// introspection endpoint reads an RPT like any other token.
+    ///
+    /// The claim's **presence** decides, not its content: an RPT with an empty
+    /// permission list is still not a sign-in.
+    pub fn is_rpt(&self) -> bool {
+        self.permissions.is_some()
+    }
+
     /// Whether this token was minted by a grant that names **no session**: a
     /// client's token without `sid` (the device grant, a code grant with no
     /// session), an RPT, or an exchanged token (`axiam_exchanged`, and before
@@ -502,7 +517,7 @@ impl AccessTokenClaims {
     pub fn is_grant_without_session(&self) -> bool {
         self.sid.is_none()
             && (self.client_id.is_some()
-                || self.permissions.is_some()
+                || self.is_rpt()
                 || self.act.is_some()
                 || self.ext_exchange.is_some()
                 || self.axiam_exchanged.is_some())
@@ -1616,8 +1631,9 @@ pub fn issue_client_credentials_token_for_resource(
 /// `session_id` is the session the subject token rests on; the RPT carries it
 /// as `sid` so that the session ending ends the RPT's authority.
 ///
-/// `aud` is [`AUD_USER`]: the subject is the requesting party, a user, and the
-/// RPT authenticates as that user.
+/// `aud` is [`AUD_USER`]: the subject is the requesting party, a user. The RPT
+/// does **not** authenticate as that user on AXIAM's own surfaces
+/// ([`AccessTokenClaims::is_rpt`]).
 pub fn issue_rpt(
     subject_id: Uuid,
     tenant_id: Uuid,
@@ -4075,6 +4091,11 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
             &config,
         );
         assert!(claims.permissions.is_some(), "an RPT carries permissions");
+        assert!(claims.is_rpt());
+        // Presence decides: an RPT that lists nothing is still an RPT.
+        let mut empty = claims.clone();
+        empty.permissions = Some(Vec::new());
+        assert!(empty.is_rpt());
         assert_eq!(claims.scope, None, "an RPT must never carry a scope claim");
     }
 
@@ -4094,6 +4115,7 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=
         assert!(claims.act.is_none());
         assert!(claims.ext_exchange.is_none());
         assert!(claims.permissions.is_none());
+        assert!(!claims.is_rpt());
     }
 
     #[test]

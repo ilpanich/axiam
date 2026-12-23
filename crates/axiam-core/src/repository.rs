@@ -42,7 +42,7 @@ use crate::models::{
         AuthorizationCode, CreateAuthorizationCode, CreateDeviceGrant, CreateOAuth2Client,
         CreatePushedAuthRequest, CreateRefreshToken, CreateSessionClient,
         DcrRegistrationReplacement, DeviceGrant, ManagedBy, OAuth2Client, PushedAuthRequest,
-        RefreshToken, SessionClient, UpdateOAuth2Client,
+        RefreshToken, ReplayedCode, SessionClient, UpdateOAuth2Client,
     },
     oauth2_registration_token::{CreateOAuth2RegistrationToken, OAuth2RegistrationToken},
     opaque::{CreateOpaqueCredential, OpaqueCredential, OpaqueServerSetup, OpaqueSuite},
@@ -2937,7 +2937,7 @@ pub trait AuthorizationCodeRepository: Send + Sync {
         code_hash: &str,
         client_id: &str,
         redirect_uri: &str,
-    ) -> impl Future<Output = AxiamResult<Option<Uuid>>> + Send;
+    ) -> impl Future<Output = AxiamResult<Option<ReplayedCode>>> + Send;
 
     /// Delete expired and already-used codes (garbage collection).
     fn delete_expired(&self) -> impl Future<Output = AxiamResult<u64>> + Send;

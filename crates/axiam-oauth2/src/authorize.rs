@@ -1086,7 +1086,7 @@ mod tests {
             _hash: &str,
             _client_id: &str,
             _redirect_uri: &str,
-        ) -> AxiamResult<Option<Uuid>> {
+        ) -> AxiamResult<Option<axiam_core::models::oauth2_client::ReplayedCode>> {
             // These mocks exercise `authorize`, which never redeems a code and
             // so never reaches the replay path.
             unimplemented!()
@@ -1265,7 +1265,7 @@ mod tests {
             _hash: &str,
             _client_id: &str,
             _redirect_uri: &str,
-        ) -> AxiamResult<Option<Uuid>> {
+        ) -> AxiamResult<Option<axiam_core::models::oauth2_client::ReplayedCode>> {
             // These mocks exercise `authorize`, which never redeems a code and
             // so never reaches the replay path.
             unimplemented!()

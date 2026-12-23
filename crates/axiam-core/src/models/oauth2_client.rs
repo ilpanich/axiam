@@ -1004,6 +1004,17 @@ impl DcrRegistrationReplacement {
     }
 }
 
+/// What a spent authorization code says about a replay of it: the session to
+/// revoke, and the bindings its redeemer had to prove (H-013).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplayedCode {
+    pub session_id: Uuid,
+    /// The PKCE `code_challenge` (S256) the code carried, if any.
+    pub code_challenge: Option<String>,
+    /// The RFC 9449 section 10 DPoP key thumbprint the code was bound to, if any.
+    pub dpop_jkt: Option<String>,
+}
+
 /// Represents a stored OAuth2 authorization code (short-lived, single-use).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthorizationCode {

@@ -184,3 +184,30 @@ async fn deleting_a_clients_pushed_requests_voids_them_all_and_nobody_elses() {
         0
     );
 }
+
+/// H-013 — a spent code reports the bindings its redeemer had to prove, so the
+/// token endpoint can ask for them before it revokes anything.
+#[tokio::test]
+async fn a_spent_code_reports_its_session_and_bindings() {
+    let db = setup().await;
+    let repo = SurrealAuthorizationCodeRepository::new(db);
+    let tenant = Uuid::new_v4();
+    let mut input = code(tenant, "client-x", "x-bound");
+    input.code_challenge = Some("challenge".into());
+    input.code_challenge_method = Some("S256".into());
+    input.dpop_jkt = Some("thumbprint".into());
+    let session_id = input.session_id.unwrap();
+    repo.create(input).await.unwrap();
+    repo.consume(tenant, "x-bound", "client-x", REDIRECT)
+        .await
+        .unwrap();
+
+    let replayed = repo
+        .replayed_session(tenant, "x-bound", "client-x", REDIRECT)
+        .await
+        .unwrap()
+        .expect("a spent code is a replay");
+    assert_eq!(replayed.session_id, session_id);
+    assert_eq!(replayed.code_challenge.as_deref(), Some("challenge"));
+    assert_eq!(replayed.dpop_jkt.as_deref(), Some("thumbprint"));
+}

@@ -2284,6 +2284,13 @@ where
     /// does — the server cannot tell them apart, which is precisely why
     /// §10.5's answer is to revoke rather than to guess.
     ///
+    /// # Who may trigger it (H-013)
+    ///
+    /// A confidential client has authenticated by now. A public client has not,
+    /// and its code alone must not end anybody's session, so its replay revokes
+    /// only when it proves every binding the code carries: the PKCE verifier and
+    /// the DPoP key. Anything less is refused and logged.
+    ///
     /// # Not an oracle
     ///
     /// Both branches return the same `invalid_grant` from the caller, and a
@@ -2295,15 +2302,18 @@ where
         &self,
         tenant_id: Uuid,
         code_hash: &str,
-        client_id: &str,
+        client: &OAuth2Client,
         redirect_uri: &str,
+        code_verifier: Option<&str>,
+        presented_jkt: Option<&str>,
     ) {
-        let session_id = match self
+        let client_id = client.client_id.as_str();
+        let replayed = match self
             .code_repo
             .replayed_session(tenant_id, code_hash, client_id, redirect_uri)
             .await
         {
-            Ok(Some(id)) => id,
+            Ok(Some(replayed)) => replayed,
             // Nothing to revoke: an unknown code, or one issued with no
             // session behind it. Not a replay worth reporting.
             Ok(None) => return,
@@ -2316,6 +2326,25 @@ where
                 return;
             }
         };
+
+        let proven = !client.token_endpoint_auth_method.is_public()
+            || (replayed
+                .dpop_jkt
+                .as_deref()
+                .is_none_or(|jkt| presented_jkt == Some(jkt))
+                && replayed.code_challenge.as_deref().is_none_or(|challenge| {
+                    code_verifier.is_some_and(|v| pkce::verify_pkce(v, challenge))
+                }));
+        let session_id = replayed.session_id;
+        if !proven {
+            tracing::warn!(
+                client_id = %client_id,
+                session_id = %session_id,
+                "authorization code replayed without the public client's PKCE verifier or \
+                 DPoP key; refused, nothing revoked"
+            );
+            return;
+        }
 
         // D-N41 (#842): the session's refresh tokens go with it, as a refused
         // refresh-token replay (G-C) and a logout (D-N39) already do. The two
@@ -2522,8 +2551,15 @@ where
                 // unknown or merely expired code selects nothing and revokes
                 // nothing; the cost is one read on a request that has already
                 // failed.
-                self.revoke_after_code_replay(tenant_id, &code_hash, client_id, redirect_uri)
-                    .await;
+                self.revoke_after_code_replay(
+                    tenant_id,
+                    &code_hash,
+                    &client,
+                    redirect_uri,
+                    req.code_verifier.as_deref(),
+                    ctx.dpop_thumbprint(),
+                )
+                .await;
                 return Err(OAuth2Error::InvalidGrant(
                     "authorization code is invalid, expired, or already used".into(),
                 ));
@@ -2655,8 +2691,15 @@ where
             // Best-effort and never fatal: the denial is the guarantee, the
             // revocation is the clean-up, and a caller must not learn from a
             // 500 that its replay found something.
-            self.revoke_after_code_replay(tenant_id, &code_hash, client_id, redirect_uri)
-                .await;
+            self.revoke_after_code_replay(
+                tenant_id,
+                &code_hash,
+                &client,
+                redirect_uri,
+                req.code_verifier.as_deref(),
+                ctx.dpop_thumbprint(),
+            )
+            .await;
             return Err(OAuth2Error::InvalidGrant(
                 "authorization code is invalid, expired, or already used".into(),
             ));

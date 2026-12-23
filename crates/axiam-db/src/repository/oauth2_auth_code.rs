@@ -39,7 +39,7 @@
 
 use axiam_core::error::AxiamResult;
 use axiam_core::id::new_id;
-use axiam_core::models::oauth2_client::{AuthorizationCode, CreateAuthorizationCode};
+use axiam_core::models::oauth2_client::{AuthorizationCode, CreateAuthorizationCode, ReplayedCode};
 use axiam_core::models::session::Amr;
 use axiam_core::repository::AuthorizationCodeRepository;
 use chrono::{DateTime, Utc};
@@ -75,6 +75,13 @@ fn parse_opt_uuid(raw: Option<&str>) -> Result<Option<Uuid>, DbError> {
             .map(Some)
             .map_err(|e| DbError::Migration(format!("invalid session UUID: {e}"))),
     }
+}
+
+#[derive(Debug, SurrealValue)]
+struct ReplayedCodeRow {
+    session_id: Option<String>,
+    code_challenge: Option<String>,
+    dpop_jkt: Option<String>,
 }
 
 #[derive(Debug, SurrealValue)]
@@ -457,7 +464,7 @@ impl<C: Connection> AuthorizationCodeRepository for SurrealAuthorizationCodeRepo
         code_hash: &str,
         client_id: &str,
         redirect_uri: &str,
-    ) -> AxiamResult<Option<Uuid>> {
+    ) -> AxiamResult<Option<ReplayedCode>> {
         // `used = true` is the whole predicate that makes this a replay rather
         // than a lookup: an unspent code never reaches here, because `consume`
         // would have succeeded. `client_id` and `redirect_uri` are matched for
@@ -471,7 +478,7 @@ impl<C: Connection> AuthorizationCodeRepository for SurrealAuthorizationCodeRepo
             .db
             .current()
             .query(
-                "SELECT VALUE session_id FROM oauth2_auth_code \
+                "SELECT session_id, code_challenge, dpop_jkt FROM oauth2_auth_code \
                  WHERE tenant_id = $tenant_id \
                    AND code_hash = $code_hash \
                    AND client_id = $client_id \
@@ -489,12 +496,14 @@ impl<C: Connection> AuthorizationCodeRepository for SurrealAuthorizationCodeRepo
             .check()
             .map_err(|e| DbError::Migration(e.to_string()))?;
 
-        let rows: Vec<Option<String>> = result.take(0).map_err(DbError::from)?;
-        Ok(rows
-            .into_iter()
-            .flatten()
-            .next()
-            .and_then(|s| Uuid::parse_str(&s).ok()))
+        let rows: Vec<ReplayedCodeRow> = result.take(0).map_err(DbError::from)?;
+        Ok(rows.into_iter().next().and_then(|row| {
+            Some(ReplayedCode {
+                session_id: Uuid::parse_str(&row.session_id?).ok()?,
+                code_challenge: row.code_challenge,
+                dpop_jkt: row.dpop_jkt,
+            })
+        }))
     }
 
     async fn delete_expired(&self) -> AxiamResult<u64> {

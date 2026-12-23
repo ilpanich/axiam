@@ -12,7 +12,7 @@ use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::oauth2_client::AuthnRequestParamsMode;
 use axiam_core::models::oauth2_client::{
     AuthorizationCode, CreateAuthorizationCode, CreateOAuth2Client, CreateRefreshToken,
-    OAuth2Client, RefreshToken, UpdateOAuth2Client,
+    OAuth2Client, RefreshToken, ReplayedCode, UpdateOAuth2Client,
 };
 use axiam_core::models::service_account::{
     CreateServiceAccount, ServiceAccount, UpdateServiceAccount,
@@ -402,7 +402,8 @@ impl AuthorizationCodeRepository for MockCodeRepo {
         _c: &str,
         _r: &str,
     ) -> AxiamResult<AuthorizationCode> {
-        self.get.clone().ok_or_else(not_found)
+        // As the SurrealDB repository: a spent code is not found by this read.
+        self.get.clone().filter(|c| !c.used).ok_or_else(not_found)
     }
     async fn consume(
         &self,
@@ -425,11 +426,17 @@ impl AuthorizationCodeRepository for MockCodeRepo {
         _h: &str,
         _c: &str,
         _r: &str,
-    ) -> AxiamResult<Option<Uuid>> {
+    ) -> AxiamResult<Option<ReplayedCode>> {
         if self.consume_ok {
             Ok(None)
         } else {
-            Ok(self.get.as_ref().and_then(|c| c.session_id))
+            Ok(self.get.as_ref().and_then(|c| {
+                Some(ReplayedCode {
+                    session_id: c.session_id?,
+                    code_challenge: c.code_challenge.clone(),
+                    dpop_jkt: c.dpop_jkt.clone(),
+                })
+            }))
         }
     }
     async fn delete_expired(&self) -> AxiamResult<u64> {
@@ -4657,6 +4664,130 @@ async fn a_code_with_no_replayed_session_revokes_no_refresh_token() {
         assert_eq!(err.error_code(), "invalid_grant");
         assert!(revoked_sessions.lock().unwrap().is_empty());
     }
+}
+
+// ---------------------------------------------------------------------------
+// H-013 — a public client's replayed code: the binding is proven before the
+// §10.5 revocation
+// ---------------------------------------------------------------------------
+
+const H013_VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1gpf3CRLp7ZNyMr8U";
+/// The S256 challenge of [`H013_VERIFIER`].
+const H013_CHALLENGE: &str = "mBfJ_DG86TwgG66p0HqviKPV1OGRzwVhTSNjvJvtRms";
+
+/// Replay a spent code carrying `jkt` and a PKCE challenge, and return what was
+/// revoked: `(sessions invalidated, sessions whose refresh tokens were revoked)`.
+async fn h013_replay(
+    client: Box<OAuth2Client>,
+    jkt: Option<&str>,
+    verifier: Option<&str>,
+    ctx: TokenRequestContext,
+    session_id: Uuid,
+) -> (usize, usize) {
+    let mut code = make_auth_code(&["openid"], Some(H013_CHALLENGE));
+    code.session_id = Some(session_id);
+    code.dpop_jkt = jkt.map(str::to_owned);
+    code.used = true;
+    let refresh = MockRefreshRepo::new();
+    let revoked_sessions = refresh.session_revocation_log();
+    let (svc, invalidations) = build_with_session_log(
+        ClientOutcome::Found(client),
+        MockCodeRepo {
+            get: Some(code),
+            consume_ok: false,
+        },
+        TenantOutcome::Found,
+        refresh,
+    );
+    let mut req = auth_code_req(verifier);
+    req.client_secret = None;
+    let err = svc
+        .exchange(client_tenant(), req, &ctx)
+        .await
+        .expect_err("a spent code is refused");
+    assert_eq!(err.error_code(), "invalid_grant");
+    let invalidated = invalidations.lock().unwrap().len();
+    let revoked = revoked_sessions.lock().unwrap().len();
+    (invalidated, revoked)
+}
+
+/// Somebody who holds only the code cannot end the victim's session.
+#[tokio::test]
+async fn h013_a_replay_without_the_clients_binding_revokes_nothing() {
+    let dpop = || public_dpop_client(&["authorization_code"]);
+    let pkce_only = || public_registered(&["authorization_code"]);
+    let wrong_verifier = "a".repeat(43);
+    for (label, client, jkt, verifier, ctx) in [
+        (
+            "dpop: no proof, no verifier",
+            dpop(),
+            Some(KEY_A),
+            None,
+            no_cert(),
+        ),
+        (
+            "dpop: no proof",
+            dpop(),
+            Some(KEY_A),
+            Some(H013_VERIFIER),
+            no_cert(),
+        ),
+        (
+            "dpop: another key",
+            dpop(),
+            Some(KEY_A),
+            Some(H013_VERIFIER),
+            proof_for(KEY_B),
+        ),
+        (
+            "dpop: no verifier",
+            dpop(),
+            Some(KEY_A),
+            None,
+            proof_for(KEY_A),
+        ),
+        ("pkce: no verifier", pkce_only(), None, None, no_cert()),
+        (
+            "pkce: wrong verifier",
+            pkce_only(),
+            None,
+            Some(wrong_verifier.as_str()),
+            no_cert(),
+        ),
+    ] {
+        assert_eq!(
+            h013_replay(client, jkt, verifier, ctx, Uuid::new_v4()).await,
+            (0, 0),
+            "{label}"
+        );
+    }
+}
+
+/// A replay by the party that does hold the binding still revokes.
+#[tokio::test]
+async fn h013_a_replay_proving_the_binding_still_revokes() {
+    assert_eq!(
+        h013_replay(
+            public_dpop_client(&["authorization_code"]),
+            Some(KEY_A),
+            Some(H013_VERIFIER),
+            proof_for(KEY_A),
+            Uuid::new_v4(),
+        )
+        .await,
+        (1, 1)
+    );
+    assert_eq!(
+        h013_replay(
+            public_registered(&["authorization_code"]),
+            None,
+            Some(H013_VERIFIER),
+            no_cert(),
+            Uuid::new_v4(),
+        )
+        .await,
+        (1, 1)
+    );
 }
 
 // ---------------------------------------------------------------------------

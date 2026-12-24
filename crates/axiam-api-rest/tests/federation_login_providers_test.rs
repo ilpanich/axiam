@@ -365,6 +365,86 @@ async fn an_unknown_workspace_is_indistinguishable_from_an_unconfigured_one() {
     assert!(unknown["providers"].as_array().unwrap().is_empty());
 }
 
+/// H-065 — a tenant id of another organization than the one named answers as an
+/// unknown tenant does, on the listing and on a start.
+#[actix_rt::test]
+async fn a_tenant_of_another_organization_answers_as_an_unknown_tenant() {
+    let f = setup("providers-cross-org").await;
+    let auth = test_auth_config();
+    let app = test_app!(f.db, auth);
+
+    let other_org = SurrealOrganizationRepository::new(f.db.clone())
+        .create(CreateOrganization {
+            name: "Other Org".into(),
+            slug: "providers-cross-org-other".into(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    let other_tenant = SurrealTenantRepository::new(f.db.clone())
+        .create(CreateTenant {
+            organization_id: other_org.id,
+            kind: TenantKind::Standard,
+            name: "Other Tenant".into(),
+            slug: "other-tenant".into(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    let (status, created) = create_config!(
+        app,
+        auth,
+        f.db,
+        other_org.id,
+        other_tenant.id,
+        "other-admin",
+        json!({
+            "provider": "GitHub",
+            "provider_kind": "github",
+            "protocol": "OAuth2",
+            "client_id": "gh-client",
+            "client_secret": "gh-secret",
+            "authorization_endpoint": "https://idp.example.com/authorize",
+            "token_endpoint": "https://idp.example.com/token",
+            "userinfo_endpoint": "https://idp.example.com/user",
+        })
+    );
+    assert_eq!(status, 201, "{created}");
+
+    let listing = |tenant: Uuid| {
+        format!(
+            "/api/v1/auth/federation/providers?org_id={}&tenant_id={tenant}",
+            f.org_id
+        )
+    };
+    let mut answers = Vec::new();
+    for tenant in [other_tenant.id, Uuid::new_v4()] {
+        let req = test::TestRequest::get()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri(&listing(tenant))
+            .to_request();
+        let listed: Value = test::call_and_read_body_json(&app, req).await;
+
+        let req = test::TestRequest::post()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri("/api/v1/auth/federation/oauth2/start")
+            .set_json(json!({
+                "org_id": f.org_id,
+                "tenant_id": tenant,
+                "federation_config_id": created["id"],
+                "redirect_uri": "https://spa.example.test/auth/sso/callback",
+            }))
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        let status = resp.status().as_u16();
+        let body: Value = test::read_body_json(resp).await;
+        answers.push((listed, status, body));
+    }
+    assert_eq!(answers[0], answers[1], "another organization's tenant");
+    assert!(answers[0].0["providers"].as_array().unwrap().is_empty());
+    assert_eq!(answers[0].1, 401, "{}", answers[0].2);
+}
+
 #[actix_rt::test]
 async fn a_disabled_provider_is_not_offered() {
     let f = setup("providers-disabled").await;

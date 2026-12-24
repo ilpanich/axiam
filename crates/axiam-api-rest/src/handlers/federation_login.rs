@@ -152,7 +152,18 @@ pub(crate) async fn resolve_workspace<C: Connection + Clone>(
         tenant_id,
         tenant_slug.map(str::trim).filter(|s| !s.is_empty()),
     ) {
-        (Some(id), _) => id,
+        // H-065: the tenant must be the named organization's own. Another
+        // organization's is answered as an unknown one.
+        (Some(id), _) => {
+            state
+                .tenant_repo
+                .get_by_id(id)
+                .await
+                .ok()
+                .filter(|tenant| tenant.organization_id == organization_id)
+                .ok_or(WorkspaceError::Unresolved)?
+                .id
+        }
         (None, Some(slug)) => {
             state
                 .tenant_repo

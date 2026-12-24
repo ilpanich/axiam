@@ -751,3 +751,27 @@ plan did not anticipate.
 > spends the `request_uri` on the first leg; a provider clock that lags can end an honest sign-in in
 > `login_required`; the organization list ignores `search`; `metadata.provisioned_by` can still be set but nothing
 > reads it; the threat model is updated at the wrap-up.
+
+### EXECUTED S2 review and batch S2f (2026-12-24)
+
+**Review.** Two independent reviewers, reading only: no sign-in without permission, no reach into another tenant. One high finding
+(SSO-only accounts could be kept locked out by strangers, a side effect of FED-LOCK), one medium (SCIM lifts a lock), the rest low.
+Decisions S2-R1 to S2-R6 in section 2.1. **Browser tests** (state before these fixes): 228, 226 passed, 1 flaky (an outdated
+selector, fixed in `2ca36db`), 1 skipped in the source; the role screens, the tenant label and `max_age=0` were also checked by hand.
+
+| Commit | What | Issue |
+|---|---|---|
+| `0d9190d` | S2-R1: no failure counted for an account without a password of its own; a provider sign-in resets a linked account's counter; the check after the session commit also sees a lockout | #1038, #1042 |
+| `9705f7f` | S2-R2: only an administrator lifts a lock, never SCIM | #1039 |
+| `24b9deb` | S2-R1 for SCIM accounts created without a password (beyond the brief, kept) | #1038 |
+| `a0653e4` | S2-R5: 400 instead of 500 | #1040 |
+| `067b2dd` | `nbf` and fractional dates in every ID-token check | #1041 |
+| `bc3bb22` | audit row for an exchange refused for the account's status | #1043 |
+| `ac6e9ed` | S2-R4: no `system:` common name by default, no `=` in CN, O or OU | #1044 |
+
+**Tests.** Lib tests of nine crates and about 80 integration binaries passed, clippy, fmt, layering and the config-key check too.
+Five tests that pinned the old SCIM and federation behaviour were rewritten.
+**Not anticipated.** The premise of S2-R5 was wrong: the schema already refused both statuses, so the only defect was a 500 (issue
+corrected). Two tests of `vault_pki_test` can hang in the mock server's teardown, with or without these fixes; S2g repairs the harness.
+**Residual.** SCIM accounts created without a password before the upgrade, and old federated accounts that v132 cannot recognise,
+stay lockable by guesses. Equal timing rests on equal writes and was not measured.

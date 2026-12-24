@@ -796,6 +796,18 @@ export const CONFIGURATION_PAGES: DocPage[] = [
         type: "p",
         text: "The bound applies to attestation only. A ceremony that requests no attestation consults no metadata, so stale metadata cannot have misled it.",
       },
+      { type: "h", id: "system-common-names", text: "Common names Kubernetes reserves" },
+      {
+        type: "table",
+        headers: ["Variable", "Meaning", "Example"],
+        rows: [
+          [
+            "AXIAM__PKI__ALLOW_SYSTEM_COMMON_NAMES",
+            "Whether a certificate's common name may start with `system:`. Default `false`: Kubernetes reads the common name as the user name and gives these names rights of their own, so AXIAM refuses to issue them. Set it only to issue a cluster's own certificates.",
+            "true",
+          ],
+        ],
+      },
       { type: "h", id: "crl", text: "Certificate revocation lists" },
       {
         type: "p",

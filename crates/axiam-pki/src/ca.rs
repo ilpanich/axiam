@@ -32,8 +32,8 @@ use crate::cert::{
 };
 use crate::crl::CrlDistribution;
 use crate::crypto::{compute_fingerprint, generate_keypair, private_key_pem};
-use crate::subject::subject_common_name;
 use crate::subject::{CsrSubject, SubjectNames};
+use crate::subject::{check_common_name_reserved, subject_common_name};
 
 pub use crate::config::PkiConfig;
 
@@ -124,6 +124,14 @@ impl<R: CaCertificateRepository> CaService<R> {
         input.subject = subject_common_name(&input.subject)?;
         if let Some(intermediate) = input.intermediate_subject.take() {
             input.intermediate_subject = Some(subject_common_name(&intermediate)?);
+        }
+        for (name, what) in [
+            (Some(&input.subject), "subject"),
+            (input.intermediate_subject.as_ref(), "intermediate_subject"),
+        ] {
+            if let Some(name) = name {
+                check_common_name_reserved(name, what, self.config.allow_system_common_names)?;
+            }
         }
 
         if input.validity_days == 0 || input.validity_days > MAX_CA_VALIDITY_DAYS {
@@ -414,6 +422,11 @@ impl<R: CaCertificateRepository> CaService<R> {
         // DF-023, as in [`Self::generate`]: one common name, agreed between
         // the certificate's DN and the row that describes it.
         input.subject = subject_common_name(&input.subject)?;
+        check_common_name_reserved(
+            &input.subject,
+            "subject",
+            self.config.allow_system_common_names,
+        )?;
 
         if input.validity_days == 0 || input.validity_days > MAX_CA_VALIDITY_DAYS {
             return Err(AxiamError::Validation {
@@ -620,6 +633,11 @@ impl<R: CaCertificateRepository> CaService<R> {
         // rules as on the leaf path, ahead of either custody path.
         let facts = inspect_csr(&input.csr_pem)?;
         check_csr_modulus(&facts)?;
+        check_common_name_reserved(
+            &facts.common_name,
+            CSR_COMMON_NAME,
+            self.config.allow_system_common_names,
+        )?;
         let csr_subject = facts.common_name;
         let csr_names = facts.subject;
 
@@ -1578,6 +1596,9 @@ pub(crate) struct CsrFacts {
     pub(crate) refused_extensions: Vec<String>,
 }
 
+/// What a refusal calls the common name of a CSR.
+pub(crate) const CSR_COMMON_NAME: &str = "the certificate signing request's common name";
+
 /// Read a CSR, refusing anything that does not prove possession of its own key.
 ///
 /// Called outside the signing task so a malformed request — by far the likeliest
@@ -1645,9 +1666,8 @@ pub(crate) fn inspect_csr(pem: &str) -> AxiamResult<CsrFacts> {
     // #649 — the other way a name reaches a certificate. The name is the CSR's
     // and is not rewritten (a remote signer signs these very bytes), so it is
     // refused, not repaired, by the rules a request's `subject` meets.
-    let what = "the certificate signing request's common name";
-    crate::subject::check_common_name_value(&common_name, what)?;
-    crate::subject::check_no_dn_metacharacter(&common_name, what)?;
+    crate::subject::check_common_name_value(&common_name, CSR_COMMON_NAME)?;
+    crate::subject::check_no_dn_metacharacter(&common_name, CSR_COMMON_NAME)?;
     // R110W1-02 — and so is every other attribute of the subject. The local
     // signing paths rebuild the DN ([`CsrSubject::distinguished_name`]), but
     // `sign-verbatim` writes the subject into the certificate as given, so a

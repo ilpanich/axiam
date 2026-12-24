@@ -1058,12 +1058,13 @@ The rule is the same for `certificates/sign-csr` and `signing-cas/sign-csr`:
 | CSR attribute | CA whose key AXIAM holds (`database`, `vault`) | `vault_pki` CA |
 |---|---|---|
 | `CN` (exactly one) | kept | kept |
+| `CN` that contains `=`, or starts with `system:` (see below) | refused with `400` | refused with `400` |
 | `C`, one value of two capital letters | kept | kept |
 | any other `C` | dropped | refused with `400` |
 | `O` equal to the AXIAM organization's name | kept | kept |
 | `OU` equal to the tenant's name | kept | kept |
 | any other `O` or `OU` | dropped | refused with `400` |
-| `O` or `OU` that starts with `system:`, even as the organization's or tenant's name | dropped | refused with `400` |
+| `O` or `OU` that starts with `system:` or contains `=`, even as the organization's or tenant's name | dropped | refused with `400` |
 | `L`, `ST`, `street` | dropped | leaf: **copied by Vault's `sign-verbatim`**, refused with `400` if the value contains `=`; signing CA: dropped |
 | any other attribute (`serialNumber`, `UID`, `emailAddress`, `DC`, ...) | dropped | leaf: refused with `400`, naming it; signing CA: dropped |
 
@@ -1077,6 +1078,16 @@ The rule is the same for `certificates/sign-csr` and `signing-cas/sign-csr`:
   (`O=system:masters` is cluster administrator). An organization or a tenant
   may be called that, but no certificate carries the name as `O` or `OU`. The
   test ignores case and surrounding spaces.
+- Kubernetes reads the common name as the user name, and `system:` names have
+  rights there too (`system:kube-controller-manager`). In a cluster that trusts
+  an AXIAM CA, anyone who may have a certificate issued could become that user.
+  Such a common name is therefore refused with `400` on every issuance path:
+  generated leaves and CAs as well as CSRs. An operator who issues a cluster's
+  own certificates with AXIAM allows it for the whole deployment with
+  `AXIAM__PKI__ALLOW_SYSTEM_COMMON_NAMES=true`. `O` and `OU` stay refused.
+- `=` starts a new attribute where a subject is written without escaping, so it is
+  refused in every common name, and an organization's or a tenant's name that
+  contains it is not certified.
 - **`vault_pki` leaves:** `sign-verbatim` signs the CSR's subject as it is, so
   `L`, `ST` and `street` reach the certificate unchecked against anything. They
   name a place, not a holder: a relying party must not authorize on them.
@@ -1092,7 +1103,11 @@ named `Acme`) is now refused, and a signing CA signed from a CSR now carries
 `serialNumber`, `UID`, `emailAddress`, `DC` or any other attribute that is not
 in the table above is refused with `400`: remove it from the CSR. A `C` that is
 not two capital letters is refused there and dropped elsewhere, and a common
-name that contains `=` is refused everywhere.
+name that contains `=` is refused everywhere. A common name that starts with
+`system:` is refused everywhere, for generated certificates too, unless
+`AXIAM__PKI__ALLOW_SYSTEM_COMMON_NAMES=true` is set: set it before the upgrade if
+AXIAM issues certificates such as `system:node:<name>`. Certificates issued
+before stay valid.
 
 ## Bind a certificate for mTLS
 

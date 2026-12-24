@@ -1978,3 +1978,90 @@ async fn a_tenant_override_cannot_widen_the_allow_list() {
         .await
         .expect("I4: a name the baseline admits is still issued");
 }
+
+/// S2-R4 — in both forms of `subject`, a common name Kubernetes would read as
+/// one of its built-in users is refused, and nothing is issued.
+#[tokio::test]
+async fn a_system_common_name_is_refused_by_default() {
+    let db = setup_db().await;
+    let ca_repo = SurrealCaCertificateRepository::new(db.clone());
+    let cert_repo = SurrealCertificateRepository::new(db.clone());
+    let (org_id, tenant_id) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let (_, tenant_ca) = org_and_tenant_ca(&ca_repo, org_id, tenant_id).await;
+    let svc = CertService::new(
+        ca_repo,
+        cert_repo.clone(),
+        test_pki_config(),
+        std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
+        test_ca_custodians(),
+    );
+    for subject in ["system:kube-controller-manager", "CN= SYSTEM:node:n1"] {
+        let refused = svc
+            .generate(
+                org_id,
+                IssuingScope::Tenant,
+                leaf(tenant_id, tenant_ca, subject),
+                None,
+                &[],
+            )
+            .await
+            .map(|_| ());
+        assert!(
+            matches!(
+                &refused,
+                Err(axiam_core::error::AxiamError::Validation { message })
+                    if message.contains("system:")
+            ),
+            "{subject}: {refused:?}"
+        );
+    }
+}
+
+/// The operator setting admits the name on each path, for a cluster whose own
+/// certificates AXIAM issues.
+#[tokio::test]
+async fn an_operator_may_allow_system_common_names() {
+    const NAME: &str = "system:kube-controller-manager";
+    let db = setup_db().await;
+    let ca_repo = SurrealCaCertificateRepository::new(db.clone());
+    let cert_repo = SurrealCertificateRepository::new(db.clone());
+    let (org_id, tenant_id) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let config = PkiConfig {
+        allow_system_common_names: true,
+        ..test_pki_config()
+    };
+    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+    let (org_ca, tenant_ca) = org_and_tenant_ca(&ca_repo, org_id, tenant_id).await;
+    let intermediate = CaService::new(
+        ca_repo.clone(),
+        config.clone(),
+        sem.clone(),
+        test_ca_custodians(),
+    )
+    .generate_intermediate(CreateIntermediateCa {
+        organization_id: org_id,
+        tenant_id,
+        parent_ca_id: org_ca,
+        subject: NAME.into(),
+        key_algorithm: KeyAlgorithm::Ed25519,
+        validity_days: 30,
+    })
+    .await
+    .expect("a signing CA");
+    assert_eq!(intermediate.certificate.subject, NAME);
+
+    let issued = CertService::new(ca_repo, cert_repo, config, sem, test_ca_custodians())
+        .generate(
+            org_id,
+            IssuingScope::Tenant,
+            leaf(tenant_id, tenant_ca, NAME),
+            None,
+            &[],
+        )
+        .await
+        .expect("a leaf");
+    assert_eq!(
+        leaf_common_names(&issued.certificate.public_cert_pem),
+        vec![NAME.to_owned()]
+    );
+}

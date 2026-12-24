@@ -2926,3 +2926,22 @@ async fn a_system_name_or_a_forged_country_never_reaches_sign_intermediate() {
     }
     assert_eq!(server.received_requests().await.unwrap().len(), before);
 }
+
+/// S2 review A, Q6: nor does a name that reads as several attributes.
+#[tokio::test]
+async fn a_name_with_an_equals_sign_never_reaches_vault_even_when_it_is_the_organizations() {
+    let name = "Acme,O=Partner";
+    for kind in [DnType::OrganizationName, DnType::OrganizationalUnitName] {
+        let err = sign_through_vault(
+            &[(kind, name), (DnType::CommonName, "device-001")],
+            &axiam_pki::SubjectNames {
+                organization: Some(name.into()),
+                tenant: Some(name.into()),
+            },
+            0,
+        )
+        .await
+        .expect_err(name);
+        assert!(matches!(err, AxiamError::Validation { .. }), "{err:?}");
+    }
+}

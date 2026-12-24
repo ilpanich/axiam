@@ -1804,3 +1804,48 @@ async fn an_unverifiable_identity_attribute_is_still_dropped_locally() {
         support::attributes(&[(support::CN, "device-001")])
     );
 }
+
+/// S2 review A, Q6: a name with `=` in it reads as several attributes. An
+/// organization or a tenant may be called that; the name is not certified.
+#[tokio::test]
+async fn an_organization_or_tenant_name_with_an_equals_sign_is_not_certified() {
+    let name = "Acme,O=Partner";
+    let cert = sign_locally(
+        &[
+            (rcgen::DnType::OrganizationName, name),
+            (rcgen::DnType::OrganizationalUnitName, name),
+            (rcgen::DnType::CommonName, "device-001"),
+        ],
+        &axiam_pki::SubjectNames {
+            organization: Some(name.into()),
+            tenant: Some(name.into()),
+        },
+    )
+    .await
+    .expect("signed");
+    assert_eq!(
+        support::subject_of(&cert.public_cert_pem),
+        support::attributes(&[(support::CN, "device-001")])
+    );
+}
+
+/// S2-R4: Kubernetes takes a certificate's common name for the user name and
+/// gives names that start with `system:` rights of their own.
+#[tokio::test]
+async fn a_system_common_name_is_refused_by_default() {
+    for cn in ["system:kube-controller-manager", "System:admin", "SYSTEM:"] {
+        let err = sign_locally(&[(rcgen::DnType::CommonName, cn)], &Default::default())
+            .await
+            .expect_err(cn);
+        assert!(
+            validation_message(&err).contains("system:"),
+            "{cn}: {err:?}"
+        );
+    }
+    // Only the prefix is reserved.
+    for cn in ["system-7", "eco-system:7"] {
+        sign_locally(&[(rcgen::DnType::CommonName, cn)], &Default::default())
+            .await
+            .expect(cn);
+    }
+}

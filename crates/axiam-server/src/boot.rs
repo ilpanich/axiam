@@ -1092,6 +1092,9 @@ where
     // reproduces `PkiConfig::default()`'s documented behavior exactly.
     let pki_config = PkiConfig {
         encryption_key: config.pki_encryption_key,
+        // S2-R4: off unless the operator turns it on.
+        allow_system_common_names: std::env::var("AXIAM__PKI__ALLOW_SYSTEM_COMMON_NAMES")
+            .is_ok_and(|v| matches!(v.to_lowercase().as_str(), "true" | "1" | "yes")),
         mds_enabled: std::env::var("AXIAM__PKI__MDS_ENABLED")
             .map(|v| matches!(v.to_lowercase().as_str(), "true" | "1" | "yes"))
             .unwrap_or(false),

@@ -617,3 +617,61 @@ async fn h056_local_intermediate_keeps_the_country_and_drops_a_foreign_o() {
         support::attributes(&[(support::C, "IT"), (support::CN, "Tenant CA")])
     );
 }
+
+/// S2-R4 — a CA is a certificate too: no way to one takes a common name that
+/// Kubernetes would read as a built-in user.
+#[tokio::test]
+async fn no_ca_is_issued_under_a_system_common_name() {
+    const NAME: &str = "system:kube-controller-manager";
+    let svc = setup().await;
+    let org_id = Uuid::new_v4();
+    let parent = root_ca(&svc, org_id, 3650).await;
+    let root = |subject: &str, intermediate: Option<&str>| CreateCaCertificate {
+        organization_id: org_id,
+        subject: subject.into(),
+        key_algorithm: KeyAlgorithm::Ed25519,
+        validity_days: 365,
+        intermediate_subject: intermediate.map(Into::into),
+        intermediate_validity_days: None,
+        issue_from_root: false,
+    };
+    let refused = [
+        svc.generate(root(NAME, None)).await.map(|_| ()),
+        svc.generate(root(&format!("CN={NAME}"), None))
+            .await
+            .map(|_| ()),
+        svc.generate(root("Root", Some(NAME))).await.map(|_| ()),
+        svc.generate_intermediate(CreateIntermediateCa {
+            organization_id: org_id,
+            tenant_id: Uuid::new_v4(),
+            parent_ca_id: parent.id,
+            subject: NAME.into(),
+            key_algorithm: KeyAlgorithm::Ed25519,
+            validity_days: 30,
+        })
+        .await
+        .map(|_| ()),
+        svc.sign_intermediate_csr(
+            SignIntermediateCsr {
+                organization_id: org_id,
+                tenant_id: Uuid::new_v4(),
+                parent_ca_id: parent.id,
+                csr_pem: tenant_csr(NAME),
+                validity_days: 30,
+            },
+            &Default::default(),
+        )
+        .await
+        .map(|_| ()),
+    ];
+    for (path, outcome) in refused.into_iter().enumerate() {
+        assert!(
+            matches!(
+                &outcome,
+                Err(axiam_core::error::AxiamError::Validation { message })
+                    if message.contains("system:")
+            ),
+            "path {path}: {outcome:?}"
+        );
+    }
+}

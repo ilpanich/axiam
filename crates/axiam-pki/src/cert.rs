@@ -28,7 +28,7 @@ use crate::ca::{self, CaService, join_pem};
 use crate::ca_key_store::CaKeyCustodians;
 use crate::crl::CrlDistribution;
 use crate::crypto::{compute_fingerprint, generate_keypair, private_key_pem};
-use crate::subject::{SubjectNames, subject_common_name};
+use crate::subject::{SubjectNames, check_common_name_reserved, subject_common_name};
 use crate::vault_forward;
 
 /// Who is asking for a leaf, as far as the issuing CA is concerned.
@@ -434,6 +434,11 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
         // path, the remote-custodian path and the stored row all carry the
         // same common name. See [`crate::subject_common_name`].
         input.subject = subject_common_name(&input.subject)?;
+        check_common_name_reserved(
+            &input.subject,
+            "subject",
+            self.config.allow_system_common_names,
+        )?;
 
         let material = self
             .issue_leaf_material(org_id, scope, &input, max_validity_days, server_names)
@@ -771,6 +776,11 @@ impl<CA: CaCertificateRepository, CR: CertificateRepository> CertService<CA, CR>
         let facts = ca::inspect_csr(&input.csr_pem)?;
 
         ca::check_csr_modulus(&facts)?;
+        check_common_name_reserved(
+            &facts.common_name,
+            ca::CSR_COMMON_NAME,
+            self.config.allow_system_common_names,
+        )?;
 
         if !facts.refused_extensions.is_empty() {
             return Err(AxiamError::Validation {

@@ -31,9 +31,15 @@
 //! AXIAM knows to be true: a two-letter `C` is kept, `O` only when it is the
 //! organization's name and `OU` only when it is the tenant's
 //! ([`SubjectNames`]), and neither when it starts with `system:`
-//! ([`is_reserved_name`]). A signer that copies the CSR's subject may also
-//! carry `L`, `ST` and `street`; any other attribute is refused there
+//! ([`is_reserved_name`]) or holds an `=`. A signer that copies the CSR's
+//! subject may also carry `L`, `ST` and `street`; any other attribute is
+//! refused there
 //! ([`CsrSubject::refuse_uncertifiable`]).
+//!
+//! **Nor a common name that is a Kubernetes user (S2-R4).** Kubernetes reads
+//! the common name as the user name and gives those that start with `system:`
+//! rights of their own, so no certificate gets such a name unless the operator
+//! allows it ([`check_common_name_reserved`]).
 
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::directory_profile::is_bidi_control;
@@ -99,10 +105,11 @@ impl CsrSubject {
     }
 }
 
-/// Whether relying parties give `name` a meaning of their own as an `O` or
-/// `OU`: Kubernetes reads `O` as a group and reserves the prefix `system:`
-/// (`system:masters` is cluster administrator). An organization or a tenant may
-/// be called that; the name is never certified.
+/// Whether relying parties give `name` a meaning of their own as an `O`, an
+/// `OU` or a common name: Kubernetes reads `O` as a group and the common name
+/// as the user, and reserves the prefix `system:` in both (`system:masters` is
+/// cluster administrator). An organization or a tenant may be called that; the
+/// name is never certified.
 fn is_reserved_name(name: &str) -> bool {
     name.trim_start()
         .get(.."system:".len())
@@ -110,9 +117,37 @@ fn is_reserved_name(name: &str) -> bool {
 }
 
 /// `expected`, when the CSR states it and states nothing else, and it may be
-/// certified at all.
+/// certified at all: neither reserved nor, for the `=` in it, readable as
+/// several attributes ([`check_no_dn_metacharacter`]).
 fn kept<'a>(values: &[String], expected: Option<&'a str>) -> Option<&'a str> {
-    expected.filter(|e| !is_reserved_name(e) && !values.is_empty() && values.iter().all(|v| v == e))
+    expected.filter(|e| {
+        !is_reserved_name(e)
+            && !e.contains('=')
+            && !values.is_empty()
+            && values.iter().all(|v| v == e)
+    })
+}
+
+/// Refuse a common name that starts with `system:` (S2-R4), which Kubernetes
+/// reads as one of its built-in users (`system:kube-controller-manager`): in a
+/// cluster that trusts the CA, whoever may have a certificate issued would
+/// become that user. `allowed` is
+/// [`crate::config::PkiConfig::allow_system_common_names`], for an operator who
+/// issues a cluster's own certificates.
+pub(crate) fn check_common_name_reserved(
+    value: &str,
+    what: &str,
+    allowed: bool,
+) -> AxiamResult<()> {
+    if is_reserved_name(value) && !allowed {
+        return Err(AxiamError::Validation {
+            message: format!(
+                "{what} must not start with `system:`, which Kubernetes reserves for its own \
+                 users; an operator allows it with AXIAM__PKI__ALLOW_SYSTEM_COMMON_NAMES"
+            ),
+        });
+    }
+    Ok(())
 }
 
 impl CsrSubject {
@@ -149,6 +184,14 @@ impl CsrSubject {
             .any(|name| is_reserved_name(name))
         {
             "O or OU that starts with `system:`, which AXIAM never certifies"
+        } else if self
+            .organization
+            .iter()
+            .chain(&self.organizational_unit)
+            .any(|name| name.contains('='))
+        {
+            "O or OU that contains `=`, which separates a name's attributes and which AXIAM \
+             never certifies"
         } else if !self.organization.is_empty() && self.kept_organization(names).is_none() {
             "O (organizationName), which may only be the organization's name, stated exactly"
         } else if !self.organizational_unit.is_empty() && self.kept_unit(names).is_none() {
@@ -236,7 +279,7 @@ pub(crate) fn check_no_dn_metacharacter(value: &str, what: &str) -> AxiamResult<
 /// - `CN=device-001` → `device-001` (the prefix is understood, once)
 /// - `cn=device-001` → `device-001` (RFC 4514 attribute types are
 ///   case-insensitive)
-/// - `O=Acme, CN=device-001` → refused
+/// - `O=Acme, CN=device-001`, `CN=gw=7` → refused
 /// - `CN=` , `` , `   ` → refused
 /// - `device\n001`, `a\tb`, `a\u{0}b`, a name of more than 64 characters,
 ///   `a  b` (two spaces), a name with a bidi override → refused (#649; see
@@ -273,6 +316,7 @@ pub fn subject_common_name(subject: &str) -> AxiamResult<String> {
         let value = value.trim_matches(' ');
         if !value.is_empty() && !value.contains(',') && !value.contains('+') {
             check_common_name_value(value, "subject")?;
+            check_no_dn_metacharacter(value, "subject")?;
             return Ok(value.to_owned());
         }
     }
@@ -427,6 +471,18 @@ mod tests {
                 matches!(&err, AxiamError::Validation { message }
                     if message.contains("bare common name")),
                 "{s} should have been refused, got {err:?}"
+            );
+        }
+    }
+
+    /// S2 review A, O2: `=` is refused behind `CN=` as it is without it.
+    #[test]
+    fn a_second_equals_sign_is_refused_in_the_cn_form() {
+        for s in ["CN=gw=7", "CN=CN=gw", "cn=a=b", "CN==gw"] {
+            let err = subject_common_name(s).unwrap_err();
+            assert!(
+                matches!(&err, AxiamError::Validation { message } if message.contains("`=`")),
+                "{s}: {err:?}"
             );
         }
     }

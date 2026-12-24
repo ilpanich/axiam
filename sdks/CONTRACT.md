@@ -12483,11 +12483,15 @@ by §2.
   active and within its validity. The signing-CA routes, and the organization routes that name a
   tenant in their path, answer `404` for a tenant of another organization.
 - **(g) CSR subjects.** `certificates.sign_csr` and `ca_certificates.sign_signing_ca_csr` answer `400` for a common
-  name that contains `=` and for an RSA key below 4096 bits. Under a `vault_pki` CA they also
-  refuse a `C` that is not two capital letters, an `O` or `OU` other than the organization's or
-  the tenant's name, and one that starts with `system:`; `certificates.sign_csr` refuses there every
-  further attribute except `L`, `ST` and `street` (`serialNumber`, `UID`, `emailAddress` and `DC`
-  among them). Under other CAs those attributes are dropped, not refused.
+  name that contains `=` and for an RSA key below 4096 bits. Every operation that issues a certificate
+  (these two, `certificates.generate`, `ca_certificates.generate` and `ca_certificates.generate_signing_ca`)
+  answers `400` for a common name that starts with `system:`, in any case, unless the operator has
+  allowed such names, and for a `subject` of the form `CN=…` with a second `=`. Under a `vault_pki`
+  CA the two CSR operations also refuse a `C` that is not two capital letters, an `O` or `OU` other
+  than the organization's or the tenant's name, and one that starts with `system:` or contains `=`;
+  `certificates.sign_csr` refuses there every further attribute except `L`, `ST` and `street`
+  (`serialNumber`, `UID`, `emailAddress` and `DC` among them). Under other CAs those attributes are
+  dropped, not refused.
 - **(h) Federation configurations.** `token_exchange.allowed_client_ids` and
   `token_exchange.single_use`: [§15.7](#§157-external-idp-subject-tokens-x4). An SDK model that builds
   the block MUST be able to leave each out, because on an update an omitted one means "keep".

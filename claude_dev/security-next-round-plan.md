@@ -118,6 +118,8 @@ applied. These replace every "ask maintainer" mark in sections 4 and 5.
 | PHP gate and voter | **Fix now** (2026-12-24, outside the plan, approved): the Laravel `can:axiam` gate and the Symfony voter asked about the application's own account; they check the signed-in user and refuse when there is none. No opt-out |
 | Python refresh hang | **Fix now** (2026-12-24, outside the plan, approved): a cancelled caller left the session refresh guard locked, and many callers starved each other |
 | OIDC callback tenant | **Fix now** (2026-12-24, outside the plan, approved): an additive tenant option for the packaged callback handler in Go and Kotlin |
+| Java session identity | **Fix now** (2026-12-24, outside the plan, approved): the Spring filter changed the identity stored in the application's own session |
+| Small older SDK defects | **Fix all** (2026-12-24, outside the plan, approved): an ID token without `sub` is refused in all eleven SDKs; C number conversions, issuer copy and logout `iat`; Java forced logout; PHP tenant UUID fallback |
 | UI-1 | The tenant's display name is not available to a tenant user without `tenants:list`. Approved: an optional `tenant_name` on `LoginUserInfo` (`/auth/me` and login), additive, in contract 1.75. Server half with S1; the UI falls back to the slug on an older server |
 
 Placement of the items these decisions add to the wave order (section 6): H-142 with S4 (H-140, same

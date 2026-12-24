@@ -162,8 +162,10 @@ reactivate the account first.
   status the request read: the user repository refuses any write of `Active`
   while a report is open inside the write's own transaction, so a report filed
   between a caller's check and its write still holds; only the report's own
-  unlock passes. `active: false` and writes that do not
-  touch `active` still work, and a resolved report no longer blocks. SCIM has
+  unlock passes. The same holds for an account an administrator locked, with no
+  report, and for a `password` written to either: SCIM never unlocks.
+  `active: false` still ends the sessions of a locked account and leaves it
+  `Locked`; writes that touch none of this still work. SCIM has
   no bulk endpoint (`/Bulk` is `501`). Directory sync and federation
   just-in-time updates are not guarded.
 - **Other replicas' caches.** With the record cache enabled, a replica other

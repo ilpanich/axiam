@@ -789,9 +789,11 @@ async fn refuse_reactivation_with_open_report<C: Connection + Clone>(
 
 /// `PUT /scim/v2/Users/{id}` — full replace (RFC 7644 §3.5.1).
 ///
-/// `409`, and nothing written, when it would change `userName` or the e-mail
-/// address of an account that is locked (H-144 follow-up): who a locked account
-/// belongs to is settled by a person.
+/// `409`, and nothing written, when the account is locked and the request would
+/// reactivate it or change its `userName` or e-mail address (S2-R2, H-144
+/// follow-up): only an administrator unlocks an account, and who it belongs to
+/// is settled by a person. `active: false` ends the account's sessions and
+/// leaves it locked.
 pub async fn replace<C: Connection + Clone>(
     http_req: HttpRequest,
     user: ScimPrincipal,
@@ -861,7 +863,7 @@ pub async fn replace<C: Connection + Clone>(
                 // one of two.
                 phone_number: Some(primary_phone(&req.phone_numbers)),
                 address: Some(primary_address(&req.addresses)),
-                hold_identity_while_locked: true,
+                hold_while_locked: true,
                 ..Default::default()
             },
         )
@@ -1062,7 +1064,8 @@ fn apply_user_delta_metadata(current: &Value, delta: &UserPatchDelta) -> Option<
 }
 
 /// `PATCH /scim/v2/Users/{id}` (RFC 7644 §3.5.2) — op subset in
-/// [`crate::patch`]. The identity of a locked account is kept as by `PUT`.
+/// [`crate::patch`]. A locked account is refused as by `PUT`, and so is a
+/// password for it: a sign-in with it must not follow the unlock.
 pub async fn patch<C: Connection + Clone>(
     http_req: HttpRequest,
     user: ScimPrincipal,
@@ -1128,7 +1131,7 @@ pub async fn patch<C: Connection + Clone>(
         // omits it clears it.
         phone_number: delta.phone_number.clone(),
         address: delta.address.clone(),
-        hold_identity_while_locked: true,
+        hold_while_locked: true,
         ..Default::default()
     };
 

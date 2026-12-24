@@ -21,16 +21,18 @@ use axiam_authz::AuthorizationEngine;
 use axiam_core::models::account_lock_report::{CreateEmailChangeNotice, UnlockOutcome};
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::role::AssignmentScope;
+use axiam_core::models::session::CreateSession;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
 use axiam_core::repository::{
     AccountLockReportRepository, OrganizationRepository, Pagination, RoleRepository,
-    TenantRepository, UserRepository,
+    SessionRepository, TenantRepository, UserRepository,
 };
 use axiam_db::repository::{
     SurrealAccountLockReportRepository, SurrealGroupRepository, SurrealOrganizationRepository,
     SurrealPermissionRepository, SurrealResourceRepository, SurrealRoleRepository,
-    SurrealScopeRepository, SurrealTenantRepository, SurrealUserRepository,
+    SurrealScopeRepository, SurrealSessionRepository, SurrealTenantRepository,
+    SurrealUserRepository,
 };
 use axiam_db::{seed_default_roles, seed_permissions};
 use serde_json::{Value, json};
@@ -227,6 +229,20 @@ async fn file_report(w: &World, user_id: Uuid) -> Uuid {
         .id
 }
 
+async fn set_status(w: &World, user_id: Uuid, status: UserStatus) {
+    SurrealUserRepository::new(w.db.clone())
+        .update(
+            w.tenant_id,
+            user_id,
+            UpdateUser {
+                status: Some(status),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+}
+
 async fn status_of(w: &World, user_id: Uuid) -> UserStatus {
     SurrealUserRepository::new(w.db.clone())
         .get_by_id(w.tenant_id, user_id)
@@ -404,7 +420,8 @@ async fn active_false_and_writes_not_touching_active_still_work_with_an_open_rep
     assert_eq!(status, 200, "{body}");
     assert_eq!(status_of(&w, target).await, UserStatus::Locked);
 
-    // `active: false` is a deactivation, never a reactivation.
+    // `active: false` succeeds and keeps the lock (S2-R2): `Inactive` over it
+    // would leave a deactivated account that `active: true` brings back.
     let (status, body) = patch_user(
         &app,
         &token,
@@ -413,15 +430,18 @@ async fn active_false_and_writes_not_touching_active_still_work_with_an_open_rep
     )
     .await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(status_of(&w, target).await, UserStatus::Inactive);
+    assert_eq!(body["active"], false);
+    assert_eq!(status_of(&w, target).await, UserStatus::Locked);
 
     let (name, email) = target_identity(&w, target).await;
     let (status, body) = put_user(&app, &token, target, put_body(&name, &email, false, "B")).await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(status_of(&w, target).await, UserStatus::Inactive);
+    assert_eq!(body["active"], false);
+    assert_eq!(status_of(&w, target).await, UserStatus::Locked);
 
-    // And once deactivated the report still holds the account: active:true is
-    // refused from Inactive too.
+    // The report holds an account that is `Inactive` for another reason too:
+    // active:true is refused from there.
+    set_status(&w, target, UserStatus::Inactive).await;
     let (status, body) = put_user(&app, &token, target, put_body(&name, &email, true, "C")).await;
     assert_scim_conflict(status, &body);
     assert_eq!(status_of(&w, target).await, UserStatus::Inactive);
@@ -476,7 +496,7 @@ async fn a_user_with_no_report_is_reactivated_as_before() {
 }
 
 #[actix_rt::test]
-async fn a_resolved_report_no_longer_blocks_reactivation() {
+async fn a_resolved_report_leaves_the_lock_to_an_administrator() {
     let (w, auth, authz, token, target, report) = locked_target().await;
     let app = test_app!(w.db, auth, authz);
     SurrealAccountLockReportRepository::new(w.db.clone())
@@ -492,13 +512,16 @@ async fn a_resolved_report_no_longer_blocks_reactivation() {
         .expect("resolved");
     assert_eq!(status_of(&w, target).await, UserStatus::Locked);
 
-    let (status, body) = patch_user(
-        &app,
-        &token,
-        target,
-        patch_body(json!([{ "op": "replace", "path": "active", "value": true }])),
-    )
-    .await;
+    // A rejected report leaves the account locked, and only an administrator
+    // unlocks it (S2-R2).
+    let activate = patch_body(json!([{ "op": "replace", "path": "active", "value": true }]));
+    let (status, body) = patch_user(&app, &token, target, activate.clone()).await;
+    assert_scim_conflict(status, &body);
+    assert_eq!(status_of(&w, target).await, UserStatus::Locked);
+
+    // Unlocked and deactivated by the administrator: the provider's again.
+    set_status(&w, target, UserStatus::Inactive).await;
+    let (status, body) = patch_user(&app, &token, target, activate).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(status_of(&w, target).await, UserStatus::Active);
 }
@@ -618,20 +641,21 @@ async fn h144_the_identity_of_a_locked_account_is_not_written() {
         assert_eq!(row.status, UserStatus::Locked);
 
         // The provider repeats the identity it knows: no change, no refusal.
-        // It deactivates, and what no report holds it may activate again.
+        // `active: false` succeeds and keeps the lock; `active: true` is an
+        // administrator's to say, whether or not a report is open.
         let (status, body) =
             put_user(&app, &token, target, put_body(&name, &email, false, "Ada")).await;
         assert_eq!(status, 200, "reported: {reported}: {body}");
-        assert_eq!(status_of(&w, target).await, UserStatus::Inactive);
+        assert_eq!(status_of(&w, target).await, UserStatus::Locked);
         let (status, body) =
             put_user(&app, &token, target, put_body(&name, &email, true, "Ada")).await;
-        assert_eq!(status, if reported { 409 } else { 200 }, "{body}");
+        assert_scim_conflict(status, &body);
+        assert_eq!(status_of(&w, target).await, UserStatus::Locked);
     }
 }
 
-/// H-144 follow-up: an activation of an account an administrator locked still
-/// works, with the identity it has, and a deactivated account (no lock) may
-/// come back under a new name in one request.
+/// H-144 follow-up: a deactivated account (no lock) may come back under a new
+/// name in one request.
 #[actix_rt::test]
 async fn h144_activation_and_a_rename_of_a_deactivated_account_still_work() {
     let w = setup_tenant().await;
@@ -640,27 +664,168 @@ async fn h144_activation_and_a_rename_of_a_deactivated_account_still_work() {
     let provisioner = user_with_role(&w, "admin").await;
     let token = mint_token(&auth, &w, provisioner);
     let app = test_app!(w.db, auth, authz);
-    for (from, rename) in [(UserStatus::Locked, false), (UserStatus::Inactive, true)] {
+    for rename in [false, true] {
         let target = user_with_role(&w, "viewer").await;
-        SurrealUserRepository::new(w.db.clone())
-            .update(
-                w.tenant_id,
-                target,
-                UpdateUser {
-                    status: Some(from.clone()),
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
+        set_status(&w, target, UserStatus::Inactive).await;
         let (mut name, email) = target_identity(&w, target).await;
         if rename {
             name = "a-new-name".into();
         }
         let (status, body) =
             put_user(&app, &token, target, put_body(&name, &email, true, "Ada")).await;
-        assert_eq!(status, 200, "{from:?}: {body}");
+        assert_eq!(status, 200, "rename: {rename}: {body}");
         assert_eq!(status_of(&w, target).await, UserStatus::Active);
         assert_eq!(target_identity(&w, target).await, (name, email));
     }
+}
+
+/// S2-R2: a lock with no report behind it is an administrator's, and a routine
+/// sync does not lift it: neither at once nor by way of `active: false`.
+#[actix_rt::test]
+async fn s2r2_only_an_administrator_unlocks() {
+    let w = setup_tenant().await;
+    let auth = test_auth_config();
+    let authz = make_authz(&w.db);
+    let provisioner = user_with_role(&w, "admin").await;
+    let token = mint_token(&auth, &w, provisioner);
+    let app = test_app!(w.db, auth, authz);
+    let target = user_with_role(&w, "viewer").await;
+    let (name, email) = target_identity(&w, target).await;
+    set_status(&w, target, UserStatus::Locked).await;
+
+    let patch =
+        |active: bool| patch_body(json!([{ "op": "replace", "path": "active", "value": active }]));
+    for _ in 0..2 {
+        let (status, body) =
+            put_user(&app, &token, target, put_body(&name, &email, true, "Ada")).await;
+        assert_scim_conflict(status, &body);
+        let (status, body) = patch_user(&app, &token, target, patch(true)).await;
+        assert_scim_conflict(status, &body);
+        assert_eq!(status_of(&w, target).await, UserStatus::Locked);
+
+        let (status, body) = patch_user(&app, &token, target, patch(false)).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["active"], false);
+        assert_eq!(status_of(&w, target).await, UserStatus::Locked);
+    }
+
+    // `active: false` on a locked account still ends what is alive.
+    SurrealSessionRepository::new(w.db.clone())
+        .create(CreateSession {
+            tenant_id: w.tenant_id,
+            user_id: target,
+            token_hash: generated_secret("hash"),
+            ip_address: None,
+            user_agent: None,
+            expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+            authenticated_at: chrono::Utc::now(),
+            amr: vec![],
+            browser_token_hash: None,
+            lineage_id: None,
+        })
+        .await
+        .unwrap();
+    let (status, body) =
+        put_user(&app, &token, target, put_body(&name, &email, false, "Ada")).await;
+    assert_eq!(status, 200, "{body}");
+    let mut left =
+        w.db.query("SELECT VALUE meta::id(id) FROM session WHERE user_id = $user")
+            .bind(("user", target.to_string()))
+            .await
+            .unwrap();
+    assert!(left.take::<Vec<String>>(0).unwrap().is_empty());
+
+    set_status(&w, target, UserStatus::Active).await;
+    let (status, body) = put_user(&app, &token, target, put_body(&name, &email, true, "Ada")).await;
+    assert_eq!(status, 200, "unlocked: {body}");
+}
+
+/// S2-R2 (B L3): no password is written while the account is held, with or
+/// without a report; nothing else of the request is applied either.
+#[actix_rt::test]
+async fn s2r2_no_password_is_written_on_a_held_account() {
+    let (w, auth, authz, token, reported, _) = locked_target().await;
+    let app = test_app!(w.db, auth, authz);
+    let locked = user_with_role(&w, "viewer").await;
+    set_status(&w, locked, UserStatus::Locked).await;
+    // A report holds the account whatever its status reads.
+    let raced = user_with_role(&w, "viewer").await;
+    file_report(&w, raced).await;
+    w.db.query("UPDATE type::record('user', $id) SET status = 'Active'")
+        .bind(("id", raced.to_string()))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    let users = SurrealUserRepository::new(w.db.clone());
+
+    for target in [reported, locked, raced] {
+        let before = users.get_by_id(w.tenant_id, target).await.unwrap();
+        let (status, body) = patch_user(
+            &app,
+            &token,
+            target,
+            patch_body(json!([
+                { "op": "replace", "path": "name.givenName", "value": "Ada" },
+                { "op": "replace", "path": "password", "value": generated_secret("pw") }
+            ])),
+        )
+        .await;
+        assert_scim_conflict(status, &body);
+        let after = users.get_by_id(w.tenant_id, target).await.unwrap();
+        assert_eq!(after.password_hash, before.password_hash);
+        assert_eq!(after.metadata, before.metadata);
+        assert_eq!(after.updated_at, before.updated_at);
+    }
+}
+
+/// S2-R2: an erasure request parks its account as `Inactive` and keeps what it
+/// was. A lock that waits there is as little the provider's to lift, and a
+/// deactivation does not replace it: a cancelled request restores the lock.
+#[actix_rt::test]
+async fn s2r2_a_lock_behind_a_pending_erasure_is_kept() {
+    let w = setup_tenant().await;
+    let auth = test_auth_config();
+    let authz = make_authz(&w.db);
+    let provisioner = user_with_role(&w, "admin").await;
+    let token = mint_token(&auth, &w, provisioner);
+    let app = test_app!(w.db, auth, authz);
+    let target = user_with_role(&w, "viewer").await;
+    set_status(&w, target, UserStatus::Inactive).await;
+    w.db.query(
+        "CREATE account_deletion SET tenant_id = $tenant, user_id = $user, \
+         status = 'pending', prior_status = 'Locked', \
+         scheduled_purge_at = time::now() + 30d, \
+         cancel_token_hash = $hash",
+    )
+    .bind(("tenant", w.tenant_id.to_string()))
+    .bind(("user", target.to_string()))
+    .bind(("hash", generated_secret("hash")))
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+
+    let (status, body) = patch_user(
+        &app,
+        &token,
+        target,
+        patch_body(json!([{ "op": "replace", "path": "active", "value": true }])),
+    )
+    .await;
+    assert_scim_conflict(status, &body);
+    let (status, body) = patch_user(
+        &app,
+        &token,
+        target,
+        patch_body(json!([{ "op": "replace", "path": "active", "value": false }])),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(status_of(&w, target).await, UserStatus::Inactive);
+    let mut prior =
+        w.db.query("SELECT VALUE prior_status FROM account_deletion")
+            .await
+            .unwrap();
+    assert_eq!(prior.take::<Vec<String>>(0).unwrap(), ["Locked"]);
 }

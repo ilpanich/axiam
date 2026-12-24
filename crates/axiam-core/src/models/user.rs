@@ -448,14 +448,16 @@ pub struct UpdateUser {
     #[serde(skip)]
     #[schema(ignore = true)]
     pub refuse_identity_if_locked: bool,
-    /// Set by SCIM (H-144 follow-up), whose `PUT` repeats the identity it does
-    /// not mean to change: the repository refuses the whole write (`409`),
-    /// inside its own transaction, when it would change the stored `username`
-    /// or `email` of an account that is `Locked` or has an open account-lock
-    /// report. A deactivated account is no lock. Internal-only.
+    /// Set by SCIM, which never unlocks (S2-R2, H-144 follow-up): the
+    /// repository refuses the whole write (`409`), inside its own transaction,
+    /// when it would reactivate an account that is `Locked` or has an open
+    /// account-lock report, set its password, or change its stored `username`
+    /// or `email` (a `PUT` repeats those). A status of `Inactive` leaves a
+    /// `Locked` account `Locked`. A deactivated account is no lock.
+    /// Internal-only.
     #[serde(skip)]
     #[schema(ignore = true)]
-    pub hold_identity_while_locked: bool,
+    pub hold_while_locked: bool,
 }
 
 // ---------------------------------------------------------------------------

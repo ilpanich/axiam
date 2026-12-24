@@ -294,9 +294,10 @@ pub(crate) const SHUT_OUT_STATUSES: &str = "['Locked', 'Inactive', 'Deleted', 'A
 /// account-lock report (H-144).
 const SHUT_OUT_WRITE: &str = "axiam:shut_out_write";
 
-/// What `update`'s transaction `THROW`s when `hold_identity_while_locked` meets
-/// a write that changes the identity of a locked account (H-144 follow-up).
-const LOCKED_IDENTITY: &str = "axiam:locked_identity";
+/// What `update`'s transaction `THROW`s when `hold_while_locked` meets a write
+/// that reactivates a locked account, sets its password or changes its identity
+/// (S2-R2, H-144 follow-up).
+const LOCKED_ACCOUNT: &str = "axiam:locked_account";
 
 /// Whether the account of `$tenant_id` and `$id` has an open account-lock
 /// report, as a condition of `update`'s transaction.
@@ -312,6 +313,14 @@ const HAS_OPEN_LOCK_REPORT: &str = "array::len((SELECT VALUE meta::id(id) \
 /// `is_federated_only` of the account-link handlers, and as [`lockout_state`].
 const NO_OWN_PASSWORD: &str = "(federation_provisioned_at != NONE \
      AND credential_changed_at = NONE AND directory_external_id = NONE)";
+
+/// Whether an administrator's lock stands on the account of `$tenant_id` and
+/// `$id`, whose status the transaction has read as `$standing`: `Locked`, or
+/// parked as `Inactive` by an erasure request that found it `Locked` and whose
+/// cancel restores that.
+const IS_LOCKED: &str = "($standing = 'Locked' OR array::len((SELECT VALUE meta::id(id) \
+     FROM account_deletion WHERE tenant_id = $tenant_id AND user_id = $id \
+     AND status = 'pending' AND prior_status = 'Locked' LIMIT 1)) > 0)";
 
 /// SR3-1 (N11): the statement every writer of a user's `status` runs in the
 /// same transaction as its write. It records the new status (`$status`) as the
@@ -936,6 +945,8 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
             );
             let clears_unlocked =
                 format!("locked_until = IF {NO_OWN_PASSWORD} THEN NONE ELSE locked_until END");
+            let deactivates_unless_locked =
+                input.hold_while_locked && input.status == Some(UserStatus::Inactive);
             let mut sets: Vec<&str> = Vec::new();
             if input.username.is_some() {
                 sets.push("username = $username");
@@ -947,7 +958,13 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 sets.push("password_hash = $password_hash");
             }
             if input.status.is_some() {
-                sets.push("status = $status");
+                // A deactivation by a writer that may not unlock keeps the lock:
+                // `Inactive` is what that writer could reactivate afterwards.
+                sets.push(if deactivates_unless_locked {
+                    "status = IF $keeps_lock THEN status ELSE $status END"
+                } else {
+                    "status = $status"
+                });
             }
             if input.metadata.is_some() {
                 sets.push("metadata = $metadata");
@@ -1068,15 +1085,18 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
             // the reset as its way out.
             let shuts_out = input.status.as_ref().is_some_and(UserStatus::shuts_out);
             let holds_identity = input.refuse_identity_if_locked;
-            // The attributes a locked account keeps, compared with the stored
-            // ones: repeating them is no change.
+            // What a locked account keeps from a writer that may not unlock it
+            // (S2-R2). The identity is compared with the stored one: repeating
+            // it is no change.
             let kept: Vec<&str> = [
                 (input.username.is_some(), "$held.username != $username"),
                 (input.email.is_some(), "$held.email != $email"),
+                (rotates_hash, "true"),
+                (input.status == Some(UserStatus::Active), "true"),
             ]
             .into_iter()
-            .filter_map(|(written, changed)| {
-                (input.hold_identity_while_locked && written).then_some(changed)
+            .filter_map(|(written, refused)| {
+                (input.hold_while_locked && written).then_some(refused)
             })
             .collect();
             let (query, update_slot) = if email_changes
@@ -1120,11 +1140,15 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                     q.push_str(&format!(
                         "LET $held = (SELECT username, email FROM type::record('user', $id) \
                              WHERE tenant_id = $tenant_id)[0]; \
-                         IF ($standing = 'Locked' OR {HAS_OPEN_LOCK_REPORT}) AND ({}) \
-                             {{ THROW '{LOCKED_IDENTITY}'; }}; ",
+                         IF ({IS_LOCKED} OR {HAS_OPEN_LOCK_REPORT}) AND ({}) \
+                             {{ THROW '{LOCKED_ACCOUNT}'; }}; ",
                         kept.join(" OR ")
                     ));
                     slot += 2;
+                }
+                if deactivates_unless_locked {
+                    q.push_str(&format!("LET $keeps_lock = {IS_LOCKED}; "));
+                    slot += 1;
                 }
                 if writes_status && !reviewed_unlock {
                     // O-7c (wave-4 review, L4): a status the account can act
@@ -1186,7 +1210,11 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                          WHERE tenant_id = $tenant_id AND user_id = $id; ",
                     );
                 }
-                if writes_status {
+                if deactivates_unless_locked {
+                    q.push_str(&format!(
+                        "IF !$keeps_lock {{ {PENDING_ERASURE_RECORDS_STATUS}}}; "
+                    ));
+                } else if writes_status {
                     q.push_str(PENDING_ERASURE_RECORDS_STATUS);
                 }
                 if shuts_out {
@@ -1325,10 +1353,10 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                         reason: "the account may not act".into(),
                     }));
                 }
-                if thrown(&combined, LOCKED_IDENTITY) {
+                if thrown(&combined, LOCKED_ACCOUNT) {
                     return Err(TxFail::Refused(AxiamError::Conflict {
-                        reason: "the account is locked; its username and email address do not \
-                                 change until it is unlocked"
+                        reason: "the account is locked; only an administrator unlocks it, and \
+                                 until then its username, email address and password do not change"
                             .into(),
                     }));
                 }

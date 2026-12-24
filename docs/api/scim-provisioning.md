@@ -193,11 +193,16 @@ written. A refusal answers `403` in the SCIM error format and creates nothing. A
 reactor may change `userName` and the e-mail address, so read them from the
 response instead of assuming what was sent.
 
-**A locked account keeps its identity.** While an account is locked, by an
-administrator or by its owner's report, a `PUT` or `PATCH` that would change its
-`userName` or e-mail address answers `409` and writes nothing. Repeating the
-values it has, and `active`, work as usual, except that an account with an open
-account-lock report is not reactivated.
+**Only an administrator unlocks an account.** While an account is locked, by an
+administrator or by its owner's report, a `PUT` or `PATCH` answers `409` and
+writes nothing if it sends `active: true`, sets a password, or would change
+`userName` or the e-mail address. Everything else works as usual, and so does
+repeating the values the account has. `active: false` ends the account's
+sessions and refresh tokens, but the account stays locked, so a later
+`active: true` is refused too. A provider whose periodic sync sends
+`active: true` for a locked account gets this `409` until the account is
+unlocked in AXIAM. (An account that repeated wrong passwords locked for a time
+is not concerned: that lock ends by itself.)
 
 **Deprovisioning is immediate.** A SCIM `password` write, an `active: false`
 (via `PUT` or `PATCH`), and `DELETE /scim/v2/Users/{id}` each revoke every

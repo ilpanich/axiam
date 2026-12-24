@@ -1485,6 +1485,13 @@ async fn d_a_the_lock_wipes_credentials_and_the_legacy_unlocks_refuse() {
         409,
         "PUT status=Active refuses while a report is open"
     );
+    // H-144 follow-up: `PendingVerification` lets the account act as `Active`
+    // does (a federated sign-in, a token exchange), so it reopens it too.
+    assert_eq!(
+        admin_put(&app, &admin, &f, json!({ "status": "PendingVerification" })).await,
+        409,
+        "PUT status=PendingVerification refuses while a report is open"
+    );
     assert_eq!(
         users
             .get_by_id(f.tenant_id, f.user_id)

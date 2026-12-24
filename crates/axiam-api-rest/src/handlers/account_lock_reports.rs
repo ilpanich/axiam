@@ -181,7 +181,8 @@ pub struct UnlockResponse {
 /// `409` while `user_id` has an open account-lock report (O-7b, D-a).
 ///
 /// Called by the legacy `POST /api/v1/users/{id}/unlock` and by
-/// `PUT /api/v1/users/{id}` when it would set the account `Active`: while a
+/// `PUT /api/v1/users/{id}` when it would set the account `Active` or
+/// `PendingVerification`: while a
 /// report is open, only the report's own unlock (which completes the
 /// credential wipe and lets the reviewer choose the reset target) reactivates
 /// the account. The legacy paths would re-enable whatever credential the

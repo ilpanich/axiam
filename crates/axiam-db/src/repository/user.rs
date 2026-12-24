@@ -288,6 +288,16 @@ pub(crate) const SHUT_OUT_STATUSES: &str = "['Locked', 'Inactive', 'Deleted', 'A
 /// account-lock report (H-144).
 const SHUT_OUT_WRITE: &str = "axiam:shut_out_write";
 
+/// What `update`'s transaction `THROW`s when `hold_identity_while_locked` meets
+/// a write that changes the identity of a locked account (H-144 follow-up).
+const LOCKED_IDENTITY: &str = "axiam:locked_identity";
+
+/// Whether the account of `$tenant_id` and `$id` has an open account-lock
+/// report, as a condition of `update`'s transaction.
+const HAS_OPEN_LOCK_REPORT: &str = "array::len((SELECT VALUE meta::id(id) \
+     FROM account_lock_report WHERE tenant_id = $tenant_id \
+     AND user_id = $id AND status = 'open' LIMIT 1)) > 0";
+
 /// SR3-1 (N11): the statement every writer of a user's `status` runs in the
 /// same transaction as its write. It records the new status (`$status`) as the
 /// `prior_status` of the account's pending erasure request, if it has one, so
@@ -993,10 +1003,22 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
             // the reset as its way out.
             let shuts_out = input.status.as_ref().is_some_and(UserStatus::shuts_out);
             let holds_identity = input.refuse_identity_if_locked;
+            // The attributes a locked account keeps, compared with the stored
+            // ones: repeating them is no change.
+            let kept: Vec<&str> = [
+                (input.username.is_some(), "$held.username != $username"),
+                (input.email.is_some(), "$held.email != $email"),
+            ]
+            .into_iter()
+            .filter_map(|(written, changed)| {
+                (input.hold_identity_while_locked && written).then_some(changed)
+            })
+            .collect();
             let (query, update_slot) = if email_changes
                 || rotates_hash
                 || writes_status
                 || holds_identity
+                || !kept.is_empty()
             {
                 let mut q = String::from("BEGIN TRANSACTION; ");
                 // BEGIN occupies slot 0; each `LET` below shifts the UPDATE.
@@ -1021,10 +1043,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 if holds_identity {
                     q.push_str(&format!(
                         "IF $standing IN {SHUT_OUT_STATUSES} \
-                             OR array::len((SELECT VALUE meta::id(id) \
-                             FROM account_lock_report WHERE tenant_id = $tenant_id \
-                             AND user_id = $id AND status = 'open' LIMIT 1)) > 0 \
-                             {{ THROW '{SHUT_OUT_WRITE}'; }}; "
+                             OR {HAS_OPEN_LOCK_REPORT} {{ THROW '{SHUT_OUT_WRITE}'; }}; "
                     ));
                     slot += 1;
                 }
@@ -1032,14 +1051,22 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                     "IF $standing IN {TOMBSTONE_STATUSES} {{ THROW '{TOMBSTONE_WRITE}'; }}; "
                 ));
                 slot += 2;
-                if writes_status && !reviewed_unlock {
-                    // O-7c (wave-4 review, L4): `Active` is refused while the
-                    // account has an open account-lock report, decided on the
-                    // report rows this transaction reads.
+                if !kept.is_empty() {
                     q.push_str(&format!(
-                        "IF $status = 'Active' AND array::len((SELECT VALUE meta::id(id) \
-                             FROM account_lock_report WHERE tenant_id = $tenant_id \
-                             AND user_id = $id AND status = 'open' LIMIT 1)) > 0 \
+                        "LET $held = (SELECT username, email FROM type::record('user', $id) \
+                             WHERE tenant_id = $tenant_id)[0]; \
+                         IF ($standing = 'Locked' OR {HAS_OPEN_LOCK_REPORT}) AND ({}) \
+                             {{ THROW '{LOCKED_IDENTITY}'; }}; ",
+                        kept.join(" OR ")
+                    ));
+                    slot += 2;
+                }
+                if writes_status && !reviewed_unlock {
+                    // O-7c (wave-4 review, L4): a status the account can act
+                    // under is refused while it has an open account-lock
+                    // report, decided on the report rows this transaction reads.
+                    q.push_str(&format!(
+                        "IF $status NOT IN {SHUT_OUT_STATUSES} AND {HAS_OPEN_LOCK_REPORT} \
                              {{ THROW '{OPEN_LOCK_REPORT}'; }}; "
                     ));
                     slot += 1;
@@ -1231,6 +1258,13 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 if thrown(&combined, SHUT_OUT_WRITE) {
                     return Err(TxFail::Refused(AxiamError::AuthenticationFailed {
                         reason: "the account may not act".into(),
+                    }));
+                }
+                if thrown(&combined, LOCKED_IDENTITY) {
+                    return Err(TxFail::Refused(AxiamError::Conflict {
+                        reason: "the account is locked; its username and email address do not \
+                                 change until it is unlocked"
+                            .into(),
                     }));
                 }
                 if thrown(&combined, OPEN_LOCK_REPORT) {

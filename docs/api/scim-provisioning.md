@@ -187,6 +187,12 @@ caller's own `/scim/v2/Users/{id}`, before anything is read or written; these
 are the person's own acts, as on `PUT /api/v1/users/{user_id}`. Provisioning
 tokens, and administrators acting on other users, are unaffected.
 
+**A locked account keeps its identity.** While an account is locked, by an
+administrator or by its owner's report, a `PUT` or `PATCH` that would change its
+`userName` or e-mail address answers `409` and writes nothing. Repeating the
+values it has, and `active`, work as usual, except that an account with an open
+account-lock report is not reactivated.
+
 **Deprovisioning is immediate.** A SCIM `password` write, an `active: false`
 (via `PUT` or `PATCH`), and `DELETE /scim/v2/Users/{id}` each revoke every
 live session **and** every OAuth2 refresh token the target holds, in addition

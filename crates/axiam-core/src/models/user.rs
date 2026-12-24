@@ -423,8 +423,8 @@ pub struct UpdateUser {
     pub address: Option<Option<Address>>,
     /// O-7c (wave-4 review, L4): set only by the reviewed unlock of an
     /// account-lock report (`POST /api/v1/account-lock-reports/{id}/unlock`),
-    /// the one write that may set `status: Active` while the account has an
-    /// open report. Every other writer leaves it `false`, and the repository
+    /// the one write that may set a `status` an account can act under (`Active`,
+    /// `PendingVerification`) while the account has an open report. Every other writer leaves it `false`, and the repository
     /// refuses that write `409` inside its own transaction. Internal-only.
     #[serde(skip)]
     #[schema(ignore = true)]
@@ -444,6 +444,14 @@ pub struct UpdateUser {
     #[serde(skip)]
     #[schema(ignore = true)]
     pub refuse_identity_if_locked: bool,
+    /// Set by SCIM (H-144 follow-up), whose `PUT` repeats the identity it does
+    /// not mean to change: the repository refuses the whole write (`409`),
+    /// inside its own transaction, when it would change the stored `username`
+    /// or `email` of an account that is `Locked` or has an open account-lock
+    /// report. A deactivated account is no lock. Internal-only.
+    #[serde(skip)]
+    #[schema(ignore = true)]
+    pub hold_identity_while_locked: bool,
 }
 
 // ---------------------------------------------------------------------------

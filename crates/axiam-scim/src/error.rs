@@ -205,6 +205,9 @@ impl From<AxiamError> for ScimError {
                 "uniqueness",
                 format!("{entity} already exists"),
             ),
+            // The resource's state refuses the write: a locked, reported or
+            // deleted account. No `scimType`, as RFC 7644 §3.12 has none for it.
+            AxiamError::Conflict { reason } => Self::new(StatusCode::CONFLICT, reason.clone()),
             AxiamError::AuthenticationFailed { reason } => {
                 Self::new(StatusCode::UNAUTHORIZED, reason.clone())
             }

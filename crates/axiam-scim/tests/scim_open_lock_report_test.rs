@@ -548,3 +548,119 @@ async fn l4_active_true_is_refused_with_an_open_report_whatever_the_status_read(
         "nothing of the refused PUT may be applied"
     );
 }
+
+/// H-144 follow-up: who a locked account belongs to is settled by a person.
+/// The provider may not rename it or move its address, whether its holder's
+/// report or an administrator locked it; everything else it may still write.
+#[actix_rt::test]
+async fn h144_the_identity_of_a_locked_account_is_not_written() {
+    for reported in [true, false] {
+        let (w, auth, authz, token, target, _) = locked_target().await;
+        let target = if reported {
+            target
+        } else {
+            let other = user_with_role(&w, "viewer").await;
+            SurrealUserRepository::new(w.db.clone())
+                .update(
+                    w.tenant_id,
+                    other,
+                    UpdateUser {
+                        status: Some(UserStatus::Locked),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            other
+        };
+        let app = test_app!(w.db, auth, authz);
+        let before = target_identity(&w, target).await;
+        let (name, email) = before.clone();
+        let evil = "thief@example.net";
+
+        for ops in [
+            json!([{ "op": "replace", "path": "userName", "value": "renamed" }]),
+            json!([{ "op": "replace", "path": "emails", "value": [{ "value": evil, "primary": true }] }]),
+            json!([
+                { "op": "replace", "path": "name.givenName", "value": "Evil" },
+                { "op": "replace", "path": "userName", "value": "renamed" }
+            ]),
+        ] {
+            let (status, body) = patch_user(&app, &token, target, patch_body(ops.clone())).await;
+            assert_eq!(
+                target_identity(&w, target).await,
+                before,
+                "reported: {reported}, PATCH {ops} was written ({status})"
+            );
+            assert_scim_conflict(status, &body);
+        }
+        for body in [
+            put_body("renamed", &email, false, "Evil"),
+            put_body(&name, evil, false, "Evil"),
+            put_body(&name, evil, true, "Evil"),
+        ] {
+            let (status, answer) = put_user(&app, &token, target, body.clone()).await;
+            assert_eq!(
+                target_identity(&w, target).await,
+                before,
+                "reported: {reported}, PUT {body} was written ({status})"
+            );
+            assert_scim_conflict(status, &answer);
+        }
+        let row = SurrealUserRepository::new(w.db.clone())
+            .get_by_id(w.tenant_id, target)
+            .await
+            .unwrap();
+        assert!(
+            row.metadata.get("scim").is_none(),
+            "a refused write applied"
+        );
+        assert_eq!(row.status, UserStatus::Locked);
+
+        // The provider repeats the identity it knows: no change, no refusal.
+        // It deactivates, and what no report holds it may activate again.
+        let (status, body) =
+            put_user(&app, &token, target, put_body(&name, &email, false, "Ada")).await;
+        assert_eq!(status, 200, "reported: {reported}: {body}");
+        assert_eq!(status_of(&w, target).await, UserStatus::Inactive);
+        let (status, body) =
+            put_user(&app, &token, target, put_body(&name, &email, true, "Ada")).await;
+        assert_eq!(status, if reported { 409 } else { 200 }, "{body}");
+    }
+}
+
+/// H-144 follow-up: an activation of an account an administrator locked still
+/// works, with the identity it has, and a deactivated account (no lock) may
+/// come back under a new name in one request.
+#[actix_rt::test]
+async fn h144_activation_and_a_rename_of_a_deactivated_account_still_work() {
+    let w = setup_tenant().await;
+    let auth = test_auth_config();
+    let authz = make_authz(&w.db);
+    let provisioner = user_with_role(&w, "admin").await;
+    let token = mint_token(&auth, &w, provisioner);
+    let app = test_app!(w.db, auth, authz);
+    for (from, rename) in [(UserStatus::Locked, false), (UserStatus::Inactive, true)] {
+        let target = user_with_role(&w, "viewer").await;
+        SurrealUserRepository::new(w.db.clone())
+            .update(
+                w.tenant_id,
+                target,
+                UpdateUser {
+                    status: Some(from.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let (mut name, email) = target_identity(&w, target).await;
+        if rename {
+            name = "a-new-name".into();
+        }
+        let (status, body) =
+            put_user(&app, &token, target, put_body(&name, &email, true, "Ada")).await;
+        assert_eq!(status, 200, "{from:?}: {body}");
+        assert_eq!(status_of(&w, target).await, UserStatus::Active);
+        assert_eq!(target_identity(&w, target).await, (name, email));
+    }
+}

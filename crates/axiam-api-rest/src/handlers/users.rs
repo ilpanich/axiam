@@ -379,7 +379,7 @@ pub async fn get<C: Connection + Clone>(
         (status = 401, description = "A self-service email change with a wrong `current_password`"),
         (status = 403, description = "Missing `users:update` on another user, or `authorization_denied`: a console sign-in is required and the caller is updating their own account with a token minted for an OAuth2 client"),
         (status = 404, description = "User not found"),
-        (status = 409, description = "`conflict`: `status: Active` was sent for an account with an open account-lock report (resolve the report instead), or the account was deleted or anonymized, which no write changes or reactivates"),
+        (status = 409, description = "`conflict`: `status: Active` or `PendingVerification` was sent for an account with an open account-lock report (resolve the report instead), or the account was deleted or anonymized, which no write changes or reactivates"),
     ),
     security(("bearer" = []))
 )]
@@ -495,8 +495,9 @@ pub async fn update<C: Connection + Clone>(
 
     // O-7b (D-a): while an account-lock report is open, only the report's own
     // unlock reactivates the account (it completes the credential wipe and the
-    // reviewer chooses where the reset goes).
-    if input.status == Some(UserStatus::Active) {
+    // reviewer chooses where the reset goes). `PendingVerification` is such a
+    // status too: the account may sign in under it.
+    if input.status.as_ref().is_some_and(|s| !s.shuts_out()) {
         crate::handlers::account_lock_reports::refuse_if_open_report(&state, scope, target_id)
             .await?;
     }

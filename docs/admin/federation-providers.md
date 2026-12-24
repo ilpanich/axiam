@@ -52,12 +52,20 @@ clears the lock nor resets the failure counter: the lockout ends by itself, or a
 administrator unlocks the account.
 
 Only an account with a password of its own can come under a failed-login lockout.
-An account that a provider sign-in created has none until a password is set for
-it: wrong passwords for it are refused with the usual answer but not counted, so
-nobody who knows its address can lock it. Failures and locks that a version up to
-1.7.1 counted for such an account are disregarded. For a linked account that does
-have a password, a successful sign-in through a provider resets the failure
-counter, as a successful password sign-in does.
+An account that a provider sign-in created, or SCIM without a `password`, has none
+until one is set for it: wrong passwords for it are refused with the usual answer
+but not counted, so nobody who knows its address can lock it. Failures and locks
+that a version up to 1.7.1 counted for such an account are disregarded. For a
+linked account that does have a password, a successful sign-in through a provider
+resets the failure counter, as a successful password sign-in does.
+
+## The time claims of a provider's ID token
+
+`exp` and `iat` are required. An `nbf`, when the token has one, is honoured: a
+token that is not valid yet is refused, with 60 seconds of clock tolerance, in the
+browser flow as in the native one. Each of the three is a number from 0 to the
+end of the year 9999; fractions of a second are accepted, there and in
+`auth_time`.
 
 ## The token-exchange "Refuse" setting
 

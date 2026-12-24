@@ -770,12 +770,13 @@ pub trait UserRepository: Send + Sync {
     }
 
     /// Record that `user_id` was provisioned by a federated sign-in (OIDC,
-    /// OAuth2 or SAML just-in-time provisioning) and so holds no password of
-    /// its own (U-bundle review L3).
+    /// OAuth2 or SAML just-in-time provisioning), or by SCIM without a
+    /// password (S2-R1), and so holds no password of its own (U-bundle review
+    /// L3).
     ///
     /// The marker (`user.federation_provisioned_at`, schema v128) is written
-    /// only here, by the provisioning path, and no REST, SCIM or gRPC write
-    /// reaches it — unlike `metadata.provisioned_by`, which the account's owner
+    /// only here, by the provisioning paths, and no REST, SCIM or gRPC request
+    /// chooses it — unlike `metadata.provisioned_by`, which the account's owner
     /// can rewrite. "Federated-only" is the marker with no credential change
     /// since (`credential_changed_at` unset). The default implementation
     /// refuses, so a test double that never provisions needs nothing new; the

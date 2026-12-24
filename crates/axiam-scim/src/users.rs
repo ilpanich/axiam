@@ -659,6 +659,7 @@ pub async fn create<C: Connection + Clone>(
         refuse_password_write_under_opaque_required(&state, user.tenant_id()).await?;
     }
     let metadata = build_scim_metadata(&req.external_id, &req.name);
+    let no_own_password = req.password.is_none();
     let password = req.password.clone().unwrap_or_else(random_password);
 
     let mut input = CreateUser {
@@ -717,6 +718,24 @@ pub async fn create<C: Connection + Clone>(
             },
         )
         .await?;
+
+    // S2-R1: without a `password` the account has none of its own, exactly as
+    // one a provider sign-in created: nobody holds the random value stored for
+    // it, so wrong guesses are not counted for it and lock nobody out. Best
+    // effort: the account exists either way, and unmarked it is counted.
+    if no_own_password
+        && let Err(error) = state
+            .user_repo
+            .mark_federation_provisioned(user.tenant_id(), final_user.id)
+            .await
+    {
+        tracing::warn!(
+            tenant_id = %user.tenant_id(),
+            user_id = %final_user.id,
+            %error,
+            "SCIM: the account was created without a password and could not be marked so"
+        );
+    }
 
     // Same webhook event/payload shape as native user creation.
     state

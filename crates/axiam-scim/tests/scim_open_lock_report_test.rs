@@ -829,3 +829,62 @@ async fn s2r2_a_lock_behind_a_pending_erasure_is_kept() {
             .unwrap();
     assert_eq!(prior.take::<Vec<String>>(0).unwrap(), ["Locked"]);
 }
+
+/// S2-R1: an account created without a `password` has none of its own (the
+/// server stores the hash of a random value), so wrong guesses are not counted
+/// for it and lock nobody out of the external sign-in it was created for. One
+/// created with a password, or given one since, is counted like any other.
+#[actix_rt::test]
+async fn s2r1_an_account_created_without_a_password_is_not_locked_by_guesses() {
+    let w = setup_tenant().await;
+    let auth = test_auth_config();
+    let authz = make_authz(&w.db);
+    let provisioner = user_with_role(&w, "admin").await;
+    let token = mint_token(&auth, &w, provisioner);
+    let app = test_app!(w.db, auth, authz);
+    let users = SurrealUserRepository::new(w.db.clone());
+    let guess = async |id: Uuid| {
+        for _ in 0..3 {
+            users
+                .increment_failed_logins(w.tenant_id, id, 3, 900, 2.0, 3600)
+                .await
+                .unwrap();
+        }
+        let row = users.get_by_id(w.tenant_id, id).await.unwrap();
+        axiam_auth::lockout::is_locked_out(&row)
+    };
+
+    let mut created = Vec::new();
+    for (name, password) in [("none", None), ("own", Some(generated_secret("Pw1!")))] {
+        let mut body = put_body(name, &format!("{name}@example.com"), true, "Ada");
+        if let Some(password) = password {
+            body["password"] = json!(password);
+        }
+        let req = test::TestRequest::post()
+            .peer_addr(peer())
+            .uri("/scim/v2/Users")
+            .insert_header(("Authorization", format!("Bearer {token}")))
+            .set_json(body)
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        let status = resp.status().as_u16();
+        let body: Value = serde_json::from_slice(&test::read_body(resp).await).unwrap();
+        assert_eq!(status, 201, "{body}");
+        created.push(Uuid::parse_str(body["id"].as_str().unwrap()).unwrap());
+    }
+    let (none, own) = (created[0], created[1]);
+    assert!(guess(own).await, "a password of its own is counted");
+    assert!(!guess(none).await, "no password of its own is not");
+
+    let (status, body) = patch_user(
+        &app,
+        &token,
+        none,
+        patch_body(json!([
+            { "op": "replace", "path": "password", "value": generated_secret("Pw1!") }
+        ])),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(guess(none).await, "counted once it has one");
+}

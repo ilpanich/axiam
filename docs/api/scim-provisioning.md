@@ -187,6 +187,11 @@ caller's own `/scim/v2/Users/{id}`, before anything is read or written; these
 are the person's own acts, as on `PUT /api/v1/users/{user_id}`. Provisioning
 tokens, and administrators acting on other users, are unaffected.
 
+**A user created without a `password` has none of its own.** It is there for an
+external sign-in. Wrong passwords for it are refused but not counted, so nobody
+can lock it by guessing. It is counted like any other account once it has a
+password, set through SCIM or by a password reset.
+
 **A reactor may refuse or change a new user.** `POST /scim/v2/Users` asks the
 tenant's [`user.pre_create` reactors](../admin/reactors.md) before anything is
 written. A refusal answers `403` in the SCIM error format and creates nothing. A

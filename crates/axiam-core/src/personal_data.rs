@@ -352,8 +352,9 @@ pub const USER_COLUMNS: &[UserColumn] = &[
         name: "federation_provisioned_at",
         erasure: Some(Erasure::ToNone),
         export: None,
-        note: "U-bundle L3 (schema v128): when federated first sign-in created \
-               the account, written only by the server. It marks an account \
+        note: "U-bundle L3 (schema v128): when federated first sign-in, or \
+               SCIM without a password, created the account, written only by \
+               the server. It marks an account \
                with no password of its own, so the last-way-in rule and the \
                link step-up treat it as federated-only; unlike the legacy \
                `metadata.provisioned_by` it is not user-writable. Both erasure \

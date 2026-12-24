@@ -2245,6 +2245,17 @@ All SDKs that manage token state (access + refresh tokens) MUST implement a sing
    started it and, in a second run, one waiter; then release the response. The other callers receive
    its outcome, the wire-call count is 1, and a refresh requested afterwards completes.
 
+   **A late refresh does not bring a session back (contract 1.75, draft, normative).** A refresh still
+   in flight when a `login` (any operation that establishes a new session or credential), a `logout` or
+   a `close` happens MUST NOT restore the earlier session's tokens or cookies, in the client's own
+   state or its cookie jar, and MUST NOT clear or overwrite what the newer operation set. Its result is
+   discarded, and the callers waiting on it fail with `AuthError`; their requests are not replayed
+   under the new session. **Required tests**, with the refresh response held on the wire: "refresh in
+   flight, then login" (release it afterwards; the client holds only the new login's tokens and
+   cookies, and the next request sends them) and "refresh in flight, then logout" (afterwards the
+   client holds no token or session cookie, and the next authenticated call is `AuthError` with no
+   wire call).
+
 Per-language implementation guidance:
 | Language   | Mechanism                                                         |
 |------------|-------------------------------------------------------------------|
@@ -4351,6 +4362,9 @@ below is required, and each exists because skipping it has a name:
 6. **`exp` MUST be in the future** and `iat` recent (AXIAM issues a 120 s
    lifetime); an SDK SHOULD apply the same freshness tolerance as §13. *(Contract 1.75, draft:)* both
    are first checked as [§10.1](#§101-minimum-local-verification-set-normative), "Time claims", says.
+   *(Contract 1.75, draft:)* a `nbf` that is present and in the future by more than the leeway of §10.1
+   rule 7 (at most 60 s) is refused, as on the access-token path; an absent one is valid (AXIAM's
+   logout token carries none). **Required test:** `nbf` one hour ahead is refused.
 7. **`jti` MUST be surfaced so the RP can dedup.** Delivery is at-least-once
    with retry, so a valid token legitimately arrives twice; the SDK MUST NOT
    dedup internally (it has no durable store and would silently drop a real
@@ -6110,7 +6124,9 @@ recorded here until one exists.
   nonce survives a failed acknowledgement, and the default nonce store is per queue (§8); an
   unnameable hybrid group reads `unknown`, and a fixed classical order conforms (§6.2); guards and
   helpers ask about the request's user (§10, §11.2 rule 13); packaged callback handlers carry the
-  tenant (§12.8 rule 5); a cancelled caller does not hold the refresh guard (§9 rule 8). Also changed
+  tenant (§12.8 rule 5); a cancelled caller does not hold the refresh guard (§9 rule 8); a future `nbf` is refused on logout
+  tokens and SETs (§12.7.3, §32.7); a metadata URL with several audiences refuses to start (§28.5); a
+  late refresh restores no earlier session (§9 rule 8). Also changed
   by these: §9, §10, §12.7.3, §12.8. **Sections changed:** §5.2.2 (`tenant_name`), §5.2.3 (one
   `tenant_scope` per assignment), §6.2 ("Why the client decides" corrected, rules 4, 7 and 8, naming
   map, tests 4–5, second posture table), §8 (rule 1; the v2 nonce rule; the tenant of an audit
@@ -12671,6 +12687,9 @@ One option on the §10 middleware/route-guard, off by default.
      *(Contract 1.75, draft:)* where the option accepts several audiences, the
      guard names **exactly one** and it is the document's `resource`; a second one
      would admit tokens the document does not announce.
+     The same holds wherever `resource_metadata_url` is set, whether or not the SDK can see the
+     document: a guard configured with it and with several **distinct** audiences MUST refuse to start.
+     It MUST NOT pick one of them to compare and ignore the others.
 
    Note that these are two *different* strings: the resource is
    `https://mcp.example.com/mcp` and the metadata URL is
@@ -12934,7 +12953,8 @@ expected_audience        = "https://mcp.example.com/mcp"  # equal to `resource`
    `aud: "https://mcp.example.com/mcp"` is admitted. And the configuration
    negative: constructing the guard with `resource_metadata_url` set and no
    expected audience **fails at construction**, naming both options. *(Contract 1.75, draft:)* so
-   does constructing it with `resource_metadata_url` and `accept_any_tenant_audience`; and a token
+   does constructing it with `resource_metadata_url` and `accept_any_tenant_audience`, or with
+   `resource_metadata_url` and two distinct audiences, even when one of them is the resource; and a token
    with this `aud` and a `permissions` member is refused `401` with vector 2.
 
 **And one regression that matters more than all five: with
@@ -14706,7 +14726,9 @@ and both perform I/O only to fetch the JWKS and, for `poll`, to call the poll en
 8. no `exp` and no `sub`; `jti`, `iat`, `sub_id` present; `events` exactly one member; *(contract
    1.75, draft)* `iat` a time claim as [§10.1](#§101-minimum-local-verification-set-normative), "Time
    claims", says, inside the
-   two-sided range below [`invalid_request`];
+   two-sided range below [`invalid_request`]; a `nbf`, where present, a time claim too and not in the
+   future beyond the clock allowance below [`invalid_request`], an absent one being valid (AXIAM's SET
+   carries none);
 9. a `jti` not seen before within the helper's replay window — default **seven days**, the
    transmitter's buffer retention, configurable but never below it — kept in a pluggable store
    (in-memory by default) [`replayed`]. The `jti` is recorded only after steps 1–8 passed.
@@ -14818,7 +14840,8 @@ SETs the test signs (no key literal):
    `invalid_request`, and 300 seconds ahead verifies. **The replay itself:** a SET whose `iat` is 300
    seconds ahead is accepted; presented again one second later, a full window later, and a window
    plus 300 seconds later, it is `replayed` each time, and a window plus 301 seconds later it is
-   `invalid_request`. An `iat` of `1e300` and one of `1e400` are refused, with no crash. A SET that step 8 refuses leaves
+   `invalid_request`. An `iat` of `1e300` and one of `1e400` are refused, with no crash. A `nbf` one hour ahead →
+   `invalid_request`; every other SET here carries no `nbf`. A SET that step 8 refuses leaves
    its `jti` out of the store.
 6. The same SET twice → the second `replayed`; a replay window below seven days is refused at
    configuration. A store that **cannot answer** for a SET (contract 1.60,
@@ -17094,7 +17117,7 @@ in its §38.6 row. (f)–(i) change no SDK code.
 change until the version is published, and no SDK states conformance to 1.75 before then. Sources:
 [`claude_dev/security-next-round-plan.md`](../claude_dev/security-next-round-plan.md) and
 [`claude_dev/security-audit-2026-12-16-hardening-triage.md`](../claude_dev/security-audit-2026-12-16-hardening-triage.md).
-Clauses (o) to (v) come from two independent reviews of the SDK ports.
+Clauses (o) to (y) come from three independent reviews of the SDK ports.
 
 "Does nothing" answers one question for every clause: is an SDK that implements the 1.74 text and
 changes nothing still **correct** against a 1.75 server?
@@ -17123,6 +17146,9 @@ changes nothing still **correct** against a 1.75 server?
 | (t) A guard, gate, voter or helper asks about the request's verified user, never the application's account | §10, §11.2 rule 13 | normative | every SDK that ships such a helper or adapter | **wrong** where it asks about its own account: every user passes what that account may do |
 | (u) A packaged callback handler knows its tenant, or fails before sign-in | §12.8 rule 5 | normative | the SDKs that ship login glue | sign-in fails at the callback for an application that never signed in |
 | (v) A cancelled caller never leaves the refresh guard held; the other waiters receive the outcome | §9 rule 8 | normative | all eleven, where a caller can be cancelled | correct unless its guard is held by a caller; **wrong otherwise**: later refreshes hang |
+| (w) A `nbf` in the future is refused on a logout token and on a SET; absent stays valid | §12.7.3 rule 6, §32.7 step 8 | normative | every SDK that ships the verifier | correct: AXIAM sends no `nbf` in either |
+| (x) A guard with a metadata URL and several distinct audiences refuses to start | §28.5 rule 3, §28.9 | normative | every SDK that ships §28 | **wrong** where it compares one and ignores the rest |
+| (y) A refresh in flight across a login, logout or close restores nothing | §9 rule 8 | normative | all eleven | **wrong otherwise**: a signed-out or replaced session comes back |
 
 (b), (l) and (a) are the three that most change what an existing application sees; (o), (p), (q) and
 (u) add refusals only of input that was already defective. (b) is a start-up error

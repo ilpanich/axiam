@@ -69,7 +69,11 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
 use uuid::Uuid;
 use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, ResponseTemplate};
+
+#[path = "support/mock_idp.rs"]
+mod mock_idp;
+use mock_idp::MockServer;
 
 type TestDb = surrealdb::engine::local::Db;
 

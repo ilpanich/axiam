@@ -46,7 +46,11 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
 use uuid::Uuid;
 use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, ResponseTemplate};
+
+#[path = "support/mock_idp.rs"]
+mod mock_idp;
+use mock_idp::MockServer;
 
 /// #837 — the browser-binding cookie a start response set, to be carried to
 /// the completion as a browser (or an SDK's cookie jar) would.
@@ -3368,4 +3372,21 @@ async fn u4_editing_a_saved_oidc_provider_with_an_empty_max_lifetime_succeeds() 
             assert_eq!(body["token_exchange"]["max_lifetime_secs"], lifetime);
         }
     }
+}
+
+/// A provider stand-in dropped by a task whose tokio budget is spent does not
+/// hang the test, and still reports an expectation that was not met.
+#[actix_rt::test]
+async fn a_mock_provider_is_dropped_safely_with_a_spent_budget() {
+    let idp = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&idp)
+        .await;
+    while tokio::task::coop::has_budget_remaining() {
+        tokio::task::coop::consume_budget().await;
+    }
+    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(idp)));
+    assert!(dropped.is_err(), "the unmet expectation is still reported");
 }

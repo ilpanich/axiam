@@ -27,6 +27,7 @@ use axiam_auth::token::{
 };
 use axiam_core::models::federation::SubjectTokenUse;
 use axiam_core::models::oauth2_client::OAuth2Client;
+use axiam_core::models::sign_in_refusal::{SharedSignInRefusalSink, SignInRefusal};
 use axiam_core::repository::TenantRepository;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -213,6 +214,10 @@ pub struct ResolvedExternalSubject {
 pub enum ExternalSubjectRejection {
     /// No trusted, exchange-enabled provider claims the token's issuer.
     IssuerNotTrusted,
+    /// The token is good and names an account that may not be issued one, for
+    /// its status or a running failed-login lockout. The payload is for the
+    /// audit record; the wire answer is that of [`Self::Rejected`].
+    AccountRefused(Box<SignInRefusal>),
     /// Anything else about the token. The payload is for the audit record.
     Rejected(String),
     Server(String),
@@ -223,6 +228,7 @@ impl ExternalSubjectRejection {
     pub fn reason_code(&self) -> &'static str {
         match self {
             Self::IssuerNotTrusted => "issuer_not_trusted",
+            Self::AccountRefused(_) => "user_not_active",
             Self::Rejected(_) => "token_rejected",
             Self::Server(_) => "server_error",
         }
@@ -600,6 +606,9 @@ pub struct TokenExchangeService<TR> {
     /// as an unwired role source refuses `roles`: a deployment that forgot to
     /// wire it fails closed rather than exchanging a logged-out user's token.
     liveness: Option<std::sync::Arc<dyn SubjectLiveness>>,
+    /// Where an exchange refused for the account's status is recorded, as a
+    /// refused sign-in is (S2 review A, L2). `None` leaves it to the log.
+    sign_in_refusal: Option<SharedSignInRefusalSink>,
 }
 
 impl<TR> TokenExchangeService<TR>
@@ -616,7 +625,40 @@ where
             role_source: crate::roles_claim::unwired(),
             reactor_gate: axiam_core::models::reactor::noop_reactor_gate(),
             liveness: None,
+            sign_in_refusal: None,
         }
+    }
+
+    /// Install the record of refused accounts. The answer is the same with and
+    /// without it.
+    #[must_use]
+    pub fn with_sign_in_refusal_sink(mut self, sink: SharedSignInRefusalSink) -> Self {
+        self.sign_in_refusal = Some(sink);
+        self
+    }
+
+    /// Record that the account behind a token was refused for its status.
+    async fn record_refused_account(&self, refusal: SignInRefusal) {
+        if let Some(sink) = &self.sign_in_refusal {
+            sink.refused(refusal).await;
+        }
+    }
+
+    /// The wire answer to an external subject's refusal, the refusal of an
+    /// account recorded.
+    async fn refuse_external(
+        &self,
+        e: ExternalSubjectRejection,
+        origin: &ExchangeOrigin,
+    ) -> OAuth2Error {
+        if let ExternalSubjectRejection::AccountRefused(refusal) = &e {
+            self.record_refused_account(SignInRefusal {
+                ip_address: origin.ip_address.clone(),
+                ..(**refusal).clone()
+            })
+            .await;
+        }
+        external_refusal(e)
     }
 
     /// Install the subject liveness check (wave-5 review F2). Until one is
@@ -643,6 +685,7 @@ where
         client_id: &str,
         role: &'static str,
         claims: &axiam_auth::token::AccessTokenClaims,
+        origin: &ExchangeOrigin,
     ) -> Result<Option<Uuid>, OAuth2Error> {
         let refuse = |reason: &str| {
             tracing::info!(
@@ -701,6 +744,17 @@ where
         match liveness.account(tenant_id, user_id).await {
             Ok(account) => {
                 if let Err(reason) = axiam_auth::service::account_may_be_issued_a_token(&account) {
+                    let path = if role == "actor" {
+                        "token_exchange_actor"
+                    } else {
+                        "token_exchange_subject"
+                    };
+                    self.record_refused_account(axiam_auth::sign_in_refusal::refusal_of(
+                        &account,
+                        path,
+                        origin.ip_address.as_deref(),
+                    ))
+                    .await;
                     return Err(refuse(&format!("the account may not act: {reason}")));
                 }
             }
@@ -993,7 +1047,7 @@ where
         // user subject must name a live session of an account that may act,
         // and the exchanged token names that session, so it ends with it.
         let subject_session = self
-            .live_principal_session(tenant_id, &client.client_id, "subject", &subject)
+            .live_principal_session(tenant_id, &client.client_id, "subject", &subject, origin)
             .await?;
 
         // No unbounded re-exchange. A token already carrying a full `act`
@@ -1038,7 +1092,7 @@ where
                 }
                 // F2: a user actor (a code-grant token of this client) is held
                 // to the same rule as a user subject.
-                self.live_principal_session(tenant_id, &client.client_id, "actor", &actor)
+                self.live_principal_session(tenant_id, &client.client_id, "actor", &actor, origin)
                     .await?;
                 (ExchangeKind::Delegation, Some(actor.sub))
             }
@@ -1268,10 +1322,13 @@ where
             ));
         }
 
-        let mut external = resolver
+        let mut external = match resolver
             .resolve(tenant_id, &client.client_id, &req.subject_token)
             .await
-            .map_err(external_refusal)?;
+        {
+            Ok(external) => external,
+            Err(e) => return Err(self.refuse_external(e, origin).await),
+        };
 
         let tenant = self
             .tenant_repo
@@ -1296,10 +1353,10 @@ where
                 origin.ip_address.clone(),
                 origin.user_agent.clone(),
             );
-            let account = resolver
-                .provision(tenant_id, &external, &new_account)
-                .await
-                .map_err(external_refusal)?;
+            let account = match resolver.provision(tenant_id, &external, &new_account).await {
+                Ok(account) => account,
+                Err(e) => return Err(self.refuse_external(e, origin).await),
+            };
             // Another request may have provisioned the identity while the
             // reactors were deciding. The verdict was about an account that then
             // never came to exist, so the one that does is judged below.
@@ -1570,7 +1627,7 @@ fn external_refusal(e: ExternalSubjectRejection) -> OAuth2Error {
         // The precise reason is not for the wire: which of a dozen checks
         // refused a token is a map of our validation order, drawn one request
         // at a time.
-        ExternalSubjectRejection::Rejected(_) => {
+        ExternalSubjectRejection::Rejected(_) | ExternalSubjectRejection::AccountRefused(_) => {
             OAuth2Error::InvalidGrant("subject token is not valid".into())
         }
         ExternalSubjectRejection::Server(m) => OAuth2Error::ServerError(m),

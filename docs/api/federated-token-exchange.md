@@ -260,7 +260,9 @@ governs every actual request. Only role assignments that reach the tenant count
 
 **The account.** A locked, inactive or deleted account gets nothing, and neither
 does one under a running failed-login lockout (`locked_until`). An unverified
-address does not refuse: every federated account stays in that state.
+address does not refuse: every federated account stays in that state. The refusal
+is recorded as `login.refused_account_status` with the path
+`token_exchange_external`; the client gets the usual `invalid_grant`.
 
 **Explicit requests refuse; the default drops.** If you name `scope`, a value
 you cannot have is `invalid_scope` naming the offender. If you name nothing, you

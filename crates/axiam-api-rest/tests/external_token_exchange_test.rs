@@ -44,11 +44,13 @@ use axiam_core::models::oauth2_client::CreateOAuth2Client;
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::permission::CreatePermission;
 use axiam_core::models::role::CreateRole;
+use axiam_core::models::sign_in_refusal::AUDIT_LOGIN_REFUSED_ACCOUNT_STATUS;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
 use axiam_core::repository::{
-    FederationConfigRepository, FederationLinkRepository, OAuth2ClientRepository,
-    OrganizationRepository, PermissionRepository, RoleRepository, TenantRepository, UserRepository,
+    AuditLogRepository, FederationConfigRepository, FederationLinkRepository,
+    OAuth2ClientRepository, OrganizationRepository, PermissionRepository, RoleRepository,
+    TenantRepository, UserRepository,
 };
 use axiam_db::repository::{
     SurrealFederationConfigRepository, SurrealOAuth2ClientRepository,
@@ -901,6 +903,28 @@ async fn a_locked_out_user_gets_nothing_from_a_partner_token() {
         let token = partner_token(&f, |_| {});
         let (status, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
         assert_eq!(status, expected, "lock ends in {lock_secs}s: {body:?}");
+
+        // S2 review A, L2 — recorded once, as a refused sign-in is.
+        let rows: Vec<_> = axiam_db::SurrealAuditLogRepository::new(f.db.clone())
+            .list(
+                f.tenant_id,
+                axiam_core::repository::AuditLogFilter {
+                    action: Some(AUDIT_LOGIN_REFUSED_ACCOUNT_STATUS.into()),
+                    ..Default::default()
+                },
+                Default::default(),
+            )
+            .await
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|row| (row.resource_id, row.metadata))
+            .collect();
+        let recorded = (
+            Some(f.user_id),
+            json!({ "status": "locked", "path": "token_exchange_external" }),
+        );
+        assert_eq!(rows, vec![recorded; usize::from(expected == 400)]);
     }
 }
 

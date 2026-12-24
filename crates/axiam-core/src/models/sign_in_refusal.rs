@@ -26,7 +26,7 @@ use crate::models::user::UserStatus;
 pub const AUDIT_LOGIN_REFUSED_ACCOUNT_STATUS: &str = "login.refused_account_status";
 
 /// One refused sign-in, as the sink sees it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignInRefusal {
     /// The tenant the account lives in.
     pub tenant_id: Uuid,
@@ -37,7 +37,8 @@ pub struct SignInRefusal {
     pub email: String,
     /// The status that refused the sign-in.
     pub status: UserStatus,
-    /// Which sign-in path refused it (`password`, `opaque`, `mfa_verify`, ...).
+    /// Which sign-in path refused it (`password`, `opaque`, `mfa_verify`, ...),
+    /// or which token of a token exchange named the account.
     pub path: &'static str,
     /// The caller's address, when known.
     pub ip_address: Option<String>,

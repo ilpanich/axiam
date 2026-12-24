@@ -23,11 +23,12 @@ use axiam_core::models::oauth2_client::CreateOAuth2Client;
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::service_account::{CreateServiceAccount, UpdateServiceAccount};
 use axiam_core::models::session::CreateSession;
+use axiam_core::models::sign_in_refusal::AUDIT_LOGIN_REFUSED_ACCOUNT_STATUS;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
 use axiam_core::repository::{
-    OAuth2ClientRepository, OrganizationRepository, ServiceAccountRepository, SessionRepository,
-    TenantRepository, UserRepository,
+    AuditLogRepository, OAuth2ClientRepository, OrganizationRepository, ServiceAccountRepository,
+    SessionRepository, TenantRepository, UserRepository,
 };
 use axiam_db::repository::{
     SurrealOAuth2ClientRepository, SurrealOrganizationRepository, SurrealServiceAccountRepository,
@@ -1785,4 +1786,92 @@ async fn an_rpt_is_neither_a_subject_nor_an_actor() {
         assert_eq!(status, 400, "an RPT was accepted as {role}: {body}");
         assert_eq!(body["error"], "invalid_grant", "an RPT as {role}: {body}");
     }
+}
+
+/// The refused-account audit rows of the tenant, as `(account, metadata)`.
+async fn refused_account_rows(f: &Fixture) -> Vec<(Option<Uuid>, Value)> {
+    axiam_db::SurrealAuditLogRepository::new(f.db.clone())
+        .list(
+            f.tenant_id,
+            axiam_core::repository::AuditLogFilter {
+                action: Some(AUDIT_LOGIN_REFUSED_ACCOUNT_STATUS.into()),
+                ..Default::default()
+            },
+            Default::default(),
+        )
+        .await
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|row| (row.resource_id, row.metadata))
+        .collect()
+}
+
+/// S2 review A, L2 and L3 — the account behind a user actor is held to the rule
+/// of a subject's, a failed-login lockout included, and each refusal for the
+/// account's sake leaves the one audit row a refused sign-in leaves. The
+/// caller learns nothing it did not learn before.
+#[actix_web::test]
+async fn a_refused_account_is_recorded_whether_subject_or_actor() {
+    let locked_out = UpdateUser {
+        locked_until: Some(Some(chrono::Utc::now() + chrono::Duration::hours(1))),
+        ..Default::default()
+    };
+    let disabled = UpdateUser {
+        status: Some(UserStatus::Inactive),
+        ..Default::default()
+    };
+    for (update, recorded) in [(locked_out, "locked"), (disabled, "inactive")] {
+        let f = setup().await;
+        let app = test_app!(f);
+        let as_actor = format!(
+            "&subject_token={}&subject_token_type={}&actor_token={}&actor_token_type={}&scope=read",
+            own_actor_token(&f),
+            enc(TOKEN_TYPE_ACCESS_TOKEN),
+            code_grant_token(&f, &f.client_id),
+            enc(TOKEN_TYPE_ACCESS_TOKEN)
+        );
+        let as_subject = subject_params(&f, &["read"]);
+        for params in [&as_actor, &as_subject] {
+            let (status, body) = exchange!(app, f, f.client_id, f.client_secret, params.clone());
+            assert_eq!(status, 200, "{recorded}, before: {body}");
+        }
+        SurrealUserRepository::new(f.db.clone())
+            .update(f.tenant_id, f.user_id, update)
+            .await
+            .unwrap();
+
+        for (params, path) in [
+            (as_actor, "token_exchange_actor"),
+            (as_subject, "token_exchange_subject"),
+        ] {
+            let before = refused_account_rows(&f).await.len();
+            let (status, body) = exchange!(app, f, f.client_id, f.client_secret, params);
+            assert_eq!(status, 400, "{path}: {body}");
+            assert_eq!(body["error"], "invalid_grant");
+            assert_eq!(body["error_description"], "subject token is not valid");
+            let rows = refused_account_rows(&f).await;
+            assert_eq!(rows.len(), before + 1, "{path}: one row");
+            assert!(
+                rows.contains(&(
+                    Some(f.user_id),
+                    serde_json::json!({ "status": recorded, "path": path })
+                )),
+                "{rows:?}"
+            );
+        }
+    }
+}
+
+/// Only a refusal for the account's sake is recorded so: a logged-out session
+/// says nothing about the account.
+#[actix_web::test]
+async fn a_logged_out_subject_leaves_no_refused_account_row() {
+    let f = setup().await;
+    let app = test_app!(f);
+    log_out(&f).await;
+    let params = subject_params(&f, &["read"]);
+    let (status, body) = exchange!(app, f, f.client_id, f.client_secret, params);
+    assert_eq!(status, 400, "{body}");
+    assert!(refused_account_rows(&f).await.is_empty());
 }

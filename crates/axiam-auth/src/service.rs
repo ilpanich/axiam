@@ -431,33 +431,17 @@ impl<
         ip_address: Option<&str>,
         generic: AuthError,
     ) -> AxiamError {
-        // A lockout is recorded as what it is, not as a status that would have
-        // let the account in. Every federated account is pending verification
-        // for life, and a row saying so would also have a new verification mail
-        // sent.
-        let status = if crate::lockout::is_locked_out(user) && account_may_act(user).is_ok() {
-            UserStatus::Locked
-        } else {
-            user.status.clone()
-        };
+        let refusal = crate::sign_in_refusal::refusal_of(user, path, ip_address);
         tracing::warn!(
             target: "axiam::auth",
             tenant_id = %user.tenant_id,
             user_id = %user.id,
-            ?status,
+            status = ?refusal.status,
             path,
             "sign-in refused: the credential verified but the account's status refuses it              (answered as invalid credentials)"
         );
         if let Some(sink) = &self.sign_in_refusal {
-            sink.refused(axiam_core::models::sign_in_refusal::SignInRefusal {
-                tenant_id: user.tenant_id,
-                user_id: user.id,
-                email: user.email.clone(),
-                status,
-                path,
-                ip_address: ip_address.map(str::to_owned),
-            })
-            .await;
+            sink.refused(refusal).await;
         }
         generic.into()
     }

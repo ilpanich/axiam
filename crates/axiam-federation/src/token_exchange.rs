@@ -26,9 +26,11 @@
 
 use axiam_auth::new_account::NewAccountGate;
 use axiam_auth::service::account_may_be_issued_a_token;
+use axiam_auth::sign_in_refusal::refusal_of;
 use axiam_core::error::AxiamError;
 use axiam_core::models::federation::{FederationConfig, SubjectMapping, SubjectTokenUse};
 use axiam_core::models::federation_claims::MappedIdentity;
+use axiam_core::models::sign_in_refusal::SignInRefusal;
 use axiam_core::models::user::User;
 use axiam_core::repository::{
     FederationConfigRepository, FederationLinkRepository, UserRepository,
@@ -182,8 +184,9 @@ pub enum ExternalSubjectError {
     /// The `(provider, sub)` pair has no AXIAM user and the provider is
     /// configured `linked_only`.
     SubjectNotLinked,
-    /// A user exists but is not in a state that may hold a token.
-    UserNotActive,
+    /// A user exists but is not in a state that may hold a token. Carries what
+    /// the audit trail is told about it.
+    UserNotActive(Box<SignInRefusal>),
     /// A reactor refused the account this exchange would create (PC-1).
     ReactorDenied,
     Server(String),
@@ -200,7 +203,7 @@ impl std::fmt::Display for ExternalSubjectError {
             }
             Self::Rejected(why) => write!(f, "external subject token rejected: {why}"),
             Self::SubjectNotLinked => write!(f, "external subject is not linked to an AXIAM user"),
-            Self::UserNotActive => write!(f, "the linked AXIAM user is not active"),
+            Self::UserNotActive(_) => write!(f, "the linked AXIAM user is not active"),
             Self::ReactorDenied => write!(f, "a reactor refused the account"),
             Self::Server(m) => write!(f, "{m}"),
         }
@@ -219,7 +222,7 @@ impl ExternalSubjectError {
             Self::ClientNotAllowed => "client_not_allowed",
             Self::Rejected(_) => "token_rejected",
             Self::SubjectNotLinked => "subject_not_linked",
-            Self::UserNotActive => "user_not_active",
+            Self::UserNotActive(_) => "user_not_active",
             Self::ReactorDenied => "reactor_denied",
             Self::Server(_) => "server_error",
         }
@@ -419,7 +422,13 @@ fn single_use_record(
 /// in here ([`account_may_be_issued_a_token`]). It allows
 /// `PendingVerification`, which every federated account holds for life.
 fn account_usable(user: &User) -> Result<(), ExternalSubjectError> {
-    account_may_be_issued_a_token(user).map_err(|_| ExternalSubjectError::UserNotActive)
+    account_may_be_issued_a_token(user).map_err(|_| {
+        ExternalSubjectError::UserNotActive(Box::new(refusal_of(
+            user,
+            "token_exchange_external",
+            None,
+        )))
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -785,6 +794,17 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn user_not_active() -> ExternalSubjectError {
+        ExternalSubjectError::UserNotActive(Box::new(SignInRefusal {
+            tenant_id: Uuid::nil(),
+            user_id: Uuid::nil(),
+            email: "ada@example.com".into(),
+            status: axiam_core::models::user::UserStatus::Inactive,
+            path: "token_exchange_external",
+            ip_address: None,
+        }))
+    }
+
     fn claims() -> ExternalClaims {
         ExternalClaims {
             sub: "partner-user-1".into(),
@@ -848,7 +868,7 @@ mod tests {
                 "token_rejected",
             ),
             (ExternalSubjectError::SubjectNotLinked, "subject_not_linked"),
-            (ExternalSubjectError::UserNotActive, "user_not_active"),
+            (user_not_active(), "user_not_active"),
             (
                 ExternalSubjectError::Server("db down".into()),
                 "server_error",
@@ -882,7 +902,7 @@ mod tests {
         for err in [
             ExternalSubjectError::IssuerNotTrusted,
             ExternalSubjectError::SubjectNotLinked,
-            ExternalSubjectError::UserNotActive,
+            user_not_active(),
         ] {
             let text = err.to_string();
             assert!(text.len() > 10, "{text} is not a diagnosable message");
@@ -898,7 +918,7 @@ mod tests {
         for other in [
             ExternalSubjectError::rejected("expired"),
             ExternalSubjectError::SubjectNotLinked,
-            ExternalSubjectError::UserNotActive,
+            user_not_active(),
             ExternalSubjectError::Server("x".into()),
         ] {
             assert_ne!(config_problem, other);
@@ -1105,10 +1125,7 @@ mod tests {
             ExternalSubjectError::SubjectNotLinked.reason_code(),
             "subject_not_linked"
         );
-        assert_eq!(
-            ExternalSubjectError::UserNotActive.reason_code(),
-            "user_not_active"
-        );
+        assert_eq!(user_not_active().reason_code(), "user_not_active");
     }
 
     /// The rejection *reason* is for the log, never for the wire — but it

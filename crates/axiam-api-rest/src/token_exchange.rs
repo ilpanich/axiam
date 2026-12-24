@@ -225,6 +225,10 @@ fn rejection(e: ExternalSubjectError) -> ExternalSubjectRejection {
             ExternalSubjectRejection::IssuerNotTrusted
         }
         ExternalSubjectError::Server(m) => ExternalSubjectRejection::Server(m),
+        // Answered as the refusals below; the exchange records it.
+        ExternalSubjectError::UserNotActive(refusal) => {
+            ExternalSubjectRejection::AccountRefused(refusal)
+        }
         // "Not linked", "not active" and every token-level failure
         // collapse to one wire answer on purpose: they are all facts
         // about the *presented token's subject*, and distinguishing

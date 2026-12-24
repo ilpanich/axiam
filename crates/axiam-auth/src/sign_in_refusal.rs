@@ -20,7 +20,7 @@ use axiam_core::models::directory::DirectoryFuture;
 use axiam_core::models::sign_in_refusal::{
     AUDIT_LOGIN_REFUSED_ACCOUNT_STATUS, SignInRefusal, SignInRefusalSink,
 };
-use axiam_core::models::user::UserStatus;
+use axiam_core::models::user::{User, UserStatus};
 use axiam_core::repository::{
     AuditLogRepository, EmailVerificationTokenRepository, FederationLinkRepository, MailPublisher,
     TenantRepository, UserRepository,
@@ -29,6 +29,29 @@ use uuid::Uuid;
 
 use crate::config::AuthConfig;
 use crate::verification::{EmailVerificationService, verification_mail};
+
+/// The record of `user` being refused on `path` for its status or a running
+/// failed-login lockout.
+pub fn refusal_of(user: &User, path: &'static str, ip_address: Option<&str>) -> SignInRefusal {
+    // A lockout is recorded as what it is, not as a status that would have
+    // let the account in. Every federated account is pending verification
+    // for life, and a row saying so would also have a new verification mail
+    // sent.
+    let status =
+        if crate::lockout::is_locked_out(user) && crate::service::account_may_act(user).is_ok() {
+            UserStatus::Locked
+        } else {
+            user.status.clone()
+        };
+    SignInRefusal {
+        tenant_id: user.tenant_id,
+        user_id: user.id,
+        email: user.email.clone(),
+        status,
+        path,
+        ip_address: ip_address.map(str::to_owned),
+    }
+}
 
 /// How long after one verification mail was sent *because of a refused
 /// sign-in* the same account is not sent another by that path (U-5).

@@ -242,6 +242,12 @@ locked, inactive or deleted account is refused, and so is one under a running
 failed-login lockout (`locked_until`). A service account or client is admitted as
 the other machine routes admit it. Every refusal is `invalid_grant`.
 
+An exchange refused for its account's status is recorded in the audit trail as a
+refused sign-in is: one `login.refused_account_status` row that names the account,
+the status (`locked` for a lockout) and the path (`token_exchange_subject`,
+`token_exchange_actor`, or `token_exchange_external` for an external issuer's
+token). The client is not told.
+
 A token already issued by an exchange is not revoked by any of this; the lifetime
 cap above bounds it. The exchanged token dies no later than its subject would
 have, and the scope intersection refuses anything the subject or the client does

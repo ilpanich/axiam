@@ -884,6 +884,11 @@ impl<C: Connection + Clone> AppState<C> {
                     oauth2_client_repo.clone(),
                 )),
             ),
+        ))
+        .with_sign_in_refusal_sink(Arc::new(
+            axiam_auth::sign_in_refusal::RepositorySignInRefusalSink::new(
+                SurrealAuditLogRepository::new(db.clone()),
+            ),
         ));
         let password_reset_service = PasswordResetService::new(
             user_repo.clone(),

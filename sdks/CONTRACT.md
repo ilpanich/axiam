@@ -12476,7 +12476,9 @@ by §2.
 - **(e) Machine tokens (#975, #976).** A token of a service account that was disabled or deleted, or
   of an OAuth2 client that was deleted, is refused (`401`, gRPC `UNAUTHENTICATED`) and introspects
   `active: false`. gRPC `ValidateToken` checks the token and not its principal: it can answer
-  `valid: true` for one of these.
+  `valid: true` for one of these. `service_accounts.update` answers `400` for `status: "Deleted"` and
+  `status: "Anonymized"` and applies nothing: a service account is deleted with
+  `service_accounts.delete`.
 - **(f) Certificate authorities.** `ca_certificates.migrate_custody` answers `409` unless the CA is
   active and within its validity. The signing-CA routes, and the organization routes that name a
   tenant in their path, answer `404` for a tenant of another organization.

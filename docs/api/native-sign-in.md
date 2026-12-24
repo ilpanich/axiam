@@ -356,7 +356,9 @@ The order is the design. Each step runs before the next.
    interactive sign-in ([`sdks/CONTRACT.md`](../../sdks/CONTRACT.md) §22): a
    veto, a `require_mfa` (this grant has no step-up to perform) or a
    `fail_closed` reactor failure refuses the sign-in as the same generic
-   `invalid_grant`, before any session or token exists.
+   `invalid_grant`, before any session or token exists. For a first sign-in
+   `user.pre_create` and then `login.post_auth` fire before the account is
+   created, and a refusal of either creates nothing.
 9. **Consent**, then **issue**: the session, the access token, the optional
    refresh token and the optional ID token.
 
@@ -507,7 +509,8 @@ The `reason_code` is where a refusal is told apart: `provider_not_found`,
 `nonce_missing`, `nonce_mismatch`, `replayed`, `replay_guard_unavailable`,
 `subject_unmapped`, `provisioning_conflict` (a first sign-in whose mapped
 username or email another account already holds), `account_refused`,
-`reactor_denied` (the `login.post_auth` gate refused), `server_error`, the
+`reactor_denied` (a `login.post_auth` reactor refused, or `user.pre_create` on a
+first sign-in), `server_error`, the
 OAuth2 error code of a request-level refusal (`invalid_request` for a missing
 `provider`, `id_token` or `nonce` or an over-long nonce, `invalid_scope`,
 `consent_required`), and `accepted`.

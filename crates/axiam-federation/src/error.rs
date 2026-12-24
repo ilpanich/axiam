@@ -157,6 +157,13 @@ pub enum FederationError {
     /// that never existed, and is not reported as a server error.
     #[error("invalid federation request")]
     TenantGone,
+
+    /// A reactor refused the account this sign-in would create, on
+    /// `user.pre_create` or `login.post_auth` (PC-1). Nothing was written.
+    /// Maps to the refusal it carries, the one every reactor-refused sign-in
+    /// gets.
+    #[error("a reactor refused the sign-in")]
+    SignInRefused(axiam_core::error::AxiamError),
 }
 
 impl From<FederationError> for axiam_core::error::AxiamError {
@@ -234,6 +241,7 @@ impl From<FederationError> for axiam_core::error::AxiamError {
             // The refusal the session step gives, so the answer does not
             // depend on which of the two checks saw the suspension first.
             FederationError::TenantSuspended => axiam_core::error::AxiamError::TenantSuspended,
+            FederationError::SignInRefused(refusal) => refusal,
             FederationError::TenantGone => axiam_core::error::AxiamError::AuthenticationFailed {
                 reason: "invalid federation request".into(),
             },

@@ -415,7 +415,14 @@ impl Fx {
             nonce,
         };
         self.svc
-            .verify_native_id_token(&self.tenants, &self.replay, tenant_id, &request, now())
+            .verify_native_id_token(
+                &self.tenants,
+                &self.replay,
+                tenant_id,
+                &request,
+                now(),
+                &axiam_auth::new_account::NewAccountGate::open(),
+            )
             .await
     }
 
@@ -1269,6 +1276,7 @@ async fn an_unavailable_replay_guard_refuses() {
             fx.tenant_id,
             &request,
             now(),
+            &axiam_auth::new_account::NewAccountGate::open(),
         )
         .await
         .expect_err("a guard that cannot record must not accept");
@@ -1426,6 +1434,7 @@ async fn a_native_sign_in_and_a_browser_login_resolve_the_same_user() {
             &browser_nonce,
             None,
             None,
+            &axiam_auth::new_account::NewAccountGate::open(),
         )
         .await
         .expect("browser login");
@@ -1502,6 +1511,7 @@ async fn an_unsigned_form_field_never_becomes_an_identity() {
                     "email_verified": true,
                     "name": "Ada \u{202E}Lovelace",
                 })),
+                &axiam_auth::new_account::NewAccountGate::open(),
             )
             .await;
         if maps_subject {

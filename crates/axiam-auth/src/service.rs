@@ -942,6 +942,28 @@ impl<
         user_agent: Option<String>,
         mfa_policy: Option<MfaPolicy>,
     ) -> AxiamResult<LoginResult> {
+        self.complete_judged_login_on(
+            path, user, tenant_id, org_id, ip_address, user_agent, mfa_policy, None,
+        )
+        .await
+    }
+
+    /// [`Self::complete_authenticated_login_on`] with the `login.post_auth`
+    /// answer already in hand: `judged` is `Some` for the account a directory
+    /// sign-in has just created, about which the reactors were asked before it
+    /// existed (PC-1) and are not asked twice.
+    #[allow(clippy::too_many_arguments)]
+    async fn complete_judged_login_on(
+        &self,
+        path: &'static str,
+        user: User,
+        tenant_id: Uuid,
+        org_id: Uuid,
+        ip_address: Option<String>,
+        user_agent: Option<String>,
+        mfa_policy: Option<MfaPolicy>,
+        judged: Option<bool>,
+    ) -> AxiamResult<LoginResult> {
         // 3b. QR3-1 (SA-13, N16, D-3): a tenant that does not admit its
         //     principals is refused here, once the credential has verified
         //     and before anything below writes or calls out — the lockout
@@ -1019,15 +1041,19 @@ impl<
         //     a credential-probing oracle for whoever wrote the extension.
         //     Later — after `create_session_and_tokens` — and a veto would be
         //     refusing a session that already exists.
-        let reactor_requires_mfa = self
-            .intercept_login_post_auth(
-                tenant_id,
-                org_id,
-                &user,
-                ip_address.as_deref(),
-                user_agent.as_deref(),
-            )
-            .await?;
+        let reactor_requires_mfa = match judged {
+            Some(requires_mfa) => requires_mfa,
+            None => {
+                self.intercept_login_post_auth(
+                    tenant_id,
+                    org_id,
+                    &user,
+                    ip_address.as_deref(),
+                    user_agent.as_deref(),
+                )
+                .await?
+            }
+        };
 
         // 5b. MFA enforcement — if policy requires MFA but user hasn't set it up,
         //     return a setup token.
@@ -1203,6 +1229,23 @@ impl<
             user_agent,
         )
         .await
+    }
+
+    /// The questions the reactors are asked before a federated sign-in creates
+    /// its account (PC-1), over this service's gate.
+    #[must_use]
+    pub fn new_account_gate(
+        &self,
+        org_id: Uuid,
+        ip_address: Option<String>,
+        user_agent: Option<String>,
+    ) -> crate::new_account::NewAccountGate {
+        crate::new_account::NewAccountGate::new(
+            Arc::clone(&self.reactor_gate),
+            org_id,
+            ip_address,
+            user_agent,
+        )
     }
 
     /// Complete MFA verification after a login challenge.

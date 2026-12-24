@@ -33,15 +33,17 @@ use axiam_core::repository::{
 };
 use uuid::Uuid;
 
-use super::{AuthService, LoginInput, LoginResult};
+use super::{AuthService, LoginInput, LoginResult, login_post_auth_verdict};
 use crate::crypto_gate::acquire_hash_permit;
 use crate::error::AuthError;
+use crate::new_account::user_pre_create;
 
 /// Audit action: a directory account was created at first sign-in.
 pub const AUDIT_JIT_PROVISIONED: &str = "directory.jit_provisioned";
 /// Audit action: a first sign-in the directory vouched for was refused —
-/// because the entry collides with a local account, or because it lacks what a
-/// local account needs. `metadata.reason` says which.
+/// because the entry collides with a local account, because it lacks what a
+/// local account needs, or because a reactor refused the account (PC-1).
+/// `metadata.reason` says which.
 pub const AUDIT_JIT_REFUSED: &str = "directory.jit_refused";
 /// Audit action: an administrator linked an existing account to its directory
 /// entry.
@@ -160,8 +162,8 @@ impl<
         // QR3-1 (SA-13, N16): a suspended tenant admits no writes from its
         // principals. The directory has just vouched for the password, so the
         // refusal reveals nothing a wrong password would not; made here, it
-        // comes before the account is created, its groups mapped, the
-        // `login.post_auth` reactor called or any audit row written.
+        // comes before the account is created, its groups mapped, a
+        // reactor called or any audit row written.
         self.admit_tenant(tenant_id).await?;
         let Some(profile) = JitProfile::from_identity(&identity, &input.username_or_email) else {
             tracing::warn!(
@@ -221,13 +223,35 @@ impl<
             return Err(AuthError::InvalidCredentials.into());
         }
 
-        let metadata = match &profile.display_name {
+        let mut metadata = match &profile.display_name {
             Some(name) => serde_json::json!({ "oidc": { "name": name } }),
             None => serde_json::json!({}),
+        };
+        let user_id = axiam_core::id::new_id();
+        let requires_mfa = match self
+            .ask_before_directory_account(input, user_id, &profile, &mut metadata)
+            .await
+        {
+            Ok(requires_mfa) => requires_mfa,
+            Err(refusal) => {
+                self.audit_directory(
+                    input,
+                    AUDIT_JIT_REFUSED,
+                    Uuid::nil(),
+                    serde_json::json!({
+                        "reason": "reactor",
+                        "directory_external_id": identity.external_id,
+                    }),
+                    AuditOutcome::Denied,
+                )
+                .await;
+                return Err(refusal);
+            }
         };
         let created = match self
             .user_repo
             .create_directory_account(CreateDirectoryAccount {
+                id: user_id,
                 tenant_id,
                 username: profile.username.clone(),
                 email: profile.email.clone(),
@@ -328,7 +352,10 @@ impl<
         self.apply_directory_group_mapping(input, &created, &identity.dn)
             .await?;
 
-        self.complete_authenticated_login_on(
+        // The verdict was about the account just created. The winner of a lost
+        // race is another account, and is judged itself.
+        let judged = (created.id == user_id).then_some(requires_mfa);
+        self.complete_judged_login_on(
             "directory",
             created,
             tenant_id,
@@ -336,6 +363,59 @@ impl<
             input.ip_address.clone(),
             input.user_agent.clone(),
             input.mfa_policy.clone(),
+            judged,
+        )
+        .await
+    }
+
+    /// Ask `user.pre_create` and `login.post_auth` about the account a first
+    /// directory sign-in is about to create, before anything is written (PC-1).
+    ///
+    /// Answers whether a reactor demanded a second factor, which this path can
+    /// honour once the account exists. A mutation of the metadata is applied.
+    /// One of the username or the address is refused: the directory owns them,
+    /// the next sync would write them back, and the collision check has already
+    /// judged these.
+    async fn ask_before_directory_account(
+        &self,
+        input: &LoginInput,
+        user_id: Uuid,
+        profile: &JitProfile,
+        metadata: &mut serde_json::Value,
+    ) -> AxiamResult<bool> {
+        let (mut username, mut email) = (profile.username.clone(), profile.email.clone());
+        let mut proposed = Some(std::mem::take(metadata));
+        user_pre_create(
+            &self.reactor_gate,
+            input.tenant_id,
+            &mut username,
+            &mut email,
+            &mut proposed,
+        )
+        .await
+        .map_err(AuthError::from)?;
+        *metadata = proposed.unwrap_or_default();
+        if username != profile.username || email != profile.email {
+            tracing::warn!(
+                target: "axiam::reactor",
+                tenant_id = %input.tenant_id,
+                "a reactor changed the username or the address of a directory account on \
+                 user.pre_create, which the directory owns — refusing the sign-in"
+            );
+            return Err(AuthError::ReactorDenied {
+                reason: "reactor changed an attribute the directory owns".into(),
+            }
+            .into());
+        }
+        login_post_auth_verdict(
+            &self.reactor_gate,
+            input.tenant_id,
+            input.org_id,
+            user_id,
+            &username,
+            false,
+            input.ip_address.as_deref(),
+            input.user_agent.as_deref(),
         )
         .await
     }

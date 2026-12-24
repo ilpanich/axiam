@@ -369,6 +369,7 @@ impl Harness {
     async fn account(&self, name: &str, external_id: &str) -> Uuid {
         self.users
             .create_directory_account(CreateDirectoryAccount {
+                id: axiam_core::id::new_id(),
                 tenant_id: self.tenant_id,
                 username: name.into(),
                 email: format!("{name}@example.com"),

@@ -245,6 +245,7 @@ async fn local(repo: &SurrealUserRepository<Db>, tenant: Uuid, name: &str) -> Uu
 
 async fn directory(repo: &SurrealUserRepository<Db>, tenant: Uuid, name: &str) -> Uuid {
     repo.create_directory_account(CreateDirectoryAccount {
+        id: axiam_core::id::new_id(),
         tenant_id: tenant,
         username: name.into(),
         email: format!("{name}@example.com"),
@@ -514,6 +515,7 @@ async fn an_account_is_found_by_its_marker_within_its_tenant_only() {
     let marker = Uuid::new_v4().to_string();
     let created = repo
         .create_directory_account(CreateDirectoryAccount {
+            id: axiam_core::id::new_id(),
             tenant_id: tenant,
             username: "alice".into(),
             email: "alice@example.com".into(),

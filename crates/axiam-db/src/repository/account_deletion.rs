@@ -1553,6 +1553,7 @@ mod tests {
         let user_repo = SurrealUserRepository::new(db.clone());
         let user = user_repo
             .create_directory_account(CreateDirectoryAccount {
+                id: axiam_core::id::new_id(),
                 tenant_id: tenant.id,
                 username: "dir".into(),
                 email: "dir@example.com".into(),

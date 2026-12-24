@@ -31,8 +31,8 @@ use crate::error::AxiamApiError;
 use crate::state::AppState;
 
 use super::federation::{
-    SsoLoginSuccessResponse, random_base64url, sso_login_post_auth, validate_redirect_uri,
-    validation_err,
+    SsoLoginSuccessResponse, random_base64url, sso_login_post_auth, sso_new_account_gate,
+    validate_redirect_uri, validation_err,
 };
 
 /// How long a federation login state row lives.
@@ -715,6 +715,7 @@ pub(crate) fn require_fresh_upstream(
 /// arrival, and why the redirect target is confined to an origin this
 /// deployment owns — see [`require_deployment_spa_origin`], which is the check
 /// that makes the target trustworthy at all.
+#[allow(clippy::too_many_arguments)] // one row, and what its two callers know
 pub(crate) async fn mint_handoff_and_redirect<C: Connection + Clone>(
     state: &web::Data<AppState<C>>,
     http_req: &actix_web::HttpRequest,
@@ -724,6 +725,7 @@ pub(crate) async fn mint_handoff_and_redirect<C: Connection + Clone>(
     start_state: &str,
     upstream_auth_time: Option<chrono::DateTime<chrono::Utc>>,
     browser_binding_hash: Option<String>,
+    newly_provisioned: bool,
 ) -> Result<HttpResponse, AxiamApiError> {
     // Checked again here, not only at login start: this is the single point
     // every handoff passes through, and a state row written before the check
@@ -733,8 +735,9 @@ pub(crate) async fn mint_handoff_and_redirect<C: Connection + Clone>(
     // The reactor gate fires here, where the IdP has just verified the
     // credentials and no session exists — the contract `login.post_auth`
     // states. A veto therefore prevents the code from being minted at all,
-    // rather than being asked about a session that already exists.
-    sso_login_post_auth(state, http_req, tenant_id, user).await?;
+    // rather than being asked about a session that already exists. A new
+    // account's sign-in was judged before the account was created (PC-1).
+    sso_login_post_auth(state, http_req, tenant_id, user, newly_provisioned).await?;
 
     let code = random_base64url();
     let row = SsoHandoffCode {
@@ -1096,6 +1099,7 @@ pub async fn oauth2_callback_public<C: Connection + Clone>(
             &b.code,
             login_state.token_exchange_redirect_uri(),
             login_state.code_verifier.as_deref().unwrap_or_default(),
+            &sso_new_account_gate(&state, &http_req),
         )
         .await
         .map_err(AxiamError::from)?;
@@ -1105,7 +1109,14 @@ pub async fn oauth2_callback_public<C: Connection + Clone>(
         result.upstream_auth_time,
     )?;
 
-    sso_login_post_auth(&state, &http_req, login_state.tenant_id, &result.user).await?;
+    sso_login_post_auth(
+        &state,
+        &http_req,
+        login_state.tenant_id,
+        &result.user,
+        result.newly_provisioned,
+    )
+    .await?;
     super::federation::issue_sso_session(
         &state,
         login_state.tenant_id,
@@ -1207,6 +1218,7 @@ pub async fn oidc_form_callback_public<C: Connection + Clone>(
             &login_state.nonce,
             login_state.code_verifier.as_deref(),
             extra.as_ref(),
+            &sso_new_account_gate(&state, &http_req),
         )
         .await
         .map_err(AxiamError::from)?;
@@ -1236,6 +1248,7 @@ pub async fn oidc_form_callback_public<C: Connection + Clone>(
         // #837 — no cookie arrives on this cross-site POST; the binding is
         // carried to the same-origin redemption and checked there.
         login_state.browser_binding_hash.clone(),
+        result.newly_provisioned,
     )
     .await
 }
@@ -1343,6 +1356,7 @@ pub async fn saml_acs_form_public<C: Connection + Clone>(
             // SubjectConfirmationData @Recipient are both compared to it.
             login_state.idp_redirect_uri.as_deref(),
             false,
+            &sso_new_account_gate(&state, &http_req),
         )
         .await
         .map_err(AxiamError::from)?;
@@ -1369,6 +1383,7 @@ pub async fn saml_acs_form_public<C: Connection + Clone>(
         upstream_auth_time,
         // #837 — checked at the same-origin redemption.
         login_state.browser_binding_hash.clone(),
+        callback_result.newly_provisioned,
     )
     .await
 }

@@ -1081,7 +1081,13 @@ impl DynReactorGate for FixedGate {
         payload: Value,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ReactorOutcome> + Send + 'a>> {
         self.seen.lock().unwrap().push((event, payload));
-        Box::pin(std::future::ready(self.outcome.clone()))
+        // The event under test; `user.pre_create`, asked first about a new
+        // account (PC-1), passes.
+        Box::pin(std::future::ready(if event == "login.post_auth" {
+            self.outcome.clone()
+        } else {
+            ReactorOutcome::Allow
+        }))
     }
 
     fn can_dispatch_dyn(&self) -> bool {
@@ -1170,6 +1176,87 @@ async fn a_login_post_auth_veto_refuses_the_native_grant() {
             axiam_core::models::audit::AuditOutcome::Failure
         );
     }
+}
+
+#[path = "support/event_gate.rs"]
+mod event_gate;
+
+async fn rows_of(f: &Fixture, table: &str) -> Vec<Value> {
+    let mut r =
+        f.db.query(format!(
+            "SELECT meta::id(id) AS id, username, email, metadata FROM {table} \
+             WHERE tenant_id = $tenant"
+        ))
+        .bind(("tenant", f.tenant_id.to_string()))
+        .await
+        .unwrap();
+    r.take(0).unwrap()
+}
+
+/// PC-1: both events are asked about the account a first native sign-in would
+/// create, before anything is written. Every refusal is the generic one, with
+/// its audit row, and leaves no account or link.
+#[actix_web::test]
+async fn pc1_a_refused_first_native_sign_in_leaves_no_account_behind() {
+    const BOTH: &[&str] = &["user.pre_create", "login.post_auth"];
+    for (event, asked) in [("user.pre_create", &BOTH[..1]), ("login.post_auth", BOTH)] {
+        for refusing in [event_gate::denying, event_gate::requiring_mfa] {
+            let f = setup().await;
+            let users_before = rows_of(&f, "user").await.len();
+            let (gate, seen) = refusing(&[event]);
+            let app = test_app!(@gate f, gate);
+            let app_client = native_client(&f, "ios-app").await;
+            let token = id_token(&f, "nonce-pc1", "ada", json!({}));
+            let (status, body) = token_endpoint!(
+                app,
+                f,
+                grant_body(&app_client, SLUG, &token, "nonce-pc1", "openid")
+            );
+            assert_eq!(rows_of(&f, "user").await.len(), users_before, "{event}");
+            assert!(rows_of(&f, "federation_link").await.is_empty(), "{event}");
+            assert_generic_invalid_grant(status, &body, event);
+            assert_eq!(session_rows(&f).await, 0, "{event}");
+            assert_eq!(event_gate::events(&seen), asked, "{event}");
+            assert_eq!(
+                reason_codes(&native_login_rows(&f).await),
+                ["reactor_denied"],
+                "{event}"
+            );
+        }
+    }
+}
+
+/// PC-1: the mutation of `user.pre_create` shapes the account, and the next
+/// native sign-in, which creates nothing, does not ask that event again.
+#[actix_web::test]
+async fn pc1_a_mutation_shapes_the_account_a_first_native_sign_in_creates() {
+    let f = setup().await;
+    let (gate, seen) = event_gate::patching(
+        "user.pre_create",
+        &[("username", "renamed"), ("metadata.department", "sales")],
+    );
+    let app = test_app!(@gate f, gate);
+    let app_client = native_client(&f, "ios-app").await;
+    for (nonce, asked) in [("nonce-1", 1), ("nonce-2", 1)] {
+        let token = id_token(&f, nonce, "ada", json!({}));
+        let (status, body) = token_endpoint!(
+            app,
+            f,
+            grant_body(&app_client, SLUG, &token, nonce, "openid")
+        );
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(event_gate::calls(&seen, "user.pre_create").len(), asked);
+        let sub = claims_of(body["access_token"].as_str().unwrap())["sub"].clone();
+        let users = rows_of(&f, "user").await;
+        let account = users.iter().find(|u| u["id"] == sub).unwrap();
+        assert_eq!(account["username"], "renamed");
+        assert_eq!(account["metadata"]["department"], "sales");
+        let calls = event_gate::calls(&seen, "login.post_auth");
+        let last = calls.last().unwrap();
+        assert_eq!(last["user_id"], sub);
+        assert_eq!(last["username"], "renamed");
+    }
+    assert_eq!(event_gate::calls(&seen, "login.post_auth").len(), 2);
 }
 
 /// The rule of every sign-in (S1 gate A): an account shut out while its session

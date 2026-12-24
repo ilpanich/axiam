@@ -1516,7 +1516,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 DbError::Migration("a directory external id must not be empty".into()).into(),
             );
         }
-        let id = new_id();
+        let id = input.id;
         let id_str = id.to_string();
         let unusable = self.unusable_password_hash()?;
         // One CREATE: the row is born `Active`, marked, with a hash nobody

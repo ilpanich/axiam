@@ -154,6 +154,7 @@ async fn an_unreachable_directory_is_a_failure_in_job_health_and_changes_nothing
     let users = SurrealUserRepository::new(f.db.clone());
     let account = users
         .create_directory_account(CreateDirectoryAccount {
+            id: axiam_core::id::new_id(),
             tenant_id,
             username: "alice".into(),
             email: "alice@example.com".into(),
@@ -208,6 +209,7 @@ async fn one_tenants_failure_is_counted_and_does_not_stop_the_others() {
         // about, so it is not asked; one account makes the outage matter.
         users
             .create_directory_account(CreateDirectoryAccount {
+                id: axiam_core::id::new_id(),
                 tenant_id,
                 username: "alice".into(),
                 email: "alice@example.com".into(),

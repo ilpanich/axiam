@@ -268,9 +268,8 @@ pub trait UserRepository: Send + Sync {
     /// [`Self::create`] under an id the caller generated with
     /// [`new_id`](crate::id::new_id).
     ///
-    /// For just-in-time provisioning on the external token exchange, which
-    /// names the account to a `login.post_auth` reactor before it creates it
-    /// (H-153). The default implementation refuses, so a test double that
+    /// For the federated sign-ins that create an account, which name it to a
+    /// `login.post_auth` reactor before they create it (H-153, PC-1). The default implementation refuses, so a test double that
     /// never provisions this way needs nothing new.
     fn create_with_id(
         &self,

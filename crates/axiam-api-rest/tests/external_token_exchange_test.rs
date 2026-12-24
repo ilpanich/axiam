@@ -1357,9 +1357,13 @@ async fn grant_read_orders(f: &Fixture, user_id: Uuid) {
 /// nor a link.
 #[actix_web::test]
 async fn a_vetoed_first_exchange_leaves_no_account_behind() {
-    for gate in [
-        event_gate::denying(&["login.post_auth"]),
-        event_gate::requiring_mfa(&["login.post_auth"]),
+    // PC-1: `user.pre_create` first, `login.post_auth` second.
+    const BOTH: &[&str] = &["user.pre_create", "login.post_auth"];
+    for (gate, asked) in [
+        (event_gate::denying(&["user.pre_create"]), &BOTH[..1]),
+        (event_gate::requiring_mfa(&["user.pre_create"]), &BOTH[..1]),
+        (event_gate::denying(&["login.post_auth"]), BOTH),
+        (event_gate::requiring_mfa(&["login.post_auth"]), BOTH),
     ] {
         let f = jit_fixture().await;
         let (gate, seen) = gate;
@@ -1376,8 +1380,34 @@ async fn a_vetoed_first_exchange_leaves_no_account_behind() {
         assert!(partner_link(&f).await.is_none(), "it left a link behind");
         assert_eq!(status, 400, "{body:?}");
         assert_eq!(body["error"], "invalid_grant", "{body:?}");
-        assert_eq!(event_gate::events(&seen), vec!["login.post_auth"]);
+        assert_eq!(event_gate::events(&seen), asked);
     }
+}
+
+/// PC-1: the mutation of `user.pre_create` shapes the account a first exchange
+/// provisions, and `login.post_auth` is asked about the result.
+#[actix_web::test]
+async fn pc1_a_mutation_shapes_the_account_a_first_exchange_creates() {
+    let f = jit_fixture().await;
+    let (gate, seen) = event_gate::patching(
+        "user.pre_create",
+        &[("username", "renamed"), ("metadata.department", "sales")],
+    );
+    let app = test_app!(f, Some(gate));
+    let token = partner_token(&f, |_| {});
+    let (_, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+    assert_eq!(body["error"], "invalid_scope", "{body:?}");
+    let users = provisioned_users(&f).await;
+    assert_eq!(users.len(), 1);
+    assert_eq!(users[0].username, "renamed");
+    assert_eq!(users[0].metadata["department"], "sales");
+    assert_eq!(
+        event_gate::events(&seen),
+        ["user.pre_create", "login.post_auth"]
+    );
+    let calls = event_gate::calls(&seen, "login.post_auth");
+    assert_eq!(calls[0]["username"], "renamed");
+    assert_eq!(calls[0]["user_id"], users[0].id.to_string());
 }
 
 /// H-153: the payload of a first exchange has the shape every sign-in has, and
@@ -1423,6 +1453,7 @@ async fn an_allowed_first_exchange_creates_the_account_the_reactor_was_shown() {
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[1]["user_id"], users[0].id.to_string());
     assert_eq!(provisioned_users(&f).await.len(), 1);
+    assert_eq!(event_gate::calls(&seen, "user.pre_create").len(), 1);
 }
 
 /// A gate that lets the first sign-in pass, but only after another exchange
@@ -1452,8 +1483,11 @@ impl axiam_core::models::reactor::DynReactorGate for RacingGate {
             let first = {
                 let mut seen = self.seen.lock().unwrap();
                 seen.push((event, payload));
-                seen.len() == 1
+                seen.iter().filter(|(e, _)| *e == "login.post_auth").count() == 1
             };
+            if event != "login.post_auth" {
+                return axiam_core::models::reactor::ReactorOutcome::Allow;
+            }
             if !first {
                 return axiam_core::models::reactor::ReactorOutcome::Deny {
                     reason: "the winner is refused".into(),

@@ -98,6 +98,7 @@
 //! log); [`NativeLoginError`] keeps the distinctions for logs, audit and tests.
 //! The raw token is never logged, never stored, never returned.
 
+use axiam_auth::new_account::NewAccountGate;
 use axiam_core::error::AxiamError;
 use axiam_core::models::federation::{FederationConfig, FederationProtocol, ProviderKind};
 use axiam_core::models::federation_claims::map_identity;
@@ -287,6 +288,9 @@ pub enum NativeLoginError {
     /// Step 7: the account may not act (locked, inactive, anonymized,
     /// deleted); the text is `account_may_act`'s.
     AccountRefused(String),
+    /// Step 7: a reactor refused the account this first sign-in would create
+    /// (PC-1). Nothing was written.
+    ReactorDenied,
     /// A datastore failure outside the replay store.
     Server(String),
 }
@@ -338,6 +342,7 @@ impl std::fmt::Display for NativeLoginError {
                 "a first sign-in collided with an existing account's username or email"
             ),
             Self::AccountRefused(m) => write!(f, "the account may not sign in: {m}"),
+            Self::ReactorDenied => write!(f, "a reactor refused the account"),
             Self::Server(m) => write!(f, "{m}"),
         }
     }
@@ -379,6 +384,7 @@ impl NativeLoginError {
             Self::SubjectUnmapped => "subject_unmapped",
             Self::ProvisioningConflict => "provisioning_conflict",
             Self::AccountRefused(_) => "account_refused",
+            Self::ReactorDenied => "reactor_denied",
             Self::Server(_) => "server_error",
         }
     }
@@ -598,6 +604,10 @@ where
     /// # Errors
     ///
     /// [`NativeLoginError`], one variant per refused check.
+    ///
+    /// `new_account` is asked before a first sign-in's account is created
+    /// (PC-1); its verdict covers `login.post_auth`, so the caller asks that
+    /// event only for an account that existed.
     pub async fn verify_native_id_token<TR, RR>(
         &self,
         tenants: &TR,
@@ -605,13 +615,14 @@ where
         tenant_id: Uuid,
         request: &NativeIdTokenRequest<'_>,
         now: i64,
+        new_account: &NewAccountGate,
     ) -> Result<NativeSubject, NativeLoginError>
     where
         TR: TenantRepository,
         RR: ProviderIdTokenReplayRepository,
     {
         let result = self
-            .verify_native_id_token_inner(tenants, replay, tenant_id, request, now)
+            .verify_native_id_token_inner(tenants, replay, tenant_id, request, now, new_account)
             .await;
         if let Err(ref e) = result {
             // The reason, never the token. Configuration problems at warn so an
@@ -679,6 +690,7 @@ where
         tenant_id: Uuid,
         request: &NativeIdTokenRequest<'_>,
         now: i64,
+        new_account: &NewAccountGate,
     ) -> Result<NativeSubject, NativeLoginError>
     where
         TR: TenantRepository,
@@ -696,10 +708,11 @@ where
             .verify_native_identity(tenants, replay, tenant_id, request, now)
             .await?;
         let resolved = self
-            .provision_or_link_identity(tenant_id, config.id, &identity)
+            .provision_or_link_identity(tenant_id, config.id, &identity, new_account)
             .await
             .map_err(|e| match e {
                 FederationError::ProvisioningConflict(_) => NativeLoginError::ProvisioningConflict,
+                FederationError::SignInRefused(_) => NativeLoginError::ReactorDenied,
                 other => NativeLoginError::Server(other.to_string()),
             })?;
         axiam_auth::service::account_may_act(&resolved.user)

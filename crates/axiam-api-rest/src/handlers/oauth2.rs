@@ -5517,6 +5517,11 @@ async fn handle_provider_id_token<C: Connection + Clone>(
             tenant_id,
             &native,
             chrono::Utc::now().timestamp(),
+            &state.auth_service.new_account_gate(
+                grant.organization_id(),
+                client_ip(req),
+                crate::extractors::client_info::user_agent(req),
+            ),
         )
         .await
     {
@@ -5534,9 +5539,11 @@ async fn handle_provider_id_token<C: Connection + Clone>(
     // passkey paths share (SEC-095), which refuses a `require_mfa` because a
     // one-round-trip grant has no step-up to route it into. The provider
     // token is already spent at this point; that is the D-N14 rule for every
-    // user-dependent refusal, and the app obtains a fresh one.
-    if let Err(reason_code) =
-        native_login_post_auth(state, req, tenant_id, grant.organization_id(), &subject).await
+    // user-dependent refusal, and the app obtains a fresh one. An account this
+    // sign-in created was judged before it existed (PC-1).
+    if !subject.newly_provisioned
+        && let Err(reason_code) =
+            native_login_post_auth(state, req, tenant_id, grant.organization_id(), &subject).await
     {
         audit.refused(state, Some(&subject), reason_code).await;
         let refusal = if reason_code == NATIVE_POST_AUTH_DENIED {

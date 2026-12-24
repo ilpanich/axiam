@@ -18,10 +18,11 @@ use uuid::Uuid;
 pub type GateLog = Arc<Mutex<Vec<(&'static str, Value)>>>;
 
 /// Denies the events it is told to, demands step-up on `mfa`, patches
-/// `token.pre_issue` with `patch`, and allows everything else.
+/// `patched` with `patch`, and allows everything else.
 pub struct EventGate {
     deny: Vec<&'static str>,
     mfa: Vec<&'static str>,
+    patched: &'static str,
     patch: BTreeMap<String, String>,
     seen: GateLog,
 }
@@ -40,7 +41,7 @@ impl DynReactorGate for EventGate {
             }
         } else if self.mfa.contains(&event) {
             ReactorOutcome::RequireMfa
-        } else if event == "token.pre_issue" && !self.patch.is_empty() {
+        } else if event == self.patched && !self.patch.is_empty() {
             ReactorOutcome::Mutate {
                 patch: self.patch.clone(),
             }
@@ -58,6 +59,7 @@ impl DynReactorGate for EventGate {
 fn build(
     deny: &[&'static str],
     mfa: &[&'static str],
+    patched: &'static str,
     patch: &[(&str, &str)],
 ) -> (SharedReactorGate, GateLog) {
     let seen: GateLog = Arc::default();
@@ -65,6 +67,7 @@ fn build(
         Arc::new(EventGate {
             deny: deny.to_vec(),
             mfa: mfa.to_vec(),
+            patched,
             patch: patch
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
@@ -77,22 +80,27 @@ fn build(
 
 /// Refuses exactly `events`; allows the rest.
 pub fn denying(events: &[&'static str]) -> (SharedReactorGate, GateLog) {
-    build(events, &[], &[])
+    build(events, &[], "", &[])
 }
 
 /// Demands step-up on `events`; allows the rest.
 pub fn requiring_mfa(events: &[&'static str]) -> (SharedReactorGate, GateLog) {
-    build(&[], events, &[])
+    build(&[], events, "", &[])
 }
 
 /// Allows everything and writes `patch` into `token.pre_issue`.
 pub fn enriching(patch: &[(&str, &str)]) -> (SharedReactorGate, GateLog) {
-    build(&[], &[], patch)
+    build(&[], &[], "token.pre_issue", patch)
+}
+
+/// Allows everything and answers `event` with `patch`.
+pub fn patching(event: &'static str, patch: &[(&str, &str)]) -> (SharedReactorGate, GateLog) {
+    build(&[], &[], event, patch)
 }
 
 /// Allows everything; records the calls.
 pub fn allowing() -> (SharedReactorGate, GateLog) {
-    build(&[], &[], &[])
+    build(&[], &[], "", &[])
 }
 
 /// The payloads the gate saw for `event`, oldest first.

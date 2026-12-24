@@ -33,6 +33,7 @@ use axiam_core::models::directory::{
 use axiam_core::models::federation::CreateFederationLink;
 use axiam_core::models::oauth2_client::CreateRefreshToken;
 use axiam_core::models::opaque::{CreateOpaqueCredential, OpaqueKsf, OpaqueKsfParams, OpaqueSuite};
+use axiam_core::models::reactor::{DynReactorGate, ReactorOutcome};
 use axiam_core::models::session::Amr;
 use axiam_core::models::settings::MfaPolicy;
 use axiam_core::models::user::{
@@ -1395,6 +1396,7 @@ async fn p23w3_05_a_lost_race_to_an_inactive_account_maps_no_groups() {
     let users = RacingUsers {
         inner: h.users.clone(),
         plant: Mutex::new(Some(CreateDirectoryAccount {
+            id: axiam_core::id::new_id(),
             tenant_id: h.tenant_id,
             username: "newcomer".into(),
             email: "newcomer@example.com".into(),
@@ -1738,6 +1740,7 @@ async fn qr3_1_a_directory_login_on_a_suspended_tenant_maps_no_groups() {
     let directory_credential = fresh_credential();
     h.users
         .create_directory_account(CreateDirectoryAccount {
+            id: axiam_core::id::new_id(),
             tenant_id: h.tenant_id,
             username: "alice".into(),
             email: "alice@example.com".into(),
@@ -1947,6 +1950,7 @@ async fn qr5_1_a_locked_directory_account_on_a_suspended_tenant_answers_uniforml
     let account = h
         .users
         .create_directory_account(CreateDirectoryAccount {
+            id: axiam_core::id::new_id(),
             tenant_id: h.tenant_id,
             username: "alice".into(),
             email: "alice@example.com".into(),
@@ -2074,4 +2078,209 @@ async fn l4_failed_variant_spellings_of_an_unlocked_account_lock_it() {
     let outcome = svc.login(input(&h, "bob ", &fresh_credential())).await;
     assert!(is_invalid_credentials(&outcome));
     assert_eq!(directory.provision_calls(), 3);
+}
+
+// -----------------------------------------------------------------------
+// PC-1 — the reactors are asked before the account exists
+// -----------------------------------------------------------------------
+
+/// A reactor gate that gives `answer` to `event`, allows the rest and records
+/// what it was asked.
+struct ScriptedGate {
+    event: &'static str,
+    answer: ReactorOutcome,
+    seen: Mutex<Vec<(&'static str, serde_json::Value)>>,
+}
+
+impl ScriptedGate {
+    fn new(event: &'static str, answer: ReactorOutcome) -> Arc<Self> {
+        Arc::new(Self {
+            event,
+            answer,
+            seen: Mutex::default(),
+        })
+    }
+
+    fn events(&self) -> Vec<&'static str> {
+        self.seen.lock().unwrap().iter().map(|(e, _)| *e).collect()
+    }
+}
+
+impl DynReactorGate for ScriptedGate {
+    fn intercept_dyn<'a>(
+        &'a self,
+        _tenant_id: Uuid,
+        event: &'static str,
+        payload: serde_json::Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ReactorOutcome> + Send + 'a>> {
+        self.seen.lock().unwrap().push((event, payload));
+        Box::pin(std::future::ready(if event == self.event {
+            self.answer.clone()
+        } else {
+            ReactorOutcome::Allow
+        }))
+    }
+
+    fn can_dispatch_dyn(&self) -> bool {
+        true
+    }
+}
+
+fn mutation(patch: &[(&str, &str)]) -> ReactorOutcome {
+    ReactorOutcome::Mutate {
+        patch: patch
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect(),
+    }
+}
+
+/// The first directory sign-in of `alice` under `gate`: the outcome, how often
+/// her groups were mapped, and the accounts the tenant gained.
+async fn first_login_under(
+    h: &Harness,
+    gate: &Arc<ScriptedGate>,
+) -> (Result<LoginResult, AxiamError>, usize, u64) {
+    let directory_credential = fresh_credential();
+    let directory = StubDirectory::arc(
+        identity(ENTRY, "alice", "alice@example.com"),
+        &directory_credential,
+    );
+    let mapper = Arc::new(CountingMapper(AtomicUsize::new(0)));
+    let before = account_count(h).await;
+    let outcome = service(h, Some(directory))
+        .with_reactor_gate(Arc::clone(gate) as _)
+        .with_directory_group_mapper(Arc::clone(&mapper) as _)
+        .login(input(h, "alice", &directory_credential))
+        .await;
+    (
+        outcome,
+        mapper.0.load(Ordering::SeqCst),
+        account_count(h).await - before,
+    )
+}
+
+/// A veto of either event, and a mutation of the name or the address the
+/// directory owns, refuse the sign-in before an account or a membership
+/// exists, with a row saying that a reactor did.
+#[tokio::test]
+async fn pc1_a_refused_first_directory_login_leaves_no_account_behind() {
+    const BOTH: &[&str] = &["user.pre_create", "login.post_auth"];
+    let veto = || ReactorOutcome::Deny {
+        reason: "not on the roster".into(),
+    };
+    for (case, event, answer, asked) in [
+        ("pre_create veto", BOTH[0], veto(), &BOTH[..1]),
+        ("step-up", BOTH[0], ReactorOutcome::RequireMfa, &BOTH[..1]),
+        (
+            "rename",
+            BOTH[0],
+            mutation(&[("username", "x")]),
+            &BOTH[..1],
+        ),
+        (
+            "new address",
+            BOTH[0],
+            mutation(&[("email", "x@example.com"), ("metadata.a", "b")]),
+            &BOTH[..1],
+        ),
+        ("post_auth veto", BOTH[1], veto(), BOTH),
+    ] {
+        let h = harness().await;
+        let gate = ScriptedGate::new(event, answer);
+        let (outcome, mapped, gained) = first_login_under(&h, &gate).await;
+        assert_eq!((gained, mapped), (0, 0), "{case}: accounts, mappings");
+        assert!(
+            matches!(
+                &outcome,
+                Err(AxiamError::AuthenticationFailed { reason })
+                    if reason == "login refused by policy"
+            ),
+            "{case}: the answer of every reactor refusal"
+        );
+        assert_eq!(gate.events(), asked, "{case}");
+        let rows = audit_rows(&h, AUDIT_JIT_REFUSED).await;
+        assert_eq!(rows.len(), 1, "{case}");
+        assert_eq!(rows[0].metadata["reason"], "reactor", "{case}");
+        assert!(audit_rows(&h, AUDIT_JIT_PROVISIONED).await.is_empty());
+    }
+}
+
+/// Allowed, the account is created under the id `login.post_auth` was shown,
+/// with the metadata a mutation added; each event is asked once, and the next
+/// sign-in asks only the second.
+#[tokio::test]
+async fn pc1_an_allowed_first_directory_login_creates_the_account_as_shown() {
+    let h = harness().await;
+    let gate = ScriptedGate::new(
+        "user.pre_create",
+        mutation(&[("metadata.department", "sales"), ("username", "alice")]),
+    );
+    let (outcome, mapped, gained) = first_login_under(&h, &gate).await;
+    assert!(matches!(outcome, Ok(LoginResult::Success(_))));
+    assert_eq!((gained, mapped), (1, 1));
+    let created = h.users.get_by_username(h.tenant_id, "alice").await.unwrap();
+    assert_eq!(created.metadata["department"], "sales");
+    assert_eq!(created.metadata["oidc"]["name"], "Alice Example");
+    {
+        let seen = gate.seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].1["username"], "alice");
+        assert_eq!(seen[0].1["email"], "alice@example.com");
+        assert_eq!(seen[1].1["user_id"], created.id.to_string());
+        assert_eq!(seen[1].1["org_id"], h.org_id.to_string());
+    }
+    let (outcome, _, gained) = first_login_under(&h, &gate).await;
+    assert!(matches!(outcome, Ok(LoginResult::Success(_))));
+    assert_eq!(gained, 0);
+    assert_eq!(
+        gate.events(),
+        ["user.pre_create", "login.post_auth", "login.post_auth"]
+    );
+}
+
+/// A step-up demand of `login.post_auth` is one this path can honour: the
+/// account is created and its holder enrols before a session exists.
+#[tokio::test]
+async fn pc1_a_step_up_demand_on_a_first_directory_login_is_kept() {
+    let h = harness().await;
+    let gate = ScriptedGate::new("login.post_auth", ReactorOutcome::RequireMfa);
+    let (outcome, _, gained) = first_login_under(&h, &gate).await;
+    assert!(matches!(outcome, Ok(LoginResult::MfaSetupRequired(_))));
+    assert_eq!(gained, 1);
+    assert_eq!(gate.events(), ["user.pre_create", "login.post_auth"]);
+}
+
+/// The account another first sign-in created meanwhile is judged itself.
+#[tokio::test]
+async fn pc1_the_winner_of_a_race_is_judged_itself() {
+    let h = harness().await;
+    let directory_credential = fresh_credential();
+    let gate = ScriptedGate::new("no event", ReactorOutcome::Allow);
+    let mut stub = StubDirectory::new(
+        identity(ENTRY, "alice", "alice@example.com"),
+        directory_credential.clone(),
+    );
+    stub.rendezvous = Some(tokio::sync::Barrier::new(2));
+    let svc = service(&h, Some(Arc::new(stub))).with_reactor_gate(Arc::clone(&gate) as _);
+    let (one, two) = tokio::join!(
+        svc.login(input(&h, "alice", &directory_credential)),
+        svc.login(input(&h, "alice", &directory_credential)),
+    );
+    let account = h
+        .users
+        .get_by_username(h.tenant_id, "alice")
+        .await
+        .unwrap()
+        .id
+        .to_string();
+    let signed_in = [one, two].iter().filter(|o| o.is_ok()).count();
+    let judged = gate
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(event, payload)| *event == "login.post_auth" && payload["user_id"] == account)
+        .count();
+    assert_eq!(judged, signed_in, "one verdict on the account per sign-in");
 }

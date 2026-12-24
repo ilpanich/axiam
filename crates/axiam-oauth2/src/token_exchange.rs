@@ -17,8 +17,10 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use axiam_auth::config::AuthConfig;
+use axiam_auth::new_account::NewAccountGate;
 use axiam_auth::token::{
     AUD_M2M, AUD_USER, AccessTokenClaims, ActClaim, ExtExchangeClaim, MAX_ACT_CHAIN_DEPTH,
     SubjectKind, decode_access_token, exchanged_token_spec, unverified_issuer_of,
@@ -255,11 +257,13 @@ pub trait ExternalSubjectResolver: Send + Sync {
     >;
 
     /// Create the account of a subject [`Self::resolve`] answered with
-    /// `account_exists: false`, or answer the one that exists by now.
+    /// `account_exists: false`, once `new_account` has allowed it, or answer
+    /// the one that exists by now.
     fn provision<'a>(
         &'a self,
         tenant_id: Uuid,
         subject: &'a ResolvedExternalSubject,
+        new_account: &'a NewAccountGate,
     ) -> Pin<
         Box<dyn Future<Output = Result<ProvisionedAccount, ExternalSubjectRejection>> + Send + 'a>,
     >;
@@ -1280,24 +1284,26 @@ where
             return Err(OAuth2Error::TenantSuspended);
         }
 
-        // H-153: a subject with no account yet is judged before it gets one, so
-        // a `login.post_auth` veto, or a `fail_closed` reactor that times out,
-        // leaves nothing behind. The payload names the account as it will be
-        // created: its real id and username.
+        // H-153, PC-1: a subject with no account yet is judged before it gets
+        // one, on `user.pre_create` and `login.post_auth`, so a veto, or a
+        // `fail_closed` reactor that times out, leaves nothing behind.
         let mut newly_provisioned = false;
         let mut sign_in_allowed = false;
         if !external.account_exists {
-            self.external_sign_in_verdict(&tenant, client, &external, origin)
-                .await?;
+            let new_account = NewAccountGate::new(
+                Arc::clone(&self.reactor_gate),
+                tenant.organization_id,
+                origin.ip_address.clone(),
+                origin.user_agent.clone(),
+            );
             let account = resolver
-                .provision(tenant_id, &external)
+                .provision(tenant_id, &external, &new_account)
                 .await
                 .map_err(external_refusal)?;
             // Another request may have provisioned the identity while the
-            // reactor was deciding. The verdict was about an account that then
+            // reactors were deciding. The verdict was about an account that then
             // never came to exist, so the one that does is judged below.
-            sign_in_allowed =
-                account.user_id == external.user_id && account.username == external.username;
+            sign_in_allowed = account.newly_provisioned;
             newly_provisioned = account.newly_provisioned;
             external.user_id = account.user_id;
             external.username = account.username;
@@ -1900,6 +1906,7 @@ mod tests {
                 &'a self,
                 _tenant_id: Uuid,
                 _subject: &'a ResolvedExternalSubject,
+                _new_account: &'a NewAccountGate,
             ) -> Pin<
                 Box<
                     dyn Future<Output = Result<ProvisionedAccount, ExternalSubjectRejection>>

@@ -79,20 +79,36 @@ What is **not** hooked today, so a reactor must not be relied on there:
 - The mTLS certificate device sign-in runs **no reactor at all** — neither
   `login.post_auth` nor `token.pre_issue`. A deny-list reactor does not stop a
   device that presents a valid client certificate.
-- `user.pre_create` runs on `POST /api/v1/users` only. An account created just
-  in time, by a federated sign-in (SAML, OIDC, OAuth2, native), a directory
-  sign-in or an external token exchange, does not fire it.
-- On a first **SAML, OIDC, OAuth2 or native** sign-in, the just-in-time account
-  is created **before** `login.post_auth` runs, so a veto refuses the sign-in but
-  leaves the new account in place.
+- Users created through **SCIM** do not fire `user.pre_create`, nor does the
+  first administrator the bootstrap creates. Directory sync creates no account.
 
-On the **external token exchange** the order is the other one: `login.post_auth`
-runs first, and a veto, a `require_mfa` answer or a `fail_closed` timeout leaves
-neither an account nor a link. The payload has its usual shape; `user_id` and
-`username` are the ones the account is then created under. So a `user_id` that
-is not yet a user means a first exchange, and a refused one is asked about again
-under another id: key a deny list on `username`, or on the client's address, not
-on that id.
+**First sign-ins that create the account.** `user.pre_create` runs on
+`POST /api/v1/users` and on every sign-in that creates the account just in time:
+SAML, OIDC, OAuth2 (Apple's form return included), the native provider-ID-token
+grant, the external token exchange and a directory sign-in. There both events
+are asked, `user.pre_create` first and `login.post_auth` second, **before
+anything is written**. A veto, a `fail_closed` timeout, or an answer the path
+cannot apply refuses the sign-in as every reactor-refused sign-in is, and leaves
+no account, link or group membership. Each event is asked once; a later sign-in
+to the account asks only `login.post_auth`. Points to plan for:
+
+- A `user.pre_create` interceptor registered for the admin API now also sees
+  these accounts, and a `fail_closed` one that is down stops first sign-ins.
+  Accounts that exist keep signing in.
+- The payload is the one `POST /users` sends. `metadata` is what the sign-in
+  would store: for the federated paths it carries `provisioned_by`
+  (`saml_federation` or `oidc_federation`) and `federation_config_id`.
+- A mutation is applied as for `POST /users`: a changed address that another
+  account holds refuses the sign-in, never links it to that account. On a **directory**
+  sign-in only `metadata.` may change; a changed `username` or `email` refuses
+  the sign-in, because the directory owns both.
+- `require_mfa` on `user.pre_create` is a refusal. On `login.post_auth` the
+  directory sign-in honours it (the user enrols a factor); the federated paths,
+  which have no step-up, refuse it.
+- `login.post_auth` carries the `user_id` and `username` the account is then
+  created under. So a `user_id` that is not yet a user means a first sign-in,
+  and a refused one is asked about again under another id: key a deny list on
+  `username`, or on the client's address, not on that id.
 
 On both token-exchange paths the event's `ip_address` (and `user_agent`) is
 the **exchanging backend's** — the client that called `/oauth2/token` — not the

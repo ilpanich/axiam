@@ -965,6 +965,7 @@ async fn post_binding_signed_end_to_end_verified_by_axiam_own_sp() {
             Some(&req.id),
             Some(ACS_2),
             true,
+            &axiam_auth::new_account::NewAccountGate::open(),
         )
         .await
         .expect("AXIAM's SP verifier accepts the response");

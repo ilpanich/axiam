@@ -19,19 +19,15 @@
 //! deciding what it *means* here does not silently start writing it, because
 //! there is nowhere for it to go.
 
+use axiam_auth::new_account::{PreCreateRefusal, apply_user_patch};
 use axiam_core::error::AxiamError;
 use axiam_core::models::reactor::{
     ReactorGate, ReactorOutcome, SharedReactorGate, events as reactor_events,
 };
 use axiam_core::models::user::{CreateUser, UpdateUser};
-use std::collections::BTreeMap;
 use uuid::Uuid;
 
 use crate::error::AxiamApiError;
-
-/// The metadata namespace a `user.pre_create` / `user.pre_update` patch may
-/// write into, matching the registry's `metadata.` allow-list entry.
-const METADATA_PREFIX: &str = "metadata.";
 
 /// Turn a reactor veto into the error the handler returns.
 ///
@@ -65,93 +61,25 @@ fn impossible(action: &str, what: &str) -> AxiamApiError {
     })
 }
 
-/// Apply an allow-listed `user.pre_*` patch.
-///
-/// Returns the merged metadata object, or `None` when the patch touched no
-/// metadata key. The caller decides whether a `None` means "leave it alone"
-/// (update) or "use what the request supplied" (create), because those differ.
-fn apply_user_patch(
-    patch: &BTreeMap<String, String>,
-    username: &mut Option<String>,
-    email: &mut Option<String>,
-    metadata: &mut Option<serde_json::Value>,
-) {
-    for (key, value) in patch {
-        match key.as_str() {
-            "username" => *username = Some(value.clone()),
-            "email" => *email = Some(value.clone()),
-            other => {
-                let Some(field) = other
-                    .strip_prefix(METADATA_PREFIX)
-                    .filter(|f| !f.is_empty())
-                else {
-                    // Unreachable: three checks upstream refuse it. Logged at
-                    // ERROR rather than ignored, because reaching this line
-                    // means one of them has a hole.
-                    tracing::error!(
-                        target: "axiam::reactor",
-                        field = %other,
-                        "a user patch field outside the allow-list reached the handler; \
-                         dropping it"
-                    );
-                    continue;
-                };
-                let object =
-                    metadata.get_or_insert_with(|| serde_json::Value::Object(Default::default()));
-                if !object.is_object() {
-                    // The request supplied a non-object `metadata`. The patch
-                    // namespace is defined in terms of object keys, so replace
-                    // rather than guess at a merge.
-                    *object = serde_json::Value::Object(Default::default());
-                }
-                if let Some(map) = object.as_object_mut() {
-                    map.insert(field.to_string(), serde_json::Value::String(value.clone()));
-                }
-            }
-        }
-    }
-}
-
-/// Run `user.pre_create`, applying any allow-listed mutation to `input`.
+/// Run `user.pre_create`, applying any allow-listed mutation to `input`. The
+/// hook itself is shared with the sign-ins that create an account (PC-1).
 pub async fn user_pre_create(
     gate: &SharedReactorGate,
     tenant_id: Uuid,
     input: &mut CreateUser,
 ) -> Result<(), AxiamApiError> {
-    let outcome = gate
-        .intercept(
-            tenant_id,
-            reactor_events::USER_PRE_CREATE,
-            serde_json::json!({
-                // Never the password (§22.3): a reactor validates a profile,
-                // it is not handed a credential.
-                "username": input.username,
-                "email": input.email,
-                "metadata": input.metadata,
-                "tenant_id": tenant_id,
-            }),
-        )
-        .await;
-
-    match outcome {
-        ReactorOutcome::Allow => Ok(()),
-        ReactorOutcome::Deny { reason } => Err(veto("users:create", reason)),
-        ReactorOutcome::Mutate { patch } => {
-            let mut username = None;
-            let mut email = None;
-            let mut metadata = input.metadata.clone();
-            apply_user_patch(&patch, &mut username, &mut email, &mut metadata);
-            if let Some(username) = username {
-                input.username = username;
-            }
-            if let Some(email) = email {
-                input.email = email;
-            }
-            input.metadata = metadata;
-            Ok(())
-        }
-        ReactorOutcome::RequireMfa => Err(impossible("users:create", "require_mfa")),
-    }
+    axiam_auth::new_account::user_pre_create(
+        gate,
+        tenant_id,
+        &mut input.username,
+        &mut input.email,
+        &mut input.metadata,
+    )
+    .await
+    .map_err(|refusal| match refusal {
+        PreCreateRefusal::Vetoed(reason) => veto("users:create", reason),
+        PreCreateRefusal::StepUp => impossible("users:create", "require_mfa"),
+    })
 }
 
 /// Run `user.pre_update`, applying any allow-listed mutation to `input`.

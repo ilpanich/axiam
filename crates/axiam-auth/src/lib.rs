@@ -12,6 +12,7 @@ pub mod hibp_breaker;
 pub mod lockout;
 pub mod machine;
 pub mod mfa_methods;
+pub mod new_account;
 pub mod opaque;
 pub mod password;
 pub mod password_reset;

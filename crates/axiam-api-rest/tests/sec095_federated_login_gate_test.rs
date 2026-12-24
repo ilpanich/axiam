@@ -92,7 +92,9 @@ const TEST_FED_ENC_KEY: [u8; 32] = [0x2a; 32];
 // `axiam_amqp::reactor::gate`. What is under test here is the CALL SITE — that
 // there is one on each federated path at all.
 
-type GateLog = Arc<Mutex<Vec<(&'static str, serde_json::Value)>>>;
+#[path = "support/event_gate.rs"]
+mod event_gate;
+use event_gate::GateLog;
 
 struct FixedGate {
     outcome: ReactorOutcome,
@@ -107,7 +109,13 @@ impl DynReactorGate for FixedGate {
         payload: serde_json::Value,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ReactorOutcome> + Send + 'a>> {
         self.seen.lock().unwrap().push((event, payload));
-        let outcome = self.outcome.clone();
+        // The event under test; `user.pre_create`, asked first about a new
+        // account (PC-1), passes.
+        let outcome = if event == "login.post_auth" {
+            self.outcome.clone()
+        } else {
+            ReactorOutcome::Allow
+        };
         Box::pin(std::future::ready(outcome))
     }
 
@@ -662,7 +670,9 @@ async fn a_require_mfa_a_federated_path_cannot_honour_refuses_rather_than_procee
 #[cfg(feature = "saml")]
 mod saml {
     use super::*;
-    use axiam_core::repository::{FederationLoginState, FederationLoginStateRepository};
+    use axiam_core::repository::{
+        FederationLoginState, FederationLoginStateRepository, UserRepository as _,
+    };
     use base64::engine::general_purpose::STANDARD;
 
     const FIXTURES_DIR: &str = "../axiam-federation/tests/fixtures/saml";
@@ -685,6 +695,8 @@ mod saml {
         has_access_cookie: bool,
         sessions: usize,
         payloads: Vec<serde_json::Value>,
+        events: Vec<&'static str>,
+        usernames: Vec<(Uuid, String)>,
         /// Users and federation links in the tenant after the ACS answered.
         users: u64,
         federation_links: u64,
@@ -713,6 +725,14 @@ mod saml {
         fixture_name: &str,
         suspended: bool,
     ) -> SamlOutcome {
+        run_saml_acs_gated(gate(outcome), fixture_name, suspended).await
+    }
+
+    async fn run_saml_acs_gated(
+        (g, seen): (SharedReactorGate, GateLog),
+        fixture_name: &str,
+        suspended: bool,
+    ) -> SamlOutcome {
         let (db, _org_id, tenant_id) = setup_db().await;
         let auth = test_auth_config();
 
@@ -734,7 +754,6 @@ mod saml {
         .check()
         .expect("check insert");
 
-        let (g, seen) = gate(outcome);
         let state = state_with_gate(
             &db,
             &auth,
@@ -814,6 +833,22 @@ mod saml {
             has_access_cookie,
             sessions: session_count(&db).await,
             payloads: login_calls(&seen),
+            events: event_gate::events(&seen),
+            usernames: axiam_db::repository::SurrealUserRepository::new(db.clone())
+                .list(
+                    tenant_id,
+                    axiam_core::repository::Pagination {
+                        offset: 0,
+                        limit: 100,
+                        search: None,
+                    },
+                )
+                .await
+                .unwrap()
+                .items
+                .into_iter()
+                .map(|u| (u.id, u.username))
+                .collect(),
             users: count_in_tenant(
                 &db,
                 "SELECT count() AS total FROM user WHERE tenant_id = $tenant GROUP ALL",
@@ -838,6 +873,17 @@ mod saml {
     /// endpoint a real IdP posts to — after seeding the login-state row a
     /// sign-in started with `FIXTURE_ACS_URL` writes. The status.
     async fn run_saml_acs_form(fixture_name: &str) -> u16 {
+        run_saml_acs_form_gated(fixture_name, gate(ReactorOutcome::Allow))
+            .await
+            .0
+    }
+
+    /// [`run_saml_acs_form`] under a gate: the status, and the accounts and
+    /// links the tenant holds afterwards.
+    async fn run_saml_acs_form_gated(
+        fixture_name: &str,
+        (g, _seen): (SharedReactorGate, GateLog),
+    ) -> (u16, u64, u64) {
         let (db, _org_id, tenant_id) = setup_db().await;
         let auth = test_auth_config();
 
@@ -859,7 +905,6 @@ mod saml {
         .check()
         .expect("check insert");
 
-        let (g, _seen) = gate(ReactorOutcome::Allow);
         let state = state_with_gate(
             &db,
             &auth,
@@ -910,7 +955,50 @@ mod saml {
             .insert_header(("content-type", "application/x-www-form-urlencoded"))
             .set_payload(form)
             .to_request();
-        test::call_service(&app, req).await.status().as_u16()
+        let status = test::call_service(&app, req).await.status().as_u16();
+        let rows = async |table: &str| {
+            count_in_tenant(
+                &db,
+                &format!(
+                    "SELECT count() AS total FROM {table} WHERE tenant_id = $tenant GROUP ALL"
+                ),
+                tenant_id,
+            )
+            .await
+        };
+        (status, rows("user").await, rows("federation_link").await)
+    }
+
+    /// PC-1: `user.pre_create`, then `login.post_auth`, are asked about the
+    /// account a first assertion would create, on both ACS endpoints, before
+    /// anything is written; a mutation shapes it.
+    #[actix_rt::test]
+    async fn pc1_a_first_assertion_is_judged_before_the_account_exists() {
+        const BOTH: &[&str] = &["user.pre_create", "login.post_auth"];
+        const RESPONSE: &str = "scd_valid_response.xml";
+        for (event, asked) in [("user.pre_create", &BOTH[..1]), ("login.post_auth", BOTH)] {
+            for gate in [event_gate::denying, event_gate::requiring_mfa] {
+                let out = run_saml_acs_gated(gate(&[event]), RESPONSE, false).await;
+                assert_eq!((out.users, out.federation_links), (0, 0), "{event}");
+                assert_eq!(out.status, 401, "{event}: {}", out.body);
+                assert_eq!(out.events, asked, "{event}");
+                assert_eq!(out.sessions, 0, "{event}");
+                assert_eq!(
+                    run_saml_acs_form_gated(RESPONSE, gate(&[event])).await,
+                    (401, 0, 0),
+                    "{event}, form ACS"
+                );
+            }
+        }
+
+        let gate = event_gate::patching("user.pre_create", &[("username", "renamed")]);
+        let out = run_saml_acs_gated(gate, RESPONSE, false).await;
+        assert_eq!(out.status, 200, "{}", out.body);
+        assert_eq!(out.events, BOTH);
+        assert_eq!(out.usernames.len(), 1);
+        assert_eq!(out.usernames[0].1, "renamed");
+        assert_eq!(out.payloads[0]["username"], "renamed");
+        assert_eq!(out.payloads[0]["user_id"], out.usernames[0].0.to_string());
     }
 
     /// Percent-encode the base64 alphabet's `+`, `/` and `=` for a form body.

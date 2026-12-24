@@ -320,6 +320,9 @@ pub struct CreateUser {
 /// from the admin API and SCIM.
 #[derive(Clone)]
 pub struct CreateDirectoryAccount {
+    /// The account's id, chosen by the caller: the `login.post_auth` reactor is
+    /// told it before the account exists (PC-1).
+    pub id: Uuid,
     pub tenant_id: Uuid,
     pub username: String,
     pub email: String,
@@ -333,6 +336,7 @@ pub struct CreateDirectoryAccount {
 impl std::fmt::Debug for CreateDirectoryAccount {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CreateDirectoryAccount")
+            .field("id", &self.id)
             .field("tenant_id", &self.tenant_id)
             .field("username", &"<redacted>")
             .field("email", &"<redacted>")

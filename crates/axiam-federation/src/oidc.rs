@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use axiam_auth::new_account::NewAccountGate;
 use axiam_core::error::AxiamError;
 use axiam_core::models::directory_profile::clean_display_name;
 use axiam_core::models::federation::{
@@ -530,6 +531,9 @@ where
     /// Exchanges the authorization code for tokens, cryptographically
     /// validates the ID token (JWKS signature + iss/aud/exp/nonce claims),
     /// and provisions or links the user.
+    ///
+    /// Asks no reactor about an account it creates: the public callbacks, which
+    /// must, call [`Self::handle_callback_for`].
     pub async fn handle_callback(
         &self,
         tenant_id: Uuid,
@@ -547,6 +551,7 @@ where
             expected_nonce,
             None,
             None,
+            &NewAccountGate::open(),
         )
         .await
     }
@@ -564,6 +569,10 @@ where
     /// field of the `response_mode=form_post` callback, and never again. It is
     /// unsigned, so only its `name` is read, as the display name, and only when
     /// the ID token gives none (H-066).
+    ///
+    /// `new_account` is asked before a first sign-in's account is created
+    /// (PC-1); its verdict covers `login.post_auth`, so the caller asks that
+    /// event only for an account that existed.
     #[allow(clippy::too_many_arguments)]
     pub async fn handle_callback_for(
         &self,
@@ -574,6 +583,7 @@ where
         expected_nonce: &str,
         code_verifier: Option<&str>,
         extra_claims: Option<&serde_json::Value>,
+        new_account: &NewAccountGate,
     ) -> Result<FederationCallbackResult, FederationError> {
         let verified = self
             .verify_callback_identity_for(
@@ -599,7 +609,12 @@ where
         // X7.2 — attached here, where the verified ID token is still in hand;
         // `provision_or_link_identity` links an identity and never sees one.
         let mut result = self
-            .provision_or_link_identity(requesting_tenant_id, config.id, &verified.identity)
+            .provision_or_link_identity(
+                requesting_tenant_id,
+                config.id,
+                &verified.identity,
+                new_account,
+            )
             .await?;
         result.upstream_auth_time = verified.upstream_auth_time;
         Ok(result)
@@ -1055,7 +1070,7 @@ where
             email_verified: claims.email_verified.unwrap_or(false),
             display_name: claims.name.clone(),
         };
-        self.provision_or_link_identity(tenant_id, config_id, &identity)
+        self.provision_or_link_identity(tenant_id, config_id, &identity, &NewAccountGate::open())
             .await
     }
 
@@ -1076,16 +1091,23 @@ where
         tenant_id: Uuid,
         config_id: Uuid,
         identity: &MappedIdentity,
+        new_account: &NewAccountGate,
     ) -> Result<FederationCallbackResult, FederationError> {
-        self.provision_or_link_identity_as(tenant_id, config_id, identity, None)
-            .await
+        self.provision_or_link_identity_as(
+            tenant_id,
+            config_id,
+            identity,
+            axiam_core::id::new_id(),
+            new_account,
+        )
+        .await
     }
 
     /// [`Self::provision_or_link_identity`], creating a new account under
-    /// `new_user_id` when one is given.
+    /// `new_user_id`.
     ///
-    /// The external token exchange ([`crate::token_exchange`]) gives one,
-    /// because its `login.post_auth` reactor was already told it (H-153). It
+    /// The external token exchange ([`crate::token_exchange`]) chooses it,
+    /// because it named the subject before asking for the account. It
     /// resolves its subject through this function rather than a parallel one,
     /// so a partner token and a browser login can never disagree about which
     /// AXIAM user an `(issuer, sub)` pair means.
@@ -1094,8 +1116,25 @@ where
         tenant_id: Uuid,
         config_id: Uuid,
         identity: &MappedIdentity,
-        new_user_id: Option<Uuid>,
+        new_user_id: Uuid,
+        new_account: &NewAccountGate,
     ) -> Result<FederationCallbackResult, FederationError> {
+        match self.linked_account(tenant_id, config_id, identity).await? {
+            Some(existing) => Ok(existing),
+            None => {
+                self.provision_new_user(tenant_id, config_id, identity, new_user_id, new_account)
+                    .await
+            }
+        }
+    }
+
+    /// The account `identity` is linked to in `tenant_id`, if any.
+    async fn linked_account(
+        &self,
+        tenant_id: Uuid,
+        config_id: Uuid,
+        identity: &MappedIdentity,
+    ) -> Result<Option<FederationCallbackResult>, FederationError> {
         let existing_link = self
             .federation_link_repo
             .get_by_external_subject(tenant_id, config_id, &identity.external_subject)
@@ -1120,19 +1159,16 @@ where
                     "Returning existing federated user"
                 );
 
-                Ok(FederationCallbackResult {
+                Ok(Some(FederationCallbackResult {
                     user,
                     federation_link: link,
                     newly_provisioned: false,
                     // Set by the caller that owns the assertion: this function
                     // links an identity and never sees a token.
                     upstream_auth_time: None,
-                })
+                }))
             }
-            Err(AxiamError::NotFound { .. }) => {
-                self.provision_new_user(tenant_id, config_id, identity, new_user_id)
-                    .await
-            }
+            Err(AxiamError::NotFound { .. }) => Ok(None),
             Err(e) => Err(FederationError::ProvisioningFailed(format!(
                 "Failed to check existing federation link: {e}"
             ))),
@@ -1144,7 +1180,8 @@ where
         tenant_id: Uuid,
         config_id: Uuid,
         identity: &MappedIdentity,
-        new_user_id: Option<Uuid>,
+        new_user_id: Uuid,
+        new_account: &NewAccountGate,
     ) -> Result<FederationCallbackResult, FederationError> {
         // The fallbacks are unchanged from before `attribute_map` was applied,
         // and with an empty map the mapped values are the same ones this used
@@ -1184,24 +1221,47 @@ where
         // than the refusal meant for an address that already has an account
         // ("not linked, sign in with your password"), which would send them to
         // sign in as somebody else.
+        //
+        // PC-1: `new_account` is asked about the account as it would be stored,
+        // so what is already known to be taken is settled first, and its
+        // mutation is held to the same uniqueness as every account.
+        if self.email_in_use(tenant_id, &email).await? {
+            return Err(FederationError::ProvisioningConflict(
+                "the address is another account's".into(),
+            ));
+        }
         let mut candidate = username.clone();
         let mut renamed = 0;
         let user = loop {
-            let create_user = CreateUser {
+            let mut create_user = CreateUser {
                 tenant_id,
                 username: candidate.clone(),
                 email: email.clone(),
                 password: random_password.clone(),
                 metadata: Some(metadata.clone()),
             };
-            let created = match new_user_id {
-                Some(id) => self.user_repo.create_with_id(id, create_user).await,
-                None => self.user_repo.create(create_user).await,
+            let created = if self.username_in_use(tenant_id, &candidate).await? {
+                Err(AxiamError::AlreadyExists {
+                    entity: "user".into(),
+                })
+            } else {
+                new_account
+                    .ask(new_user_id, &mut create_user)
+                    .await
+                    .map_err(FederationError::SignInRefused)?;
+                // Another request may have provisioned this identity while the
+                // reactors were deciding; its account is then the answer.
+                if let Some(existing) = self.linked_account(tenant_id, config_id, identity).await? {
+                    return Ok(existing);
+                }
+                self.user_repo
+                    .create_with_id(new_user_id, create_user.clone())
+                    .await
             };
             match created {
                 Ok(user) => break user,
                 Err(AxiamError::AlreadyExists { .. })
-                    if !self.email_in_use(tenant_id, &email).await? =>
+                    if !self.email_in_use(tenant_id, &create_user.email).await? =>
                 {
                     if renamed == USERNAME_VARIANT_ATTEMPTS {
                         return Err(FederationError::ProvisioningFailed(
@@ -1302,6 +1362,21 @@ where
             Err(AxiamError::NotFound { .. }) => Ok(false),
             Err(e) => Err(FederationError::ProvisioningFailed(format!(
                 "Failed to look up the address: {e}"
+            ))),
+        }
+    }
+
+    /// Whether `username` is already an account's in `tenant_id`.
+    async fn username_in_use(
+        &self,
+        tenant_id: Uuid,
+        username: &str,
+    ) -> Result<bool, FederationError> {
+        match self.user_repo.get_by_username(tenant_id, username).await {
+            Ok(_) => Ok(true),
+            Err(AxiamError::NotFound { .. }) => Ok(false),
+            Err(e) => Err(FederationError::ProvisioningFailed(format!(
+                "Failed to look up the username: {e}"
             ))),
         }
     }
@@ -2006,11 +2081,14 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
     }
     impl UserRepository for StubUserRepo {
         async fn create(&self, input: CreateUser) -> AxiamResult<User> {
+            self.create_with_id(Uuid::new_v4(), input).await
+        }
+        async fn create_with_id(&self, id: Uuid, input: CreateUser) -> AxiamResult<User> {
             if self.fail_create {
                 return Err(AxiamError::Database("user create boom".into()));
             }
             let user = User {
-                id: Uuid::new_v4(),
+                id,
                 tenant_id: input.tenant_id,
                 username: input.username.clone(),
                 email: input.email.clone(),
@@ -2045,10 +2123,16 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
             })
         }
         async fn get_by_username(&self, _: Uuid, _: &str) -> AxiamResult<User> {
-            unimplemented!()
+            Err(AxiamError::NotFound {
+                entity: "user".into(),
+                id: "by-username".into(),
+            })
         }
         async fn get_by_email(&self, _: Uuid, _: &str) -> AxiamResult<User> {
-            unimplemented!()
+            Err(AxiamError::NotFound {
+                entity: "user".into(),
+                id: "by-email".into(),
+            })
         }
         async fn update(&self, _: Uuid, _: Uuid, _: UpdateUser) -> AxiamResult<User> {
             unimplemented!()

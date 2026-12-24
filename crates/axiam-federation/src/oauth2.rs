@@ -36,6 +36,7 @@
 //!
 //! See `claude_dev/federation-sso-login-design.md` §3.
 
+use axiam_auth::new_account::NewAccountGate;
 use axiam_core::models::federation::{FederationConfig, FederationProtocol, ProviderKind};
 use axiam_core::models::federation_claims::{MappedIdentity, map_identity};
 use axiam_core::repository::{
@@ -217,7 +218,9 @@ where
     /// `requesting_tenant_id` is where the user and the federation link are
     /// created, which is **not** necessarily `config.tenant_id`: an inherited
     /// organization-level provider signs people into the tenant they asked for,
-    /// not into the organization scope the config lives in.
+    /// not into the organization scope the config lives in. `new_account` is
+    /// asked before a first sign-in's account is created, as in
+    /// [`Self::handle_callback_for`].
     pub async fn handle_oauth2_callback(
         &self,
         config: &FederationConfig,
@@ -225,6 +228,7 @@ where
         code: &str,
         redirect_uri: &str,
         code_verifier: &str,
+        new_account: &NewAccountGate,
     ) -> Result<FederationCallbackResult, FederationError> {
         let identity = self
             .resolve_oauth2_identity(config, code, redirect_uri, code_verifier)
@@ -241,7 +245,7 @@ where
         // yet. See `crate::oidc::admit_tenant` for why here and not earlier.
         self.admit_requesting_tenant(requesting_tenant_id).await?;
 
-        self.provision_or_link_identity(requesting_tenant_id, config.id, &identity)
+        self.provision_or_link_identity(requesting_tenant_id, config.id, &identity, new_account)
             .await
     }
 

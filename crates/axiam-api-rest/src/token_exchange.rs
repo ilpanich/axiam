@@ -18,6 +18,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use axiam_auth::machine::MachineAdmission;
+use axiam_auth::new_account::NewAccountGate;
 use axiam_auth::token::SubjectKind;
 use axiam_core::error::AxiamError;
 use axiam_core::models::federation::SubjectTokenUse;
@@ -163,6 +164,7 @@ where
         &'a self,
         tenant_id: Uuid,
         subject: &'a ResolvedExternalSubject,
+        new_account: &'a NewAccountGate,
     ) -> Pin<
         Box<dyn Future<Output = Result<ProvisionedAccount, ExternalSubjectRejection>> + Send + 'a>,
     > {
@@ -174,6 +176,7 @@ where
                     subject.provider_id,
                     &subject.external_subject,
                     subject.user_id,
+                    new_account,
                 )
                 .await
                 .map_err(rejection)?;

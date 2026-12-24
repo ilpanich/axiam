@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::sync::Arc;
 
+use axiam_auth::new_account::NewAccountGate;
 use axiam_core::error::AxiamError;
 use axiam_core::models::federation::{CreateFederationLink, FederationConfig, FederationProtocol};
 use axiam_core::models::federation_claims::{MappedIdentity, map_identity};
@@ -468,6 +469,9 @@ where
     /// `<SubjectConfirmation>` with usable `<SubjectConfirmationData>`; see
     /// `validate_bearer_subject_confirmation` for the fail-closed rules and for
     /// AXIAM's IdP-initiated-SSO posture (R1.5/SEC-005).
+    ///
+    /// Asks no reactor about an account it creates: the public ACS endpoints,
+    /// which must, call [`handle_saml_response_for`](Self::handle_saml_response_for).
     pub async fn handle_saml_response(
         &self,
         tenant_id: Uuid,
@@ -495,6 +499,7 @@ where
             expected_request_id,
             expected_destination,
             require_in_response_to,
+            &NewAccountGate::open(),
         )
         .await
     }
@@ -515,8 +520,12 @@ where
     ///   in tenant B, never in the organization tenant.
     ///
     /// See `claude_dev/federation-sso-login-design.md` §4.4 and threat-model
-    /// T-224. Every other argument behaves exactly as documented on
+    /// T-224. `new_account` is asked before a first sign-in's account is
+    /// created (PC-1); its verdict covers `login.post_auth`, so the caller asks
+    /// that event only for an account that existed. Every other argument
+    /// behaves exactly as documented on
     /// [`handle_saml_response`](Self::handle_saml_response).
+    #[allow(clippy::too_many_arguments)]
     pub async fn handle_saml_response_for(
         &self,
         config: &FederationConfig,
@@ -526,6 +535,7 @@ where
         expected_request_id: Option<&str>,
         expected_destination: Option<&str>,
         require_in_response_to: bool,
+        new_account: &NewAccountGate,
     ) -> Result<FederationCallbackResult, FederationError> {
         let verified = self
             .verify_saml_response_for(
@@ -557,6 +567,7 @@ where
                 &verified.name_id,
                 verified.email.as_deref(),
                 verified.display_name.as_deref(),
+                new_account,
             )
             .await?;
         result.upstream_auth_time = verified.authn_instant;
@@ -909,8 +920,31 @@ where
         name_id: &str,
         email: Option<&str>,
         display_name: Option<&str>,
+        new_account: &NewAccountGate,
     ) -> Result<FederationCallbackResult, FederationError> {
-        // Check if a link already exists for this NameID.
+        match self.linked_account(tenant_id, config_id, name_id).await? {
+            Some(existing) => Ok(existing),
+            None => {
+                self.provision_new_user(
+                    tenant_id,
+                    config_id,
+                    name_id,
+                    email,
+                    display_name,
+                    new_account,
+                )
+                .await
+            }
+        }
+    }
+
+    /// The account `name_id` is linked to in `tenant_id`, if any.
+    async fn linked_account(
+        &self,
+        tenant_id: Uuid,
+        config_id: Uuid,
+        name_id: &str,
+    ) -> Result<Option<FederationCallbackResult>, FederationError> {
         let existing_link = self
             .federation_link_repo
             .get_by_external_subject(tenant_id, config_id, name_id)
@@ -935,18 +969,15 @@ where
                     "Returning existing SAML-federated user"
                 );
 
-                Ok(FederationCallbackResult {
+                Ok(Some(FederationCallbackResult {
                     user,
                     federation_link: link,
                     newly_provisioned: false,
                     // Set by the caller that owns the assertion.
                     upstream_auth_time: None,
-                })
+                }))
             }
-            Err(AxiamError::NotFound { .. }) => {
-                self.provision_new_user(tenant_id, config_id, name_id, email, display_name)
-                    .await
-            }
+            Err(AxiamError::NotFound { .. }) => Ok(None),
             Err(e) => Err(FederationError::ProvisioningFailed(format!(
                 "Failed to check existing federation link: {e}"
             ))),
@@ -961,6 +992,7 @@ where
         name_id: &str,
         email: Option<&str>,
         _display_name: Option<&str>,
+        new_account: &NewAccountGate,
     ) -> Result<FederationCallbackResult, FederationError> {
         // Derive a deterministic unique username: prefer email (likely
         // unique per-tenant), otherwise use config_id + name_id. Display
@@ -987,7 +1019,7 @@ where
         // identifiers, never for secrets.
         let random_password = Uuid::new_v4().to_string();
 
-        let create_user = CreateUser {
+        let mut create_user = CreateUser {
             tenant_id,
             username,
             email: user_email.clone(),
@@ -999,9 +1031,24 @@ where
             })),
         };
 
-        let user = self.user_repo.create(create_user).await.map_err(|e| {
-            FederationError::ProvisioningFailed(format!("Failed to create user: {e}"))
-        })?;
+        // PC-1: asked before anything is written. Another request may have
+        // provisioned this identity while the reactors were deciding; its
+        // account is then the answer.
+        let user_id = axiam_core::id::new_id();
+        new_account
+            .ask(user_id, &mut create_user)
+            .await
+            .map_err(FederationError::SignInRefused)?;
+        if let Some(existing) = self.linked_account(tenant_id, config_id, name_id).await? {
+            return Ok(existing);
+        }
+        let user = self
+            .user_repo
+            .create_with_id(user_id, create_user)
+            .await
+            .map_err(|e| {
+                FederationError::ProvisioningFailed(format!("Failed to create user: {e}"))
+            })?;
         crate::oidc::mark_federation_provisioned(&self.user_repo, tenant_id, user.id).await;
 
         let create_link = CreateFederationLink {
@@ -2519,11 +2566,18 @@ pub(crate) mod tests {
     }
     impl UserRepository for RecordingUserRepo {
         async fn create(&self, input: CreateUser) -> axiam_core::error::AxiamResult<User> {
+            self.create_with_id(Uuid::new_v4(), input).await
+        }
+        async fn create_with_id(
+            &self,
+            id: Uuid,
+            input: CreateUser,
+        ) -> axiam_core::error::AxiamResult<User> {
             if self.fail_create {
                 return Err(AxiamError::Database("user create boom".into()));
             }
             let user = User {
-                id: Uuid::new_v4(),
+                id,
                 tenant_id: input.tenant_id,
                 username: input.username.clone(),
                 email: input.email.clone(),
@@ -3185,6 +3239,7 @@ pub(crate) mod tests {
             Some("_axiam-req-1"),
             expected_destination,
             false,
+            &NewAccountGate::open(),
         )
         .await
     }

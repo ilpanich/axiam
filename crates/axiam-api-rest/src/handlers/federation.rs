@@ -2511,11 +2511,15 @@ pub(crate) fn validate_redirect_uri(uri: &str) -> Result<(), AxiamApiError> {
 /// `require_mfa` is refused rather than dropped, because a federated sign-in
 /// has no step-up branch to route it into. See
 /// `AuthService::intercept_federated_login_post_auth`.
+///
+/// Not asked about an account this sign-in has just created
+/// (`newly_provisioned`): [`sso_new_account_gate`] asked before it existed.
 pub(crate) async fn sso_login_post_auth<C: Connection + Clone>(
     state: &web::Data<AppState<C>>,
     http_req: &actix_web::HttpRequest,
     tenant_id: Uuid,
     user: &axiam_core::models::user::User,
+    newly_provisioned: bool,
 ) -> Result<(), AxiamApiError> {
     use crate::extractors::client_info::{client_ip, user_agent};
     // F4 P23W1-04 — the account, before anything else. A federated callback
@@ -2538,6 +2542,9 @@ pub(crate) async fn sso_login_post_auth<C: Connection + Clone>(
         .admit_federated_account(user, "federation", client_ip(http_req).as_deref())
         .await
         .map_err(AxiamApiError)?;
+    if newly_provisioned {
+        return Ok(());
+    }
     state
         .auth_service
         .intercept_federated_login_post_auth(
@@ -2551,6 +2558,19 @@ pub(crate) async fn sso_login_post_auth<C: Connection + Clone>(
         )
         .await
         .map_err(AxiamApiError)
+}
+
+/// What the reactors are asked before a federated callback creates the account
+/// of a first sign-in (PC-1, H-153): `user.pre_create`, then `login.post_auth`
+/// with the payload [`sso_login_post_auth`] sends for an account that existed.
+pub(crate) fn sso_new_account_gate<C: Connection + Clone>(
+    state: &web::Data<AppState<C>>,
+    http_req: &actix_web::HttpRequest,
+) -> axiam_auth::new_account::NewAccountGate {
+    use crate::extractors::client_info::{client_ip, user_agent};
+    state
+        .auth_service
+        .new_account_gate(Uuid::nil(), client_ip(http_req), user_agent(http_req))
 }
 
 /// Bound an upstream identity provider's authentication instant by the moment
@@ -2996,6 +3016,7 @@ pub async fn oidc_callback_public<C: Connection + Clone>(
             &expected_nonce,
             login_state.code_verifier.as_deref(),
             None,
+            &sso_new_account_gate(&state, &http_req),
         )
         .await
         .map_err(axiam_core::error::AxiamError::from)?;
@@ -3009,6 +3030,7 @@ pub async fn oidc_callback_public<C: Connection + Clone>(
         login_state.reauthenticate_after,
         callback_upstream_auth_time,
     )?;
+    let newly_provisioned = callback_result.newly_provisioned;
     let user = callback_result.user;
 
     // SEC-095: `login.post_auth` fires here too, not only on the password
@@ -3017,7 +3039,7 @@ pub async fn oidc_callback_public<C: Connection + Clone>(
     // "After credentials verify, before session issuance". Before this, a
     // reactor registered to veto logins (the feature's own worked example is
     // an embargoed-region veto) was bypassed by clicking "Sign in with Okta".
-    sso_login_post_auth(&state, &http_req, tenant_id, &user).await?;
+    sso_login_post_auth(&state, &http_req, tenant_id, &user, newly_provisioned).await?;
 
     issue_sso_session(
         &state,
@@ -3245,6 +3267,7 @@ pub async fn saml_acs_public<C: Connection + Clone>(
             // Some (this path already enforces presence-and-equality above) —
             // pass false for clarity.
             false,
+            &sso_new_account_gate(&state, &http_req),
         )
         .await
         .map_err(axiam_core::error::AxiamError::from)?;
@@ -3257,10 +3280,11 @@ pub async fn saml_acs_public<C: Connection + Clone>(
         login_state.reauthenticate_after,
         callback_upstream_auth_time,
     )?;
+    let newly_provisioned = callback_result.newly_provisioned;
     let user = callback_result.user;
 
     // SEC-095 — see the identical call in `oidc_callback_public`.
-    sso_login_post_auth(&state, &http_req, tenant_id, &user).await?;
+    sso_login_post_auth(&state, &http_req, tenant_id, &user, newly_provisioned).await?;
 
     issue_sso_session(
         &state,

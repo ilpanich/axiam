@@ -286,6 +286,7 @@ async fn directory_account_methods_report_the_user() {
     let created = f
         .users
         .create_directory_account(CreateDirectoryAccount {
+            id: axiam_core::id::new_id(),
             tenant_id: f.tenant,
             username: "carol".into(),
             email: "carol@example.com".into(),

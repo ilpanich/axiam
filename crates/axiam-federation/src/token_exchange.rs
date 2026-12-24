@@ -24,6 +24,7 @@
 //! the two would drift. The exchange path resolves subjects through the *same*
 //! `provision_or_link_identity` a browser login uses.
 
+use axiam_auth::new_account::NewAccountGate;
 use axiam_core::error::AxiamError;
 use axiam_core::models::federation::{FederationConfig, SubjectMapping, SubjectTokenUse};
 use axiam_core::models::federation_claims::MappedIdentity;
@@ -150,6 +151,8 @@ pub enum ExternalSubjectError {
     SubjectNotLinked,
     /// A user exists but is not in a state that may hold a token.
     UserNotActive,
+    /// A reactor refused the account this exchange would create (PC-1).
+    ReactorDenied,
     Server(String),
 }
 
@@ -165,6 +168,7 @@ impl std::fmt::Display for ExternalSubjectError {
             Self::Rejected(why) => write!(f, "external subject token rejected: {why}"),
             Self::SubjectNotLinked => write!(f, "external subject is not linked to an AXIAM user"),
             Self::UserNotActive => write!(f, "the linked AXIAM user is not active"),
+            Self::ReactorDenied => write!(f, "a reactor refused the account"),
             Self::Server(m) => write!(f, "{m}"),
         }
     }
@@ -183,6 +187,7 @@ impl ExternalSubjectError {
             Self::Rejected(_) => "token_rejected",
             Self::SubjectNotLinked => "subject_not_linked",
             Self::UserNotActive => "user_not_active",
+            Self::ReactorDenied => "reactor_denied",
             Self::Server(_) => "server_error",
         }
     }
@@ -608,7 +613,8 @@ where
     }
 
     /// Create the account of a subject [`Self::verify_external_subject_token`]
-    /// answered with `account_exists: false`, under the `user_id` it named.
+    /// answered with `account_exists: false`, under the `user_id` it named,
+    /// once `new_account` has allowed it (PC-1, H-153).
     ///
     /// Another exchange, or a browser login, may have provisioned the same
     /// identity since the token was verified. Its account is then the answer,
@@ -620,6 +626,7 @@ where
         provider_id: Uuid,
         external_subject: &str,
         user_id: Uuid,
+        new_account: &NewAccountGate,
     ) -> Result<ProvisionedSubject, ExternalSubjectError> {
         // The standard mapping of a token that carries nothing but `sub`.
         let identity = MappedIdentity {
@@ -629,8 +636,15 @@ where
             email_verified: false,
             display_name: None,
         };
-        let provision =
-            || self.provision_or_link_identity_as(tenant_id, provider_id, &identity, Some(user_id));
+        let provision = || {
+            self.provision_or_link_identity_as(
+                tenant_id,
+                provider_id,
+                &identity,
+                user_id,
+                new_account,
+            )
+        };
         let resolved = match provision().await {
             // The synthetic address is this identity's own, so a conflict on it
             // is another request that has just created the account; its link is
@@ -733,7 +747,10 @@ where
 
 impl From<FederationError> for ExternalSubjectError {
     fn from(e: FederationError) -> Self {
-        Self::Server(e.to_string())
+        match e {
+            FederationError::SignInRefused(_) => Self::ReactorDenied,
+            other => Self::Server(other.to_string()),
+        }
     }
 }
 

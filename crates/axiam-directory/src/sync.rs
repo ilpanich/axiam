@@ -33,6 +33,9 @@
 //!   and display name follow the entry (through the same cleaners just-in-time
 //!   provisioning applies; a change that would collide with another account is
 //!   **skipped and audited**, never applied) and its group mapping is applied.
+//!   On an account that is `Locked`, or has an open account-lock report, the
+//!   username and the email are left alone too, and that is audited (H-144): an
+//!   address the owner had restored must not come back from an entry.
 //! * **Nothing else.** The job never re-enables an account, never creates one
 //!   and never links one by name (D-28): an `Inactive` account whose entry is
 //!   present and enabled is **reported** — once — as needing an administrator.
@@ -231,7 +234,8 @@ pub struct TenantReport {
     pub reappeared_reported: usize,
     /// Accounts whose username, email or display name was updated.
     pub attributes_updated: usize,
-    /// Attribute changes not applied because they would collide.
+    /// Username and email changes not applied: they would collide, or the
+    /// account is locked.
     pub attributes_skipped: usize,
     /// Accounts whose group memberships changed.
     pub memberships_changed: usize,
@@ -1253,7 +1257,8 @@ where
 
     /// Update username, email and display name to the entry's, through the
     /// cleaners provisioning uses, skipping and auditing any change that would
-    /// collide with another account.
+    /// collide with another account and, on a locked account, any change of the
+    /// username or the email.
     async fn refresh_attributes(
         &self,
         tenant_id: Uuid,
@@ -1295,7 +1300,7 @@ where
                 }
                 Ok(Some(collision)) => {
                     report.attributes_skipped += 1;
-                    self.record_skip(tenant_id, user, field, Some(collision), run)
+                    self.record_skip(tenant_id, user, field, "collision", Some(collision), run)
                         .await;
                 }
                 Err(error) => {
@@ -1336,7 +1341,36 @@ where
         if fields.is_empty() {
             return Ok(());
         }
-        match self.users.update(tenant_id, user.id, update).await {
+        // H-144: who a locked account belongs to is settled by a person. The
+        // repository refuses the identity attributes on the state its own
+        // transaction reads, so a lock that lands during this run counts.
+        update.refuse_identity_if_locked = update.username.is_some() || update.email.is_some();
+        let mut result = self.users.update(tenant_id, user.id, update.clone()).await;
+        if update.refuse_identity_if_locked
+            && matches!(result, Err(AxiamError::AuthenticationFailed { .. }))
+        {
+            for field in fields.iter().filter(|f| **f != "display_name") {
+                report.attributes_skipped += 1;
+                self.record_skip(tenant_id, user, field, "account_locked", None, run)
+                    .await;
+            }
+            fields.retain(|f| *f == "display_name");
+            if fields.is_empty() {
+                return Ok(());
+            }
+            result = self
+                .users
+                .update(
+                    tenant_id,
+                    user.id,
+                    UpdateUser {
+                        metadata: update.metadata,
+                        ..UpdateUser::default()
+                    },
+                )
+                .await;
+        }
+        match result {
             Ok(_) => {
                 report.attributes_updated += 1;
                 self.record(
@@ -1357,7 +1391,7 @@ where
             // collision after all.
             Err(AxiamError::AlreadyExists { .. }) => {
                 report.attributes_skipped += 1;
-                self.record_skip(tenant_id, user, "username_or_email", None, run)
+                self.record_skip(tenant_id, user, "username_or_email", "collision", None, run)
                     .await;
                 Ok(())
             }
@@ -1379,6 +1413,7 @@ where
         tenant_id: Uuid,
         user: &User,
         attribute: &str,
+        reason: &'static str,
         collision: Option<axiam_core::models::user::IdentityCollision>,
         run: RunKind,
     ) {
@@ -1389,7 +1424,7 @@ where
             AuditOutcome::Denied,
             serde_json::json!({
                 "run": run.as_str(),
-                "reason": "collision",
+                "reason": reason,
                 "attribute": attribute,
                 "existing_user_id": collision.map(|c| c.user_id.to_string()),
                 "existing_attribute": collision.map(|c| c.attribute.as_str()),

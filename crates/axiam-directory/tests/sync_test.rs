@@ -33,6 +33,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axiam_auth::service::{RepositoryDirectoryAuditSink, account_may_act};
+use axiam_core::models::account_lock_report::CreateEmailChangeNotice;
 use axiam_core::models::audit::AuditLogEntry;
 use axiam_core::models::directory::{
     DirectoryAuthError, DirectoryKind, GroupMapping, NewDirectoryConfig,
@@ -47,13 +48,14 @@ use axiam_core::models::oauth2_client::CreateRefreshToken;
 use axiam_core::models::session::CreateSession;
 use axiam_core::models::user::{CreateDirectoryAccount, CreateUser, UpdateUser, User, UserStatus};
 use axiam_core::repository::{
-    AuditLogFilter, AuditLogRepository, DirectoryConfigRepository, DirectorySyncStateRepository,
-    GroupRepository, Pagination, RefreshTokenRepository, SessionRepository, UserRepository,
+    AccountLockReportRepository, AuditLogFilter, AuditLogRepository, DirectoryConfigRepository,
+    DirectorySyncStateRepository, GroupRepository, Pagination, RefreshTokenRepository,
+    SessionRepository, UserRepository,
 };
 use axiam_db::repository::{
-    SurrealAuditLogRepository, SurrealDirectoryConfigRepository,
-    SurrealDirectorySyncStateRepository, SurrealGroupRepository, SurrealRefreshTokenRepository,
-    SurrealSessionRepository, SurrealUserRepository,
+    SurrealAccountLockReportRepository, SurrealAuditLogRepository,
+    SurrealDirectoryConfigRepository, SurrealDirectorySyncStateRepository, SurrealGroupRepository,
+    SurrealRefreshTokenRepository, SurrealSessionRepository, SurrealUserRepository,
 };
 use axiam_directory::config::validate;
 use axiam_directory::sync::{DirectorySync, RunKind, SyncError, SyncLimits, SyncSummary};
@@ -128,6 +130,7 @@ struct Harness {
     sessions: SurrealSessionRepository<Db>,
     refresh: SurrealRefreshTokenRepository<Db>,
     states: SurrealDirectorySyncStateRepository<Db>,
+    lock_reports: SurrealAccountLockReportRepository<Db>,
     config_repo: ConfigRepo,
     sync: Sync,
     /// `(tenant, user)` for every decision-cache flush the mapper made.
@@ -318,6 +321,7 @@ async fn build(setup: Setup) -> Harness {
         sessions,
         refresh,
         states,
+        lock_reports: SurrealAccountLockReportRepository::new(db.clone()),
         config_repo,
         sync,
         flushes,
@@ -446,6 +450,14 @@ impl Harness {
     async fn age(&self) {
         let mut state = self.state().await;
         state.last_attempt_at = Some(Utc::now() - Age::hours(2));
+        self.states.save(&state).await.unwrap();
+    }
+
+    /// Make the tenant due for a **full** run.
+    async fn age_full(&self) {
+        let mut state = self.state().await;
+        state.last_attempt_at = Some(Utc::now() - Age::hours(2));
+        state.full_required = true;
         self.states.save(&state).await.unwrap();
     }
 
@@ -999,6 +1011,96 @@ async fn a_colliding_change_is_skipped_and_audited_and_the_rest_is_applied() {
     // The local accounts are exactly as they were.
     assert_eq!(h.user(carol.id).await.email, "carol@example.com");
     assert_eq!(h.user(dave.id).await.username, "dave");
+}
+
+/// H-144: a locked account keeps its identity whatever the directory says; the
+/// skip is recorded, the display name still follows and the run is not failed.
+#[tokio::test]
+async fn a_locked_account_keeps_its_username_and_address_and_the_skip_is_recorded() {
+    let h = build(Setup::open_ldap(vec![
+        alice()
+            .with_values("uid", &["alice.other"])
+            .with_values("mail", &["other@example.com"])
+            .with_values("displayName", &["Alice Changed"]),
+        bob().with_values("mail", &["bob.new@example.com"]),
+    ]))
+    .await;
+    let alice_id = h.account("alice", ALICE_UUID).await;
+    let bob_id = h.account("bob", BOB_UUID).await;
+    h.set_status(alice_id, UserStatus::Locked).await;
+
+    let report = h.run_one().await;
+
+    let after = h.user(alice_id).await;
+    assert_eq!(after.email, "alice@example.com");
+    assert_eq!(after.username, "alice");
+    assert_eq!(after.status, UserStatus::Locked);
+    assert_eq!(after.metadata["oidc"]["name"], "Alice Changed");
+    assert_eq!(report.attributes_skipped, 2);
+    assert_eq!(report.accounts_skipped, 0);
+    assert_eq!(
+        h.user(bob_id).await.email,
+        "bob.new@example.com",
+        "the run went on"
+    );
+    let skipped = h.rows_for(AUDIT_SYNC_ATTRIBUTE_SKIPPED, alice_id).await;
+    assert_eq!(skipped.len(), 2);
+    assert!(
+        skipped
+            .iter()
+            .all(|row| row.metadata["reason"] == "account_locked")
+    );
+
+    // Unlocked, the account follows its entry again at the next full run.
+    h.set_status(alice_id, UserStatus::Active).await;
+    h.age_full().await;
+    h.run_one().await;
+    assert_eq!(h.user(alice_id).await.email, "other@example.com");
+}
+
+/// H-144: the owner of the old address reported the change; the report restored
+/// it. An entry that still carries the attacker's address must not bring it
+/// back.
+#[tokio::test]
+async fn an_open_lock_report_keeps_the_restored_address() {
+    const ATTACKER: &str = "attacker@example.net";
+    let h = build(Setup::open_ldap(vec![
+        alice().with_values("mail", &[ATTACKER]),
+    ]))
+    .await;
+    let alice_id = h.account("alice", ALICE_UUID).await;
+    h.users
+        .update(
+            h.tenant_id,
+            alice_id,
+            UpdateUser {
+                email: Some(ATTACKER.into()),
+                ..UpdateUser::default()
+            },
+        )
+        .await
+        .unwrap();
+    let notice = h
+        .lock_reports
+        .create_notice(CreateEmailChangeNotice {
+            tenant_id: h.tenant_id,
+            user_id: alice_id,
+            old_email: "alice@example.com".into(),
+            new_email: ATTACKER.into(),
+            token_hash: "a".repeat(64),
+            expires_at: Utc::now() + Age::days(7),
+        })
+        .await
+        .unwrap();
+    h.lock_reports
+        .redeem_notice(h.tenant_id, notice.id, &"a".repeat(64))
+        .await
+        .unwrap();
+    assert_eq!(h.user(alice_id).await.email, "alice@example.com");
+    assert_eq!(h.status(alice_id).await, UserStatus::Locked);
+
+    h.run_one().await;
+    assert_eq!(h.user(alice_id).await.email, "alice@example.com");
 }
 
 /// A name that differs from the account's only in case is the account's own, not

@@ -888,7 +888,10 @@ read-only against the directory and **cannot grant anything**.
   carry a directory marker. It keeps a present, enabled account's username, email
   and display name in step with its entry (a change that would collide with
   another account is skipped and audited, never applied) and applies the group
-  mapping.
+  mapping. While the account is `Locked` or has an open account-lock report, its
+  username and email are left alone and the skip is audited
+  (`directory.sync_attribute_skipped`, `reason: "account_locked"`); they follow
+  the entry again at the next full run after the unlock.
 - **Two kinds of run.** An *incremental* run every `sync_interval_secs` (5
   minutes to 24 hours; the scheduler ticks every `cleanup_interval_secs`, 5
   minutes by default) asks for entries changed since a stored watermark —

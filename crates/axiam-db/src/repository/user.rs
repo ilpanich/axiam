@@ -284,7 +284,8 @@ const TOMBSTONE_STATUSES: &str = "['Deleted', 'Anonymized']";
 pub(crate) const SHUT_OUT_STATUSES: &str = "['Locked', 'Inactive', 'Deleted', 'Anonymized']";
 
 /// What `update`'s transaction `THROW`s when `refuse_if_shut_out` meets such a
-/// status (S1 gate D).
+/// status (S1 gate D), or `refuse_identity_if_locked` meets one or an open
+/// account-lock report (H-144).
 const SHUT_OUT_WRITE: &str = "axiam:shut_out_write";
 
 /// SR3-1 (N11): the statement every writer of a user's `status` runs in the
@@ -991,7 +992,12 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
             // failed-login lockout is `locked_until`, not a status, and keeps
             // the reset as its way out.
             let shuts_out = input.status.as_ref().is_some_and(UserStatus::shuts_out);
-            let (query, update_slot) = if email_changes || rotates_hash || writes_status {
+            let holds_identity = input.refuse_identity_if_locked;
+            let (query, update_slot) = if email_changes
+                || rotates_hash
+                || writes_status
+                || holds_identity
+            {
                 let mut q = String::from("BEGIN TRANSACTION; ");
                 // BEGIN occupies slot 0; each `LET` below shifts the UPDATE.
                 let mut slot = 1;
@@ -1009,6 +1015,16 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                     // has the one answer.
                     q.push_str(&format!(
                         "IF $standing IN {SHUT_OUT_STATUSES} {{ THROW '{SHUT_OUT_WRITE}'; }}; "
+                    ));
+                    slot += 1;
+                }
+                if holds_identity {
+                    q.push_str(&format!(
+                        "IF $standing IN {SHUT_OUT_STATUSES} \
+                             OR array::len((SELECT VALUE meta::id(id) \
+                             FROM account_lock_report WHERE tenant_id = $tenant_id \
+                             AND user_id = $id AND status = 'open' LIMIT 1)) > 0 \
+                             {{ THROW '{SHUT_OUT_WRITE}'; }}; "
                     ));
                     slot += 1;
                 }

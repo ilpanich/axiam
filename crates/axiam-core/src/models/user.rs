@@ -436,6 +436,14 @@ pub struct UpdateUser {
     #[serde(skip)]
     #[schema(ignore = true)]
     pub refuse_if_shut_out: bool,
+    /// Set by the directory sync on a write of `username` or `email` (H-144):
+    /// the repository refuses the whole write (`AuthenticationFailed`), inside
+    /// its own transaction, when the stored status shuts the account out
+    /// ([`UserStatus::shuts_out`]) or the account has an open account-lock
+    /// report. Internal-only.
+    #[serde(skip)]
+    #[schema(ignore = true)]
+    pub refuse_identity_if_locked: bool,
 }
 
 // ---------------------------------------------------------------------------

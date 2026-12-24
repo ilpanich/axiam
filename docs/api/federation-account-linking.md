@@ -121,6 +121,9 @@ another account, and returns `external_account`. `newly_provisioned` is always
 
 ## The signed-in SAML pair (`saml` feature)
 
+`config_id` names a provider of the caller's tenant, its own or inherited from
+the organization, as at sign-in; any other is a `404`.
+
 `POST /api/v1/federation/saml/authn-request` (console sign-in;
 `current_password` required, as for `start`) builds an AuthnRequest with
 `ForceAuthn` and records its ID for the caller, single use, ten minutes.

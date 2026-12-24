@@ -2082,17 +2082,24 @@ mod saml_link {
     }
 
     async fn saml_config(w: &World) -> Uuid {
+        saml_config_in(w, w.tenant_id, true, false).await
+    }
+
+    async fn saml_config_in(w: &World, tenant_id: Uuid, enabled: bool, inheritable: bool) -> Uuid {
         let config_id = Uuid::new_v4();
         w.db.query(
             "CREATE type::record('federation_config', $id) SET \
              tenant_id = $tenant_id, provider = 'test-saml-idp', protocol = 'Saml', \
              metadata_url = 'https://idp.example.com/metadata', client_id = $client_id, \
-             client_secret = '', attribute_map = {}, enabled = true, \
+             client_secret = '', attribute_map = {}, enabled = $enabled, \
+             allow_tenant_inheritance = $inheritable, \
              allowed_algorithms = ['RS256'], idp_signing_cert_pem = $cert, \
              created_at = time::now(), updated_at = time::now()",
         )
         .bind(("id", config_id.to_string()))
-        .bind(("tenant_id", w.tenant_id.to_string()))
+        .bind(("tenant_id", tenant_id.to_string()))
+        .bind(("enabled", enabled))
+        .bind(("inheritable", inheritable))
         .bind(("client_id", FIXTURE_SP_ENTITY_ID.to_string()))
         .bind(("cert", fixture("signing_cert.pem")))
         .await
@@ -2100,6 +2107,14 @@ mod saml_link {
         .check()
         .unwrap();
         config_id
+    }
+
+    fn metadata_fetcher() -> axiam_federation::saml_metadata::MetadataFetcher {
+        Arc::new(|_url: String| {
+            Box::pin(async {
+                Ok(r#"<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" entityID="https://idp.example.com/metadata"><md:IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol"><md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://sso.idp.example.com/saml"/></md:IDPSSODescriptor></md:EntityDescriptor>"#.to_owned())
+            })
+        })
     }
 
     /// The row the signed-in `authn-request` writes for `user` when it issues
@@ -2134,6 +2149,20 @@ mod saml_link {
                 "config_id": config_id,
                 "saml_response": STANDARD.encode(fixture("scd_valid_response.xml")),
                 "acs_url": FIXTURE_ACS_URL,
+            })),
+        )
+    }
+
+    fn authn(token: &str, config_id: Uuid) -> actix_http::Request {
+        req(
+            "POST",
+            "/api/v1/federation/saml/authn-request",
+            token,
+            "",
+            Some(json!({
+                "config_id": config_id,
+                "acs_url": FIXTURE_ACS_URL,
+                "current_password": PASSWORD,
             })),
         )
     }
@@ -2269,11 +2298,7 @@ mod saml_link {
         let alice = w.user(w.tenant_id, "alice", None).await;
         let token = w.token(alice, w.tenant_id);
         let config_id = saml_config(&w).await;
-        let fetcher: axiam_federation::saml_metadata::MetadataFetcher = Arc::new(|_url: String| {
-            Box::pin(async {
-                Ok(r#"<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" entityID="https://idp.example.com/metadata"><md:IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol"><md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://sso.idp.example.com/saml"/></md:IDPSSODescriptor></md:EntityDescriptor>"#.to_owned())
-            })
-        });
+        let fetcher = metadata_fetcher();
         let app = app!(
             w,
             Arc::new(AllowAllAuthzChecker) as Arc<dyn AuthzChecker>,
@@ -2312,5 +2337,136 @@ mod saml_link {
             )
             .await;
         assert_eq!(rows, 1, "the request is recorded for the caller");
+    }
+
+    /// The tenant that holds what `org_id` shares with its tenants.
+    async fn organization_tenant(w: &World, org_id: Uuid) -> Uuid {
+        let tenants = SurrealTenantRepository::new(w.db.clone());
+        if let Ok(tenant) = tenants.get_organization_tenant(org_id).await {
+            return tenant.id;
+        }
+        tenants
+            .create(CreateTenant {
+                organization_id: org_id,
+                kind: TenantKind::Organization,
+                name: "Organization".into(),
+                slug: "organization".into(),
+                metadata: None,
+            })
+            .await
+            .unwrap()
+            .id
+    }
+
+    /// H-138: a provider the tenant inherits is linked like its own: the
+    /// request is built, and the assertion that answers it binds to the
+    /// account that started it, in that account's tenant.
+    #[actix_rt::test]
+    async fn h138_an_inherited_provider_is_linked_to_the_caller() {
+        let w = world().await;
+        let alice = w.user(w.tenant_id, "alice", None).await;
+        let bob = w.user(w.tenant_id, "bob", None).await;
+        let token = w.token(alice, w.tenant_id);
+        let org_tenant = organization_tenant(&w, w.org_id).await;
+        let config_id = saml_config_in(&w, org_tenant, true, true).await;
+        let fetcher = metadata_fetcher();
+        let app = app!(
+            w,
+            Arc::new(AllowAllAuthzChecker) as Arc<dyn AuthzChecker>,
+            move |state: &mut AppState<TestDb>| {
+                state.federation.saml_federation_service = state
+                    .federation
+                    .saml_federation_service
+                    .clone()
+                    .with_metadata_fetcher(fetcher.clone());
+            }
+        );
+        let started = call(&app, authn(&token, config_id)).await;
+
+        // The assertion alone, so that both halves show on the unfixed code.
+        issued_for(&w, alice, config_id).await;
+        let (status, body, _) = call(&app, acs(&w.token(bob, w.tenant_id), config_id)).await;
+        assert_eq!(status, 401, "another account's request: {body}");
+        assert_eq!((w.links_of(alice).await, w.links_of(bob).await), (0, 0));
+        issued_for(&w, alice, config_id).await;
+        let linked = call(&app, acs(&token, config_id)).await;
+        assert_eq!(
+            (started.0, linked.0),
+            (200, 200),
+            "start: {}; assertion: {}",
+            started.1,
+            linked.1
+        );
+        assert_eq!(linked.1["user_id"], json!(alice.to_string()));
+        assert_eq!(w.links_of(alice).await, 1);
+        let in_tenant = w
+            .count(
+                &format!(
+                    "SELECT id FROM federation_link WHERE user_id = $user_id \
+                     AND tenant_id = '{}'",
+                    w.tenant_id
+                ),
+                alice,
+            )
+            .await;
+        assert_eq!(in_tenant, 1, "the link lives in the account's tenant");
+    }
+
+    /// H-138: what the sign-in page would not offer stays a `404` that does
+    /// not tell why, on both halves.
+    #[actix_rt::test]
+    async fn h138_a_provider_the_tenant_does_not_inherit_is_a_uniform_404() {
+        let w = world().await;
+        let alice = w.user(w.tenant_id, "alice", None).await;
+        let token = w.token(alice, w.tenant_id);
+        let org_tenant = organization_tenant(&w, w.org_id).await;
+        let foreign_org = SurrealOrganizationRepository::new(w.db.clone())
+            .create(CreateOrganization {
+                name: "Foreign".into(),
+                slug: "foreign".into(),
+                metadata: None,
+            })
+            .await
+            .unwrap()
+            .id;
+        let foreign_tenant = organization_tenant(&w, foreign_org).await;
+        let sibling = w.second_tenant().await;
+        let unavailable = [
+            (
+                "disabled",
+                saml_config_in(&w, org_tenant, false, true).await,
+            ),
+            (
+                "not shared",
+                saml_config_in(&w, org_tenant, true, false).await,
+            ),
+            (
+                "foreign",
+                saml_config_in(&w, foreign_tenant, true, true).await,
+            ),
+            ("sibling's", saml_config_in(&w, sibling, true, true).await),
+            ("unknown", Uuid::new_v4()),
+        ];
+        let app = app!(w);
+        for (case, config_id) in unavailable {
+            issued_for(&w, alice, config_id).await;
+            for (half, request) in [
+                ("start", authn(&token, config_id)),
+                ("assertion", acs(&token, config_id)),
+            ] {
+                let (status, body, _) = call(&app, request).await;
+                assert_eq!(status, 404, "{case}, {half}: {body}");
+                assert_eq!(
+                    body.to_string().replace(&config_id.to_string(), "ID"),
+                    json!({
+                        "error": "not_found",
+                        "message": "Entity not found: federation_config with id ID",
+                    })
+                    .to_string(),
+                    "{case}, {half}"
+                );
+            }
+        }
+        assert_eq!(w.links_of(alice).await, 0);
     }
 }

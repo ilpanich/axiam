@@ -646,7 +646,7 @@ async fn keeps_a_way_in<C: Connection + Clone>(
 /// does not exist or belongs to another tenant is not told apart), and the
 /// tenant's own disabled provider is a `400` — the answers the authenticated
 /// `oidc/authorize` gave before U-2b.
-async fn resolve_config_for_link<C: Connection + Clone>(
+pub(crate) async fn resolve_config_for_link<C: Connection + Clone>(
     state: &AppState<C>,
     tenant_id: Uuid,
     config_id: Uuid,

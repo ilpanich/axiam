@@ -2040,6 +2040,8 @@ pub struct SamlMetadataQuery {
         (status = 401, description = "Wrong current password"),
         (status = 403, description = "Not a console sign-in, or the account has no password \
          of its own"),
+        (status = 404, description = "No such provider is available to the caller's tenant, \
+         its own or inherited from the organization"),
     ),
     security(("bearer" = []))
 )]
@@ -2063,12 +2065,20 @@ pub async fn saml_authn_request<C: Connection + Clone>(
     .await?;
     let tenant_id = user.principal_tenant_id;
 
+    // H-138: as at sign-in, a provider inherited from the organization is the
+    // tenant's too. Its configuration lives in the tenant that owns it; the
+    // request is recorded for the caller's.
+    let resolved =
+        super::federation_account_links::resolve_config_for_link(&state, tenant_id, req.config_id)
+            .await?;
+    let owner_tenant_id = resolved.config.tenant_id;
+
     // QUAL-07: SamlFederationService is now a hoisted AppState singleton.
     let result = state
         .federation
         .saml_federation_service
         .build_authn_request_with(
-            tenant_id,
+            owner_tenant_id,
             req.config_id,
             &req.acs_url,
             req.relay_state,
@@ -2077,7 +2087,7 @@ pub async fn saml_authn_request<C: Connection + Clone>(
         .await
         .map_err(axiam_core::error::AxiamError::from)?;
     if let Some(change) = &result.sso_host_change {
-        audit_sso_host_change(&state, &http_req, tenant_id, req.config_id, change).await;
+        audit_sso_host_change(&state, &http_req, owner_tenant_id, req.config_id, change).await;
     }
     state
         .federation
@@ -2131,6 +2141,7 @@ pub async fn saml_authn_request<C: Connection + Clone>(
         (status = 401, description = "No request issued to the caller answered, or the \
          response did not verify"),
         (status = 403, description = "Not a console sign-in"),
+        (status = 404, description = "The provider is no longer available to the caller's tenant"),
         (status = 409, description = "The asserted identity is linked to another account"),
     ),
     security(("bearer" = []))
@@ -2174,11 +2185,15 @@ pub async fn saml_acs<C: Connection + Clone>(
     if acs_url != req.acs_url {
         return Err(unanswered());
     }
-    let config = state
-        .federation
-        .federation_config_repo
-        .get_by_id(row.tenant_id, row.federation_config_id)
-        .await?;
+    // Resolved again (H-138): the provider may have been disabled, or no
+    // longer be inherited, since the request was built.
+    let config = super::federation_account_links::resolve_config_for_link(
+        &state,
+        row.tenant_id,
+        row.federation_config_id,
+    )
+    .await?
+    .config;
     let verified = state
         .federation
         .saml_federation_service

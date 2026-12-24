@@ -706,3 +706,21 @@ plan did not anticipate.
 > SCIM password write on a locked account is not covered; creating a provider still takes two writes; a
 > `pre_create` mutation can set `metadata.provisioned_by`; `saml_metadata` finds only the tenant's own
 > providers; other test files keep the raw mock server. OpenAPI is regenerated at the contract bump.
+
+> **S2d EXECUTED (2026-12-24).** H-065 `c0a784c` ([#1034](https://github.com/ilpanich/axiam/issues/1034)):
+> a tenant is resolved only inside the named organization; before, organization A plus a tenant of B listed
+> B's provider and started its sign-in. H-089 `bc53ad9`
+> ([#1031](https://github.com/ilpanich/axiam/issues/1031)): `exp`, `nbf` and `iat` of presented tokens must be
+> numbers from 0 to 253402300799, fractions allowed, and an `nbf` more than 60 s ahead is refused; the native
+> ID token path got the same `nbf` rule and `exp` bound. H-091 `205b035`
+> ([#1032](https://github.com/ilpanich/axiam/issues/1032)): a locked-out account gets no token from the
+> external or same-domain exchange, the native grant or CIBA, through one shared check. H-087 `87948ca`
+> ([#1033](https://github.com/ilpanich/axiam/issues/1033)): only assignments that reach the tenant support a
+> scope in the exchange.
+> **Not done, with reason:** the PendingVerification grace period is not applied to exchanges or the native
+> grant, because federated accounts stay PendingVerification for life and would all be refused after 24 h
+> (P23W1-03); H-087's network condition does not exist, since no grant or assignment has such a field.
+> **After:** all lib and integration tests of auth, federation and oauth2, the api-rest lib and 15 of its
+> binaries: 0 failed, 1 ignored; clippy, fmt and layering clean. No OpenAPI change. Two documents that denied
+> the exchange's session check are corrected. **Residuals:** browser federation sign-in (SAML, OIDC, OAuth2)
+> ignores `locked_until`; the browser OIDC sign-in ignores `nbf` on ID tokens.

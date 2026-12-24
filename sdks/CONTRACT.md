@@ -1068,12 +1068,18 @@ it. Rules 6–10 close that. The name is §1's.
       header as well as the `Authorization` header: a request to `/oauth2/*` carries neither an
       `axiam_*` cookie nor an `X-CSRF-Token` ([§12.1](#§121-canonical-operation-set-and-endpoint-map)
       rule 3, last paragraph; [§14.6](#§146-required-tests)).
-    - **`logout` with it (contract 1.75, draft, normative).** A device-certificate or
-      client-credentials token names no session at the server: `logout` discards it, sends nothing and
-      succeeds. An adopted **user** token (CIBA, native sign-in) is different and is sent to
-      `POST /api/v1/auth/logout` as `Authorization`. **Required test:** `logout` after a device and
-      after a client-credentials sign-in makes no request and succeeds; after a CIBA or native adoption
-      the server receives the token. The token is gone in all four.
+    - **`logout` and adopted tokens (contract 1.75, draft, normative; all adopted tokens, not only
+      this one).** `logout` ends only a session that the client's **own sign-in** created. An adopted
+      **native sign-in** token ([§37](#§37-native-sign-in-with-a-provider-id-token-contract-165)) is
+      such a session and is sent to `POST /api/v1/auth/logout` as `Authorization`. An adopted CIBA,
+      device-grant, device-certificate or client-credentials token is **discarded**: nothing is sent
+      and `logout` succeeds. (A CIBA token names the session of the device that approved, so sending
+      it would sign the user out there; the other three name no session, and the server answers
+      `401`.) An application that holds a refresh token from CIBA or the device grant ends that grant
+      with `revoke` (`POST /oauth2/revoke`,
+      [§12.1](#§121-canonical-operation-set-and-endpoint-map) rules 4 and 5), presenting the newest
+      refresh token and the client the grant was issued to; the README says so. **Required test:** §9
+      test 23.
     - **It is held until something replaces it.** `logout` clears it. So does any later
       call that establishes a session, and that session is used from then on: login,
       `verify_mfa`, OPAQUE, a WebAuthn authentication, an SSO completion,
@@ -2308,9 +2314,10 @@ All SDKs that manage token state (access + refresh tokens) MUST implement a sing
    this purpose, instead of presenting the same single-use refresh token twice.
    If that refresh fails with a `5xx` or a network error, `logout` still sends the logout once, with the
    access token it holds, and makes no refresh of its own: only a `204` is then a success.
-   A device-certificate or client-credentials token is the exception: `logout` sends nothing for it
-   ([§6.1](#§61-client-certificate-authentication-mtls) rule 11). An adopted user token (CIBA, native
-   sign-in) is sent as `Authorization`.
+   `logout` ends only a session that the client's own sign-in created. An adopted native sign-in token
+   is sent as `Authorization`; an adopted CIBA, device-grant, device-certificate or client-credentials
+   token is discarded, nothing is sent and `logout` succeeds
+   ([§6.1](#§61-client-certificate-authentication-mtls) rule 11).
 
    - **Success:** the logout is answered `204`, or the private refresh is refused with `401` (the
      session is already over at the server).
@@ -2426,6 +2433,9 @@ answer to something sent under A.
 22. Each operation that carries `current_password` or a single-use proof is answered `401`: the server
     sees it exactly once and sees no refresh. Each account operation, `webauthn_register_start` and
     `list_my_provider_links` without one, answered `401`: one refresh, one replay.
+23. `logout` after each adoption the SDK offers. A native sign-in token: the server receives the logout
+    with that token. A CIBA, device-grant, device-certificate or client-credentials token: no request
+    at all, and `logout` succeeds. In every case the token is sent no more.
 
 
 Per-language implementation guidance:
@@ -3611,9 +3621,12 @@ verifier, at the `jwks_uri` the discovery document advertises.
    in a browser meets the rule with `credentials: "omit"` on those calls and no CSRF header; the
    user agent's own navigations are not the SDK's requests. Kotlin and Swift withhold the cookies
    already and add the test only.
-4. **`introspect` and `revoke` require confidential-client credentials.** `IntrospectRequest`
+4. **`introspect` and `revoke` require confidential-client credentials.** *(Contract 1.75, draft,
+   normative:)* for `introspect` only. `revoke` authenticates the client as the token endpoint does, a
+   public client included (the 1.60 amendment below), and an SDK's `revoke` MUST let a public client
+   send `client_id` with no secret. `IntrospectRequest`
    and `RevokeRequest` both mark `token` and `client_id` as required (non-nullable);
-   `token_type_hint` is optional. A public client cannot call them.
+   `token_type_hint` is optional. A public client cannot call `introspect`.
 
    **Amended 2026-08 (SEC-093).** `client_secret` was required (non-nullable) on both
    requests, and both endpoints authenticated by shared secret **regardless of the
@@ -6340,7 +6353,10 @@ recorded here until one exists.
   `list_my_provider_links` refresh and replay once, the four other link operations are sent once (§9 rule
   1, §38.1 rule 12); no redirect is followed for any request but `GET` or `HEAD`, and PHP joins C and C++
   in switching off libcurl's re-send (§12.1 rule 3, §34.2 P11); `logout` with a device-certificate or
-  client-credentials token sends nothing and succeeds (§6.1 rule 11); joining a settled, not yet vacated
+  client-credentials token sends nothing and succeeds, and so does one with an adopted CIBA or device-grant
+  token: `logout` ends only a session the client's own sign-in created, an adopted native sign-in token is
+  sent, and `revoke`, open to a public client, ends a CIBA or device grant (§6.1 rule 11, §9 rule 9 and
+  test 23, §12.1 rule 4); joining a settled, not yet vacated
   refresh is optional (§9 rule 6(d)); when a sign-in starts, a `200` without bearer or access cookie, a
   late challenge, a late poll success and a switch back of the tenant (§9 rule 10). Also changed
   by these: §1.1, §5.2, §6.1, §9, §10, §12.1, §12.3, §12.4, §12.7.3, §12.8, §14.3, §27.4, §27.6, §33.7,
@@ -17423,7 +17439,7 @@ changes nothing still **correct** against a 1.75 server?
 | (y) A refresh in flight across a login, logout or close restores nothing | §9 rule 8 | normative | all eleven | **wrong otherwise**: a signed-out or replaced session comes back |
 | (z) A request whose session changed before its `401` was handled is neither refreshed for nor replayed | §9 rule 8 | normative | all eleven | **wrong otherwise**: one account's write is replayed as another's |
 | (aa) `logout` and `close` clear the client's own credentials whatever the server answers | §9 rule 9, §18.1 rule 3 | normative | all eleven | a failed or `Set-Cookie`-less logout leaves the client signed in |
-| (ab) Only the current session is written; a `logout` with an expired access token still ends the session at the server; the memo is cleared at adoption and after a refresh; waiting retries and polling loops are abandoned; a late `401` is replayed without a second refresh; twenty-two required tests | §9 rules 6(d), 9 and 10, §17.1 rule 9 | normative | all eleven | **wrong otherwise**: a late answer mixes two sessions, or a logout leaves the session live |
+| (ab) Only the current session is written; a `logout` with an expired access token still ends the session at the server; the memo is cleared at adoption and after a refresh; waiting retries and polling loops are abandoned; a late `401` is replayed without a second refresh; twenty-three required tests | §9 rules 6(d), 9 and 10, §17.1 rule 9 | normative | all eleven | **wrong otherwise**: a late answer mixes two sessions, or a logout leaves the session live |
 | (ac) Sign-ins are ordered by start; one completing after a later-started one was adopted is not adopted | §9 rule 10, test 20 | normative | all eleven | **wrong otherwise**: network timing decides who is signed in |
 | (ad) A device or CIBA poll belongs to the session it started under and is abandoned by any session change | §9 rule 10, test 18, §14.3, §33.7 rule 4 | normative | all eleven | **wrong otherwise**: a poll outlives a logout and hands over tokens |
 | (ae) A sign-in request does not carry the previous session's cookies or bearer | §9 rule 10 | SHOULD | all eleven | correct: the server ignores them at sign-in |
@@ -17442,7 +17458,7 @@ changes nothing still **correct** against a 1.75 server?
 | (ar) A `current_password` or single-use proof is not sent again after a `401`, which starts no refresh | §5.2 rule 4, §38.1 rule 12, §9 test 22 | normative | all eleven | **wrong otherwise**: one wrong password counts twice toward the lockout |
 | (as) No redirect is followed, and no library re-send happens, for any request but `GET` or `HEAD` | §12.1 rule 3, §34.2 P11 | normative | all eleven | **wrong otherwise**: a password or a write reaches another host, or the server twice |
 | (at) Account operations, `webauthn_register_start` and `list_my_provider_links` refresh and replay once; the four other link operations are sent once | §9 rule 1, §38.1 rule 12, §38.5 test 4 | normative | all eleven | an expired access token fails these calls until another call refreshes |
-| (au) `logout` with a device-certificate or client-credentials token sends nothing and succeeds; an adopted user token is sent | §6.1 rule 11, §9 rule 9 | normative | all eleven, where the token is adopted | a misleading `401`, or a user session left live |
+| (au) `logout` ends only a session the client's own sign-in created: an adopted native sign-in token is sent; an adopted CIBA, device-grant, device-certificate or client-credentials token is discarded with no request, and `logout` succeeds. `revoke`, open to a public client, ends a CIBA or device grant | §6.1 rule 11, §9 rule 9 and test 23, §12.1 rule 4 | normative | all eleven, where the token is adopted | **wrong otherwise**: a logout after CIBA signs the user out on the approving device; otherwise a misleading `401` |
 | (av) Joining a settled, not yet vacated refresh is optional; a WebAuthn login starts with its finish request | §9 rules 6(d) and 10 | MAY (join), normative (start) | all eleven | correct where it joins |
 | (aw) A poll success in flight at a session change is dropped; a tenant switch back counts; a late challenge is not stored | §9 rule 10, tests 18 and 20 | normative | all eleven | **wrong otherwise**: a result of an ended session is returned or stored |
 

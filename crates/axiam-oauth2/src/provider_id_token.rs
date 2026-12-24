@@ -578,7 +578,7 @@ where
             .user_repo
             .get_by_id(tenant_id, user_id)
             .await
-            .is_ok_and(|u| axiam_auth::service::account_may_act(&u).is_ok());
+            .is_ok_and(|u| axiam_auth::service::account_may_be_issued_a_token(&u).is_ok());
         if !stands {
             if let Err(e) = self.session_repo.invalidate(tenant_id, session.id).await {
                 tracing::error!(

@@ -822,6 +822,42 @@ async fn impersonation_succeeds_for_a_client_that_holds_the_grant() {
     assert!(!body["access_token"].as_str().unwrap().is_empty());
 }
 
+/// H-091 — a user under a failed-login lockout cannot exchange its own live
+/// token, as subject of an impersonation or of a delegation.
+#[actix_web::test]
+async fn a_locked_out_subject_is_refused() {
+    let f = setup().await;
+    SurrealUserRepository::new(f.db.clone())
+        .update(
+            f.tenant_id,
+            f.user_id,
+            UpdateUser {
+                locked_until: Some(Some(chrono::Utc::now() + chrono::Duration::hours(1))),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let app = test_app!(f);
+
+    for (client, secret, extra) in [
+        (
+            &f.imp_client_id,
+            &f.imp_client_secret,
+            subject_only_params(&f, &["read"]),
+        ),
+        (
+            &f.client_id,
+            &f.client_secret,
+            subject_params(&f, &["read"]),
+        ),
+    ] {
+        let (status, body) = exchange!(app, f, client, secret, extra);
+        assert_eq!(status, 400, "{body:?}");
+        assert_eq!(body["error"], "invalid_grant", "{body:?}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Client authentication and grant registration
 // ---------------------------------------------------------------------------

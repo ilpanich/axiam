@@ -878,6 +878,32 @@ async fn a_partner_tokens_time_claims_are_bounded_and_nbf_is_honoured() {
     }
 }
 
+/// H-091 — a running failed-login lockout stops the exchange; a served one and
+/// an unverified address (every federated account's) do not.
+#[actix_web::test]
+async fn a_locked_out_user_gets_nothing_from_a_partner_token() {
+    for (lock_secs, expected) in [(3600, 400), (-60, 200)] {
+        let f = setup(TrustSpec::default()).await;
+        SurrealUserRepository::new(f.db.clone())
+            .update(
+                f.tenant_id,
+                f.user_id,
+                UpdateUser {
+                    locked_until: Some(Some(
+                        chrono::Utc::now() + chrono::Duration::seconds(lock_secs),
+                    )),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let app = test_app!(f);
+        let token = partner_token(&f, |_| {});
+        let (status, body) = exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT));
+        assert_eq!(status, expected, "lock ends in {lock_secs}s: {body:?}");
+    }
+}
+
 // ===========================================================================
 // Scopes
 // ===========================================================================

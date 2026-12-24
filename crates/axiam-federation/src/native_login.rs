@@ -53,7 +53,7 @@
 //! 7. **Subject**: the browser login's resolution, unchanged —
 //!    `map_identity(provider_kind, attribute_map, claims)` and then
 //!    `provision_or_link_identity`, provisioning on first sign-in, adopting no
-//!    email as verified; then `account_may_act`. A first sign-in whose mapped
+//!    email as verified; then `account_may_be_issued_a_token`. A first sign-in whose mapped
 //!    username or email another account holds is the generic refusal
 //!    (`provisioning_conflict`), not a server error (F4-W2-10).
 //!
@@ -287,7 +287,7 @@ pub enum NativeLoginError {
     /// may remove by changing provisioning.
     ProvisioningConflict,
     /// Step 7: the account may not act (locked, inactive, anonymized,
-    /// deleted); the text is `account_may_act`'s.
+    /// deleted), or is locked out; the text is the refusal's.
     AccountRefused(String),
     /// Step 7: a reactor refused the account this first sign-in would create
     /// (PC-1). Nothing was written.
@@ -716,7 +716,7 @@ where
                 FederationError::SignInRefused(_) => NativeLoginError::ReactorDenied,
                 other => NativeLoginError::Server(other.to_string()),
             })?;
-        axiam_auth::service::account_may_act(&resolved.user)
+        axiam_auth::service::account_may_be_issued_a_token(&resolved.user)
             .map_err(|e| NativeLoginError::AccountRefused(e.to_string()))?;
 
         if resolved.newly_provisioned {

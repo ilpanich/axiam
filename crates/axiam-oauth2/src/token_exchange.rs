@@ -700,7 +700,7 @@ where
         }
         match liveness.account(tenant_id, user_id).await {
             Ok(account) => {
-                if let Err(reason) = axiam_auth::service::account_may_act(&account) {
+                if let Err(reason) = axiam_auth::service::account_may_be_issued_a_token(&account) {
                     return Err(refuse(&format!("the account may not act: {reason}")));
                 }
             }

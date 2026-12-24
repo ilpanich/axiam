@@ -257,6 +257,10 @@ the only two honest answers are "grant it everywhere" or "do not grant it", and
 on a cross-domain path AXIAM takes the narrower one. The live check still
 governs every actual request.
 
+**The account.** A locked, inactive or deleted account gets nothing, and neither
+does one under a running failed-login lockout (`locked_until`). An unverified
+address does not refuse: every federated account stays in that state.
+
 **Explicit requests refuse; the default drops.** If you name `scope`, a value
 you cannot have is `invalid_scope` naming the offender. If you name nothing, you
 get whatever survives all four gates. (This differs from a same-domain exchange,

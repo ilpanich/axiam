@@ -716,14 +716,14 @@ pub fn verify_id_token_hint(
     Uuid::parse_str(&claims.sub).map_err(|_| invalid())
 }
 
-/// Whether a user may be the subject of a CIBA grant right now: the account
-/// may act (`axiam_auth::service::account_may_act`, what `/oauth2/authorize`
-/// and refresh use) **and** is not under brute-force lockout. The second half
-/// is the Keycloak 26.7.x lesson: a lockout that only the password path reads
-/// is a lockout a backchannel grant walks around.
+/// Whether a user may be the subject of a CIBA grant right now
+/// (`axiam_auth::service::account_may_be_issued_a_token`): the account may act
+/// **and** is not under brute-force lockout. The second half is the Keycloak
+/// 26.7.x lesson: a lockout that only the password path reads is a lockout a
+/// backchannel grant walks around.
 #[must_use]
 pub fn user_may_be_subject(user: &User) -> bool {
-    axiam_auth::service::account_may_act(user).is_ok() && !axiam_auth::lockout::is_locked_out(user)
+    axiam_auth::service::account_may_be_issued_a_token(user).is_ok()
 }
 
 /// Decide a token request's back-off: `(too_fast, interval to store)`.

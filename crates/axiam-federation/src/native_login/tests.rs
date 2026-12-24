@@ -1072,6 +1072,30 @@ async fn hostile_time_claims_are_refused() {
     }
 }
 
+/// H-091 — a running failed-login lockout stops a native sign-in.
+#[tokio::test]
+async fn a_locked_out_account_is_refused() {
+    let fx = Fx::new().await;
+    let first = fx.sign_in(&fx.token(json!({}))).await.unwrap();
+    SurrealUserRepository::new(fx.db.clone())
+        .update(
+            fx.tenant_id,
+            first.user_id,
+            UpdateUser {
+                locked_until: Some(Some(chrono::Utc::now() + chrono::Duration::hours(1))),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    // Another token: the first one is spent.
+    let outcome = fx.sign_in(&fx.token(json!({ "iat": now() - 1 }))).await;
+    assert!(
+        matches!(outcome, Err(NativeLoginError::AccountRefused(_))),
+        "{outcome:?}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Step 5 — shape
 // ---------------------------------------------------------------------------

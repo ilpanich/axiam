@@ -1135,9 +1135,7 @@ impl<
     /// [`Self::login`]: which of the two a caller sees is otherwise a fact
     /// about the account disclosed to whoever asks.
     pub fn ensure_can_sign_in(&self, user: &User) -> Result<(), AuthError> {
-        if let Some(locked_until) = user.locked_until
-            && locked_until > Utc::now()
-        {
+        if crate::lockout::is_locked_out(user) {
             return Err(AuthError::InvalidCredentials);
         }
         Self::check_user_status(
@@ -3192,6 +3190,24 @@ pub fn account_may_act(user: &User) -> Result<(), AuthError> {
         UserStatus::PendingVerification => Ok(()),
         ref status => account_status_permits(status, user.created_at, 0),
     }
+}
+
+/// [`account_may_act`] for a grant that hands a new token to someone who did
+/// not just sign in here — the token exchange, the native ID-token grant and
+/// CIBA: also refused while a failed-login lockout runs, as
+/// [`AuthService::ensure_can_sign_in`] refuses it (H-091).
+///
+/// The email verification grace period is left to password sign-in, for the
+/// reason [`account_may_act`] gives.
+///
+/// # Errors
+///
+/// The [`AuthError`] the refusal is recorded as.
+pub fn account_may_be_issued_a_token(user: &User) -> Result<(), AuthError> {
+    if crate::lockout::is_locked_out(user) {
+        return Err(AuthError::AccountLocked);
+    }
+    account_may_act(user)
 }
 
 /// The status rule itself; see `AuthService::check_user_status`.

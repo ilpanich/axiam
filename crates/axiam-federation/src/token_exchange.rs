@@ -25,10 +25,11 @@
 //! `provision_or_link_identity` a browser login uses.
 
 use axiam_auth::new_account::NewAccountGate;
+use axiam_auth::service::account_may_be_issued_a_token;
 use axiam_core::error::AxiamError;
 use axiam_core::models::federation::{FederationConfig, SubjectMapping, SubjectTokenUse};
 use axiam_core::models::federation_claims::MappedIdentity;
-use axiam_core::models::user::{User, UserStatus};
+use axiam_core::models::user::User;
 use axiam_core::repository::{
     FederationConfigRepository, FederationLinkRepository, UserRepository,
 };
@@ -411,26 +412,14 @@ fn single_use_record(
     })
 }
 
-/// A suspended, locked or anonymized user is not resurrected by a partner's
-/// token.
+/// A suspended, locked-out or anonymized user is not resurrected by a
+/// partner's token.
 ///
-/// **`PendingVerification` is allowed here, and that is not laxity.**
-/// `UserRepository::create` writes that status for every new row, and the
-/// federation provisioning path (`provision_new_user`) never moves a federated
-/// user off it — there is nothing for AXIAM to verify, since a federated user
-/// has no usable password and a synthetic email address. Every user who logged
-/// in through this provider's browser flow is therefore `PendingVerification`
-/// for life. Requiring `Active` would refuse exactly the population X4 exists
-/// to serve, while stopping nobody: the states that mean "this account must not
-/// be used" are the ones refused below.
+/// The shared rule of every grant that issues to a user who did not just sign
+/// in here ([`account_may_be_issued_a_token`]). It allows
+/// `PendingVerification`, which every federated account holds for life.
 fn account_usable(user: &User) -> Result<(), ExternalSubjectError> {
-    match user.status {
-        UserStatus::Active | UserStatus::PendingVerification => Ok(()),
-        UserStatus::Locked
-        | UserStatus::Inactive
-        | UserStatus::Anonymized
-        | UserStatus::Deleted => Err(ExternalSubjectError::UserNotActive),
-    }
+    account_may_be_issued_a_token(user).map_err(|_| ExternalSubjectError::UserNotActive)
 }
 
 // ---------------------------------------------------------------------------

@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use axiam_core::error::AxiamError;
+use axiam_core::models::directory_profile::clean_display_name;
 use axiam_core::models::federation::{
     CreateFederationLink, FederationConfig, FederationLink, FederationProtocol, ProviderKind,
 };
@@ -133,23 +134,19 @@ impl From<FederationError> for IdTokenCheckError {
     }
 }
 
-/// Merge provider-supplied, **unsigned** values under a verified claim set.
+/// The display name of `unsigned`, values a provider sent **outside** the
+/// signed ID token.
 ///
 /// Apple is why this exists: the user's name arrives once, in a form field of
-/// the `response_mode=form_post` callback, and never in the ID token. The merge
-/// is deliberately one-directional — an existing verified claim is never
-/// overwritten — so an attacker who can shape the form POST cannot restate a
-/// claim the signature already fixed.
-fn merge_unsigned_claims(verified: &mut serde_json::Value, unsigned: &serde_json::Value) {
-    let (Some(target), Some(source)) = (verified.as_object_mut(), unsigned.as_object()) else {
-        return;
-    };
-    for (key, value) in source {
-        // `sub`, `iss`, `aud`, `exp` and every other signed claim are already
-        // present and therefore untouchable. Only genuinely absent keys can be
-        // contributed.
-        target.entry(key.clone()).or_insert_with(|| value.clone());
-    }
+/// the `response_mode=form_post` callback, and never in the ID token. That
+/// field passes through the browser, so whoever signs in chooses its content.
+/// A display name identifies nobody and may come from there; an address, a
+/// username or a subject may not (H-066), so nothing else is read.
+fn unsigned_display_name(unsigned: &serde_json::Value) -> Option<String> {
+    unsigned
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .and_then(clean_display_name)
 }
 
 /// Result of a successful OIDC callback: the local user and their
@@ -564,9 +561,9 @@ where
     ///
     /// `extra_claims` carries data a provider sends *outside* the ID token.
     /// Apple is the reason it exists: the user's name arrives once, in a form
-    /// field of the `response_mode=form_post` callback, and never again. Values
-    /// there are merged **under** the ID token's, so a signed claim always wins
-    /// over an unsigned form field.
+    /// field of the `response_mode=form_post` callback, and never again. It is
+    /// unsigned, so only its `name` is read, as the display name, and only when
+    /// the ID token gives none (H-066).
     #[allow(clippy::too_many_arguments)]
     pub async fn handle_callback_for(
         &self,
@@ -719,16 +716,20 @@ where
         // Apply the configured attribute map to the *verified* claim set. The
         // raw object is used rather than the typed `IdTokenClaims` so an
         // operator can map a claim AXIAM has no field for.
-        let mut merged = verified.raw;
-        if let Some(extra) = extra_claims {
-            merge_unsigned_claims(&mut merged, extra);
-        }
-        let identity = map_identity(config.provider_kind, &config.attribute_map, &merged)
+        //
+        // H-066: only the signed claims are mapped. An unsigned value could
+        // otherwise become an address, or — through a map that reads the
+        // username or the subject from `name` or `email` — an identity.
+        let mut identity = map_identity(config.provider_kind, &config.attribute_map, &verified.raw)
             .ok_or_else(|| {
                 FederationError::IdTokenValidationFailed(
                     "no external subject could be mapped from the ID token".into(),
                 )
             })?;
+
+        if identity.display_name.is_none() {
+            identity.display_name = extra_claims.and_then(unsigned_display_name);
+        }
 
         Ok(VerifiedFederatedIdentity {
             identity,

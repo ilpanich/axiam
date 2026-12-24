@@ -1240,13 +1240,14 @@ pub async fn oidc_form_callback_public<C: Connection + Clone>(
     .await
 }
 
-/// Flatten Apple's one-shot `user` form field into claim-shaped values.
+/// The name in Apple's one-shot `user` form field, as a `name` claim.
 ///
 /// Apple sends `{"name":{"firstName":"Ada","lastName":"Lovelace"},"email":"…"}`
 /// as a **JSON string** inside a form field. Returns `None` for anything that
 /// does not parse: this is unsigned, provider-supplied text on an unauthenticated
-/// endpoint, so it is best-effort by construction. Nothing it contains can
-/// override a signed ID-token claim — the merge only fills absent keys.
+/// endpoint, so it is best-effort by construction. Its `email` is not read
+/// (H-066): the browser that posts the form chooses it, and an address comes
+/// from the signed ID token or not at all.
 fn parse_apple_user_field(raw: &str) -> Option<serde_json::Value> {
     let parsed: serde_json::Value = serde_json::from_str(raw).ok()?;
     let mut out = serde_json::Map::new();
@@ -1263,18 +1264,6 @@ fn parse_apple_user_field(raw: &str) -> Option<serde_json::Value> {
             );
         }
     }
-    if let Some(email) = parsed.get("email").and_then(|v| v.as_str())
-        && !email.is_empty()
-    {
-        // Contributed only if the ID token carried none. Apple's ID token does
-        // carry `email` when the scope was granted, so in practice the signed
-        // value wins — which is the point of merging rather than overwriting.
-        out.insert(
-            "email".to_string(),
-            serde_json::Value::String(email.to_string()),
-        );
-    }
-
     (!out.is_empty()).then_some(serde_json::Value::Object(out))
 }
 
@@ -1741,11 +1730,10 @@ mod tests {
     }
 
     #[test]
-    fn apples_one_shot_user_field_becomes_a_name_claim() {
+    fn apples_one_shot_user_field_becomes_a_name_claim_and_nothing_else() {
         let raw = r#"{"name":{"firstName":"Ada","lastName":"Lovelace"},"email":"ada@example.com"}"#;
         let got = parse_apple_user_field(raw).unwrap();
-        assert_eq!(got["name"], "Ada Lovelace");
-        assert_eq!(got["email"], "ada@example.com");
+        assert_eq!(got, serde_json::json!({ "name": "Ada Lovelace" }));
     }
 
     #[test]
@@ -1759,7 +1747,15 @@ mod tests {
     /// never be able to fail the request, only to contribute nothing.
     #[test]
     fn a_malformed_apple_user_field_contributes_nothing() {
-        for raw in ["", "not json", "[]", "{}", r#"{"name":{}}"#, "null"] {
+        for raw in [
+            "",
+            "not json",
+            "[]",
+            "{}",
+            r#"{"name":{}}"#,
+            r#"{"email":"ada@example.com"}"#,
+            "null",
+        ] {
             assert!(parse_apple_user_field(raw).is_none(), "{raw}");
         }
     }

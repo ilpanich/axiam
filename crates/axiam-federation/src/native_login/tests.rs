@@ -1441,6 +1441,92 @@ async fn a_native_sign_in_and_a_browser_login_resolve_the_same_user() {
     assert_eq!(native_subject.external_subject, "E-42");
 }
 
+/// H-066 — Apple's `user` form field is unsigned text the browser posts. It may
+/// name the person; it is never their address, their username or the subject
+/// that selects a link, not even through an `attribute_map` that reads those
+/// from `name` or `email`.
+#[tokio::test]
+async fn an_unsigned_form_field_never_becomes_an_identity() {
+    for attribute_map in [
+        json!({}),
+        json!({ "username": "name", "email": "email" }),
+        json!({ "external_subject": "email" }),
+    ] {
+        let fx = Fx::new().await;
+        // The account and the link an attacker would like to reach.
+        let victim = fx.sign_in(&fx.token(json!({}))).await.expect("victim");
+        let maps_subject = attribute_map.get("external_subject").is_some();
+        fx.update_provider(
+            fx.tenant_id,
+            fx.provider_id,
+            axiam_core::models::federation::UpdateFederationConfig {
+                attribute_map: Some(attribute_map.clone()),
+                ..Default::default()
+            },
+        )
+        .await;
+        let nonce = Uuid::new_v4().to_string();
+        let id_token = fx.idp.key.sign(&fx.claims_with(json!({
+            "aud": WEB,
+            "sub": "no-address",
+            "email": null,
+            "email_verified": null,
+            "name": null,
+            "preferred_username": null,
+            "nonce": nonce,
+        })));
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "opaque",
+                "id_token": id_token,
+                "token_type": "Bearer",
+            })))
+            .mount(&fx.idp.server)
+            .await;
+        let config = SurrealFederationConfigRepository::new(fx.db.clone())
+            .get_by_id(fx.tenant_id, fx.provider_id)
+            .await
+            .unwrap();
+        let outcome = fx
+            .svc
+            .handle_callback_for(
+                &config,
+                fx.tenant_id,
+                "code",
+                "https://rp.example/cb",
+                &nonce,
+                None,
+                Some(&json!({
+                    "email": "claimed@example.com",
+                    "email_verified": true,
+                    "name": "Ada \u{202E}Lovelace",
+                })),
+            )
+            .await;
+        if maps_subject {
+            // No signed value names a subject: refused, not taken from the form.
+            outcome.expect_err("an unsigned subject");
+            continue;
+        }
+        let result = outcome.expect("a first sign-in without an address");
+        assert_ne!(result.user.id, victim.user_id);
+        assert_eq!(
+            result.user.email,
+            format!("no-address.{}@federated.local", config.id),
+            "{attribute_map}"
+        );
+        assert_eq!(
+            result.user.username,
+            format!("federated-{}-no-address", config.id),
+            "{attribute_map}"
+        );
+        assert!(result.user.email_verified_at.is_none());
+        assert_eq!(result.federation_link.external_email, None);
+        assert_eq!(result.user.metadata["display_name"], "Ada Lovelace");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The shared marker list (X4 and native sign-in)
 // ---------------------------------------------------------------------------

@@ -116,6 +116,8 @@ applied. These replace every "ask maintainer" mark in sections 4 and 5.
 | RS-1 move order | **Add first, then remove** (2026-12-24): a manifest that moves a role creates the new assignment before it removes the old one; needs a 1.75 server |
 | Examples and benchmarks | **Maintainer's instruction (2026-12-24):** examples and benchmarks of every repository are updated to the changes of this round, built, and run where no server is needed; a final check per repository before its pull request |
 | PHP gate and voter | **Fix now** (2026-12-24, outside the plan, approved): the Laravel `can:axiam` gate and the Symfony voter asked about the application's own account; they check the signed-in user and refuse when there is none. No opt-out |
+| Python refresh hang | **Fix now** (2026-12-24, outside the plan, approved): a cancelled caller left the session refresh guard locked, and many callers starved each other |
+| OIDC callback tenant | **Fix now** (2026-12-24, outside the plan, approved): an additive tenant option for the packaged callback handler in Go and Kotlin |
 | UI-1 | The tenant's display name is not available to a tenant user without `tenants:list`. Approved: an optional `tenant_name` on `LoginUserInfo` (`/auth/me` and login), additive, in contract 1.75. Server half with S1; the UI falls back to the slug on an older server |
 
 Placement of the items these decisions add to the wave order (section 6): H-142 with S4 (H-140, same

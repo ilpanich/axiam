@@ -2458,7 +2458,12 @@ async fn an_explicit_null_clears_the_apple_identifiers_as_a_pair() {
         f.tenant_id,
         "t-editor-3",
         id,
-        json!({ "apple_team_id": null, "apple_key_id": null })
+        // H-155 follow-up: with the secret that will be sent, never the kept key.
+        json!({
+            "apple_team_id": null,
+            "apple_key_id": null,
+            "client_secret": "a-client-secret",
+        })
     );
     assert_eq!(status, 200, "{body}");
     assert!(body["apple_team_id"].is_null(), "{body}");

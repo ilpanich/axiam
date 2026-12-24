@@ -6,8 +6,9 @@
 use actix_web::{HttpRequest, HttpResponse, web};
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::federation::{
-    CreateFederationConfig, FederationConfig, FederationLink, FederationProtocol, NativeLoginTrust,
-    ProviderKind, SubjectMapping, TokenExchangeTrust, UpdateFederationConfig,
+    CreateFederationConfig, EncryptedClientSecret, FederationConfig, FederationLink,
+    FederationProtocol, NativeLoginTrust, ProviderKind, SubjectMapping, TokenExchangeTrust,
+    UpdateFederationConfig,
 };
 use axiam_core::models::session::{Amr, AuthenticationEvidence};
 use axiam_core::repository::{
@@ -1357,7 +1358,7 @@ pub async fn get<C: Connection + Clone>(
     responses(
         (status = 200, description = "Federation config updated",
          body = FederationConfigResponse),
-        (status = 400, description = "`validation_error`: an invalid field, or a non-SAML config's `metadata_url`, `token_endpoint` or `userinfo_endpoint` moved to a new value without `client_secret` in the same request"),
+        (status = 400, description = "`validation_error`: an invalid field, or a non-SAML config's `metadata_url`, `token_endpoint` or `userinfo_endpoint` moved to a new value without `client_secret` in the same request, or `apple_team_id` and `apple_key_id` set or cleared without it (the stored secret is the `.p8` key with them and is sent as it is without them)"),
         (status = 404, description = "Federation config not found"),
     ),
     security(("bearer" = []))
@@ -1507,6 +1508,18 @@ pub async fn update<C: Connection + Clone>(
         button_icon: patched(&req.button_icon, &existing.button_icon),
     };
     validate_login_provider_fields(existing.protocol, &login_fields)?;
+    // H-155 follow-up: with both identifiers the stored secret is Apple's
+    // `.p8` signing key and never leaves AXIAM; without them it is sent to the
+    // token endpoint as it is. Kept across the change, the key would be sent.
+    let will_mint = existing.provider_kind == ProviderKind::Apple
+        && login_fields.apple_team_id.is_some()
+        && login_fields.apple_key_id.is_some();
+    if will_mint != existing.mints_client_secret() && req.client_secret.is_none() {
+        return Err(validation_err(
+            "setting or clearing apple_team_id and apple_key_id changes what the stored \
+             secret is, and requires client_secret in the same request",
+        ));
+    }
     validate_allow_sha1(existing.protocol, req.allow_sha1_signatures)?;
     validate_metadata_signing_cert(
         existing.protocol,
@@ -1547,11 +1560,30 @@ pub async fn update<C: Connection + Clone>(
     };
 
     // If the caller is rotating the client_secret, encrypt it before storage
-    // (SEC-045). Plaintext never reaches the DB layer.
-    let new_secret_plaintext = req.client_secret.clone();
+    // (SEC-045): plaintext never reaches the DB layer. It is stored by the same
+    // write as the fields it belongs to, so no failure leaves the old secret
+    // beside a new endpoint.
+    let encrypted_client_secret = match &req.client_secret {
+        Some(plaintext) => {
+            let enc_key = state.auth_config.federation_encryption_key.ok_or_else(|| {
+                AxiamApiError(AxiamError::Validation {
+                    message: "federation encryption key not configured".into(),
+                })
+            })?;
+            let (nonce, ciphertext) = encrypt_client_secret(&enc_key, plaintext).map_err(|e| {
+                AxiamApiError(AxiamError::Internal(format!(
+                    "failed to encrypt federation secret: {e}"
+                )))
+            })?;
+            Some(EncryptedClientSecret {
+                nonce,
+                ciphertext,
+                key_version: current_key_version(),
+            })
+        }
+        None => None,
+    };
 
-    // Update non-secret fields via the standard update path (client_secret = None means
-    // "no change to secret columns").
     let config = state
         .federation
         .federation_config_repo
@@ -1562,7 +1594,8 @@ pub async fn update<C: Connection + Clone>(
                 provider: req.provider,
                 metadata_url: req.metadata_url,
                 client_id: req.client_id,
-                client_secret: None, // handled separately below
+                client_secret: None, // plaintext never stored
+                encrypted_client_secret,
                 attribute_map: req.attribute_map,
                 enabled: req.enabled,
                 idp_signing_cert_pem: req.idp_signing_cert_pem,
@@ -1585,32 +1618,6 @@ pub async fn update<C: Connection + Clone>(
             },
         )
         .await?;
-
-    // If a new secret was provided, encrypt and store it now.
-    if let Some(ref plaintext) = new_secret_plaintext {
-        let enc_key = state.auth_config.federation_encryption_key.ok_or_else(|| {
-            AxiamApiError(AxiamError::Validation {
-                message: "federation encryption key not configured".into(),
-            })
-        })?;
-        let (nonce_b64, ciphertext_b64) =
-            encrypt_client_secret(&enc_key, plaintext).map_err(|e| {
-                AxiamApiError(AxiamError::Internal(format!(
-                    "failed to encrypt federation secret: {e}"
-                )))
-            })?;
-        state
-            .federation
-            .federation_config_repo
-            .set_encrypted_secret(
-                user.tenant_id,
-                config.id,
-                nonce_b64,
-                ciphertext_b64,
-                current_key_version(),
-            )
-            .await?;
-    }
 
     // Reload to return canonical state.
     let config = state

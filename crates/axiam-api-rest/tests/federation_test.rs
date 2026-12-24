@@ -3737,6 +3737,146 @@ async fn n18_moving_an_oauth2_userinfo_endpoint_without_the_secret_is_refused() 
     assert_eq!(status, 200, "{body}");
 }
 
+/// H-155 follow-up: with a team and a key id the stored secret of an Apple
+/// provider is its `.p8` key and never leaves AXIAM; without them it is sent
+/// to the token endpoint as it is. A change from the one to the other keeps
+/// no stored secret, in either direction.
+#[actix_rt::test]
+async fn h155_a_change_of_what_the_stored_secret_is_needs_a_new_one() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let app = test_app!(db.clone(), auth);
+
+    let req = test::TestRequest::post()
+        .uri("/api/v1/federation-configs")
+        .insert_header(("Authorization", format!("Bearer {token}")))
+        .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+        .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+        .set_json(serde_json::json!({
+            "provider": "Apple",
+            "provider_kind": "apple",
+            "protocol": "OidcConnect",
+            "metadata_url": "https://appleid.apple.com/.well-known/openid-configuration",
+            "client_id": "com.example.web",
+            "client_secret": "p8-key-stand-in",
+            "apple_team_id": "TEAM123456",
+            "apple_key_id": "KEY1234567",
+        }))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status().as_u16(), 201);
+    let created: serde_json::Value = test::read_body_json(resp).await;
+    let id = created["id"].as_str().unwrap();
+    let configs = SurrealFederationConfigRepository::new(db.clone());
+    let clear = serde_json::json!({ "apple_team_id": null, "apple_key_id": null });
+    let set = serde_json::json!({ "apple_team_id": "TEAM123456", "apple_key_id": "KEY1234567" });
+    let with_secret = |body: &serde_json::Value, secret: &str| {
+        let mut body = body.clone();
+        body["client_secret"] = secret.into();
+        body
+    };
+
+    // What the unfixed code left: the `.p8` key, now sent as a client secret.
+    let (status, body) = put_config(&app, &token, id, clear.clone()).await;
+    let row = configs
+        .get_by_id(tenant_id, id.parse().unwrap())
+        .await
+        .unwrap();
+    assert!(
+        row.mints_client_secret(),
+        "the kept secret {:?} is now sent verbatim ({status})",
+        stored_secret(&db, tenant_id, id).await
+    );
+    assert_eq!(status, 400, "{body}");
+    assert!(body.to_string().contains("client_secret"), "{body}");
+
+    // Another key id is still a key id, and an unchanged pair no change.
+    for body in [
+        serde_json::json!({ "apple_key_id": "KEY7654321" }),
+        serde_json::json!({ "apple_key_id": "KEY1234567" }),
+        set.clone(),
+    ] {
+        let (status, body) = put_config(&app, &token, id, body).await;
+        assert_eq!(status, 200, "{body}");
+    }
+
+    let (status, body) = put_config(&app, &token, id, with_secret(&clear, "a-client-secret")).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["mints_client_secret"], false, "{body}");
+    assert_eq!(stored_secret(&db, tenant_id, id).await, "a-client-secret");
+
+    // And back: a client secret is no signing key.
+    let (status, body) = put_config(&app, &token, id, set.clone()).await;
+    assert_eq!(status, 400, "{body}");
+    let (status, body) = put_config(&app, &token, id, with_secret(&set, "p8-key")).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["mints_client_secret"], true, "{body}");
+}
+
+/// H-155 follow-up: a moved endpoint and the secret that goes with it are one
+/// write. When the secret cannot be stored, the endpoint has not moved, so the
+/// old secret never belongs to the new host.
+#[actix_rt::test]
+async fn h155_the_endpoint_does_not_move_when_the_new_secret_is_not_stored() {
+    // The store refuses the secret, as a process that dies before that write
+    // leaves it; and the key to encrypt it with is missing.
+    for (case, encryption_key) in [
+        ("the write fails", Some(TEST_FED_ENC_KEY)),
+        ("no encryption key", None),
+    ] {
+        let (db, org_id, tenant_id) = setup_db().await;
+        let auth = test_auth_config();
+        let user_id = create_admin_user(&db, tenant_id).await;
+        let token = mint_token(&auth, user_id, tenant_id, org_id);
+        let id = {
+            let app = test_app!(db.clone(), auth.clone());
+            let created = create_test_config(&app, &token).await;
+            created["id"].as_str().unwrap().to_owned()
+        };
+        if encryption_key.is_some() {
+            db.query(
+                "DEFINE EVENT refuse_secret ON TABLE federation_config \
+                 WHEN $event = 'UPDATE' AND \
+                 $before.client_secret_ciphertext != $after.client_secret_ciphertext \
+                 THEN { THROW 'the process died' }",
+            )
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        }
+        let auth = AuthConfig {
+            federation_encryption_key: encryption_key,
+            ..auth
+        };
+        let app = test_app!(db.clone(), auth);
+        let (status, body) = put_config(
+            &app,
+            &token,
+            &id,
+            serde_json::json!({
+                "metadata_url": "https://idp.example.org/.well-known/openid-configuration",
+                "client_secret": "secret-for-the-new-idp",
+            }),
+        )
+        .await;
+        assert!(status >= 400, "{case}: {body}");
+        let row = SurrealFederationConfigRepository::new(db.clone())
+            .get_by_id(tenant_id, id.parse().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            row.metadata_url.as_deref(),
+            Some("https://accounts.google.com/.well-known/openid-configuration"),
+            "{case}: the endpoint moved and the stored secret is still {:?}",
+            stored_secret(&db, tenant_id, &id).await
+        );
+        assert_eq!(stored_secret(&db, tenant_id, &id).await, "google-secret");
+    }
+}
+
 /// H-092: the client list and the single-use switch of a provider's
 /// `token_exchange` block. A listed client must be the tenant's own; a caller
 /// that omits the fields keeps them, `[]` and `false` clear them; every change

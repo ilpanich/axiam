@@ -21,6 +21,14 @@ returned; register the one for the address your users sign in from (or all of
 them). A redirect URI whose origin is neither the issuer's nor listed there is
 refused at sign-in start.
 
+## Changing where, or how, a stored secret is used
+
+A provider's stored client secret never follows a change made without it. Moving
+`metadata_url`, `token_endpoint` or `userinfo_endpoint` (OIDC and OAuth2), and
+setting or clearing Apple's team ID and key ID, answer `400` unless the request
+also carries `client_secret`: with both Apple identifiers the stored secret is
+the `.p8` signing key, without them it is sent to the provider as it is.
+
 ## An email that already belongs to a local account
 
 A first sign-in through a provider creates an AXIAM user from the provider's

@@ -843,6 +843,24 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
             set_clauses.push("client_secret = $client_secret".into());
             binds.push(("client_secret".into(), serde_json::json!(client_secret)));
         }
+        if let Some(secret) = input.encrypted_client_secret {
+            set_clauses.push(
+                "client_secret_nonce = $secret_nonce, \
+                 client_secret_ciphertext = $secret_ciphertext, \
+                 client_secret_key_version = $secret_key_version, \
+                 client_secret = ''"
+                    .into(),
+            );
+            binds.push(("secret_nonce".into(), serde_json::json!(secret.nonce)));
+            binds.push((
+                "secret_ciphertext".into(),
+                serde_json::json!(secret.ciphertext),
+            ));
+            binds.push((
+                "secret_key_version".into(),
+                serde_json::json!(secret.key_version),
+            ));
+        }
         if let Some(ref attribute_map) = input.attribute_map {
             set_clauses.push("attribute_map = $attribute_map".into());
             binds.push(("attribute_map".into(), serde_json::json!(attribute_map)));

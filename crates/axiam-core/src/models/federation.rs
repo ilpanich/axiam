@@ -1280,12 +1280,32 @@ pub struct CreateFederationConfig {
     pub idp_metadata_signing_cert_pem: Option<String>,
 }
 
+/// A client secret as it is stored: AES-256-GCM, nonce and ciphertext in
+/// base64 (SEC-045).
+#[derive(Clone)]
+pub struct EncryptedClientSecret {
+    pub nonce: String,
+    pub ciphertext: String,
+    pub key_version: i64,
+}
+
+impl std::fmt::Debug for EncryptedClientSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EncryptedClientSecret(<redacted>)")
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct UpdateFederationConfig {
     pub provider: Option<String>,
     pub metadata_url: Option<Option<String>>,
     pub client_id: Option<String>,
     pub client_secret: Option<String>,
+    /// The new client secret, encrypted. It replaces the stored one, a legacy
+    /// plaintext one included, in the write that changes the other fields, so
+    /// a secret is never stored beside an endpoint it does not belong to.
+    #[serde(skip)]
+    pub encrypted_client_secret: Option<EncryptedClientSecret>,
     pub attribute_map: Option<serde_json::Value>,
     pub enabled: Option<bool>,
     /// PEM-encoded X.509 cert used to verify SAML assertions (CQ-B40/REQ-14 AC-5).

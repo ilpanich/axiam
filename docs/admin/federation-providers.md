@@ -47,9 +47,17 @@ How the person links it, and how an administrator can invite them to:
 An account that is locked, inactive or deleted, or under a running failed-login
 lockout, is not signed in through a provider either. The answer is `401`
 and does not say why. The audit trail does: `login.refused_account_status` with the
-status (`locked` for a lockout) and the path. Such a sign-in neither clears the
-lock nor resets the failure counter: the lockout ends by itself, or an
+status (`locked` for a lockout) and the path. Such a refused sign-in neither
+clears the lock nor resets the failure counter: the lockout ends by itself, or an
 administrator unlocks the account.
+
+Only an account with a password of its own can come under a failed-login lockout.
+An account that a provider sign-in created has none until a password is set for
+it: wrong passwords for it are refused with the usual answer but not counted, so
+nobody who knows its address can lock it. Failures and locks that a version up to
+1.7.1 counted for such an account are disregarded. For a linked account that does
+have a password, a successful sign-in through a provider resets the failure
+counter, as a successful password sign-in does.
 
 ## The token-exchange "Refuse" setting
 

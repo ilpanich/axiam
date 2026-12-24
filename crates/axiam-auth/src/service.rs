@@ -644,11 +644,15 @@ impl<
         //    attacker's own failures triggered must not answer faster than an
         //    unknown name — an enumeration oracle — nor `401` where every
         //    hashing branch answers `503` under saturation. A correct password
-        //    during the lockout neither succeeds nor shows.
+        //    during the lockout neither succeeds nor shows. And it costs the one
+        //    write a wrong password costs (S2-R1), so that an account that is
+        //    never locked, because it has no password of its own, is not the one
+        //    whose answer stays slow past the threshold.
         if let Some(locked_until) = user.locked_until
             && locked_until > Utc::now()
         {
             self.equalising_dummy_verify().await?;
+            crate::lockout::note_refused_login(&self.user_repo, input.tenant_id, &user).await?;
             return Err(AuthError::InvalidCredentials.into());
         }
 
@@ -2836,7 +2840,9 @@ impl<
     ///
     /// In every case the user is read again after the session is committed,
     /// and an account that may no longer act ([`account_may_act`]) is refused
-    /// the same way (S1 gate A).
+    /// the same way (S1 gate A). `None`, a sign-in through an external
+    /// provider, is also refused for a lockout that has started meanwhile, and
+    /// clears the failed attempts when there is none.
     pub async fn create_session_and_tokens(
         &self,
         user_id: Uuid,
@@ -2912,14 +2918,24 @@ impl<
         // status and then revokes, so the status is asked on this read too, and
         // a federated sign-in, which carries no version, is read as well.
         // Uncached: the cached read may be a TTL old.
-        let stands = self
-            .user_repo
-            .get_by_id(tenant_id, user_id)
-            .await
-            .is_ok_and(|u| {
-                account_may_act(&u).is_ok()
-                    && credential_version.is_none_or(|version| u.credential_version == version)
-            });
+        //
+        // A sign-in without a version is a provider's: AXIAM verified no
+        // credential of its own, so nothing on its way asked for a lockout in
+        // the write that clears the failures. It is asked here (S2 review A,
+        // Q2), and the failures are cleared, as by a password sign-in (S2-R1).
+        let stands = match (
+            self.user_repo.get_by_id(tenant_id, user_id).await,
+            credential_version,
+        ) {
+            (Err(_), _) => false,
+            (Ok(u), Some(version)) => {
+                account_may_act(&u).is_ok() && u.credential_version == version
+            }
+            (Ok(u), None) => {
+                account_may_be_issued_a_token(&u).is_ok()
+                    && crate::lockout::clear_after_provider_sign_in(&self.user_repo, &u).await
+            }
+        };
         if !stands {
             // The row is also the refresh token. Whatever the cause (moved
             // version, a status that shuts out, or an unreadable user), never

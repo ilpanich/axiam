@@ -12458,7 +12458,9 @@ by §2.
   was stored, when ending the sessions failed: repeating the same update is safe and is the way to
   finish it. A password-reset link mailed to an account that is now `Locked` or `Inactive` is
   answered as an invalid link. A SCIM `PUT`/`PATCH` that deactivates a user behaves alike: an error
-  after the change was stored, and a retry completes it.
+  after the change was stored, and a retry completes it. Wrong passwords are not counted, and lock
+  nobody out, for an account that has no password of its own; the answer to one is unchanged, and a
+  successful sign-in through a provider resets the counter of an account that has one.
 - **(c) Settings (H-104, S1).** An update with `max_failed_login_attempts` below 1, and one that turns
   `cimd.allow_http` on while the server does not run with `AXIAM__OAUTH2__CIMD_ALLOW_HTTP=true`, each
   answer `400`. While that flag is off, a client whose metadata document came from an `http://` URL

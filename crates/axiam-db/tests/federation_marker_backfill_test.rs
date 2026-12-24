@@ -91,6 +91,15 @@ async fn the_marker_is_copied_only_where_a_link_corroborates_it() {
     ))
     .await;
     w.link(&linked_later).await;
+    // Created by a provider and given a password since: a failed attempt on it
+    // goes on being counted (S2-R1).
+    let with_history = w.user("with-history", legacy("oidc_federation")).await;
+    w.link(&with_history).await;
+    w.exec(&format!(
+        "CREATE password_history SET tenant_id = '{}', user_id = '{}', password_hash = 'old'",
+        w.tenant_id, with_history.id
+    ))
+    .await;
     // Linked at birth, no marker or not one of the two.
     let unmarked = w.user("unmarked", serde_json::json!({})).await;
     w.link(&unmarked).await;
@@ -103,7 +112,7 @@ async fn the_marker_is_copied_only_where_a_link_corroborates_it() {
 
     assert!(w.marked(&oidc).await);
     assert!(w.marked(&saml).await);
-    for user in [&forged, &linked_later, &unmarked, &other] {
+    for user in [&forged, &linked_later, &with_history, &unmarked, &other] {
         assert!(!w.marked(user).await, "{}", user.username);
     }
     let after = w.users.get_by_id(w.tenant_id, oidc.id).await.unwrap();

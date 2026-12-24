@@ -76,6 +76,10 @@ struct MemberRow {
     last_failed_login_at: Option<DateTime<Utc>>,
     locked_until: Option<DateTime<Utc>>,
     email_verified_at: Option<DateTime<Utc>>,
+    // Read only for `lockout_state`; the member's own fields are not hydrated.
+    federation_provisioned_at: Option<DateTime<Utc>>,
+    credential_changed_at: Option<DateTime<Utc>>,
+    directory_external_id: Option<String>,
     metadata: serde_json::Value,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -99,6 +103,13 @@ impl MemberRow {
             .map_err(|e| DbError::Migration(format!("invalid UUID: {e}")))?;
         let tenant_id = Uuid::parse_str(&self.tenant_id)
             .map_err(|e| DbError::Migration(format!("invalid tenant UUID: {e}")))?;
+        let (failed_login_attempts, locked_until) = super::user::lockout_state(
+            self.federation_provisioned_at,
+            self.credential_changed_at,
+            self.directory_external_id.as_deref(),
+            self.failed_login_attempts,
+            self.locked_until,
+        );
         Ok(User {
             id,
             tenant_id,
@@ -110,9 +121,9 @@ impl MemberRow {
             mfa_secret: self.mfa_secret,
             // Group queries do not fetch TOTP step — safe default.
             totp_last_used_step: None,
-            failed_login_attempts: self.failed_login_attempts,
+            failed_login_attempts,
             last_failed_login_at: self.last_failed_login_at,
-            locked_until: self.locked_until,
+            locked_until,
             email_verified_at: self.email_verified_at,
             // Group queries do not fetch GDPR deletion fields — safe defaults.
             deletion_pending: false,

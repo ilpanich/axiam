@@ -6375,6 +6375,11 @@ REMOVE INDEX IF EXISTS idx_has_role_unique ON TABLE has_role;
 // whose first link has since been removed is not marked and is then treated
 // as one with a password, which the step-up asks for and nobody knows.
 //
+// Nor is an account marked that shows a password of its own (S2-R1): failed
+// attempts are not counted for a marked one. `credential_changed_at` records a
+// password set since v117; a password history or an OPAQUE record is what is
+// left of one set before.
+//
 // Not additive (#729): an `UPDATE`. It writes one optional field where that is
 // unset, so running it again changes nothing.
 const SCHEMA_V132: &str = "\
@@ -6386,6 +6391,14 @@ UPDATE user SET federation_provisioned_at = created_at
             AND user_id = meta::id($parent.id)
             AND created_at <= $parent.created_at + 1m
           LIMIT 1)) > 0
+      AND array::len((SELECT VALUE id FROM password_history
+          WHERE tenant_id = $parent.tenant_id
+            AND user_id = meta::id($parent.id)
+          LIMIT 1)) = 0
+      AND array::len((SELECT VALUE id FROM opaque_credential
+          WHERE tenant_id = $parent.tenant_id
+            AND user_id = meta::id($parent.id)
+          LIMIT 1)) = 0
     RETURN NONE;
 ";
 

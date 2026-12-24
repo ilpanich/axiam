@@ -111,6 +111,9 @@ pub(crate) struct UserRow {
     /// SA-06 credential version (schema v118), read in the same row as the
     /// hash. `Option` because a row never touched since has no such column.
     credential_version: Option<i64>,
+    /// Schema v128: a federated sign-in created the account. Read only to tell
+    /// whether the account has a password of its own ([`lockout_state`]).
+    federation_provisioned_at: Option<DateTime<Utc>>,
     metadata: serde_json::Value,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -191,6 +194,9 @@ struct UserRowWithId {
     /// SA-06 credential version (schema v118), read in the same row as the
     /// hash. `Option` because a row never touched since has no such column.
     credential_version: Option<i64>,
+    /// Schema v128: a federated sign-in created the account. Read only to tell
+    /// whether the account has a password of its own ([`lockout_state`]).
+    federation_provisioned_at: Option<DateTime<Utc>>,
     metadata: serde_json::Value,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -297,6 +303,15 @@ const LOCKED_IDENTITY: &str = "axiam:locked_identity";
 const HAS_OPEN_LOCK_REPORT: &str = "array::len((SELECT VALUE meta::id(id) \
      FROM account_lock_report WHERE tenant_id = $tenant_id \
      AND user_id = $id AND status = 'open' LIMIT 1)) > 0";
+
+/// Whether a `user` row is an account without a password of its own (S2-R1): a
+/// federated sign-in created it (schema v128) and no credential was set since
+/// (v117). Its hash is of a random value nobody holds, so a wrong password says
+/// nothing about it. A directory account's password is its directory's and is
+/// guessed there, so it is not one of these. The same rule as
+/// `is_federated_only` of the account-link handlers, and as [`lockout_state`].
+const NO_OWN_PASSWORD: &str = "(federation_provisioned_at != NONE \
+     AND credential_changed_at = NONE AND directory_external_id = NONE)";
 
 /// SR3-1 (N11): the statement every writer of a user's `status` runs in the
 /// same transaction as its write. It records the new status (`$status`) as the
@@ -437,9 +452,37 @@ fn decode_address(row: Option<AddressRow>) -> Option<Address> {
     row.map(Address::from).filter(|a| !a.is_empty())
 }
 
+/// The failure counter and the lock an account is read with (S2-R1): what the
+/// row stores, and nothing for an account without a password of its own
+/// ([`NO_OWN_PASSWORD`]). Nothing is counted for such an account any more, and
+/// what an earlier version counted must not keep its owner out.
+pub(crate) fn lockout_state(
+    federation_provisioned_at: Option<DateTime<Utc>>,
+    credential_changed_at: Option<DateTime<Utc>>,
+    directory_external_id: Option<&str>,
+    failed_login_attempts: u32,
+    locked_until: Option<DateTime<Utc>>,
+) -> (u32, Option<DateTime<Utc>>) {
+    let no_own_password = federation_provisioned_at.is_some()
+        && credential_changed_at.is_none()
+        && directory_external_id.is_none();
+    if no_own_password {
+        (0, None)
+    } else {
+        (failed_login_attempts, locked_until)
+    }
+}
+
 impl UserRow {
     fn into_user(self, id: Uuid) -> Result<User, DbError> {
         let tenant_id = parse_uuid(&self.tenant_id, "tenant_id")?;
+        let (failed_login_attempts, locked_until) = lockout_state(
+            self.federation_provisioned_at,
+            self.credential_changed_at,
+            self.directory_external_id.as_deref(),
+            self.failed_login_attempts,
+            self.locked_until,
+        );
         Ok(User {
             id,
             tenant_id,
@@ -450,9 +493,9 @@ impl UserRow {
             mfa_enabled: self.mfa_enabled,
             mfa_secret: self.mfa_secret,
             totp_last_used_step: self.totp_last_used_step,
-            failed_login_attempts: self.failed_login_attempts,
+            failed_login_attempts,
             last_failed_login_at: self.last_failed_login_at,
-            locked_until: self.locked_until,
+            locked_until,
             email_verified_at: self.email_verified_at,
             deletion_pending: self.deletion_pending.unwrap_or(false),
             scheduled_purge_at: self.scheduled_purge_at,
@@ -473,6 +516,13 @@ impl UserRowWithId {
     fn try_into_user(self) -> Result<User, DbError> {
         let id = parse_uuid(&self.record_id, "record_id")?;
         let tenant_id = parse_uuid(&self.tenant_id, "tenant_id")?;
+        let (failed_login_attempts, locked_until) = lockout_state(
+            self.federation_provisioned_at,
+            self.credential_changed_at,
+            self.directory_external_id.as_deref(),
+            self.failed_login_attempts,
+            self.locked_until,
+        );
         Ok(User {
             id,
             tenant_id,
@@ -485,9 +535,9 @@ impl UserRowWithId {
             // the list projection — always None on this path.
             mfa_secret: None,
             totp_last_used_step: None,
-            failed_login_attempts: self.failed_login_attempts,
+            failed_login_attempts,
             last_failed_login_at: self.last_failed_login_at,
-            locked_until: self.locked_until,
+            locked_until,
             email_verified_at: self.email_verified_at,
             deletion_pending: self.deletion_pending.unwrap_or(false),
             scheduled_purge_at: self.scheduled_purge_at,
@@ -880,7 +930,13 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
             let id_str = id.to_string();
             let tenant_id_str = tenant_id.to_string();
 
-            let mut sets = Vec::new();
+            let clears_uncounted = format!(
+                "failed_login_attempts = IF {NO_OWN_PASSWORD} THEN 0 \
+                 ELSE failed_login_attempts END"
+            );
+            let clears_unlocked =
+                format!("locked_until = IF {NO_OWN_PASSWORD} THEN NONE ELSE locked_until END");
+            let mut sets: Vec<&str> = Vec::new();
             if input.username.is_some() {
                 sets.push("username = $username");
             }
@@ -948,6 +1004,15 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
             // statement, so no moment exists at which the new hash is stored
             // and an artefact of the old one is still honoured.
             if input.password_hash.is_some() {
+                // S2-R1: with its first password an account starts to be
+                // counted, from zero and not from what an earlier version
+                // counted while it had none.
+                if input.failed_login_attempts.is_none() {
+                    sets.push(&clears_uncounted);
+                }
+                if input.locked_until.is_none() {
+                    sets.push(&clears_unlocked);
+                }
                 sets.push("credential_changed_at = time::now()");
                 sets.push("credential_version = (credential_version ?? 0) + 1");
             }
@@ -1598,6 +1663,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                         deletion_pending, scheduled_purge_at, \
                         phone_number, phone_number_verified_at, address, \
                         directory_external_id, credential_changed_at, credential_version, \
+                        federation_provisioned_at, \
                         metadata, created_at, updated_at \
                  FROM user \
                  WHERE tenant_id = $tenant_id AND directory_external_id = $external_id \
@@ -1637,6 +1703,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                         deletion_pending, scheduled_purge_at, \
                         phone_number, phone_number_verified_at, address, \
                         directory_external_id, credential_changed_at, credential_version, \
+                        federation_provisioned_at, \
                         metadata, created_at, updated_at \
                  FROM user \
                  WHERE tenant_id = $tenant_id \
@@ -2014,24 +2081,34 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
         // (`retry_on_write_conflict`) on a fresh snapshot, where it sees the
         // lock. Without a counter to clear, nothing needs undoing and a read
         // made after the credential verified answers.
-        const RESET: &str = "SELECT meta::id(id) AS record_id FROM \
-             (UPDATE type::record('user', $id) SET \
-                 failed_login_attempts = 0, \
-                 last_failed_login_at = NONE, \
-                 locked_until = NONE, \
-                 updated_at = time::now() \
-              WHERE tenant_id = $tenant_id \
-                AND (locked_until IS NONE OR locked_until <= time::now()))";
-        const CHECK: &str = "SELECT meta::id(id) AS record_id FROM type::record('user', $id) \
-             WHERE tenant_id = $tenant_id \
-               AND (locked_until IS NONE OR locked_until <= time::now())";
-        let query = if clear_failures { RESET } else { CHECK };
+        // S2-R1: a lock an account without a password of its own carries from
+        // an earlier version is no lock ([`lockout_state`]).
+        let query = if clear_failures {
+            format!(
+                "SELECT meta::id(id) AS record_id FROM \
+                 (UPDATE type::record('user', $id) SET \
+                     failed_login_attempts = 0, \
+                     last_failed_login_at = NONE, \
+                     locked_until = NONE, \
+                     updated_at = time::now() \
+                  WHERE tenant_id = $tenant_id \
+                    AND (locked_until IS NONE OR locked_until <= time::now() \
+                         OR {NO_OWN_PASSWORD}))"
+            )
+        } else {
+            format!(
+                "SELECT meta::id(id) AS record_id FROM type::record('user', $id) \
+                 WHERE tenant_id = $tenant_id \
+                   AND (locked_until IS NONE OR locked_until <= time::now() \
+                        OR {NO_OWN_PASSWORD})"
+            )
+        };
         let (id, tenant) = (user_id.to_string(), tenant_id.to_string());
         let rows = crate::helpers::retry_on_write_conflict(|| async {
             let result = self
                 .db
                 .current()
-                .query(query)
+                .query(&query)
                 .bind(("id", id.clone()))
                 .bind(("tenant_id", tenant.clone()))
                 .await
@@ -2236,6 +2313,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                         deletion_pending, scheduled_purge_at, \
                         phone_number, phone_number_verified_at, address, \
                         directory_external_id, credential_changed_at, credential_version, \
+                        federation_provisioned_at, \
                         metadata, created_at, updated_at \
                  FROM user \
                  WHERE tenant_id = $tenant_id AND status != 'Deleted'{search} \
@@ -2291,37 +2369,43 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
         // Replaying is safe precisely because the loser commits NOTHING, so the
         // non-idempotent `failed_login_attempts += 1` cannot double-count. Only
         // the conflict class is retried; any other error returns immediately.
+        //
+        // S2-R1: an account without a password of its own is neither counted
+        // nor locked. The row is written all the same: the answer to a wrong
+        // guess must not come sooner for such an account than for another.
+        let query = format!(
+            // SurrealDB evaluates each RHS in this SET against the
+            // pre-update document, so `failed_login_attempts` inside the IF
+            // is the OLD count (before `+= 1`). Compare `+ 1` so the lock
+            // fires on the Nth failure (when the new count reaches the
+            // threshold), not the N+1th — otherwise an account gets one
+            // extra guess past the configured limit.
+            //
+            // Lockout duration grows exponentially with each lockout past
+            // the threshold and is capped at $max_secs (brute-force
+            // protection): d = min(base * mult^(new_count - threshold), max).
+            // `duration::from_secs` needs an int, so the float result of the
+            // math is cast with `<int>`. (SurrealDB v3 renamed the duration
+            // constructor; `duration::secs` is now an accessor, not a ctor.)
+            "UPDATE type::record('user', $id) \
+             SET \
+             failed_login_attempts = IF {NO_OWN_PASSWORD} THEN failed_login_attempts \
+             ELSE failed_login_attempts + 1 END, \
+             last_failed_login_at = time::now(), \
+             locked_until = IF !{NO_OWN_PASSWORD} AND (failed_login_attempts + 1 >= $threshold) \
+             THEN time::now() + duration::from_secs(<int> math::min([ \
+             $base_secs * math::pow($mult, failed_login_attempts + 1 - $threshold), \
+             $max_secs \
+             ])) \
+             ELSE locked_until \
+             END, \
+             updated_at = time::now() \
+             WHERE tenant_id = $tenant_id"
+        );
         crate::helpers::retry_on_write_conflict(|| async {
             self.db
                 .current()
-                .query(
-                    // SurrealDB evaluates each RHS in this SET against the
-                    // pre-update document, so `failed_login_attempts` inside the IF
-                    // is the OLD count (before `+= 1`). Compare `+ 1` so the lock
-                    // fires on the Nth failure (when the new count reaches the
-                    // threshold), not the N+1th — otherwise an account gets one
-                    // extra guess past the configured limit.
-                    //
-                    // Lockout duration grows exponentially with each lockout past
-                    // the threshold and is capped at $max_secs (brute-force
-                    // protection): d = min(base * mult^(new_count - threshold), max).
-                    // `duration::from_secs` needs an int, so the float result of the
-                    // math is cast with `<int>`. (SurrealDB v3 renamed the duration
-                    // constructor; `duration::secs` is now an accessor, not a ctor.)
-                    "UPDATE type::record('user', $id) \
-                    SET \
-                    failed_login_attempts += 1, \
-                    last_failed_login_at = time::now(), \
-                    locked_until = IF (failed_login_attempts + 1 >= $threshold) \
-                    THEN time::now() + duration::from_secs(<int> math::min([ \
-                    $base_secs * math::pow($mult, failed_login_attempts + 1 - $threshold), \
-                    $max_secs \
-                    ])) \
-                    ELSE locked_until \
-                    END, \
-                    updated_at = time::now() \
-                    WHERE tenant_id = $tenant_id",
-                )
+                .query(&query)
                 // Cloned per attempt: `bind` takes owned values and this loop
                 // may run more than once, so it cannot move these out.
                 .bind(("id", user_id_str.clone()))
@@ -2332,6 +2416,32 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 .bind(("base_secs", base_lockout_secs))
                 .bind(("mult", backoff_multiplier))
                 .bind(("max_secs", max_lockout_secs))
+                .await
+                .map_err(DbError::from)
+                .and_then(|r| {
+                    r.check()
+                        .map_err(|e| classify_write_error(e.to_string(), "user"))
+                })
+                .map(|_| ())
+        })
+        .await
+        .map_err(Into::into)
+    }
+
+    async fn note_refused_login(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<()> {
+        let _forget = RecordCaches::user_write(self.record_caches.as_deref(), tenant_id, user_id);
+        let (id, tenant) = (user_id.to_string(), tenant_id.to_string());
+        crate::helpers::retry_on_write_conflict(|| async {
+            self.db
+                .current()
+                .query(
+                    "UPDATE type::record('user', $id) SET \
+                     last_failed_login_at = time::now(), \
+                     updated_at = time::now() \
+                     WHERE tenant_id = $tenant_id",
+                )
+                .bind(("id", id.clone()))
+                .bind(("tenant_id", tenant.clone()))
                 .await
                 .map_err(DbError::from)
                 .and_then(|r| {

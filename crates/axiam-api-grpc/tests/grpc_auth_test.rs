@@ -674,6 +674,105 @@ async fn grpc_validate_credentials_wrong_password_accrues_lockout() {
     );
 }
 
+/// S2-R1 — the same call locks nobody out who has no password of its own: an
+/// account a provider created. Its answer is that of any wrong password, and a
+/// guess past the threshold writes the row of either account once.
+#[tokio::test]
+async fn grpc_validate_credentials_does_not_lock_an_account_without_a_password() {
+    let (db, tenant_id, user_id) = setup().await;
+    let auth_config = test_auth_config();
+    let sa_id = create_service_account(&db, tenant_id).await;
+    grant_action(
+        &db,
+        tenant_id,
+        "users:validate_credentials",
+        Grantee::ServiceAccount(sa_id),
+    )
+    .await;
+    let token = mint_m2m_token(tenant_id, sa_id, &auth_config);
+    let user_repo = SurrealUserRepository::new(db.clone());
+    let federated = user_repo
+        .create(CreateUser {
+            tenant_id,
+            username: "federated".into(),
+            email: "federated@example.com".into(),
+            password: Uuid::new_v4().to_string(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    user_repo
+        .mark_federation_provisioned(tenant_id, federated.id)
+        .await
+        .unwrap();
+    for id in [user_id, federated.id] {
+        user_repo
+            .update(
+                tenant_id,
+                id,
+                UpdateUser {
+                    status: Some(UserStatus::Active),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let (endpoint, _shutdown) = start_test_server(
+        &db,
+        make_engine(&db),
+        user_repo.clone(),
+        auth_config.clone(),
+    )
+    .await;
+    let channel = Channel::from_shared(endpoint)
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
+    let mut client =
+        UserServiceClient::with_interceptor(channel, move |mut req: tonic::Request<()>| {
+            req.metadata_mut()
+                .insert("authorization", format!("Bearer {token}").parse().unwrap());
+            Ok(req)
+        });
+
+    let mut last = Vec::new();
+    for attempt in 0..auth_config.max_failed_login_attempts + 2 {
+        for name in ["auth-tester", "federated"] {
+            let answer = client
+                .validate_credentials(ValidateCredentialsRequest {
+                    tenant_id: tenant_id.to_string(),
+                    username_or_email: name.into(),
+                    password: "definitely-wrong-password".into(),
+                })
+                .await
+                .expect("the call succeeds")
+                .into_inner();
+            assert!(
+                !answer.valid && answer.user_id.is_empty(),
+                "{attempt} {name}"
+            );
+        }
+        let mut written = Vec::new();
+        for id in [user_id, federated.id] {
+            let row = user_repo.get_by_id(tenant_id, id).await.unwrap();
+            written.push(row.last_failed_login_at.expect("written"));
+        }
+        assert!(
+            last.iter().zip(&written).all(|(before, now)| now > before),
+            "attempt {attempt}: one write each"
+        );
+        last = written;
+    }
+
+    let locked = user_repo.get_by_id(tenant_id, user_id).await.unwrap();
+    assert!(axiam_auth::lockout::is_locked_out(&locked));
+    let row = user_repo.get_by_id(tenant_id, federated.id).await.unwrap();
+    assert!(row.locked_until.is_none());
+    assert_eq!(row.failed_login_attempts, 0);
+}
+
 // ---------------------------------------------------------------------------
 // T21.3 — invariant I3 on this transport
 // ---------------------------------------------------------------------------

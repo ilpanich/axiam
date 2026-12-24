@@ -437,6 +437,12 @@ pub trait UserRepository: Send + Sync {
     ///
     /// so the first lockout lasts `base_lockout_secs`, the next
     /// `base * multiplier`, and so on, capped at `max_lockout_secs`.
+    ///
+    /// An account without a password of its own (a federated sign-in created
+    /// it and no credential was set since) is neither counted nor locked
+    /// (S2-R1): nobody can guess a password that does not exist, and counting
+    /// let a stranger keep its owner out. The row is written all the same, so
+    /// the call costs what it costs for any other account.
     fn increment_failed_logins(
         &self,
         tenant_id: Uuid,
@@ -446,6 +452,21 @@ pub trait UserRepository: Send + Sync {
         backoff_multiplier: f64,
         max_lockout_secs: i64,
     ) -> impl Future<Output = AxiamResult<()>> + Send;
+
+    /// Write the row of a locked account that was just refused, without
+    /// counting the attempt or touching the lock (S2-R1).
+    ///
+    /// The refusal of a locked account costs what
+    /// [`Self::increment_failed_logins`] costs. Otherwise the accounts that
+    /// never lock would stand out, past the threshold, as the ones still
+    /// written to. The default does nothing, which is enough for a test double.
+    fn note_refused_login(
+        &self,
+        _tenant_id: Uuid,
+        _user_id: Uuid,
+    ) -> impl Future<Output = AxiamResult<()>> + Send {
+        async { Ok(()) }
+    }
 
     /// Admit a sign-in whose credential has just verified — **unless** the
     /// account is serving a lockout at this moment — and, when

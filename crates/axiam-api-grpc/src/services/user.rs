@@ -492,6 +492,16 @@ impl<U: UserRepository + 'static> UserService for UserServiceImpl<U> {
         // the account is already locked. Never a fallback to the local hash,
         // exactly as `AuthService::login` refuses one.
         let matched_user = found.as_ref().map(|user| user.id);
+        // Only the account a wrong password would have been counted for: one
+        // that is locked for its status or a directory account makes no write.
+        let counted_but_locked = found
+            .as_ref()
+            .filter(|user| {
+                axiam_auth::lockout::is_locked_out(user)
+                    && user.status == UserStatus::Active
+                    && !user.is_directory_account()
+            })
+            .cloned();
         let user = found.filter(|user| {
             !axiam_auth::lockout::is_locked_out(user)
                 && user.status == UserStatus::Active
@@ -550,6 +560,16 @@ impl<U: UserRepository + 'static> UserService for UserServiceImpl<U> {
             })
             .await
             .map_err(|e| Status::internal(format!("spawn_blocking join error: {e}")))?;
+            // S2-R1: a locked account costs the write a wrong password costs
+            // an unlocked one, so that an account that is never locked, having
+            // no password of its own, does not stand out past the threshold.
+            // The policy is read for the same reason. It counts nothing.
+            if let Some(user) = &counted_but_locked {
+                let _ = self.lockout_policy.policy_for(claims_tenant_id).await;
+                axiam_auth::lockout::note_refused_login(&self.user_repo, claims_tenant_id, user)
+                    .await
+                    .map_err(|e| Status::internal(e.to_string()))?;
+            }
             self.audit_credential_check(
                 claims_tenant_id,
                 caller_id,

@@ -1296,6 +1296,70 @@ async fn an_account_disabled_during_the_sign_in_gets_no_session() {
     }
 }
 
+/// S2-R1 — an account with a password of its own, which also signs in here:
+/// the sign-in clears its failed attempts, and never a lockout, not even one
+/// that starts while the session is being created.
+#[actix_web::test]
+async fn a_native_sign_in_clears_the_failures_of_an_account_with_a_password() {
+    use axiam_core::repository::UserRepository;
+    let f = setup().await;
+    let app = test_app!(f);
+    let app_client = native_client(&f, "ios-app").await;
+    let users = axiam_db::SurrealUserRepository::new(f.db.clone());
+    let sign_in = async |nonce: &str| {
+        let token = id_token(&f, nonce, "ada", json!({}));
+        let (status, body): (u16, Value) = token_endpoint!(
+            app,
+            f,
+            grant_body(&app_client, SLUG, &token, nonce, "openid")
+        );
+        (status, body)
+    };
+    let (status, body) = sign_in("nonce-1").await;
+    assert_eq!(status, 200, "{body}");
+    let user_id = users
+        .list(f.tenant_id, Pagination::default())
+        .await
+        .unwrap()
+        .items[0]
+        .id;
+    let failed = |hash: Option<&str>| axiam_core::models::user::UpdateUser {
+        password_hash: hash.map(Into::into),
+        failed_login_attempts: Some(4),
+        ..Default::default()
+    };
+    users
+        .update(f.tenant_id, user_id, failed(Some("$argon2id$set-later")))
+        .await
+        .unwrap();
+
+    let (status, body) = sign_in("nonce-2").await;
+    assert_eq!(status, 200, "{body}");
+    let row = users.get_by_id(f.tenant_id, user_id).await.unwrap();
+    assert_eq!(row.failed_login_attempts, 0);
+
+    users
+        .update(f.tenant_id, user_id, failed(None))
+        .await
+        .unwrap();
+    f.db.query(
+        "DEFINE EVENT locked_out ON TABLE session WHEN $event = 'CREATE' \
+         THEN (UPDATE type::record('user', $after.user_id) SET \
+             failed_login_attempts = 5, locked_until = time::now() + 1h)",
+    )
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+    let sessions = session_rows(&f).await;
+    let (status, body) = sign_in("nonce-3").await;
+    assert_generic_invalid_grant(status, &body, "locked out meanwhile");
+    assert_eq!(session_rows(&f).await, sessions);
+    let row = users.get_by_id(f.tenant_id, user_id).await.unwrap();
+    assert_eq!(row.failed_login_attempts, 5);
+    assert!(row.locked_until.is_some());
+}
+
 /// An allowing gate is consulted with the user the token signed in, and the
 /// sign-in proceeds exactly as without one.
 #[actix_web::test]

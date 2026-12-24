@@ -48,7 +48,11 @@ export const AUTHENTICATION_PAGES: DocPage[] = [
       },
       {
         type: "p",
-        text: "A running lockout stops every way in, not only the password: passkeys, a sign-in through an external provider, the token exchange and the native ID-token grant refuse the account too, without saying why. A provider sign-in does not clear the lock.",
+        text: "A running lockout stops every way in, not only the password: passkeys, a sign-in through an external provider, the token exchange and the native ID-token grant refuse the account too, without saying why. A provider sign-in does not clear a running lock; one that succeeds resets the failure counter.",
+      },
+      {
+        type: "p",
+        text: "Failures are counted only for an account that has a password. An account a provider sign-in created has none until one is set for it, so wrong guesses are refused with the same answer but lock nobody out. A directory account's password is its directory's, and is counted.",
       },
       {
         type: "note",

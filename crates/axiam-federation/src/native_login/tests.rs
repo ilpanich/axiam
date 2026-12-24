@@ -1082,6 +1082,9 @@ async fn a_locked_out_account_is_refused() {
             fx.tenant_id,
             first.user_id,
             UpdateUser {
+                // Only an account with a password of its own is ever locked
+                // for its failed attempts (S2-R1).
+                password_hash: Some("$argon2id$set-later".into()),
                 locked_until: Some(Some(chrono::Utc::now() + chrono::Duration::hours(1))),
                 ..Default::default()
             },

@@ -683,3 +683,22 @@ plan did not anticipate.
 > ([#1011](https://github.com/ilpanich/axiam/issues/1011)), H-080
 > ([#1013](https://github.com/ilpanich/axiam/issues/1013)), H-054, H-046; suites green. H-131 must also sign
 > the webhook event type: user event bodies do not carry it.
+
+> **S2c EXECUTED (2026-12-24).** H-138 `5e9f857` ([#1021](https://github.com/ilpanich/axiam/issues/1021)):
+> linking resolves an inherited SAML provider as sign-in does, at the start and again when the assertion
+> returns. H-155 follow-up `082e315` ([#1022](https://github.com/ilpanich/axiam/issues/1022),
+> [#1023](https://github.com/ilpanich/axiam/issues/1023)): switching a provider between a minted and a stored
+> secret needs a new `client_secret` (400), and URL and secret are one write (rewritten test:
+> `an_explicit_null_clears_the_apple_identifiers_as_a_pair`). H-144 follow-up `0666ebb`
+> ([#1024](https://github.com/ilpanich/axiam/issues/1024),
+> [#1025](https://github.com/ilpanich/axiam/issues/1025)): SCIM cannot change username or email of a locked or
+> reported account (409), nor can PUT /users reopen one. PC-1 `09b440a`: `user.pre_create` runs before every
+> just-in-time account (SAML, OIDC, Apple, OAuth2, native, token exchange, directory sign-in), then
+> `login.post_auth`, both before any write. `4031673`: a hanging test was a harness fault (wiremock's drop
+> blocks once tokio's cooperative budget is spent), not a product deadlock.
+> **After:** batch-end suites of eight crates and seven server binaries, 0 failed, 8 ignored (6 need Keycloak);
+> clippy, fmt and layering clean. **Residuals:** SCIM create and bootstrap do not ask `user.pre_create`;
+> `active:false` over SCIM turns a lock without a report into Inactive, after which identity can be written; a
+> SCIM password write on a locked account is not covered; creating a provider still takes two writes; a
+> `pre_create` mutation can set `metadata.provisioned_by`; `saml_metadata` finds only the tenant's own
+> providers; other test files keep the raw mock server. OpenAPI is regenerated at the contract bump.

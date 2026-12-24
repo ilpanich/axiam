@@ -1136,6 +1136,8 @@ SDK's obligation is to offer, not to obtain.
    connection negotiated, the SDK SHOULD expose it (as the `NamedGroup` name, e.g.
    `"X25519MLKEM768"`, `"x25519"`) for diagnostics — a debug accessor, a telemetry attribute
    (§19) or a log field. It is not a secret and is not wrapped in `Sensitive<T>`.
+   *(Contract 1.75, draft:)* where the SDK exposes it and the TLS library cannot name the hybrid group
+   that was negotiated, the SDK MUST report `"unknown"`, never a guessed or classical name.
 6. **Document the floor.** The SDK's README MUST state the minimum runtime and/or TLS library
    version from which each transport offers the hybrid group, and what happens below it: the
    handshake proceeds with classical key exchange, the capability query reports `false`, and
@@ -1149,7 +1151,9 @@ SDK's obligation is to offer, not to obtain.
    default order is `X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`, X25519, P-256,
    P-384, less whatever the library lacks. Where the library's API **replaces** the whole group list,
    the SDK keeps the library's other default classical groups, after these. A deployment-wide group
-   configuration that the SDK's list overrides is named in the README. Rule 1 stands: `X25519MLKEM768` is still a MUST and still
+   configuration that the SDK's list overrides is named in the README. A platform that fixes the order of
+   the classical groups itself (Go's `crypto/tls`) conforms when the hybrid groups come first and no
+   default classical group is lost; test 4 holds it to that, not to the classical order above. Rule 1 stands: `X25519MLKEM768` is still a MUST and still
    **first**, and X25519 is still offered. The SDK SHOULD NOT send a key share for either further
    group by default (they add about 1.2 and 1.7 KB to every `ClientHello`): a server that wants one
    asks for it with a `HelloRetryRequest`. The pure groups `MLKEM512`, `MLKEM768` and `MLKEM1024`
@@ -1192,7 +1196,9 @@ local TLS endpoint:
 
 1. **Hybrid-only server.** A server that accepts **only** `X25519MLKEM768`. Where the
    capability query reports `true` for the transport, the handshake succeeds (and, where rule 5
-   is implemented, the negotiated group reads `X25519MLKEM768`). Where it reports `false`, the
+   is implemented, the negotiated group reads `X25519MLKEM768`; *contract 1.75, draft:* where the
+   TLS library cannot name it, it reads `"unknown"`, and the test proves the offer from the
+   `supported_groups` of the captured `ClientHello` instead). Where it reports `false`, the
    handshake fails — which is what keeps the query honest.
 2. **X25519-only server.** A server that accepts only X25519. The handshake succeeds in every
    runtime (and, where rule 5 is implemented, reads `x25519`).
@@ -1617,7 +1623,9 @@ received body; from 1.69 none may — step 2.)*
    it MUST release that message's `nonce` **before** it sends the nack. Otherwise the redelivery is
    refused as `replay` and a genuine message is lost to one transient failure. It MUST NOT release
    the nonce after an ack, after a nack with `requeue: false`, or for a message refused at any
-   gate; and a delivery refused as `replay` never releases the nonce it repeated. The redelivered
+   gate. A handler failure answered by the consumer's own requeue is the **only** ground for a
+   release: when the handler succeeded and the acknowledgement then failed (a closed channel, a lost
+   connection), the nonce is kept, so that the redelivery does not run the handler twice; and a delivery refused as `replay` never releases the nonce it repeated. The redelivered
    copy passes every gate again, the freshness one included.
 
 A consumer that never requeues has nothing to release. A pluggable nonce store gains a release
@@ -1625,10 +1633,20 @@ operation that is **optional and backward compatible**: a store written before 1
 (or loads) and works without it. Where a caller-supplied store has none, or the release fails, the
 SDK still nacks, the redelivery is then **discarded as `replay`** and the message is not handled, and
 the SDK's README MUST say so. A broker redelivery the consumer did not ask for (a dropped connection before the ack) is
-not covered: the nonce stays recorded, as today. **Required tests:** a handler that fails
+not covered: the nonce stays recorded, as today.
+
+**The default store is not shared between queues (contract 1.75, draft, normative).** The nonce store
+an SDK uses when the caller supplies none MUST NOT let a consumer on one queue see a nonce recorded by
+a consumer on another: it is one store per consumer, or one keyed by the queue. A single process-wide
+set would make a second legitimate consumer refuse as `replay` the signed message the first one took,
+and the event would be lost. A store the caller supplies is shared as the caller chooses.
+
+**Required tests:** a handler that fails
 transiently once and then succeeds is called twice for one requeued message and the message is
 acked; the same body delivered again after that ack is refused as `replay`; a stale message followed
-by a fresh one with the same `nonce` is `stale`, then handled.
+by a fresh one with the same `nonce` is `stale`, then handled; a handler that succeeds while the ack
+fails is not run again for the redelivery; and two default consumers of one process on two queues
+both handle the same signed message, while each refuses it the second time.
 
 **Canonical reference vectors.** `crates/axiam-amqp/tests/fixtures/v2_reference_vectors.json`
 contains server-produced, byte-exact vectors (master key, derived subkey,
@@ -2218,6 +2236,15 @@ All SDKs that manage token state (access + refresh tokens) MUST implement a sing
    token alone and add the tenant to the key and add the tests.)
    This rule is about `oidc_refresh`; it does not change the §1 cookie-session `refresh`.
 
+8. **A cancelled caller does not take the guard with it (contract 1.75, draft, normative).** A caller
+   that is cancelled while it leads or waits for a refresh (a timeout, a closed connection, a cancelled
+   task or context) MUST NOT leave the guard or any lock of it held, and MUST NOT abort the shared
+   refresh or decide its outcome for the others: every other waiter still receives that one call's
+   outcome (rule 2), and a later caller gets a fresh refresh (6d). **Required test**, in every SDK
+   whose language can cancel a caller: with a refresh held on the wire, cancel first the caller that
+   started it and, in a second run, one waiter; then release the response. The other callers receive
+   its outcome, the wire-call count is 1, and a refresh requested afterwards completes.
+
 Per-language implementation guidance:
 | Language   | Mechanism                                                         |
 |------------|-------------------------------------------------------------------|
@@ -2351,6 +2378,9 @@ Per-framework expectations:
   the `scope` claim, which names what the *client* asked for, not what the user holds
   ([§11.2](#§112-semantics-normative-identical-in-all-sdks) rule 11). The granted scopes, where
   an SDK exposes them, are a separate member.
+- *(Contract 1.75, draft.)* A guard that asks the server for a decision asks about the request's
+  verified user, never about the application's own account
+  ([§11.2](#§112-semantics-normative-identical-in-all-sdks) rule 13).
 - The middleware MUST NOT cache session verification results longer than the token's remaining TTL.
 - The middleware MUST surface `AuthError` as HTTP 401 and `AuthzError` as HTTP 403 to the end-user with a standardized JSON error body.
 
@@ -2412,6 +2442,18 @@ maximum the contract documents for it (with `config_clamped`,
 [§19](#§19-telemetry-hooks-d5) rule 6). It is never used: `abs(now − t) > NaN` is false for every
 `t`, so the check it belongs to would accept anything. Where no maximum is documented, the value is
 refused.
+
+**Time claims (contract 1.75, draft, normative).** This binds `exp`, `nbf` and `iat` of every token an
+SDK judges, on this path or any other: the access token, the ID token, the logout token, the Security
+Event Token, the DPoP proof, and the `exp` of a permission entry (rule 14). Each such claim that is
+present and judged MUST be a finite JSON number with an integer value from 0 to 253402300799 (the end
+of the year 9999), checked on the raw payload **before** any conversion or arithmetic, because a
+library that multiplies by 1000 wraps a huge `nbf` into the past and admits the token. An integral
+`5.0` or `1e10` counts as an integer. Anything else (a string, `null`, NaN, a number that overflows, a
+fraction, a negative or a larger number) is that path's ordinary typed refusal. Which claims a path
+requires is unchanged. **Required test**, per verifier the SDK ships: an otherwise valid token whose
+time claim is a string, `-1`, `1.5`, `253402300800` or `1e400` is refused, for each of these claims
+that path reads, and the same claim written as an integral `n.0` is judged as `n`.
 
 **Rule 9 — sender-constrained tokens (contract 1.15; extended for DPoP in
 contract 1.16. RFC 8705 §3 / RFC 9449 §6 / RFC 7800).**
@@ -2688,7 +2730,7 @@ an RPT wherever a token stands for its user, REST and gRPC alike
 3. **The opt-in, by name.** `accept_permission_tokens`, a boolean, `false` by default, is for a
    service that is itself a **UMA resource server**. With it set, the guard admits an RPT only when
    the claim is **well-formed**: an array whose every entry is an object with a `resource_id` (a UUID
-   string), `resource_scopes` (an array of strings) and `exp` (an integer, seconds since the epoch).
+   string), `resource_scopes` (an array of strings) and `exp` (seconds since the epoch, under "Time claims" above).
    Anything else, `null` included, is still `401`: opting in accepts permission tokens, not
    unreadable ones. The empty array is well-formed and grants nothing. Ordinary tokens are admitted
    as before.
@@ -3219,6 +3261,24 @@ the Ktor `requireScope(...)`, **Swift** `requireScope(_:)`, **C++** `require_sco
    not list, for another resource, for an entry whose `exp` has passed and for an RPT with `[]` it is
    `403` with **zero** check requests; `require_role` and `require_scope` are `403` for an RPT whose
    payload also carries matching `roles` and `scope` claims.
+
+13. **The question is about the request's user (contract 1.75, draft, normative).** This binds every
+   guard, gate, voter or helper the SDK ships that asks the server for a decision on behalf of a
+   request, framework adapters (a Laravel gate, a Symfony voter) included:
+   - it sends the verified user's id as `subject_id`, and never asks about the application's own
+     account in that user's place;
+   - with no user id (no verified identity, or one without an id) it refuses **without a call**;
+   - an adapter asked about **another, explicitly named** user asks about that user or refuses without
+     a call. It MUST NOT answer with the request user's decision.
+
+   The application's account needs `authz:check_as` to ask about anyone but itself, and the SDK's
+   documentation says so. Only REST can name another subject (rule 9: gRPC has no cross-subject
+   form), so a helper whose client holds the application's own credential asks over REST; it MUST NOT
+   drop `subject_id` to make a gRPC call succeed.
+
+   **Required tests**, per adapter: the check request carries the verified user's id; with no user id
+   there is no request and the answer is a refusal; asked about a second named user, the request
+   carries that user's id, or there is none and the answer is a refusal.
 
 ---
 
@@ -3963,7 +4023,7 @@ NOT split them across two hosts.
 ### §12.4 ID-token validation checklist (normative for `oidc_exchange`)
 
 Validation reuses each SDK's existing JWKS verifier (the one the §10 middleware uses — extend
-it, never fork it) and follows OIDC Core §3.1.3.7. All seven requirements below MUST be
+it, never fork it) and follows OIDC Core §3.1.3.7. All eight requirements below (seven before contract 1.75) MUST be
 enforced before `oidc_exchange` returns, and every SDK MUST carry one failing test per
 requirement:
 
@@ -4110,14 +4170,15 @@ requirement:
    MUST NOT be configurable above that bound (a larger configured value MUST be clamped down,
    not rejected). *(Contract 1.75, draft:)* a value that is not finite follows
    [§10.1](#§101-minimum-local-verification-set-normative), "A tolerance that is not finite",
-   which also allows refusing it. Clarified in contract 1.5: `exp` and `iat` are both treated as **required** —
+   which also allows refusing it. *(Contract 1.75, draft:)* `exp`, `nbf` and `iat` are first
+   checked as [§10.1](#§101-minimum-local-verification-set-normative), "Time claims", says, and a refusal reports `token_expired`. Clarified in contract 1.5: `exp` and `iat` are both treated as **required** —
    an ID token missing either is rejected — and every failure of this rule reports the single
    reason code `token_expired`, per the closed-vocabulary note in
    [§12.3](#§123-cross-cutting-rules-normative-identical-in-all-sdks) rule 3.
 6. **Nonce.** The `nonce` claim MUST be present and MUST equal, by constant-time comparison,
    the nonce the caller received from `oidc_begin` and passed into `oidc_exchange`. This is
    mandatory for `oidc_exchange` — the helper always requests the `openid` scope, so the server
-   always issues a `nonce`. For `oidc_refresh` and `login_client_credentials`, rules 1–5 and 7
+   always issues a `nonce`. For `oidc_refresh` and `login_client_credentials`, rules 1–5, 7 and 8
    apply to any `id_token` present and rule 6 is skipped (OIDC Core §12.2 does not require a
    `nonce` in a refresh-issued ID token).
 7. **All-or-nothing failure.** On failure of *any* rule above, the SDK MUST raise `AuthError`
@@ -4126,6 +4187,11 @@ requirement:
    from the same response MUST NOT be returned to the caller, adopted as the client's
    credential, or written to any store. There is no partial success, and no "validation
    disabled" or "skip ID-token checks" option may exist on any public API.
+8. **Subject (contract 1.75, draft).** `sub` MUST be present and MUST be a non-empty JSON string. A
+   missing `sub`, a non-string one and `""` are refused with `invalid_signature` (the catch-all of
+   [§12.3](#§123-cross-cutting-rules-normative-identical-in-all-sdks) rule 3), and rule 7 applies to
+   this refusal too. It applies to any ID token the SDK validates. **Required test:** each of the three
+   shapes, otherwise valid, yields no token set.
 
 [§12.4](#§124-id-token-validation-checklist-normative-for-oidc_exchange) does not apply to
 `sso_start`/`sso_complete`: the federation flow returns the session as `Set-Cookie` and no ID
@@ -4275,9 +4341,12 @@ below is required, and each exists because skipping it has a name:
    presence is the documented signature of an ID token being replayed. Reject,
    do not ignore.
 5. **At least one of `sid` and `sub` MUST be present.** A token naming neither
-   identifies nothing.
+   identifies nothing. *(Contract 1.75, draft:)* each of the two that is present MUST be a non-empty
+   JSON string; a token with `""` or a non-string in either is refused, even when the other is good.
+   **Required test:** `sub: ""`, and `sid: 7` beside a good `sub`, are each refused.
 6. **`exp` MUST be in the future** and `iat` recent (AXIAM issues a 120 s
-   lifetime); an SDK SHOULD apply the same freshness tolerance as §13.
+   lifetime); an SDK SHOULD apply the same freshness tolerance as §13. *(Contract 1.75, draft:)* both
+   are first checked as [§10.1](#§101-minimum-local-verification-set-normative), "Time claims", says.
 7. **`jti` MUST be surfaced so the RP can dedup.** Delivery is at-least-once
    with retry, so a valid token legitimately arrives twice; the SDK MUST NOT
    dedup internally (it has no durable store and would silently drop a real
@@ -4463,6 +4532,16 @@ rule 1 is the same discipline for the relying party.
      directly in the entry, are not redirected to at the callback; `/dashboard?tab=1` is
      redirected to; with a predicate accepting `https://app.example/x`, that value is
      redirected to and `https://evil.example/x` still is not.
+
+5. **The tenant of the exchange (contract 1.75, draft, normative).** The callback's code exchange
+   carries the tenant ([§12.3](#§123-cross-cutting-rules-normative-identical-in-all-sdks) rule 4),
+   and an application that never signed in has none to resolve. Each packaged handler takes an
+   **optional tenant id** and, without it, uses the client's configured tenant when that is a UUID.
+   With neither, it fails with a configuration error that names the setting to fill in. It MUST fail
+   **before the user is sent to sign in** wherever the SDK can know it there (when the login route is
+   built, or on its first request before the redirect). **Required test:** a slug-configured client
+   with no tenant id gets that error and no redirect (a callback handler shipped on its own: no token
+   request); with the option set, the token request carries it as `tenant_id`.
 
 This section obliges the seven SDKs that ship login glue — TypeScript, Python, Java, Kotlin, C#,
 PHP and Go (Go's `middleware.OidcLoginHandler` and `OidcCallbackHandler`; as of contract 1.72
@@ -6018,7 +6097,15 @@ recorded here until one exists.
   (§10.1); the nonce store's release operation is optional (§8); the SDK keeps the other classical
   groups, and offers `prefer_strongest_kex` only where every hybrid transport honours it (§6.2
   rules 7 and 8); the `source: "group"` test is for user-side reconcilers, and a binding on a
-  resource not yet created matches no assignment (§27.6.1, §27.9). **Sections changed:** §5.2.2 (`tenant_name`), §5.2.3 (one
+  resource not yet created matches no assignment (§27.6.1, §27.9). **Added after the SDK reviews,
+  same draft:** time claims are bounded integers checked before any arithmetic (§10.1 "Time claims");
+  an ID token's `sub`, and a logout token's `sub` and `sid` where present, are non-empty strings
+  (§12.4 rule 8, §12.7.3); two manifest specs with one natural name are refused (§27.6.1 item 4); a
+  nonce survives a failed acknowledgement, and the default nonce store is per queue (§8); an
+  unnameable hybrid group reads `unknown`, and a fixed classical order conforms (§6.2); guards and
+  helpers ask about the request's user (§10, §11.2 rule 13); packaged callback handlers carry the
+  tenant (§12.8 rule 5); a cancelled caller does not hold the refresh guard (§9 rule 8). Also changed
+  by these: §9, §10, §12.7.3, §12.8. **Sections changed:** §5.2.2 (`tenant_name`), §5.2.3 (one
   `tenant_scope` per assignment), §6.2 ("Why the client decides" corrected, rules 4, 7 and 8, naming
   map, tests 4–5, second posture table), §8 (rule 1; the v2 nonce rule; the tenant of an audit
   event), §10.1 (rules 1, 6, 13 and 14; "Rule 6 at start-up"; "Rule 14"; negative tests;
@@ -7750,7 +7837,7 @@ success:
 | 4 | The `jwk` carries **no private key material** (`d`, `p`, `q`, `dp`, `dq`, `qi`, `oth`, `k`) — reject if it does | RFC 9449 §4.3. Many JWK libraries silently drop these when parsing into a public-key type, so the check MUST be made against the raw header JSON |
 | 5 | `htm` equals the request method | |
 | 6 | `htu` equals the request URI **with query and fragment removed**, compared without further normalisation | A normalising comparison is where two unequal URIs become equal |
-| 7 | `iat` is within a small window of now, in **both** directions (RECOMMENDED 60 s, a named constant) | *(Contract 1.75, draft:)* where a caller can set the window, a value that is not finite follows [§10.1](#§101-minimum-local-verification-set-normative), "A tolerance that is not finite" |
+| 7 | `iat` is within a small window of now, in **both** directions (RECOMMENDED 60 s, a named constant) | *(Contract 1.75, draft:)* `iat` is first checked as [§10.1](#§101-minimum-local-verification-set-normative), "Time claims", says. Where a caller can set the window, a value that is not finite follows [§10.1](#§101-minimum-local-verification-set-normative), "A tolerance that is not finite" |
 | 8 | `jti` is present, non-empty, and **single-use within that window** | Freshness bounds the window; the `jti` guard is what makes the window unusable. An SDK that cannot store `jti` MUST document that it does not prevent replay within the freshness window |
 | 9 | `ath` equals the base64url-unpadded SHA-256 of the access token | Without it, a proof captured on one request can be re-aimed at another token held by the same key |
 | 10 | The `jkt` (RFC 7638 thumbprint of the `jwk`) equals the token's `cnf.jkt` | This is the step that ties the proof to the token; the other nine are what make the proof mean anything |
@@ -11042,6 +11129,13 @@ was an `Update`.)*
   that may manage them. A service-account caller may manage the first and not the
   second (§27.13, S-9), and meets `401` at the first `users` action.
 
+**4. One natural name, one spec (contract 1.75, draft, normative).** Two specs of one kind with the
+same natural name and different manifest keys (two `users` with one `username`, two `groups`, `roles`
+or `service_accounts` with one `name`) describe one object twice. Because the scopes a manifest lists
+for a subject and role are complete (above), each would remove what the other lists. `plan`, and so
+`apply`, MUST refuse such a manifest **before any request**, with rule 2's client-side error, naming
+the natural name and both keys.
+
 #### §27.6.2 The `network` namespace in a manifest (contract 1.62)
 
 **Requirement level: SHOULD, like the manifest itself, of every SDK that ships §27.6.** `network`
@@ -11354,6 +11448,9 @@ addition, alongside rule 6's idempotence test, which covers all three:
   still returned when a later action of the same `apply` fails. A second `apply` is
   `NoChange` and issues no `rotate-secret` request.
 - Two existing service accounts with a stated `name` make `plan` fail before any write.
+- *(Contract 1.75, draft, §27.6.1 item 4.)* Two specs with different keys and one `username`, one
+  group `name`, one role `name` or one service-account `name` are each rejected with zero wire calls,
+  and the error names both keys.
 
 **Manifest, one role on several scopes (contract 1.75, draft, §27.6.1)** — required of an SDK that
 implements role bindings, for **each** subject kind it binds, alongside rule 6's idempotence test:
@@ -11801,7 +11898,8 @@ listed beside `bearer`. The registry does not carry it. §1's `check_access` and
    subject can appear several times under a role, and a role several times under a subject, told
    apart by `resource_id`. An `unassign_from_*` removes the one assignment it names, and without a
    `resource_id` it removes the tenant-wide one only. It answers `204` even when nothing matched, so
-   a caller that means a scoped assignment MUST name its resource.)*
+   a caller that means a scoped assignment MUST name its resource.)* *(Contract 1.75, draft:)* for the
+   same reason a manifest may not name one subject or role in two specs (§27.6.1 item 4).
 
 ### §27.14 Cross-SDK conformance review (contract 1.52)
 
@@ -14600,7 +14698,9 @@ and both perform I/O only to fetch the JWKS and, for `poll`, to call the poll en
 6. `iss` equal to the configured issuer, exactly [`invalid_issuer`];
 7. `aud` equal to the configured audience, or an array containing it [`invalid_audience`];
 8. no `exp` and no `sub`; `jti`, `iat`, `sub_id` present; `events` exactly one member; *(contract
-   1.75, draft)* `iat` a finite number inside the two-sided range below [`invalid_request`];
+   1.75, draft)* `iat` a time claim as [§10.1](#§101-minimum-local-verification-set-normative), "Time
+   claims", says, inside the
+   two-sided range below [`invalid_request`];
 9. a `jti` not seen before within the helper's replay window — default **seven days**, the
    transmitter's buffer retention, configurable but never below it — kept in a pluggable store
    (in-memory by default) [`replayed`]. The `jti` is recorded only after steps 1–8 passed.
@@ -16987,6 +17087,7 @@ in its §38.6 row. (f)–(i) change no SDK code.
 change until the version is published, and no SDK states conformance to 1.75 before then. Sources:
 [`claude_dev/security-next-round-plan.md`](../claude_dev/security-next-round-plan.md) and
 [`claude_dev/security-audit-2026-12-16-hardening-triage.md`](../claude_dev/security-audit-2026-12-16-hardening-triage.md).
+Clauses (o) to (v) come from two independent reviews of the SDK ports.
 
 "Does nothing" answers one question for every clause: is an SDK that implements the 1.74 text and
 changes nothing still **correct** against a 1.75 server?
@@ -17007,8 +17108,17 @@ changes nothing still **correct** against a 1.75 server?
 | (l) Guards refuse a UMA permission token unless opted in with `accept_permission_tokens`; what each §11 helper does with one | §10.1 rule 14, §10.3, §11.2 rule 12, §20.4, §20.7, §28.6 | normative | all eleven (**breaking** for a UMA resource server that presents RPTs to its guard; it sets the opt-in) | works, and admits a permission token as its user's sign-in for the token's life (at most 300 s) |
 | (m) Directory: a user-writable `external_id` is a `400`; the links of a vanished account are deleted (H-083, H-135) | §30.2, §30.3 rules 11–12 | normative for the server; an SDK documents rule 11 | none beyond that sentence | correct: the `400` is already mapped by §30.4 |
 | (n) A caller-supplied tolerance that is not finite is refused or clamped, never used | §10.1 "A tolerance that is not finite", §8, §12.4 rule 5, §13.3 rule 5, §21.7.2 row 7, §22.2, §32.7 step 8 | normative | every SDK that lets a caller set such a value | correct while no caller passes NaN or an infinity; **wrong otherwise**: the check can accept anything |
+| (o) `exp`, `nbf` and `iat` are integer-valued numbers from 0 to 253402300799, checked on the raw payload before any conversion | §10.1 "Time claims" and rule 14, §12.4 rule 5, §12.7.3 rule 6, §21.7.2 row 7, §32.7 step 8 | normative | all eleven | correct for every token AXIAM mints; **wrong otherwise** where a huge value wraps: a token not yet valid is admitted |
+| (p) `sub` of an ID token is a non-empty string; `sub` and `sid` of a logout token too, where present | §12.4 rule 8, §12.7.3 rule 5 | normative | all eleven (the logout half: every SDK that ships `verify_logout_token`) | correct for every token AXIAM mints |
+| (q) Two manifest specs of one kind with one natural name are refused before any request | §27.6.1 item 4, §27.9, §27.13 S-10 rule 4 | normative | all eleven | each spec removes what the other lists, on every `apply` |
+| (r) A nonce is released only on the consumer's own requeue after a handler failure; the default nonce store is not shared between queues | §8 v2 | normative | the AMQP SDKs | **wrong** with a process-wide default store: a second consumer on another queue loses the event |
+| (s) An unnameable negotiated hybrid group reads `unknown`; a platform that fixes the classical order conforms | §6.2 rules 5 and 7, test 1 | normative where rule 5 is implemented | all eleven | correct |
+| (t) A guard, gate, voter or helper asks about the request's verified user, never the application's account | §10, §11.2 rule 13 | normative | every SDK that ships such a helper or adapter | **wrong** where it asks about its own account: every user passes what that account may do |
+| (u) A packaged callback handler knows its tenant, or fails before sign-in | §12.8 rule 5 | normative | the SDKs that ship login glue | sign-in fails at the callback for an application that never signed in |
+| (v) A cancelled caller never leaves the refresh guard held; the other waiters receive the outcome | §9 rule 8 | normative | all eleven, where a caller can be cancelled | correct unless its guard is held by a caller; **wrong otherwise**: later refreshes hang |
 
-(b), (l) and (a) are the three that change what an existing application sees. (b) is a start-up error
+(b), (l) and (a) are the three that most change what an existing application sees; (o), (p), (q) and
+(u) add refusals only of input that was already defective. (b) is a start-up error
 with the fix in its message. (l) is a `401` for a token that was admitted before, and concerns only
 services whose callers present RPTs. (a) removes, on `apply`, an assignment made by hand beside one the manifest names
 for the same subject and role; the release notes of each SDK MUST say so and SHOULD tell the reader to

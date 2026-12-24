@@ -43,19 +43,21 @@ use axiam_core::models::directory_sync::{
     AUDIT_GROUPS_MAPPED, AUDIT_SYNC_ATTRIBUTE_SKIPPED, AUDIT_SYNC_RUN, AUDIT_SYNC_SAFETY_VALVE,
     AUDIT_SYNC_USER_SKIPPED, DirectorySyncResult, DirectorySyncState,
 };
+use axiam_core::models::federation::CreateFederationLink;
 use axiam_core::models::group::CreateGroup;
 use axiam_core::models::oauth2_client::CreateRefreshToken;
 use axiam_core::models::session::CreateSession;
 use axiam_core::models::user::{CreateDirectoryAccount, CreateUser, UpdateUser, User, UserStatus};
 use axiam_core::repository::{
     AccountLockReportRepository, AuditLogFilter, AuditLogRepository, DirectoryConfigRepository,
-    DirectorySyncStateRepository, GroupRepository, Pagination, RefreshTokenRepository,
-    SessionRepository, UserRepository,
+    DirectorySyncStateRepository, FederationLinkRepository, GroupRepository, Pagination,
+    RefreshTokenRepository, SessionRepository, UserRepository,
 };
 use axiam_db::repository::{
     SurrealAccountLockReportRepository, SurrealAuditLogRepository,
-    SurrealDirectoryConfigRepository, SurrealDirectorySyncStateRepository, SurrealGroupRepository,
-    SurrealRefreshTokenRepository, SurrealSessionRepository, SurrealUserRepository,
+    SurrealDirectoryConfigRepository, SurrealDirectorySyncStateRepository,
+    SurrealFederationLinkRepository, SurrealGroupRepository, SurrealRefreshTokenRepository,
+    SurrealSessionRepository, SurrealUserRepository,
 };
 use axiam_directory::config::validate;
 use axiam_directory::sync::{DirectorySync, RunKind, SyncError, SyncLimits, SyncSummary};
@@ -130,6 +132,7 @@ struct Harness {
     sessions: SurrealSessionRepository<Db>,
     refresh: SurrealRefreshTokenRepository<Db>,
     states: SurrealDirectorySyncStateRepository<Db>,
+    links: SurrealFederationLinkRepository<Db>,
     lock_reports: SurrealAccountLockReportRepository<Db>,
     config_repo: ConfigRepo,
     sync: Sync,
@@ -321,6 +324,7 @@ async fn build(setup: Setup) -> Harness {
         sessions,
         refresh,
         states,
+        links: SurrealFederationLinkRepository::new(db.clone()),
         lock_reports: SurrealAccountLockReportRepository::new(db.clone()),
         config_repo,
         sync,
@@ -459,6 +463,28 @@ impl Harness {
         state.last_attempt_at = Some(Utc::now() - Age::hours(2));
         state.full_required = true;
         self.states.save(&state).await.unwrap();
+    }
+
+    /// Link a provider identity to `user_id`, as "link an identity" does.
+    async fn link(&self, user_id: Uuid) {
+        self.links
+            .create(CreateFederationLink {
+                tenant_id: self.tenant_id,
+                user_id,
+                federation_config_id: Uuid::new_v4(),
+                external_subject: format!("sub-{user_id}"),
+                external_email: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    async fn link_count(&self, user_id: Uuid) -> usize {
+        self.links
+            .get_by_user_id(self.tenant_id, user_id)
+            .await
+            .unwrap()
+            .len()
     }
 
     /// A state that makes the next run an incremental one from `watermark`.
@@ -1806,6 +1832,129 @@ async fn an_empty_directory_does_not_disable_the_tenant() {
     ));
     for id in ids {
         assert_eq!(h.status(id).await, UserStatus::Active);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Federation links (H-135)
+// ---------------------------------------------------------------------------
+
+/// A vanished entry suspends the links with the account; the next full run,
+/// which finds the entry still gone, deletes them.
+#[tokio::test]
+async fn the_links_of_a_vanished_account_are_deleted_by_the_next_full_run() {
+    let h = build(Setup::open_ldap(vec![bob()])).await;
+    let alice_id = h.account("alice", ALICE_UUID).await;
+    let bob_id = h.account("bob", BOB_UUID).await;
+    h.link(alice_id).await;
+    h.link(bob_id).await;
+
+    h.run_one().await;
+    assert_eq!(h.status(alice_id).await, UserStatus::Inactive);
+    assert_eq!(h.link_count(alice_id).await, 1, "suspended, not yet gone");
+
+    h.age_full().await;
+    h.run_one().await;
+    assert_eq!(h.link_count(alice_id).await, 0);
+    assert_eq!(h.link_count(bob_id).await, 1);
+}
+
+/// A disable, by the directory or by an administrator, keeps the links: a
+/// re-enabled account has them back.
+#[tokio::test]
+async fn a_disabled_account_keeps_its_links() {
+    let h = build(Setup::open_ldap(vec![
+        alice().with_values("pwdAccountLockedTime", &["000001010000Z"]),
+        bob(),
+    ]))
+    .await;
+    let alice_id = h.account("alice", ALICE_UUID).await;
+    let bob_id = h.account("bob", BOB_UUID).await;
+    h.link(alice_id).await;
+    h.link(bob_id).await;
+    h.set_status(bob_id, UserStatus::Inactive).await;
+
+    h.run_one().await;
+    h.age_full().await;
+    h.run_one().await;
+    assert_eq!(h.status(alice_id).await, UserStatus::Inactive);
+    assert_eq!(h.status(bob_id).await, UserStatus::Inactive);
+    assert_eq!(h.link_count(alice_id).await, 1);
+    assert_eq!(h.link_count(bob_id).await, 1);
+
+    // The entry was gone for one run and is back: nothing was lost.
+    h.server.set_entries(vec![bob()]);
+    h.set_status(alice_id, UserStatus::Active).await;
+    h.age_full().await;
+    h.run_one().await;
+    h.server.set_entries(vec![alice(), bob()]);
+    h.set_status(alice_id, UserStatus::Active).await;
+    h.age_full().await;
+    h.run_one().await;
+    assert_eq!(h.status(alice_id).await, UserStatus::Active);
+    assert_eq!(h.link_count(alice_id).await, 1);
+}
+
+/// The deletion decides on the stored row: an account that is live again, or
+/// that carries another marker by then, keeps its links.
+#[tokio::test]
+async fn the_deletion_itself_refuses_a_live_or_relinked_account() {
+    let h = build(Setup::open_ldap(vec![bob()])).await;
+    let alice_id = h.account("alice", ALICE_UUID).await;
+    h.link(alice_id).await;
+    let delete = |marker: &'static str| {
+        h.users
+            .delete_links_of_vanished_directory_account(h.tenant_id, alice_id, marker)
+    };
+    assert_eq!(delete(ALICE_UUID).await.unwrap(), 0, "active");
+    h.set_status(alice_id, UserStatus::Inactive).await;
+    assert_eq!(delete(BOB_UUID).await.unwrap(), 0, "another entry");
+    assert_eq!(h.link_count(alice_id).await, 1);
+    assert_eq!(delete(ALICE_UUID).await.unwrap(), 1);
+    assert_eq!(h.link_count(alice_id).await, 0);
+}
+
+/// A wrong base DN answers "not found" for everyone. With nobody present there
+/// is no evidence that anyone left, however small the tenant.
+#[tokio::test]
+async fn a_run_that_finds_nobody_deletes_no_link() {
+    let h = build(Setup::open_ldap(vec![])).await;
+    let alice_id = h.account("alice", ALICE_UUID).await;
+    h.link(alice_id).await;
+    for _ in 0..3 {
+        h.run_one().await;
+        h.age_full().await;
+    }
+    assert_eq!(h.status(alice_id).await, UserStatus::Inactive);
+    assert_eq!(h.link_count(alice_id).await, 1);
+}
+
+/// The safety valve covers the links too, on its own thresholds: too many of
+/// them at once are kept, and the rest of the run is applied.
+#[tokio::test]
+async fn the_valve_keeps_the_links_when_too_many_would_go() {
+    let h = build(Setup::open_ldap(vec![bob()])).await;
+    let bob_id = h.account("bob", BOB_UUID).await;
+    let carol_id = h.account("carol", CAROL_UUID).await;
+    let mut gone = Vec::new();
+    for i in 0..5 {
+        let id = h
+            .account(
+                &format!("u{i}"),
+                &format!("00000000-0000-4000-8000-0000000005{i:02}"),
+            )
+            .await;
+        h.link(id).await;
+        h.set_status(id, UserStatus::Inactive).await;
+        gone.push(id);
+    }
+
+    let report = h.run_one().await;
+    assert_eq!(report.deactivated_vanished, 1, "carol is still handled");
+    assert_eq!(h.status(carol_id).await, UserStatus::Inactive);
+    assert_eq!(h.status(bob_id).await, UserStatus::Active);
+    for id in gone {
+        assert_eq!(h.link_count(id).await, 1);
     }
 }
 

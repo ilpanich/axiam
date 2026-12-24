@@ -36,6 +36,13 @@
 //!   On an account that is `Locked`, or has an open account-lock report, the
 //!   username and the email are left alone too, and that is audited (H-144): an
 //!   address the owner had restored must not come back from an entry.
+//! * An account that was **already `Inactive`** when a full run finds its entry
+//!   gone loses its federation links (H-135). A disabled account keeps them:
+//!   `account_may_act` refuses a sign-in through a link while the account is
+//!   `Inactive`, and re-enabling it is enough. So links go one full run after
+//!   the deactivation at the earliest, never when the run found no entry at
+//!   all, and never when they and the deactivations together exceed the safety
+//!   valve's thresholds.
 //! * **Nothing else.** The job never re-enables an account, never creates one
 //!   and never links one by name (D-28): an `Inactive` account whose entry is
 //!   present and enabled is **reported** — once — as needing an administrator.
@@ -85,9 +92,9 @@ use axiam_core::models::directory::{
 };
 use axiam_core::models::directory_profile::CleanedAttributes;
 use axiam_core::models::directory_sync::{
-    AUDIT_ACCOUNT_DEACTIVATED, AUDIT_ACCOUNT_REAPPEARED, AUDIT_ACCOUNT_UPDATED,
-    AUDIT_GROUPS_MAPPED, AUDIT_SYNC_ATTRIBUTE_SKIPPED, AUDIT_SYNC_RUN, AUDIT_SYNC_SAFETY_VALVE,
-    AUDIT_SYNC_USER_SKIPPED, DirectorySyncResult, DirectorySyncState,
+    AUDIT_ACCOUNT_DEACTIVATED, AUDIT_ACCOUNT_LINKS_DELETED, AUDIT_ACCOUNT_REAPPEARED,
+    AUDIT_ACCOUNT_UPDATED, AUDIT_GROUPS_MAPPED, AUDIT_SYNC_ATTRIBUTE_SKIPPED, AUDIT_SYNC_RUN,
+    AUDIT_SYNC_SAFETY_VALVE, AUDIT_SYNC_USER_SKIPPED, DirectorySyncResult, DirectorySyncState,
 };
 use axiam_core::models::ssf::SsfSystemAccountSink;
 use axiam_core::models::user::{UpdateUser, User, UserStatus};
@@ -239,6 +246,12 @@ pub struct TenantReport {
     pub attributes_skipped: usize,
     /// Accounts whose group memberships changed.
     pub memberships_changed: usize,
+    /// `Inactive` accounts whose federation links were deleted because their
+    /// entry is gone.
+    pub accounts_unlinked: usize,
+    /// Such accounts whose links were kept: the run found no entry at all, or
+    /// the safety valve's thresholds were exceeded.
+    pub link_deletions_withheld: usize,
     /// Accounts left as they were because the run could not decide or write for
     /// them (an ambiguous or unaskable identifier, a failed mapping or write).
     pub accounts_skipped: usize,
@@ -259,6 +272,8 @@ impl TenantReport {
             attributes_updated: 0,
             attributes_skipped: 0,
             memberships_changed: 0,
+            accounts_unlinked: 0,
+            link_deletions_withheld: 0,
             accounts_skipped: 0,
             bound_hit: false,
         }
@@ -271,6 +286,7 @@ impl TenantReport {
             + self.deactivated_disabled
             + self.attributes_updated
             + self.memberships_changed
+            + self.accounts_unlinked
     }
 }
 
@@ -342,8 +358,11 @@ impl Reason {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Decision {
     /// Nothing: a tombstone, or an `Inactive` account the directory agrees is
-    /// gone or disabled.
+    /// disabled.
     Ignore,
+    /// It was `Inactive` before this run and its entry is gone: delete its
+    /// federation links (H-135). The status is not touched.
+    DeleteLinks,
     /// Set it `Inactive`.
     Deactivate(Reason),
     /// It is `Inactive` and its entry is present and enabled: say so, once.
@@ -360,7 +379,8 @@ fn decide(status: &UserStatus, verdict: &Verdict) -> Decision {
         UserStatus::Deleted | UserStatus::Anonymized => Decision::Ignore,
         UserStatus::Inactive => match verdict {
             Verdict::Present(entry) if !entry.disabled => Decision::Reappeared,
-            _ => Decision::Ignore,
+            Verdict::Present(_) => Decision::Ignore,
+            Verdict::Vanished => Decision::DeleteLinks,
         },
         UserStatus::Active | UserStatus::PendingVerification | UserStatus::Locked => {
             match verdict {
@@ -734,6 +754,50 @@ where
             });
         }
 
+        // H-135: accounts that were already `Inactive` and whose entry is gone
+        // lose their federation links. Counted on top of the deactivations and
+        // held to the same thresholds, and withheld when the run found nobody:
+        // an answer of "not there" for everyone is what a wrong `base_dn`
+        // gives, and the valve's floor lets a small tenant through.
+        let gone: Vec<Uuid> = plan
+            .items
+            .iter()
+            .filter(|(user, verdict)| decide(&user.status, verdict) == Decision::DeleteLinks)
+            .map(|(user, _)| user.id)
+            .collect();
+        let linked: HashSet<Uuid> = if gone.is_empty() {
+            HashSet::new()
+        } else {
+            self.users
+                .users_with_federation_links(tenant_id, &gone)
+                .await
+                .map_err(store)?
+                .into_iter()
+                .collect()
+        };
+        let anyone_present = plan
+            .items
+            .iter()
+            .any(|(_, verdict)| matches!(verdict, Verdict::Present(_)));
+        let delete_links = anyone_present
+            && !valve_trips(
+                would_deactivate + linked.len(),
+                plan.directory_accounts,
+                &self.limits,
+            );
+        if !delete_links && !linked.is_empty() {
+            report.link_deletions_withheld = linked.len();
+            tracing::warn!(
+                target: "axiam::directory",
+                %tenant_id,
+                accounts = linked.len(),
+                directory_accounts = plan.directory_accounts,
+                anyone_present,
+                "the federation links of inactive accounts whose entry is gone were kept: the \
+                 run found no entry at all, or too many accounts would lose theirs at once"
+            );
+        }
+
         // Phase 2: write. Each account is handled on its own; a failure skips
         // that account only.
         let mut reports = Reports {
@@ -759,6 +823,9 @@ where
                 &mut report,
             )
             .await;
+            if delete_links && linked.contains(&user.id) {
+                self.delete_links(tenant_id, user, &mut report).await;
+            }
         }
         report.accounts_skipped += plan.undecided.len();
 
@@ -806,11 +873,56 @@ where
                 "attributes_updated": report.attributes_updated,
                 "attributes_skipped": report.attributes_skipped,
                 "memberships_changed": report.memberships_changed,
+                "accounts_unlinked": report.accounts_unlinked,
+                "link_deletions_withheld": report.link_deletions_withheld,
                 "accounts_skipped": report.accounts_skipped,
             }),
         )
         .await;
         Ok(report)
+    }
+
+    /// Delete the federation links of an account whose entry is gone (H-135).
+    /// The repository decides again, in its transaction, that the account is
+    /// still `Inactive` and still carries the marker that was looked up.
+    async fn delete_links(&self, tenant_id: Uuid, user: &User, report: &mut TenantReport) {
+        let Some(marker) = user.directory_external_id.as_deref() else {
+            return;
+        };
+        match self
+            .users
+            .delete_links_of_vanished_directory_account(tenant_id, user.id, marker)
+            .await
+        {
+            Ok(0) => {}
+            Ok(links_deleted) => {
+                report.accounts_unlinked += 1;
+                self.record(
+                    tenant_id,
+                    AUDIT_ACCOUNT_LINKS_DELETED,
+                    Some(user.id),
+                    AuditOutcome::Success,
+                    serde_json::json!({
+                        "run": RunKind::Full.as_str(),
+                        "reason": Reason::Vanished.as_str(),
+                        "links_deleted": links_deleted,
+                        "directory_external_id": marker,
+                    }),
+                )
+                .await;
+            }
+            Err(error) => {
+                report.accounts_skipped += 1;
+                tracing::warn!(
+                    target: "axiam::directory",
+                    %tenant_id,
+                    user_id = %user.id,
+                    %error,
+                    "deleting the federation links of a vanished directory account failed; the \
+                     next run retries"
+                );
+            }
+        }
     }
 
     /// Phase 1 of a full run: page through the tenant's marked accounts and ask
@@ -999,7 +1111,7 @@ where
     ) {
         let tenant_id = session.config().tenant_id;
         match decide(&user.status, verdict) {
-            Decision::Ignore => {
+            Decision::Ignore | Decision::DeleteLinks => {
                 // Disabled or gone *and* already inactive: nothing is waiting
                 // for an administrator, so nothing stays reported.
                 if run == RunKind::Incremental {
@@ -1516,7 +1628,8 @@ mod tests {
     }
 
     /// D-31: sync never re-enables. An inactive account is at most *reported*,
-    /// and only when its entry is present and enabled.
+    /// and only when its entry is present and enabled. One whose entry is gone
+    /// loses its federation links (H-135) and nothing else.
     #[test]
     fn an_inactive_account_is_never_acted_on_only_reported() {
         assert_eq!(
@@ -1529,7 +1642,7 @@ mod tests {
         );
         assert_eq!(
             decide(&UserStatus::Inactive, &Verdict::Vanished),
-            Decision::Ignore
+            Decision::DeleteLinks
         );
     }
 
@@ -1557,6 +1670,7 @@ mod tests {
             for verdict in [Verdict::Vanished, entry(true), entry(false)] {
                 match decide(&status, &verdict) {
                     Decision::Ignore
+                    | Decision::DeleteLinks
                     | Decision::Deactivate(_)
                     | Decision::Reappeared
                     | Decision::Refresh(_) => {}

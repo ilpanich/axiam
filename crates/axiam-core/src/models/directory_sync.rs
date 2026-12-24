@@ -19,6 +19,11 @@ use uuid::Uuid;
 /// (D-31). `metadata.reason` is `vanished` or `disabled`; `metadata.run` is
 /// `full` or `incremental`.
 pub const AUDIT_ACCOUNT_DEACTIVATED: &str = "directory.account_deactivated";
+/// Audit action: a full run found the entry of an account that was already
+/// `Inactive` gone, and deleted the account's federation links (H-135).
+/// `metadata.links_deleted` counts them. A disabled account keeps its links,
+/// which cannot sign in while it is `Inactive`.
+pub const AUDIT_ACCOUNT_LINKS_DELETED: &str = "directory.account_links_deleted";
 /// Audit action: an account that is `Inactive` in AXIAM has an entry that is
 /// present and enabled in the directory. **Sync never re-enables** (D-31), so
 /// the row says that an administrator must act if the account should be live

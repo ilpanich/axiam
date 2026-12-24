@@ -880,6 +880,15 @@ read-only against the directory and **cannot grant anything**.
   re-enables them. The row, its directory marker and its
   audit trail stay: sync never hard-deletes and never marks an account
   `Deleted`. Erasure under GDPR remains an explicit administrator action.
+- **What happens to linked identities.** An `Inactive` account cannot sign in
+  through a linked provider either, but a **disabled** account keeps its links,
+  so re-enabling it restores them. When a full run finds that the entry of an
+  account that was **already `Inactive`** is gone, it deletes the account's
+  links (`directory.account_links_deleted`), whoever deactivated the account.
+  They are kept when the run found no entry for any account (a wrong `base_dn`)
+  and when, together with the run's deactivations, they exceed the safety
+  valve's thresholds below; `link_deletions_withheld` in the
+  `directory.sync_run` row counts them.
 - **Nothing re-enables.** If the directory enables an account again, or an entry
   reappears, the account **stays `Inactive`**; the audit log gets one
   `directory.account_reappeared` row ("administrator action required") and an

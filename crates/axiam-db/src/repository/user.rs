@@ -1675,6 +1675,75 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
         }
     }
 
+    async fn users_with_federation_links(
+        &self,
+        tenant_id: Uuid,
+        user_ids: &[Uuid],
+    ) -> AxiamResult<Vec<Uuid>> {
+        let mut found = std::collections::BTreeSet::new();
+        for chunk in user_ids.chunks(500) {
+            let ids: Vec<String> = chunk.iter().map(Uuid::to_string).collect();
+            let mut result = self
+                .db
+                .current()
+                .query(
+                    "SELECT VALUE user_id FROM federation_link \
+                     WHERE tenant_id = $tenant_id AND user_id IN $ids",
+                )
+                .bind(("tenant_id", tenant_id.to_string()))
+                .bind(("ids", ids))
+                .await
+                .map_err(DbError::from)?
+                .check()
+                .map_err(DbError::from)?;
+            let rows: Vec<String> = result.take(0).map_err(DbError::from)?;
+            for id in rows {
+                found.insert(
+                    Uuid::parse_str(&id)
+                        .map_err(|e| DbError::Migration(format!("invalid user id: {e}")))?,
+                );
+            }
+        }
+        Ok(found.into_iter().collect())
+    }
+
+    async fn delete_links_of_vanished_directory_account(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        external_id: &str,
+    ) -> AxiamResult<usize> {
+        let external_id = external_id.to_string();
+        let deleted: Option<usize> = crate::helpers::retry_on_write_conflict(|| async {
+            let mut result = self
+                .db
+                .current()
+                .query(
+                    "BEGIN TRANSACTION; \
+                     LET $gone = (SELECT VALUE meta::id(id) FROM type::record('user', $id) \
+                         WHERE tenant_id = $tenant_id \
+                           AND directory_external_id = $external_id \
+                           AND status = 'Inactive'); \
+                     LET $links = (DELETE federation_link WHERE tenant_id = $tenant_id \
+                         AND user_id = $id AND array::len($gone) > 0 RETURN BEFORE); \
+                     RETURN array::len($links); \
+                     COMMIT TRANSACTION",
+                )
+                .bind(("id", user_id.to_string()))
+                .bind(("tenant_id", tenant_id.to_string()))
+                .bind(("external_id", external_id.clone()))
+                .await
+                .map_err(DbError::from)?
+                .check()
+                .map_err(|e| classify_write_error(e.to_string(), "federation_link"))?;
+            // Slots: BEGIN=0, LET=1, LET=2, RETURN=3, COMMIT=4.
+            let deleted: Option<usize> = result.take(3).map_err(DbError::from)?;
+            Ok::<_, DbError>(deleted)
+        })
+        .await?;
+        Ok(deleted.unwrap_or(0))
+    }
+
     async fn count_live_directory_accounts(&self, tenant_id: Uuid) -> AxiamResult<u64> {
         let result = self
             .db

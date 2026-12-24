@@ -911,6 +911,42 @@ pub trait UserRepository: Send + Sync {
         }
     }
 
+    /// Which of `user_ids` have at least one federation link in the tenant
+    /// (H-135): the sync job counts them before it deletes any.
+    ///
+    /// The default implementation refuses.
+    fn users_with_federation_links(
+        &self,
+        _tenant_id: Uuid,
+        _user_ids: &[Uuid],
+    ) -> impl Future<Output = AxiamResult<Vec<Uuid>>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "this user repository does not support directory accounts".into(),
+            ))
+        }
+    }
+
+    /// Delete the federation links of a directory account whose entry has
+    /// vanished (H-135), returning how many went. Decided inside the
+    /// transaction that deletes: nothing goes unless the account still carries
+    /// the marker `external_id` the directory was asked about **and** is still
+    /// `Inactive`, so an account re-enabled meanwhile keeps its links.
+    ///
+    /// The default implementation refuses.
+    fn delete_links_of_vanished_directory_account(
+        &self,
+        _tenant_id: Uuid,
+        _user_id: Uuid,
+        _external_id: &str,
+    ) -> impl Future<Output = AxiamResult<usize>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "this user repository does not support directory accounts".into(),
+            ))
+        }
+    }
+
     /// How many of the tenant's directory accounts are **live** — carry a
     /// directory marker and are `Active`, `PendingVerification` or `Locked`,
     /// i.e. the ones `deactivate_directory_account` would still deactivate and

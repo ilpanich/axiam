@@ -2256,6 +2256,26 @@ All SDKs that manage token state (access + refresh tokens) MUST implement a sing
    client holds no token or session cookie, and the next authenticated call is `AuthError` with no
    wire call).
 
+   **A request belongs to the session it was sent under (contract 1.75, draft, normative).** When a
+   `login` (as above), a `logout`, a `close` or a tenant switch on the sending client happens before a
+   request's `401` (gRPC `UNAUTHENTICATED`) is handled, the SDK neither refreshes for that request nor
+   replays it: the caller gets the authentication error. The comparison is made again immediately
+   before the replay, after any wait for a refresh. A refresh alone does not start a new session.
+   **Required test**, over REST and, where shipped, gRPC: hold a `POST` sent as account A at the
+   server, complete a login as B, then answer it `401`; exactly one `POST` arrives, no refresh follows,
+   the caller gets `AuthError` and B's session is untouched.
+9. **Logout and close clear the client's own credentials (contract 1.75, draft, normative).** After
+   `logout`, **whatever the server answered** (success, an error status, a timeout or no answer), and
+   after `close` ([§18.1](#§181-semantics-normative) rule 3), the client holds none of the session's
+   credentials: its cookies at every path, its stored tokens and its CSRF token are cleared, whether or
+   not the response carried a `Set-Cookie`. A failed `logout` still surfaces its error. An
+   authenticated call afterwards fails with no wire call; a client that holds another valid credential
+   of its own (a bearer token the application supplied, a client certificate) is not affected by this
+   sentence. In a browser the platform owns the `httpOnly` cookies: the SDK clears what it can reach,
+   and its README says so. **Required tests:** `logout` answered `204` without `Set-Cookie`, answered
+   `500`, and timing out; after each the client holds no session cookie, token or CSRF token, and the
+   next authenticated call fails with zero wire calls.
+
 Per-language implementation guidance:
 | Language   | Mechanism                                                         |
 |------------|-------------------------------------------------------------------|
@@ -5535,7 +5555,8 @@ D2 investigation — lifecycle gaps that were only visible under load.
 2. **Idempotent.** Closing twice MUST NOT raise, double-free, or double-release. Cleanup code
    runs from error paths, and an error path that itself throws hides the original failure.
 3. **Releases everything.** Connections closed, pools drained, background threads and timers
-   joined or cancelled, the cookie jar cleared. After `close()` returns, the client holds no
+   joined or cancelled, the cookie jar cleared. *(Contract 1.75, draft:)* stored tokens and the CSRF
+   token are cleared with it ([§9](#§9-single-flight-refresh-guard) rule 9). After `close()` returns, the client holds no
    OS handle.
 4. **Use after close is an error, not undefined.** A call on a closed client MUST raise the
    SDK's own error type with a message naming the cause. It MUST NOT silently reopen, and MUST
@@ -6127,7 +6148,9 @@ recorded here until one exists.
   tenant (§12.8 rule 5); a cancelled caller does not hold the refresh guard (§9 rule 8); a future `nbf` is refused on logout
   tokens and SETs (§12.7.3, §32.7); a metadata URL with several audiences refuses to start (§28.5); a
   late refresh restores no earlier session (§9 rule 8); informative: `user.pre_create` now fires before
-  every just-in-time account, and both it and `login.post_auth` before any write (§22.5). Also changed
+  every just-in-time account, and both it and `login.post_auth` before any write (§22.5); a request is
+  replayed only under the session that sent it, and `logout`/`close` clear credentials whatever the
+  server answers (§9 rules 8 and 9, §18.1). Also changed
   by these: §9, §10, §12.7.3, §12.8. **Sections changed:** §5.2.2 (`tenant_name`), §5.2.3 (one
   `tenant_scope` per assignment), §6.2 ("Why the client decides" corrected, rules 4, 7 and 8, naming
   map, tests 4–5, second posture table), §8 (rule 1; the v2 nonce rule; the tenant of an audit
@@ -17137,7 +17160,7 @@ in its §38.6 row. (f)–(i) change no SDK code.
 change until the version is published, and no SDK states conformance to 1.75 before then. Sources:
 [`claude_dev/security-next-round-plan.md`](../claude_dev/security-next-round-plan.md) and
 [`claude_dev/security-audit-2026-12-16-hardening-triage.md`](../claude_dev/security-audit-2026-12-16-hardening-triage.md).
-Clauses (o) to (y) come from three independent reviews of the SDK ports.
+Clauses (o) to (aa) come from the independent reviews of the SDK ports.
 
 "Does nothing" answers one question for every clause: is an SDK that implements the 1.74 text and
 changes nothing still **correct** against a 1.75 server?
@@ -17169,6 +17192,8 @@ changes nothing still **correct** against a 1.75 server?
 | (w) A `nbf` in the future is refused on a logout token and on a SET; absent stays valid | §12.7.3 rule 6, §32.7 step 8 | normative | every SDK that ships the verifier | correct: AXIAM sends no `nbf` in either |
 | (x) A guard with a metadata URL and several distinct audiences refuses to start | §28.5 rule 3, §28.9 | normative | every SDK that ships §28 | **wrong** where it compares one and ignores the rest |
 | (y) A refresh in flight across a login, logout or close restores nothing | §9 rule 8 | normative | all eleven | **wrong otherwise**: a signed-out or replaced session comes back |
+| (z) A request whose session changed before its `401` was handled is neither refreshed for nor replayed | §9 rule 8 | normative | all eleven | **wrong otherwise**: one account's write is replayed as another's |
+| (aa) `logout` and `close` clear the client's own credentials whatever the server answers | §9 rule 9, §18.1 rule 3 | normative | all eleven | a failed or `Set-Cookie`-less logout leaves the client signed in |
 
 (b), (l) and (a) are the three that most change what an existing application sees; (o), (p), (q) and
 (u) add refusals only of input that was already defective. (b) is a start-up error

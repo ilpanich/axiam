@@ -728,3 +728,20 @@ plan did not anticipate.
 > binaries: 0 failed, 1 ignored; clippy, fmt and layering clean. No OpenAPI change. Two documents that denied
 > the exchange's session check are corrected. **Residuals:** browser federation sign-in (SAML, OIDC, OAuth2)
 > ignores `locked_until`; the browser OIDC sign-in ignores `nbf` on ID tokens.
+
+> **S2e EXECUTED (2026-12-24).** H-009 `c1e1894` ([#1035](https://github.com/ilpanich/axiam/issues/1035)): a
+> demanded sign-in (`prompt=login|consent|select_account`, `max_age=0`) is recorded in the new table
+> `oauth2_login_hop` (migration v133, additive, 10 minutes, single use) and bound to the browser by a cookie; the
+> return leg gets a code only for a live record of the same tenant, client and browser whose
+> `authenticated_at` is strictly later, otherwise `login_required`, never a second hop (rewritten tests: `d14_...`,
+> `a_forged_return_leg_marker...`, `t1_5`, `t2_1` and three more that now drive the real return leg). PC-1, SCIM
+> `1382f07`: `POST /scim/v2/Users` asks `user.pre_create`; a refusal is a SCIM 403 and leaves no account. ORG-1
+> `f4e8fce` ([#1036](https://github.com/ilpanich/axiam/issues/1036)): an empty page after the first; no other
+> list endpoint ignores `offset`. FED-LOCK `b34c53d`
+> ([#1037](https://github.com/ilpanich/axiam/issues/1037)): OIDC, OAuth2, SAML, Apple and the handoff refuse a
+> locked-out account in the one shared gate, before any write; directory and passkey sign-in already did.
+> **After:** lib tests of seven crates 2615 passed, 1 ignored; 37 integration binaries 848 passed; clippy, fmt,
+> layering, doc links, digest and registry clean. **Residuals:** PAR with a live session and `prompt=login`
+> spends the `request_uri` on the first leg; a provider clock that lags can end an honest sign-in in
+> `login_required`; the organization list ignores `search`; `metadata.provisioned_by` can still be set but nothing
+> reads it; the threat model is updated at the wrap-up.

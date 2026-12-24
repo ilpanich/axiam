@@ -805,13 +805,7 @@ where
             raw.get("azp"),
         )?;
         check_iat(claims.iat, now, trust.max_token_age_secs)?;
-        // H-089: `nbf` is honoured when present, and `exp` is bounded.
-        if numeric_date(raw.get("nbf"), f64::ceil)
-            .map_err(|()| NativeLoginError::ClaimRejected("unusable 'nbf'".into()))?
-            .is_some_and(|nbf| nbf > now.saturating_add(CLOCK_SKEW_LEEWAY_SECS as i64))
-        {
-            return Err(NativeLoginError::ClaimRejected("not valid yet".into()));
-        }
+        // H-089: `exp` is bounded; `nbf` is honoured by the core above.
         let id_token_exp = numeric_date(raw.get("exp"), f64::floor)
             .ok()
             .flatten()

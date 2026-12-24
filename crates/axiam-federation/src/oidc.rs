@@ -30,6 +30,7 @@ use crate::discovery_cache::DiscoveryCache;
 use crate::error::FederationError;
 use crate::jwks_cache::JwksCache;
 use crate::secrets::decrypt_client_secret_or_legacy;
+use crate::token_shape::numeric_date;
 // X4: the unverified-issuer reader is shared with `axiam-oauth2`'s exchange
 // grant, so it lives in `axiam-auth` (the crate both depend on) rather than
 // being written twice. Re-exported here so this crate's own call sites and
@@ -76,7 +77,11 @@ pub struct IdTokenClaims {
     pub sub: String,
     pub iss: Option<String>,
     pub aud: Option<serde_json::Value>,
+    /// Whole seconds; a fraction is rounded down.
+    #[serde(default, deserialize_with = "floored_date")]
     pub exp: Option<u64>,
+    /// Whole seconds; a fraction is rounded up.
+    #[serde(default, deserialize_with = "ceiled_date")]
     pub iat: Option<u64>,
     pub email: Option<String>,
     pub email_verified: Option<bool>,
@@ -89,7 +94,37 @@ pub struct IdTokenClaims {
     /// provider replaying an SSO session it established hours ago would
     /// otherwise have that login recorded as having happened just now, which
     /// overstates freshness to every relying party downstream.
+    ///
+    /// Whole seconds; a fraction is rounded down.
+    #[serde(default, deserialize_with = "floored_auth_time")]
     pub auth_time: Option<i64>,
+}
+
+/// A time claim that is present, by the rules of [`numeric_date`].
+fn date_claim<'de, D: serde::Deserializer<'de>>(
+    claim: D,
+    round: fn(f64) -> f64,
+) -> Result<Option<u64>, D::Error> {
+    let value = serde_json::Value::deserialize(claim)?;
+    numeric_date(Some(&value), round)
+        .map(|date| date.map(i64::unsigned_abs))
+        .map_err(|()| serde::de::Error::custom("a time claim is not a usable NumericDate"))
+}
+
+fn floored_date<'de, D: serde::Deserializer<'de>>(claim: D) -> Result<Option<u64>, D::Error> {
+    date_claim(claim, f64::floor)
+}
+
+fn ceiled_date<'de, D: serde::Deserializer<'de>>(claim: D) -> Result<Option<u64>, D::Error> {
+    date_claim(claim, f64::ceil)
+}
+
+/// `auth_time`, which only dates the session: `null` is as good as absent, and
+/// a number out of range is kept (the cast saturates) for [`upstream_instant`]
+/// to drop.
+fn floored_auth_time<'de, D: serde::Deserializer<'de>>(claim: D) -> Result<Option<i64>, D::Error> {
+    Ok(Option::<serde_json::Number>::deserialize(claim)?
+        .and_then(|n| n.as_i64().or_else(|| n.as_f64().map(|n| n.floor() as i64))))
 }
 
 /// A verified ID token: the typed claims AXIAM needs, plus the full claim
@@ -841,7 +876,8 @@ where
     ///    (D-01..D-03) — no new fetch surface;
     /// 5. signature, `iss` (templated issuers resolved, §6), `aud` ∈
     ///    `audiences` (string or array), `exp` with the 60 s leeway (D-05),
-    ///    and `iss`/`aud`/`exp`/`iat` required.
+    ///    `nbf`, when the token has one, with the same leeway, and
+    ///    `iss`/`aud`/`exp`/`iat` required.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn verify_id_token_core(
         &self,
@@ -937,6 +973,19 @@ where
         let claims: IdTokenClaims = serde_json::from_value(raw.clone()).map_err(|e| {
             FederationError::JwtClaimRejected(format!("ID token claims are not usable: {e}"))
         })?;
+
+        // `nbf` is optional and honoured when present (H-089, S2 review A, L1).
+        // Not left to the decoder, which ignores one it cannot read.
+        if numeric_date(raw.get("nbf"), f64::ceil)
+            .map_err(|()| FederationError::JwtClaimRejected("unusable 'nbf'".into()))?
+            .is_some_and(|nbf| {
+                nbf > chrono::Utc::now()
+                    .timestamp()
+                    .saturating_add(CLOCK_SKEW_LEEWAY_SECS as i64)
+            })
+        {
+            return Err(FederationError::JwtClaimRejected("not valid yet".into()).into());
+        }
 
         Ok(CheckedIdToken {
             verified: VerifiedIdToken { claims, raw },
@@ -3466,6 +3515,65 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
             .await
             .expect("valid token via real service method must be accepted");
         assert_eq!(result.sub, "user-sub-123");
+    }
+
+    /// S2 review A, L1 and Q1: the shared check honours `nbf`, with the clock
+    /// tolerance of the other claims, and reads each time claim as the
+    /// `NumericDate` of RFC 7519, a fraction included.
+    #[tokio::test]
+    async fn verify_id_token_honours_nbf_and_reads_fractional_time_claims() {
+        let (tid, cid) = (Uuid::new_v4(), Uuid::new_v4());
+        let cache = Arc::new(JwksCache::new());
+        populate_cache(Arc::clone(&cache), tid, cid, test_jwks()).await;
+        let svc = make_config_service(ConfigOutcome::NotFound, Arc::clone(&cache));
+        let d = disc("https://idp.example.com");
+        let now = now_secs() as f64;
+        let check = async |patch: serde_json::Value| {
+            let mut claims = make_claims_json("https://idp.example.com", "client-abc", 300, None);
+            for (name, value) in patch.as_object().unwrap() {
+                claims[name] = value.clone();
+            }
+            let token = token_with_kid(&test_enc_key(), &claims, "test-key-1");
+            svc.verify_id_token(&token, &d, "client-abc", &["EdDSA".to_string()], (tid, cid))
+                .await
+        };
+
+        for patch in [
+            serde_json::json!({ "nbf": now + 3600.0 }),
+            serde_json::json!({ "nbf": now as u64 + 3600 }),
+            serde_json::json!({ "nbf": "soon" }),
+            serde_json::json!({ "nbf": null }),
+            serde_json::json!({ "nbf": -1 }),
+            serde_json::json!({ "exp": 253_402_300_800_i64 }),
+            serde_json::json!({ "iat": -1 }),
+            serde_json::json!({ "iat": u64::MAX }),
+        ] {
+            let refused = check(patch.clone()).await;
+            assert!(
+                matches!(refused, Err(FederationError::JwtClaimRejected(_))),
+                "{patch}: {refused:?}"
+            );
+        }
+        for patch in [
+            serde_json::json!({ "nbf": now - 10.0 }),
+            serde_json::json!({ "nbf": now + 30.0 }),
+            serde_json::json!({ "auth_time": null }),
+            serde_json::json!({}),
+        ] {
+            let claims = check(patch.clone()).await.expect("accepted");
+            assert_eq!(claims.auth_time, None, "{patch}");
+        }
+        let claims = check(serde_json::json!({
+            "exp": now + 300.5, "iat": now - 10.5, "auth_time": now - 99.5,
+        }))
+        .await
+        .expect("a fraction is a NumericDate");
+        // Rounded so that no token lives longer for its fraction, and no
+        // authentication looks fresher.
+        let now = now as u64;
+        assert_eq!(claims.exp, Some(now + 300));
+        assert_eq!(claims.iat, Some(now - 10));
+        assert_eq!(claims.auth_time, Some(now as i64 - 100));
     }
 
     #[tokio::test]

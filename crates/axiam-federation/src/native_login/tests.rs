@@ -1070,6 +1070,14 @@ async fn hostile_time_claims_are_refused() {
         let outcome = fx.sign_in(&fx.token(json!({ "nbf": nbf }))).await;
         assert!(outcome.is_ok(), "nbf={nbf}: {outcome:?}");
     }
+    // A fraction is a `NumericDate` too (S2 review A, Q1).
+    let fractional = json!({
+        "iat": (now() - 5) as f64 + 0.5,
+        "exp": (now() + 300) as f64 + 0.5,
+        "auth_time": (now() - 60) as f64 + 0.5,
+    });
+    let outcome = fx.sign_in(&fx.token(fractional)).await;
+    assert!(outcome.is_ok(), "{outcome:?}");
 }
 
 /// H-091 — a running failed-login lockout stops a native sign-in.

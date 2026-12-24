@@ -259,6 +259,10 @@ fn rejection(e: ExternalSubjectError) -> ExternalSubjectRejection {
 /// the engine is never asked: **does this user hold this action anywhere in
 /// this tenant?**
 ///
+/// Only assignments that reach the tenant count
+/// ([`RoleAssignment::reaches_tenant`](axiam_core::models::role::RoleAssignment::reaches_tenant)),
+/// for an allow and for a deny alike, as in the engine (H-087).
+///
 /// # Deny-override, at its broadest reading
 ///
 /// A scope survives only if the user has an `allow` grant for the action **and
@@ -307,11 +311,12 @@ where
                 return Ok(Vec::new());
             }
 
-            let assignments = self
+            let mut assignments = self
                 .role_repo
                 .get_user_role_assignments(tenant_id, subject_id)
                 .await
                 .map_err(|e| e.to_string())?;
+            assignments.retain(|a| a.reaches_tenant(tenant_id));
             if assignments.is_empty() {
                 return Ok(Vec::new());
             }
@@ -601,6 +606,62 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// H-087 — only assignments that reach the exchange's tenant support a
+    /// scope, or veto one, as in the engine. A role held on several scopes
+    /// counts if any of them reaches it.
+    #[tokio::test]
+    async fn an_assignment_that_does_not_reach_the_tenant_neither_grants_nor_denies() {
+        let tenant = Uuid::new_v4();
+        let elsewhere = Some(vec![Uuid::new_v4()]);
+        let assignment = |role: &Role, tenant_scope: Option<Vec<Uuid>>| RoleAssignment {
+            role: role.clone(),
+            resource_id: None,
+            tenant_scope,
+            inherit: true,
+        };
+        let (allower, denier) = (role("reader"), role("embargoed"));
+        let mut grants = HashMap::new();
+        grants.insert(
+            allower.id,
+            vec![grant("read:orders", PermissionEffect::Allow)],
+        );
+        grants.insert(
+            denier.id,
+            vec![grant("read:orders", PermissionEffect::Deny)],
+        );
+
+        for (assignments, held) in [
+            (vec![assignment(&allower, elsewhere.clone())], false),
+            (
+                vec![
+                    assignment(&allower, elsewhere.clone()),
+                    assignment(&allower, Some(vec![tenant])),
+                ],
+                true,
+            ),
+            (
+                vec![
+                    assignment(&allower, None),
+                    assignment(&denier, elsewhere.clone()),
+                ],
+                true,
+            ),
+            (
+                vec![
+                    assignment(&allower, None),
+                    assignment(&denier, Some(vec![tenant])),
+                ],
+                false,
+            ),
+        ] {
+            let got = authority(assignments.clone(), grants.clone())
+                .held_scopes(tenant, Uuid::new_v4(), &v(&["read:orders"]))
+                .await
+                .unwrap();
+            assert_eq!(!got.is_empty(), held, "{assignments:?}");
+        }
     }
 
     /// The port's contract: a filter, never a source. Whatever comes back was

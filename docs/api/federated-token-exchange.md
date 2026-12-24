@@ -255,7 +255,8 @@ only veto that one resource in a live check. A bearer scope cannot express
 "except on resource X" — it travels in a token with no resource attached — so
 the only two honest answers are "grant it everywhere" or "do not grant it", and
 on a cross-domain path AXIAM takes the narrower one. The live check still
-governs every actual request.
+governs every actual request. Only role assignments that reach the tenant count
+(`tenant_scope`), for an allow and for a deny alike.
 
 **The account.** A locked, inactive or deleted account gets nothing, and neither
 does one under a running failed-login lockout (`locked_until`). An unverified

@@ -111,6 +111,9 @@ applied. These replace every "ask maintainer" mark in sections 4 and 5.
 | S1 gate: user status | `PUT /api/v1/users/{id}` refuses `Deleted` and `Anonymized` with 400; deletion only through `DELETE`. Contract 1.75, upgrade note |
 | S1 gate: `system:` names | An O or OU starting with `system:` is never certified, whatever the organization or tenant is called. Names stay unrestricted |
 | S1 gate: plain-HTTP clients | A client whose metadata came over `http://` cannot authorize while `AXIAM__OAUTH2__CIMD_ALLOW_HTTP` is off; its record stays |
+| H-059 (all SDKs) | **The strict audience rule applies to all eleven SDKs** (2026-12-24), not only C#, PHP, Java and Kotlin: a guard refuses to start unless an expected audience or the explicit opt-out is set |
+| RPT in SDK guards | **Refuse by default, opt-in** (2026-12-24): a guard answers 401 to a UMA permission token unless the application explicitly accepts them (UMA resource servers) |
+| RS-1 move order | **Add first, then remove** (2026-12-24): a manifest that moves a role creates the new assignment before it removes the old one; needs a 1.75 server |
 | UI-1 | The tenant's display name is not available to a tenant user without `tenants:list`. Approved: an optional `tenant_name` on `LoginUserInfo` (`/auth/me` and login), additive, in contract 1.75. Server half with S1; the UI falls back to the slug on an older server |
 
 Placement of the items these decisions add to the wave order (section 6): H-142 with S4 (H-140, same
@@ -649,3 +652,28 @@ plan did not anticipate.
 > cookie users on purpose (approved 2026-12-23): the one-argument extractor returns nothing. **For the
 > fan-out:** an empty AMQP signing key is accepted by C#, Go and Swift; Python's skew clamp lets NaN
 > through.
+
+> **S2b EXECUTED (2026-12-23).** H-144 `53336d2` ([#1014](https://github.com/ilpanich/axiam/issues/1014)):
+> directory sync no longer writes username or email on a locked, inactive or reported account; the skip is
+> audited and the run continues. H-083 `a67fde6` ([#1015](https://github.com/ilpanich/axiam/issues/1015)): a
+> new `external_id` mapping to a well-known user-writable attribute is a 400, any other that is not a known
+> immutable identifier a warning; stored configs keep working. H-066 `a87ee56`
+> ([#1016](https://github.com/ilpanich/axiam/issues/1016)): only a display name is taken from Apple's unsigned
+> `user` field (rewritten test: `apples_one_shot_user_field_becomes_a_name_claim`). H-135 `68ed83c`
+> ([#1017](https://github.com/ilpanich/axiam/issues/1017)): links of a vanished entry are deleted at the next
+> full run after the deactivation, behind the existing safety valve; suspension already held on every path
+> (rewritten test: `an_inactive_account_is_never_acted_on_only_reported`). H-137 `895ec06`
+> ([#1018](https://github.com/ilpanich/axiam/issues/1018)): migration v132 backfills the protected marker once
+> for accounts with a corroborating link (rewritten test:
+> `unlinking_the_last_way_in_is_refused_and_otherwise_allowed`). **H-155 already fixed on main**: a probe got
+> 400 for every moved endpoint of an Apple config; the SB-19 rule has no Apple exception.
+> **After:** batch-end suites of core, directory, federation, db and api-rest, 0 failed, 0 ignored; clippy,
+> fmt and layering clean. **Residuals:** SCIM can still write email or username on a locked account; clearing
+> the Apple team and key IDs would send the stored `.p8` as a plain secret (both go into S2c); an entry
+> hidden by an ACL change below the valve reads as vanished.
+
+> **SDK early items, second half, EXECUTED locally (2026-12-23).** Java, Kotlin and Rust: H-079
+> ([#1010](https://github.com/ilpanich/axiam/issues/1010)), H-075
+> ([#1011](https://github.com/ilpanich/axiam/issues/1011)), H-080
+> ([#1013](https://github.com/ilpanich/axiam/issues/1013)), H-054, H-046; suites green. H-131 must also sign
+> the webhook event type: user event bodies do not carry it.

@@ -42,6 +42,15 @@ the caller and vouched for the email, and it does not repeat the address.
 How the person links it, and how an administrator can invite them to:
 [Linking a sign-in provider to an existing account](federation-account-linking.md).
 
+## A locked account
+
+An account that is locked, inactive or deleted, or under a running failed-login
+lockout, is not signed in through a provider either. The answer is `401`
+and does not say why. The audit trail does: `login.refused_account_status` with the
+status (`locked` for a lockout) and the path. Such a sign-in neither clears the
+lock nor resets the failure counter: the lockout ends by itself, or an
+administrator unlocks the account.
+
 ## The token-exchange "Refuse" setting
 
 *Unknown subjects: Refuse* in the token-exchange trust applies to **token

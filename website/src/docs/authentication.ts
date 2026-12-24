@@ -47,6 +47,10 @@ export const AUTHENTICATION_PAGES: DocPage[] = [
         text: "Those numbers come from the **organization's effective settings** — the organization baseline as tightened by the tenant — and not from the deployment's process-wide defaults. Every credential-checking path resolves the same policy before accruing a failure: the REST login handler, OPAQUE's login-finish, and the gRPC `ValidateCredentials` service. An account therefore cannot lock after a different number of failures depending on which transport an attacker chose. If the settings cannot be resolved at all, the deployment default applies as a fail-safe floor — a settings outage must not become an open brute-force window.",
       },
       {
+        type: "p",
+        text: "A running lockout stops every way in, not only the password: passkeys, a sign-in through an external provider, the token exchange and the native ID-token grant refuse the account too, without saying why. A provider sign-in does not clear the lock.",
+      },
+      {
         type: "note",
         text: "This is worth knowing if you administer a deployment that predates it: lowering `max_failed_login_attempts` in the admin console used to change nothing at all. The value was stored, merged organization → tenant, and returned by the settings API, but the code that locks accounts never read it.",
       },

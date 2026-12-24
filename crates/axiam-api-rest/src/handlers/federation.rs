@@ -2528,12 +2528,12 @@ pub(crate) async fn sso_login_post_auth<C: Connection + Clone>(
     // the next "Sign in with …": the upstream account is not ours to suspend.
     // Every federated sign-in passes through here before a session or a
     // handoff code exists, so this is the one place to ask. The rule is
-    // `account_may_act` — the one `/oauth2/authorize` and the OAuth2 grants
-    // apply, and the one T-160 applies to token exchange: suspended statuses
-    // are refused, `PendingVerification` is not, because every federated
-    // account holds it for life. The refusal is the sign-in refusal a password
-    // login gets, and it is shown only to whoever the identity provider has
-    // just authenticated.
+    // `account_may_be_issued_a_token`, shared with the native ID-token grant
+    // and the token exchange: suspended statuses and a running failed-login
+    // lockout (#1037) are refused, `PendingVerification` is not, because every
+    // federated account holds it for life. The refusal is the sign-in refusal a
+    // password login gets, and it is shown only to whoever the identity provider
+    // has just authenticated.
     //
     // U-5: that refusal is `invalid credentials`, as a wrong password gets, and
     // the real status goes to the audit trail — never to the caller.

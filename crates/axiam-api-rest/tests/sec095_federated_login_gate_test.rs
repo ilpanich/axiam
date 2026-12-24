@@ -71,6 +71,10 @@ use uuid::Uuid;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
+#[cfg(feature = "saml")]
+#[path = "support/returning_user.rs"]
+mod returning_user;
+
 #[path = "support/mock_idp.rs"]
 mod mock_idp;
 use mock_idp::MockServer;
@@ -675,6 +679,10 @@ mod saml {
     };
     use base64::engine::general_purpose::STANDARD;
 
+    use super::returning_user::ReturningUser;
+
+    /// The `NameID` baked into `scd_valid_response.xml`.
+    const FIXTURE_NAME_ID: &str = "user@example.com";
     const FIXTURES_DIR: &str = "../axiam-federation/tests/fixtures/saml";
     /// The `@InResponseTo` baked into `scd_valid_response.xml`.
     const FIXTURE_REQUEST_ID: &str = "_axiam-req-1";
@@ -725,13 +733,14 @@ mod saml {
         fixture_name: &str,
         suspended: bool,
     ) -> SamlOutcome {
-        run_saml_acs_gated(gate(outcome), fixture_name, suspended).await
+        run_saml_acs_gated(gate(outcome), fixture_name, suspended, None).await
     }
 
     async fn run_saml_acs_gated(
         (g, seen): (SharedReactorGate, GateLog),
         fixture_name: &str,
         suspended: bool,
+        returning: Option<&ReturningUser>,
     ) -> SamlOutcome {
         let (db, _org_id, tenant_id) = setup_db().await;
         let auth = test_auth_config();
@@ -801,6 +810,9 @@ mod saml {
                 .unwrap();
         }
 
+        if let Some(user) = returning {
+            user.link(&db, tenant_id, config_id, FIXTURE_NAME_ID).await;
+        }
         let app = app_for!(auth, state);
         let req = test::TestRequest::post()
             .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
@@ -819,6 +831,9 @@ mod saml {
             }))
             .to_request();
         let resp = test::call_service(&app, req).await;
+        if let Some(user) = returning {
+            user.observe(&db).await;
+        }
         let status = resp.status().as_u16();
         let has_access_cookie = resp
             .response()
@@ -873,7 +888,7 @@ mod saml {
     /// endpoint a real IdP posts to — after seeding the login-state row a
     /// sign-in started with `FIXTURE_ACS_URL` writes. The status.
     async fn run_saml_acs_form(fixture_name: &str) -> u16 {
-        run_saml_acs_form_gated(fixture_name, gate(ReactorOutcome::Allow))
+        run_saml_acs_form_gated(fixture_name, gate(ReactorOutcome::Allow), None)
             .await
             .0
     }
@@ -883,6 +898,7 @@ mod saml {
     async fn run_saml_acs_form_gated(
         fixture_name: &str,
         (g, _seen): (SharedReactorGate, GateLog),
+        returning: Option<&ReturningUser>,
     ) -> (u16, u64, u64) {
         let (db, _org_id, tenant_id) = setup_db().await;
         let auth = test_auth_config();
@@ -936,6 +952,9 @@ mod saml {
             .await
             .expect("seed federation_login_state");
 
+        if let Some(user) = returning {
+            user.link(&db, tenant_id, config_id, FIXTURE_NAME_ID).await;
+        }
         let app = app_for!(auth, state);
         let form = format!(
             "SAMLResponse={}&RelayState={relay_state}",
@@ -956,6 +975,9 @@ mod saml {
             .set_payload(form)
             .to_request();
         let status = test::call_service(&app, req).await.status().as_u16();
+        if let Some(user) = returning {
+            user.observe(&db).await;
+        }
         let rows = async |table: &str| {
             count_in_tenant(
                 &db,
@@ -978,13 +1000,13 @@ mod saml {
         const RESPONSE: &str = "scd_valid_response.xml";
         for (event, asked) in [("user.pre_create", &BOTH[..1]), ("login.post_auth", BOTH)] {
             for gate in [event_gate::denying, event_gate::requiring_mfa] {
-                let out = run_saml_acs_gated(gate(&[event]), RESPONSE, false).await;
+                let out = run_saml_acs_gated(gate(&[event]), RESPONSE, false, None).await;
                 assert_eq!((out.users, out.federation_links), (0, 0), "{event}");
                 assert_eq!(out.status, 401, "{event}: {}", out.body);
                 assert_eq!(out.events, asked, "{event}");
                 assert_eq!(out.sessions, 0, "{event}");
                 assert_eq!(
-                    run_saml_acs_form_gated(RESPONSE, gate(&[event])).await,
+                    run_saml_acs_form_gated(RESPONSE, gate(&[event]), None).await,
                     (401, 0, 0),
                     "{event}, form ACS"
                 );
@@ -992,13 +1014,44 @@ mod saml {
         }
 
         let gate = event_gate::patching("user.pre_create", &[("username", "renamed")]);
-        let out = run_saml_acs_gated(gate, RESPONSE, false).await;
+        let out = run_saml_acs_gated(gate, RESPONSE, false, None).await;
         assert_eq!(out.status, 200, "{}", out.body);
         assert_eq!(out.events, BOTH);
         assert_eq!(out.usernames.len(), 1);
         assert_eq!(out.usernames[0].1, "renamed");
         assert_eq!(out.payloads[0]["username"], "renamed");
         assert_eq!(out.payloads[0]["user_id"], out.usernames[0].0.to_string());
+    }
+
+    /// A returning user whose account is locked out is refused at both ACS
+    /// endpoints as an account locked by an administrator is: no session, no
+    /// reactor asked, nothing written to the account. A served lockout stops
+    /// nobody.
+    #[actix_rt::test]
+    async fn a_locked_out_account_is_not_signed_in_through_a_saml_provider() {
+        const RESPONSE: &str = "scd_valid_response.xml";
+        let allow = || gate(ReactorOutcome::Allow);
+
+        let locked_out = ReturningUser::locked_for(3600);
+        let out = run_saml_acs_gated(allow(), RESPONSE, false, Some(&locked_out)).await;
+        assert_eq!(out.status, 401, "{}", out.body);
+        assert!(!out.has_access_cookie);
+        assert_eq!(out.sessions, 0);
+        assert!(out.events.is_empty(), "{:?}", out.events);
+        locked_out.assert_refused_untouched("saml acs");
+
+        let by_admin = ReturningUser::locked_by_an_administrator();
+        let reference = run_saml_acs_gated(allow(), RESPONSE, false, Some(&by_admin)).await;
+        assert_eq!((out.status, out.body), (reference.status, reference.body));
+
+        let locked_out = ReturningUser::locked_for(3600);
+        let (status, ..) = run_saml_acs_form_gated(RESPONSE, allow(), Some(&locked_out)).await;
+        assert_eq!(status, 401, "form ACS");
+        locked_out.assert_refused_untouched("saml form acs");
+
+        let served = ReturningUser::locked_for(-60);
+        let out = run_saml_acs_gated(allow(), RESPONSE, false, Some(&served)).await;
+        assert_eq!(out.status, 200, "{}", out.body);
     }
 
     /// Percent-encode the base64 alphabet's `+`, `/` and `=` for a form body.

@@ -76,6 +76,10 @@ use uuid::Uuid;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
+#[path = "support/returning_user.rs"]
+mod returning_user;
+use returning_user::ReturningUser;
+
 #[path = "support/mock_idp.rs"]
 mod mock_idp;
 use mock_idp::MockServer;
@@ -1125,12 +1129,14 @@ async fn run_oidc_callback_with_local(
         local,
         false,
         event_gate::allowing(),
+        None,
     )
     .await
 }
 
 /// [`run_oidc_callback_with_local`] under `gate`. With `form_post` the provider
-/// is Apple, which answers with a cross-site form POST.
+/// is Apple, which answers with a cross-site form POST. With `returning` the
+/// provider's subject is already linked to that account.
 async fn run_oidc_callback_gated(
     suspended: bool,
     signer: IdTokenSigner,
@@ -1138,6 +1144,7 @@ async fn run_oidc_callback_gated(
     local: Option<(&str, &str)>,
     form_post: bool,
     (gate, seen): Gate,
+    returning: Option<&ReturningUser>,
 ) -> CallbackOutcome {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = AuthConfig {
@@ -1271,6 +1278,10 @@ async fn run_oidc_callback_gated(
     if suspended {
         suspend(&db, tenant_id).await;
     }
+    if let Some(user) = returning {
+        user.link(&db, tenant_id, id_of(&config), "suspended-tenant-subject")
+            .await;
+    }
 
     let callback = test::TestRequest::post().peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap());
     let callback = if form_post {
@@ -1287,7 +1298,14 @@ async fn run_oidc_callback_gated(
             .set_json(json!({ "state": start["state"], "code": "mock-authorization-code" }))
     };
     let resp = test::call_service(&app, callback.to_request()).await;
+    if let Some(user) = returning {
+        user.observe(&db).await;
+    }
     outcome_of(resp, &db, tenant_id, &seen).await
+}
+
+fn id_of(config: &serde_json::Value) -> Uuid {
+    config["id"].as_str().unwrap().parse().unwrap()
 }
 
 /// A public social sign-in through a GitHub-shaped plain-OAuth2 provider —
@@ -1296,14 +1314,22 @@ async fn run_oidc_callback_gated(
 /// `provider_accepts_code: false` has the provider refuse the code, so the
 /// callback holds no verified identity at all.
 async fn run_oauth2_callback(suspended: bool, provider_accepts_code: bool) -> CallbackOutcome {
-    run_oauth2_callback_gated(suspended, provider_accepts_code, event_gate::allowing()).await
+    run_oauth2_callback_gated(
+        suspended,
+        provider_accepts_code,
+        event_gate::allowing(),
+        None,
+    )
+    .await
 }
 
-/// [`run_oauth2_callback`] under `gate`.
+/// [`run_oauth2_callback`] under `gate`, and for the `returning` user when one
+/// is given.
 async fn run_oauth2_callback_gated(
     suspended: bool,
     provider_accepts_code: bool,
     (gate, seen): Gate,
+    returning: Option<&ReturningUser>,
 ) -> CallbackOutcome {
     let (db, org_id, tenant_id) = setup_db().await;
     let auth = test_auth_config();
@@ -1404,6 +1430,9 @@ async fn run_oauth2_callback_gated(
     if suspended {
         suspend(&db, tenant_id).await;
     }
+    if let Some(user) = returning {
+        user.link(&db, tenant_id, id_of(&config), "583231").await;
+    }
 
     let resp = test::call_service(
         &app,
@@ -1415,6 +1444,9 @@ async fn run_oauth2_callback_gated(
             .to_request(),
     )
     .await;
+    if let Some(user) = returning {
+        user.observe(&db).await;
+    }
     outcome_of(resp, &db, tenant_id, &seen).await
 }
 
@@ -1613,8 +1645,18 @@ const DOORS: [&str; 3] = ["oidc", "apple form_post", "oauth2"];
 
 /// The first sign-in of an unknown person through `door`, under `gate`.
 async fn first_sign_in(door: &str, gate: Gate) -> CallbackOutcome {
+    sign_in_through(door, gate, None).await
+}
+
+/// A sign-in through `door`, under `gate`: of the `returning` user, or of an
+/// unknown person.
+async fn sign_in_through(
+    door: &str,
+    gate: Gate,
+    returning: Option<&ReturningUser>,
+) -> CallbackOutcome {
     match door {
-        "oauth2" => run_oauth2_callback_gated(false, true, gate).await,
+        "oauth2" => run_oauth2_callback_gated(false, true, gate, returning).await,
         _ => {
             run_oidc_callback_gated(
                 false,
@@ -1623,6 +1665,7 @@ async fn first_sign_in(door: &str, gate: Gate) -> CallbackOutcome {
                 None,
                 door == "apple form_post",
                 gate,
+                returning,
             )
             .await
         }
@@ -1840,4 +1883,50 @@ async fn the_callback_urls_are_built_by_the_server_from_issuer_and_spa_origins()
     )
     .await;
     assert_eq!(anon.status().as_u16(), 401);
+}
+
+// ---------------------------------------------------------------------------
+// A failed-login lockout stops a federated sign-in too
+// ---------------------------------------------------------------------------
+
+/// The provider vouches for a returning user whose account is locked out.
+/// The answer is the one an account locked by an administrator gets, no
+/// reactor is asked, no session or handoff code is issued, and nothing is
+/// written to the account. A lockout that has been served stops nobody, though
+/// the account is still pending verification, as every federated account is.
+async fn a_locked_out_account_is_refused_through(door: &str) {
+    let locked_out = ReturningUser::locked_for(3600);
+    let out = sign_in_through(door, event_gate::allowing(), Some(&locked_out)).await;
+    assert_eq!(out.status, 401, "{door}: {}", out.body);
+    assert!(!out.sets_session, "{door}");
+    assert_eq!(out.post_auth_calls, 0, "{door}: the reactors");
+    assert_eq!((out.users, out.federation_links), (1, 1), "{door}");
+    locked_out.assert_refused_untouched(door);
+
+    let by_admin = ReturningUser::locked_by_an_administrator();
+    let reference = sign_in_through(door, event_gate::allowing(), Some(&by_admin)).await;
+    assert_eq!(
+        (out.status, &out.body),
+        (reference.status, &reference.body),
+        "{door}: a lockout answers as every refused account does"
+    );
+
+    let served = ReturningUser::locked_for(-60);
+    let out = sign_in_through(door, event_gate::allowing(), Some(&served)).await;
+    assert!([200, 303].contains(&out.status), "{door}: {}", out.body);
+}
+
+#[actix_rt::test]
+async fn a_locked_out_account_is_not_signed_in_through_an_oidc_provider() {
+    a_locked_out_account_is_refused_through("oidc").await;
+}
+
+#[actix_rt::test]
+async fn a_locked_out_account_is_not_signed_in_through_apple() {
+    a_locked_out_account_is_refused_through("apple form_post").await;
+}
+
+#[actix_rt::test]
+async fn a_locked_out_account_is_not_signed_in_through_an_oauth2_provider() {
+    a_locked_out_account_is_refused_through("oauth2").await;
 }

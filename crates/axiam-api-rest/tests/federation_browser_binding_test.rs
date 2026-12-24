@@ -651,7 +651,7 @@ async fn the_handoff_redemption_checks_the_binding_the_return_carried() {
 }
 
 /// Wave-4 review of SB-14 (L3): a handoff code minted for an account that is
-/// then locked, deactivated or deleted does not become a session. The
+/// then locked, locked out by failed attempts, deactivated or deleted does not become a session. The
 /// redemption asks the account question every federated sign-in asks, and
 /// answers a refused account as it answers a spent code (U-5: the status is
 /// never named).
@@ -672,12 +672,23 @@ async fn l3_a_handoff_code_does_not_outlive_its_account() {
     let users = SurrealUserRepository::new(db.clone());
     let digest = |v: &str| hex::encode(Sha256::digest(v.as_bytes()));
 
+    let lockout = || UpdateUser {
+        locked_until: Some(Some(chrono::Utc::now() + chrono::Duration::hours(1))),
+        ..Default::default()
+    };
+    let to = |status| UpdateUser {
+        status: Some(status),
+        ..Default::default()
+    };
     let mut observed = Vec::new();
-    for (n, status) in [UserStatus::Locked, UserStatus::Inactive]
-        .into_iter()
-        .map(Some)
-        .chain([None])
-        .enumerate()
+    for (n, (what, change)) in [
+        ("Locked", Some(to(UserStatus::Locked))),
+        ("Inactive", Some(to(UserStatus::Inactive))),
+        ("locked out", Some(lockout())),
+        ("Deleted", None),
+    ]
+    .into_iter()
+    .enumerate()
     {
         // A fresh account each round; `None` is the administrator's delete.
         let user_id = users
@@ -714,19 +725,9 @@ async fn l3_a_handoff_code_does_not_outlive_its_account() {
         })
         .await
         .unwrap();
-        match &status {
-            Some(s) => {
-                users
-                    .update(
-                        tenant_id,
-                        user_id,
-                        UpdateUser {
-                            status: Some(s.clone()),
-                            ..Default::default()
-                        },
-                    )
-                    .await
-                    .unwrap();
+        match change {
+            Some(change) => {
+                users.update(tenant_id, user_id, change).await.unwrap();
             }
             None => users.delete(tenant_id, user_id).await.unwrap(),
         }
@@ -744,13 +745,7 @@ async fn l3_a_handoff_code_does_not_outlive_its_account() {
             .response()
             .cookies_0_18()
             .any(|c| c.name() == "axiam_access");
-        observed.push((
-            status
-                .clone()
-                .map_or("Deleted".to_string(), |s| format!("{s:?}")),
-            resp.status().as_u16(),
-            session,
-        ));
+        observed.push((what, resp.status().as_u16(), session));
     }
     eprintln!("l3 handoff observed (status, http, session): {observed:?}");
     for (status, http, session) in observed {

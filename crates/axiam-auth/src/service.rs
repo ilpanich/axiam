@@ -431,11 +431,20 @@ impl<
         ip_address: Option<&str>,
         generic: AuthError,
     ) -> AxiamError {
+        // A lockout is recorded as what it is, not as a status that would have
+        // let the account in. Every federated account is pending verification
+        // for life, and a row saying so would also have a new verification mail
+        // sent.
+        let status = if crate::lockout::is_locked_out(user) && account_may_act(user).is_ok() {
+            UserStatus::Locked
+        } else {
+            user.status.clone()
+        };
         tracing::warn!(
             target: "axiam::auth",
             tenant_id = %user.tenant_id,
             user_id = %user.id,
-            status = ?user.status,
+            ?status,
             path,
             "sign-in refused: the credential verified but the account's status refuses it              (answered as invalid credentials)"
         );
@@ -444,7 +453,7 @@ impl<
                 tenant_id: user.tenant_id,
                 user_id: user.id,
                 email: user.email.clone(),
-                status: user.status.clone(),
+                status,
                 path,
                 ip_address: ip_address.map(str::to_owned),
             })
@@ -475,16 +484,18 @@ impl<
         }
     }
 
-    /// [`account_may_act`] for a federated sign-in (U-5): the identity provider
-    /// has authenticated the person, and a status that refuses the account is
-    /// answered `invalid credentials` and recorded, never named.
+    /// [`account_may_be_issued_a_token`] for a federated sign-in (U-5): the
+    /// identity provider has authenticated the person, and a status or a
+    /// failed-login lockout that refuses the account is answered `invalid
+    /// credentials` and recorded, never named. Nothing is written to the
+    /// account: the lock and the failure counter stay as they are.
     pub async fn admit_federated_account(
         &self,
         user: &User,
         path: &'static str,
         ip_address: Option<&str>,
     ) -> AxiamResult<()> {
-        match account_may_act(user) {
+        match account_may_be_issued_a_token(user) {
             Ok(()) => Ok(()),
             Err(_) => Err(self
                 .refuse_account_status(user, path, ip_address, AuthError::InvalidCredentials)
@@ -3192,10 +3203,10 @@ pub fn account_may_act(user: &User) -> Result<(), AuthError> {
     }
 }
 
-/// [`account_may_act`] for a grant that hands a new token to someone who did
-/// not just sign in here — the token exchange, the native ID-token grant and
-/// CIBA: also refused while a failed-login lockout runs, as
-/// [`AuthService::ensure_can_sign_in`] refuses it (H-091).
+/// [`account_may_act`] for whoever AXIAM did not just check a credential of its
+/// own for — a browser sign-in through an external provider, the token exchange,
+/// the native ID-token grant and CIBA: also refused while a failed-login
+/// lockout runs, as [`AuthService::ensure_can_sign_in`] refuses it (H-091).
 ///
 /// The email verification grace period is left to password sign-in, for the
 /// reason [`account_may_act`] gives.

@@ -187,6 +187,12 @@ caller's own `/scim/v2/Users/{id}`, before anything is read or written; these
 are the person's own acts, as on `PUT /api/v1/users/{user_id}`. Provisioning
 tokens, and administrators acting on other users, are unaffected.
 
+**A reactor may refuse or change a new user.** `POST /scim/v2/Users` asks the
+tenant's [`user.pre_create` reactors](../admin/reactors.md) before anything is
+written. A refusal answers `403` in the SCIM error format and creates nothing. A
+reactor may change `userName` and the e-mail address, so read them from the
+response instead of assuming what was sent.
+
 **A locked account keeps its identity.** While an account is locked, by an
 administrator or by its owner's report, a `PUT` or `PATCH` that would change its
 `userName` or e-mail address answers `409` and writes nothing. Repeating the

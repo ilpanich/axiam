@@ -8453,11 +8453,12 @@ as covering them.
 
 **`user.pre_create` and `login.post_auth` before a new account (contract 1.75, draft, informative;
 H-153, PC-1).** `user.pre_create` fires before every account an administrator creates
-(`POST /api/v1/users`) and before every account created just in time at a first external sign-in:
-SAML, OIDC, OAuth2/social, the native provider ID token, the external token exchange and a directory
-sign-in.
+(`POST /api/v1/users`), before every account SCIM creates (`POST /scim/v2/Users`) and before every
+account created just in time at a first external sign-in: SAML, OIDC, OAuth2/social, the native
+provider ID token, the external token exchange and a directory sign-in.
 
-SCIM create and bootstrap do not fire it.
+Bootstrap does not fire it. SCIM create sends the payload `POST /api/v1/users` sends, and answers a
+refusal with a SCIM `Error` of status `403`.
 
 At a first sign-in the order is `user.pre_create`, then `login.post_auth`, both before any write and
 each once. The `user_id` in that `login.post_auth` does not name an account yet, and a refused sign-in
@@ -8472,9 +8473,9 @@ account is used and `login.post_auth` is asked again, about it.
   changes: a changed `username` or `email` refuses the sign-in.
 - `require_mfa` is refused on `user.pre_create`. On `login.post_auth` a first directory sign-in still
   honours it as a step-up; the other first sign-ins refuse it.
-- **Upgrade note.** A reactor already registered on `user.pre_create` now also sees first sign-ins,
-  and one that is unreachable and set to `fail_closed` blocks them. Accounts that already exist keep
-  signing in.
+- **Upgrade note.** A reactor already registered on `user.pre_create` now also sees first sign-ins
+  and SCIM creations, and one that is unreachable and set to `fail_closed` blocks them. Accounts that
+  already exist keep signing in and stay manageable over SCIM.
 
 One difference is worth stating because it is not discoverable from the table.
 The federated paths have no step-up branch — a SAML or OIDC sign-in completes in

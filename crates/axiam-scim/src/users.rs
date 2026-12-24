@@ -661,13 +661,23 @@ pub async fn create<C: Connection + Clone>(
     let metadata = build_scim_metadata(&req.external_id, &req.name);
     let password = req.password.clone().unwrap_or_else(random_password);
 
-    let input = CreateUser {
+    let mut input = CreateUser {
         tenant_id: user.tenant_id(),
         username: req.user_name.clone(),
         email,
         password,
         metadata: Some(metadata),
     };
+
+    // PC-1 `user.pre_create`, at the point `POST /api/v1/users` asks it: after
+    // the caller's permission and the format checks, before the write. A
+    // refusal is a SCIM `403` and leaves no account.
+    axiam_api_rest::reactor_hooks::user_pre_create(
+        &state.events.reactor_gate,
+        user.tenant_id(),
+        &mut input,
+    )
+    .await?;
 
     // Mirrors handlers::users::create exactly (axiam-api-rest): the
     // Art. 7 proof-of-consent row is written in the SAME transaction as the

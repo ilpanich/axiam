@@ -79,8 +79,17 @@ What is **not** hooked today, so a reactor must not be relied on there:
 - The mTLS certificate device sign-in runs **no reactor at all** — neither
   `login.post_auth` nor `token.pre_issue`. A deny-list reactor does not stop a
   device that presents a valid client certificate.
-- Users created through **SCIM** do not fire `user.pre_create`, nor does the
-  first administrator the bootstrap creates. Directory sync creates no account.
+- The first administrator the bootstrap creates does not fire `user.pre_create`.
+  Directory sync creates no account.
+
+**Accounts SCIM creates.** `POST /scim/v2/Users` asks `user.pre_create` exactly
+as `POST /api/v1/users` does: after the permission and the format checks, before
+anything is written, once, with the same payload and the same mutations. The
+attributes SCIM keeps (`externalId`, `name`) are in the payload's
+`metadata.scim`. A veto, a `fail_closed` timeout or a `require_mfa` answer is a
+SCIM error of status `403`, and no account is created. SCIM updates still do not
+fire `user.pre_update`. An identity provider reports the refused user as a failed
+provisioning and normally tries again at its next cycle.
 
 **First sign-ins that create the account.** `user.pre_create` runs on
 `POST /api/v1/users` and on every sign-in that creates the account just in time:

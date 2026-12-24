@@ -28,7 +28,8 @@ test.describe("Tenants list page", () => {
     await page.goto("/tenants");
     await expect(page).not.toHaveURL(/\/login/);
     // The bootstrap fixture creates a tenant named "E2E Default Tenant"
-    await expect(page.getByText("E2E Default Tenant")).toBeVisible();
+    // Exact: the top bar also names the tenant, as "org / tenant" (UI-1).
+    await expect(page.getByText("E2E Default Tenant", { exact: true })).toBeVisible();
   });
 
   test("shows organization name for the bootstrapped tenant", async ({
@@ -47,18 +48,18 @@ test.describe("Tenants list page", () => {
     // The bootstrapped tenant renders as a real row: its name, its slug
     // ("default") in the slug cell, and an "Active" status badge (new
     // TenantStatus field; tenants default to Active on creation).
-    await expect(page.getByText("E2E Default Tenant")).toBeVisible();
+    await expect(page.getByText("E2E Default Tenant", { exact: true })).toBeVisible();
     await expect(page.getByText("default", { exact: true }).first()).toBeVisible();
     await expect(page.getByText("Active", { exact: true }).first()).toBeVisible();
   });
 
   test("search filters tenants by name", async ({ page }) => {
     await page.goto("/tenants");
-    await expect(page.getByText("E2E Default Tenant")).toBeVisible();
+    await expect(page.getByText("E2E Default Tenant", { exact: true })).toBeVisible();
     const searchBox = page.getByPlaceholder(/search/i);
     if (await searchBox.isVisible()) {
       await searchBox.fill("E2E");
-      await expect(page.getByText("E2E Default Tenant")).toBeVisible();
+      await expect(page.getByText("E2E Default Tenant", { exact: true })).toBeVisible();
     } else {
       await expect(page.getByRole("navigation").first()).toBeVisible();
     }

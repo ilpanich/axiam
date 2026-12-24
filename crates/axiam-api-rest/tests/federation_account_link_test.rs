@@ -882,15 +882,12 @@ async fn linking_the_same_identity_again_is_idempotent() {
 #[actix_rt::test]
 async fn unlinking_the_last_way_in_is_refused_and_otherwise_allowed() {
     let w = world().await;
-    // A JIT-provisioned federated account that never set its own password
-    // (the pre-review marker, which still counts: it can only add a refusal).
-    let jit = w
-        .user(
-            w.tenant_id,
-            "jit",
-            Some(json!({ "provisioned_by": "oidc_federation" })),
-        )
-        .await;
+    // A JIT-provisioned federated account that never set its own password.
+    let jit = w.user(w.tenant_id, "jit", None).await;
+    SurrealUserRepository::new(w.db.clone())
+        .mark_federation_provisioned(w.tenant_id, jit)
+        .await
+        .unwrap();
     let token = w.token(jit, w.tenant_id);
     let idp = Idp::start().await;
     let app = app!(w);
@@ -1787,6 +1784,46 @@ async fn editing_ones_own_metadata_does_not_release_the_last_link() {
     .await;
     assert_eq!(status, 409, "still the only way in: {body}");
     assert_eq!(w.links_of(fed).await, 1);
+}
+
+/// H-137 — nor does writing the old marker into one's own metadata make an
+/// account federated-only: the metadata is not read at all.
+#[actix_rt::test]
+async fn a_marker_in_ones_own_metadata_counts_for_nothing() {
+    let w = world().await;
+    let local = w
+        .user(
+            w.tenant_id,
+            "local",
+            Some(json!({ "provisioned_by": "oidc_federation" })),
+        )
+        .await;
+    let token = w.token(local, w.tenant_id);
+    let idp = Idp::start().await;
+    let app = app!(w);
+    let config_id = create_provider(&app, &w, &token, &idp, false).await;
+    let link = SurrealFederationLinkRepository::new(w.db.clone())
+        .create(CreateFederationLink {
+            tenant_id: w.tenant_id,
+            user_id: local,
+            federation_config_id: config_id.parse().unwrap(),
+            external_subject: "local-sub".into(),
+            external_email: None,
+        })
+        .await
+        .unwrap();
+    let (status, body, _) = call(
+        &app,
+        req(
+            "DELETE",
+            &format!("/api/v1/users/me/federation-links/{}", link.id),
+            &token,
+            "",
+            Some(json!({ "current_password": PASSWORD })),
+        ),
+    )
+    .await;
+    assert_eq!(status, 204, "the password is a way in: {body}");
 }
 
 /// An administrator's unlink keeps no last-way-in rule, and says so in its

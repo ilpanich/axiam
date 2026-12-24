@@ -544,24 +544,15 @@ pub(crate) async fn bind_identity<C: Connection + Clone>(
 /// Decided by `user.federation_provisioned_at` (schema v128), which only the
 /// provisioning path writes, and `credential_changed_at`, which only a
 /// credential change writes — neither is the owner's to edit. The pre-v128
-/// marker `metadata.provisioned_by`, which the owner CAN rewrite, still counts
-/// for accounts provisioned before v128, but only ever towards
-/// "federated-only": writing it can add a refusal for the writer's own
-/// account, and removing it releases nothing the v128 marker holds.
+/// marker `metadata.provisioned_by`, which the owner CAN rewrite, is not read:
+/// schema v132 copied it into the protected field where a federation link
+/// corroborated it (H-137).
 pub(crate) async fn is_federated_only<C: Connection + Clone>(
     state: &AppState<C>,
     account: &User,
 ) -> Result<bool, AxiamApiError> {
     if account.is_directory_account() || account.credential_changed_at.is_some() {
         return Ok(false);
-    }
-    let legacy_marker = account
-        .metadata
-        .get("provisioned_by")
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|p| p.ends_with("_federation"));
-    if legacy_marker {
-        return Ok(true);
     }
     Ok(state
         .user_repo

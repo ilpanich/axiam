@@ -1309,8 +1309,8 @@ where
 
 /// Record that a just-provisioned account came from a federated sign-in
 /// (U-bundle review L3, schema v128). The account exists either way; a
-/// failure here only leaves the pre-v128 metadata marker to say so, and is
-/// logged.
+/// failure here leaves it reading as an account with a password, which the link
+/// step-up then asks for, and is logged.
 pub(crate) async fn mark_federation_provisioned<UR: UserRepository>(
     user_repo: &UR,
     tenant_id: Uuid,

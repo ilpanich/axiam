@@ -688,6 +688,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "role_assignment_unique_per_scope",
         sql: SCHEMA_V131,
     },
+    Migration {
+        version: 132,
+        name: "federation_provisioned_backfill",
+        sql: SCHEMA_V132,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -2783,8 +2788,8 @@ impl Default for MigrationLease {
 /// version, rather than apply a non-additive migration below the highest
 /// recorded one; an operator resolves that gap by hand. A released build
 /// never leaves such a gap — every migration added since 1.1.0 is additive but
-/// v122 and v131, which a unit test over [`MIGRATIONS`] holds — so the refusal is reached only
-/// by a datastore that ran a branch build. Each pending
+/// v122, v131 and v132, which a unit test over [`MIGRATIONS`] holds — so the
+/// refusal is reached only by a datastore that ran a branch build. Each pending
 /// migration is applied atomically: the schema DDL and the version-record
 /// `CREATE` are wrapped in a single `BEGIN TRANSACTION … COMMIT TRANSACTION`
 /// so that a mid-step failure leaves the row re-selectable (CQ-B06 / REQ-14
@@ -6250,8 +6255,8 @@ DEFINE INDEX IF NOT EXISTS idx_fed_link_invitation_hash ON TABLE federation_link
 //   and written by nothing else. "Federated-only" (no password of the
 //   account's own) is this marker with `credential_changed_at` unset; it used
 //   to be read from `metadata.provisioned_by`, which the owner can rewrite.
-//   `NONE` on every account provisioned before v128: those still carry the
-//   metadata marker, which keeps counting, since it can only add a refusal.
+//   `NONE` on every account provisioned before v128, until v132 copies the
+//   metadata marker of those a federation link corroborates.
 // * `federation_link_invitation.revoked_at` (`option<datetime>`) — set on
 //   every earlier unused invitation of the same user for the same provider
 //   when a new one is sent, so only the newest mailed link works. `NONE` on
@@ -6346,6 +6351,37 @@ DEFINE INDEX IF NOT EXISTS idx_has_role_scope_unique ON TABLE has_role
 const SCHEMA_V131: &str = "\
 UPDATE has_role SET scope_key = (resource_id ?? '') WHERE scope_key = NONE RETURN NONE;
 REMOVE INDEX IF EXISTS idx_has_role_unique ON TABLE has_role;
+";
+
+// -----------------------------------------------------------------------
+// Schema v132 — the pre-v128 federation marker, copied once (H-137)
+// -----------------------------------------------------------------------
+//
+// Accounts that a federated sign-in created before v128 say so only in
+// `metadata.provisioned_by`, which their owner can write. This copies that
+// marker into `user.federation_provisioned_at`, dated by the account's
+// creation; from here on nothing reads the metadata.
+//
+// The marker alone is not believed: the row must also have a federation link
+// written within a minute of the account, which just-in-time provisioning
+// does and which an owner cannot write afterwards. A forged marker would gain its writer
+// nothing (it only adds a refusal to link and unlink on their own account),
+// but a protected field should not hold a value its owner chose. An account
+// whose first link has since been removed is not marked and is then treated
+// as one with a password, which the step-up asks for and nobody knows.
+//
+// Not additive (#729): an `UPDATE`. It writes one optional field where that is
+// unset, so running it again changes nothing.
+const SCHEMA_V132: &str = "\
+UPDATE user SET federation_provisioned_at = created_at
+    WHERE federation_provisioned_at = NONE
+      AND metadata.provisioned_by IN ['oidc_federation', 'saml_federation']
+      AND array::len((SELECT VALUE id FROM federation_link
+          WHERE tenant_id = $parent.tenant_id
+            AND user_id = meta::id($parent.id)
+            AND created_at <= $parent.created_at + 1m
+          LIMIT 1)) > 0
+    RETURN NONE;
 ";
 
 #[cfg(test)]
@@ -8858,8 +8894,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&131),
-            "v131 is the newest migration (RS-1: it writes `has_role.scope_key` on the edges \
+            Some(&132),
+            "v132 is the newest migration (H-137: it writes `user.federation_provisioned_at` \
+             on accounts older than v128, no other column); \
+             v131 was (RS-1: it writes `has_role.scope_key` on the edges \
              older than v130 and removes `idx_has_role_unique`; no other column is touched); \
              v130 was (RS-1: the derived `has_role.scope_key` and the unique index on \
              (in, out, scope_key), additive); v129 was (H-092: two optional fields on `federation_config` and \
@@ -9234,10 +9272,11 @@ mod tests {
         // comment and `the_additive_rule_refuses_exactly_the_reviewed_migrations`).
         // v131 is the second (RS-1): it backfills the key of v130's index and
         // removes the index that one replaces.
+        // v132 is the third (H-137): it backfills one optional field.
         let newer: Vec<&Migration> = MIGRATIONS
             .iter()
             .filter(|m| {
-                m.version > NEWEST_RELEASED_BEFORE_1_1_1 && ![122, 131].contains(&m.version)
+                m.version > NEWEST_RELEASED_BEFORE_1_1_1 && ![122, 131, 132].contains(&m.version)
             })
             .collect();
         assert!(
@@ -9257,9 +9296,9 @@ mod tests {
     /// The rule read over the whole list gives the review's classes (#729):
     /// v1 … v14 plain `DEFINE`, the `UPDATE` backfills (24, 41 … 45, 53),
     /// v42's `REMOVE`, and every `OVERWRITE` (15, 16, 23, 46, 48, 52, 67, 81,
-    /// 82, 102, 122) — the twice-overwritten fields among them — and RS-1's v131,
-    /// an `UPDATE` and a `REMOVE`. Old migrations do not change, so this set
-    /// does not either.
+    /// 82, 102, 122) — the twice-overwritten fields among them — RS-1's v131,
+    /// an `UPDATE` and a `REMOVE`, and H-137's v132, an `UPDATE`. Old
+    /// migrations do not change, so this set does not either.
     #[test]
     fn the_additive_rule_refuses_exactly_the_reviewed_migrations() {
         let refused: Vec<u32> = MIGRATIONS
@@ -9271,7 +9310,7 @@ mod tests {
             refused,
             [
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 23, 24, 35, 41, 42, 43, 44,
-                45, 46, 48, 52, 53, 67, 81, 82, 102, 122, 131
+                45, 46, 48, 52, 53, 67, 81, 82, 102, 122, 131, 132
             ]
         );
         // The #704 case stays applicable late.

@@ -114,6 +114,7 @@ applied. These replace every "ask maintainer" mark in sections 4 and 5.
 | H-059 (all SDKs) | **The strict audience rule applies to all eleven SDKs** (2026-12-24), not only C#, PHP, Java and Kotlin: a guard refuses to start unless an expected audience or the explicit opt-out is set |
 | RPT in SDK guards | **Refuse by default, opt-in** (2026-12-24): a guard answers 401 to a UMA permission token unless the application explicitly accepts them (UMA resource servers) |
 | RS-1 move order | **Add first, then remove** (2026-12-24): a manifest that moves a role creates the new assignment before it removes the old one; needs a 1.75 server |
+| Examples and benchmarks | **Maintainer's instruction (2026-12-24):** examples and benchmarks of every repository are updated to the changes of this round, built, and run where no server is needed; a final check per repository before its pull request |
 | UI-1 | The tenant's display name is not available to a tenant user without `tenants:list`. Approved: an optional `tenant_name` on `LoginUserInfo` (`/auth/me` and login), additive, in contract 1.75. Server half with S1; the UI falls back to the slug on an older server |
 
 Placement of the items these decisions add to the wave order (section 6): H-142 with S4 (H-140, same

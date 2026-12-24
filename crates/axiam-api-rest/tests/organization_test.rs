@@ -277,6 +277,42 @@ async fn list_organizations_returns_200() {
     assert!(body["items"].is_array());
 }
 
+/// The list has at most one organization, so every page after the first is
+/// empty: a client that pages until it gets an empty page comes to an end.
+/// `total` is the size of the whole set on every page.
+#[actix_rt::test]
+async fn list_organizations_honours_the_offset() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_user_with_role(
+        &db,
+        tenant_id,
+        "admin",
+        "admin@example.com",
+        Some("super-admin"),
+    )
+    .await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let app = test_app!(db, auth);
+
+    for (query, offset, items) in [
+        ("offset=0&limit=1", 0, 1),
+        ("offset=1&limit=1", 1, 0),
+        ("offset=50", 50, 0),
+    ] {
+        let req = test::TestRequest::get()
+            .uri(&format!("/api/v1/organizations?{query}"))
+            .insert_header(("Authorization", format!("Bearer {token}")))
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        assert_eq!(resp.status().as_u16(), 200, "{query}");
+        let body: serde_json::Value = test::read_body_json(resp).await;
+        assert_eq!(body["items"].as_array().unwrap().len(), items, "{query}");
+        assert_eq!(body["total"], 1, "{query}");
+        assert_eq!(body["offset"], offset, "{query}");
+    }
+}
+
 #[actix_rt::test]
 async fn get_organization_returns_200() {
     let (db, org_id, tenant_id) = setup_db().await;

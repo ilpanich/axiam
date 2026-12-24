@@ -156,11 +156,16 @@ pub async fn list<C: Connection + Clone>(
     // tenant one, and nothing in the admin UI wants it: the certificates page
     // calls this endpoint solely to turn the caller's org slug into its UUID.
     let pagination = query.into_inner();
-    let items = match state.org_repo.get_by_id(user.org_id).await {
+    let mut items = match state.org_repo.get_by_id(user.org_id).await {
         Ok(org) => vec![org],
         Err(_) => vec![],
     };
     let total = items.len() as u64;
+    // The one organization is on the first page. A client that pages until it
+    // gets an empty page has to get one.
+    if pagination.offset > 0 {
+        items.clear();
+    }
     Ok(HttpResponse::Ok().json(PaginatedResult {
         items,
         total,

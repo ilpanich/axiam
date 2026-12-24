@@ -824,10 +824,16 @@ Three rules:
    optional trailing `current_password` argument, wrapped as §7 requires and omitted from the
    body when the caller gives none (the account's first factor, or a directory-held password).
    The `400` (`validation_error`) maps per §2 to `NetworkError`; the `401` is `AuthError`, which
-   a refresh does not cure. Each wrong attempt counts against the tenant's lockout policy, so
-   an SDK SHOULD NOT let the §9 guard re-send a request that carries `current_password` after
-   its `401`; where its guard cannot exempt one request, the single re-send §9 allows is
-   conformant.
+   a refresh does not cure.
+
+   *(Contract 1.75, draft, normative; replaces 1.74's SHOULD NOT and its exception.)* A request that
+   carries `current_password`, or a single-use proof (a TOTP code, a WebAuthn `state_token` or
+   response, a provider-link `state`, a reset, verification or setup token), MUST NOT be sent again
+   after a `401`, and its `401` MUST NOT start a refresh: the caller gets the server's error. This
+   holds on every transport and helper of the SDK (management, account, WebAuthn, provider links),
+   and each wrong attempt counts against the tenant's lockout policy. An SDK that knows, without a
+   request, that the access token has expired MAY refresh **before** sending. **Required test:** each
+   such operation answered `401`: exactly one request arrives and no refresh.
 
 `permissions` on `/auth/me` is the caller's effective actions **in the scope it is acting
 on**: across a tenant boundary it carries only the caller's global grants, mirroring the
@@ -1051,8 +1057,8 @@ it. Rules 6–10 close that. The name is §1's.
       memo, because dropping entries is always correct (§17 rule 8). A caller who was
       mid-session when a device login was refused still has a working session.
     - **On success, the device token is the credential of every request the client
-      makes**: authz, management, self-service, WebAuthn, logout, and the gRPC channel
-      (rule 4) — **except a request to `/oauth2/*`** (contract 1.62; maintainer, 2026-10-16), to
+      makes**: authz, management, self-service, WebAuthn, and the gRPC channel
+      (rule 4; `logout` is below) — **except a request to `/oauth2/*`** (contract 1.62; maintainer, 2026-10-16), to
       which an SDK never attaches the device token or any other session's or adopted
       credential ([§12.1](#§121-canonical-operation-set-and-endpoint-map) rule 3, last
       paragraph; [§14.6](#§146-required-tests)). No request carries a cookie from before. An empty `Cookie` header and no
@@ -1062,6 +1068,12 @@ it. Rules 6–10 close that. The name is §1's.
       header as well as the `Authorization` header: a request to `/oauth2/*` carries neither an
       `axiam_*` cookie nor an `X-CSRF-Token` ([§12.1](#§121-canonical-operation-set-and-endpoint-map)
       rule 3, last paragraph; [§14.6](#§146-required-tests)).
+    - **`logout` with it (contract 1.75, draft, normative).** A device-certificate or
+      client-credentials token names no session at the server: `logout` discards it, sends nothing and
+      succeeds. An adopted **user** token (CIBA, native sign-in) is different and is sent to
+      `POST /api/v1/auth/logout` as `Authorization`. **Required test:** `logout` after a device and
+      after a client-credentials sign-in makes no request and succeeds; after a CIBA or native adoption
+      the server receives the token. The token is gone in all four.
     - **It is held until something replaces it.** `logout` clears it. So does any later
       call that establishes a session, and that session is used from then on: login,
       `verify_mfa`, OPAQUE, a WebAuthn authentication, an SSO completion,
@@ -2133,6 +2145,11 @@ debug build, absent from the shipped artifact, and loud when used.
 All SDKs that manage token state (access + refresh tokens) MUST implement a single-flight refresh guard to prevent thundering-herd token refresh calls:
 
 1. **Exactly one in-flight refresh at any time** (for `oidc_refresh`, one per refresh token and tenant: rule 7). When a 401 (or gRPC `UNAUTHENTICATED`) response arrives and the client has a valid refresh token, the SDK attempts a token refresh. If a refresh (for `oidc_refresh`, of the same refresh token and tenant: rule 7) is already in progress, all concurrent 401-triggering requests MUST wait for the existing refresh to complete.
+   *(Contract 1.75, draft, normative:)* account operations (§25), `webauthn_register_start` and
+   `list_my_provider_links` ([§38.1](#§381-semantics-normative) rule 12) take part like any other
+   request: one refresh and one replay on a `401`. A request
+   [§5.2](#§52-organization-level-principals-contract-131) rule 4 names (a
+   `current_password` or a single-use proof) is the exception, here and everywhere in this section.
 2. **Result sharing.** After the single in-flight refresh resolves (success or failure), all waiting requesters receive the outcome simultaneously:
    - On success: all waiting requests are retried with the new tokens.
    - On failure: all waiting requests fail with `AuthError`.
@@ -2193,12 +2210,15 @@ All SDKs that manage token state (access + refresh tokens) MUST implement a sing
      caller MUST perform its own new refresh attempt, never be handed a previous burst's outcome
      as if it were current. *(Contract 1.75, draft, wording:)* the line is the **vacating of the
      slot**, not the settlement. A caller that arrives after the outcome is published and before the
-     slot is vacated still joins that outcome (the 1.6 test below requires it); a caller arriving after
-     the slot is vacated starts a new refresh, with one exception. **A late `401`:** the SDK keeps, with
+     slot is vacated **MAY** join that outcome or start a new refresh, and a new one presents the
+     rotated token, never the spent one (`oidc_refresh`, where the caller presents the token itself,
+     still joins: rule 7). A caller arriving after the slot is vacated MUST start its own, with one
+     exception. **A late `401`:** the SDK keeps, with
      each request, the access token (or a refresh counter) it was sent with. When that has changed by
      the time the request's `401` arrives and the session is the same, the SDK MUST replay the request
-     **once** with the current token and MUST NOT make a second refresh. The settled refresh never
-     serves a `401` that refused the current token, nor an explicit `refresh`. **Required test:**
+     **once** with the current token and MUST NOT make a second refresh (a request §5.2 rule 4 names is
+     not replayed at all). A settled refresh never answers a `401` that refused the current token, and
+     after vacating it never answers an explicit `refresh`. **Required test:**
      hold a request, complete a refresh, then answer the held request `401`: no second refresh call;
      a `401` on the new token, and an explicit `refresh`, each make one.
 
@@ -2288,6 +2308,9 @@ All SDKs that manage token state (access + refresh tokens) MUST implement a sing
    this purpose, instead of presenting the same single-use refresh token twice.
    If that refresh fails with a `5xx` or a network error, `logout` still sends the logout once, with the
    access token it holds, and makes no refresh of its own: only a `204` is then a success.
+   A device-certificate or client-credentials token is the exception: `logout` sends nothing for it
+   ([§6.1](#§61-client-certificate-authentication-mtls) rule 11). An adopted user token (CIBA, native
+   sign-in) is sent as `Authorization`.
 
    - **Success:** the logout is answered `204`, or the private refresh is refused with `401` (the
      session is already over at the server).
@@ -2297,7 +2320,8 @@ All SDKs that manage token state (access + refresh tokens) MUST implement a sing
    In a browser the platform owns the cookies: on a `401`, refresh once, then log out once, and skip
    both if another login has happened meanwhile.
 10. **Only the current session is written (contract 1.75, draft, normative).** A **session change** is
-    a `login` (rule 8), a `logout`, a `close` or an in-place tenant switch; a refresh is not one.
+    a `login` (rule 8), a `logout`, a `close` or an in-place tenant switch (each one, a switch back to
+    an earlier tenant included); a refresh is not one.
     - Every request is bound to the session it was sent under. Its answer's cookies, tokens, CSRF
       token and user are committed only if no session change happened since; this covers every
       operation (management, account, WebAuthn, linking), not the refresh alone.
@@ -2306,17 +2330,22 @@ All SDKs that manage token state (access + refresh tokens) MUST implement a sing
     - A login is adopted in one step (cookies, tokens, CSRF token, user, memo cleared), and it is a
       session change when it is adopted. A login that completes after a `logout` or `close` signs
       nobody in, and its caller gets an error.
+    - A sign-in **starts** when the application calls the operation whose answer establishes the
+      session. A WebAuthn login starts with its finish request, also inside a composed helper.
     - Sign-ins are ordered by when they were **started**. One that completes after a later-started one
       has been adopted is not adopted, and its caller gets `AuthError`. A later-started sign-in that
       fails does not prevent the adoption of an earlier one; an SDK MAY be stricter and refuse the
-      earlier one then too.
+      earlier one then too. A challenge answered to an older sign-in after a newer one was adopted is
+      not stored.
     - A sign-in that fails or is answered with a challenge (an MFA challenge, an undecodable body) is
       **not** a session change. Where the SDK owns the cookies, the previous session stays whole, never
       mixed with the new response's cookies, and the result of a refresh of it that was in flight is
       still committed. C and C# MAY fail that session's other pending calls when a sign-in starts.
-    - A sign-in answered `200` without the session cookies it needs is such a failure: the call fails
-      and nothing changes. A custom transport that owns its cookies cannot be checked; the README says
-      so.
+    - A sign-in answered `200` (password, MFA, OPAQUE, WebAuthn, SSO/OIDC, the device-certificate
+      sign-in) with neither a bearer token nor a live `axiam_access` cookie **MUST fail**, and leaves
+      the previous session untouched. The exceptions are a caller-supplied transport that owns its
+      cookies, and a browser; the README says so. A challenge or a pending setup carries no session by
+      design and is not this failure.
     - Adopting a bearer credential (client credentials, device grant, CIBA, native sign-in) **is** a
       login: the previous session's cookies, CSRF token and remembered identifiers (tenant and
       organization) are cleared in the same step, and `logout`, `close` and a later login clear the
@@ -2332,7 +2361,8 @@ All SDKs that manage token state (access + refresh tokens) MUST implement a sing
       CIBA) belongs to the session in effect when it was **started** (a client that held none is bound
       to that state), whether or not it adopts its result, and any of the same four abandons it. In
       both cases no further request goes out, and the caller gets the authentication error, never an
-      answer of the newer session.
+      answer of the newer session. A device or CIBA success still in flight at the change is dropped:
+      the session is checked again before the result is returned.
     - `login`, `refresh` and `logout` have a finite total deadline that covers reading the body.
     - After any kind of sign-in, a slug-configured client included, a refresh has the tenant and
       organization it needs.
@@ -2356,8 +2386,8 @@ answer to something sent under A.
    expired: no credential is left and the next authenticated call fails with no wire call.
 8. B's login is in flight, then `logout` or `close`: the late login neither signs the client in nor
    refills a closed client, and its caller gets an error.
-9. B's login answers `200` with an undecodable body, an MFA challenge, or a body without the session
-   cookies, or fails, while A's refresh is in flight: B's call signs nobody in, A's session is whole
+9. B's login (each kind of sign-in) answers `200` with an undecodable body, an MFA challenge, or
+   neither a bearer nor a live access cookie, or fails, while A's refresh is in flight: B's call signs nobody in, A's session is whole
    and A's refresh is committed.
 10. Any other late answer of A carrying `Set-Cookie` or `X-CSRF-Token`, after a session change: both
     are ignored.
@@ -2383,14 +2413,19 @@ answer to something sent under A.
 18. A's request is answered `429`, `503` or a network error, and while the retry waits, B's login, a
     `logout`, a `close` or an in-place tenant switch completes: no further request goes out and the
     caller gets the authentication error. The same for each polling loop, adopting or not, one started
-    with no session included.
+    with no session included, and one whose success is in flight at the change, a tenant switch away
+    and back included.
 19. A late `401` (rule 6(d), its required test): no second refresh call.
 20. Two sign-ins, A started before B. B is answered first and adopted, then A: A's caller gets
     `AuthError` and B stays. Then B fails and A succeeds afterwards: A is adopted (an SDK that takes
-    the stricter MAY asserts the refusal).
+    the stricter MAY asserts the refusal). And A answered with a challenge after B was adopted: the
+    challenge is not stored.
 21. A password login, then a bearer credential adopted (each way the SDK offers): the next request
     carries the bearer and no session cookie or CSRF token; after `logout`, after `close` and after a
     later login, the bearer is sent no more.
+22. Each operation that carries `current_password` or a single-use proof is answered `401`: the server
+    sees it exactly once and sees no refresh. Each account operation, `webauthn_register_start` and
+    `list_my_provider_links` without one, answered `401`: one refresh, one replay.
 
 
 Per-language implementation guidance:
@@ -2423,7 +2458,9 @@ run on different token namespaces and (per rule 5) may use different guard insta
 a production bug survived the pre-1.6 test requirement under):
 - A caller whose request lands strictly after a refresh has published its outcome but before the
   slot is fully vacated (rule 6a/6b's bookkeeping window) MUST join that outcome, not trigger a
-  second wire call. Assert the wire-call count stays at 1.
+  second wire call. Assert the wire-call count stays at 1. *(Contract 1.75, draft:)* joining is now
+  optional (rule 6(d)): an SDK that starts a new refresh here asserts instead that the second call
+  carries the rotated refresh token. For `oidc_refresh` the test is unchanged.
 - A caller whose request lands strictly after a refresh's slot has been fully vacated MUST
   trigger its own new wire call, not receive the prior burst's outcome. Assert a second wire call
   occurs and that this caller's outcome is that second call's, not the first's. *(Contract 1.75,
@@ -3521,6 +3558,14 @@ verifier, at the `jwks_uri` the discovery document advertises.
    ([§2](#§2-error-taxonomy)). A 307/308 would re-send the form, and its credentials, to the redirect
    target. AXIAM never redirects these endpoints, so only an intermediary or a wrong base URL
    triggers it.
+
+   **Every write (contract 1.75, draft, normative).** No redirect is followed for any request other
+   than `GET` or `HEAD`, whatever the endpoint and the host: a `3xx` on one is surfaced as
+   `NetworkError`. Where a browser owns redirect handling and cannot be told otherwise, the README says
+   so. A write, a sign-in, a refresh or a single-use credential is also not re-sent by the HTTP library
+   after a dropped connection, a `408` or a `503`
+   ([§34.2](#§342-clarifications-normative-from-159) P11). **Required test:** a `307` from a sign-in and
+   from a management write to another host gives `NetworkError`, and that host sees no request.
 
    **Rationale amended 2026-09 (contract 1.41, W8).** The rule previously rested on the server
    documenting no alternative. It now documents one: `client_secret_basic` (RFC 6749 §2.3.1) is
@@ -6283,14 +6328,23 @@ recorded here until one exists.
   token still ends the session, and the memo is cleared at adoption (§9 rules 6(d), 9 and 10, §17.1
   rule 9). **Final session rules, same draft, all eleven SDKs unless the clause table of §34.19 says
   otherwise:** sign-ins are ordered by start; a failed or challenged sign-in is not a session change,
-  and a `200` without the session cookies fails; adopting a bearer credential is a login; a late `401`
+  and a `200` with neither a bearer nor an access cookie fails; adopting a bearer credential is a login; a late `401`
   MUST be replayed without a second refresh; `logout` still tries after a running refresh fails;
   waiting retries also end at a tenant switch, and polls belong to the session they started under;
   sign-ins SHOULD NOT carry the old credentials (§9 rules 6(d), 9 and 10); a gRPC call with no token is
   not sent (§1.1); a code exchange without `id_token` is refused with the new reason code
   `id_token_missing` (§12.3, §12.4 rule 9); a paged walk advances by rows received (§27.4); resource
-  identity and ambiguity (§27.6); unassign-first only for an `inherit` change (§27.6.1). Also changed
-  by these: §1.1, §9, §10, §12.3, §12.4, §12.7.3, §12.8, §14.3, §27.4, §27.6, §33.7. **Sections changed:** §5.2.2 (`tenant_name`), §5.2.3 (one
+  identity and ambiguity (§27.6); unassign-first only for an `inherit` change (§27.6.1). **After the
+  re-check of the SDKs, same draft:** a `current_password` or single-use proof is never sent again after a
+  `401` and starts no refresh (§5.2 rule 4); account operations, `webauthn_register_start` and
+  `list_my_provider_links` refresh and replay once, the four other link operations are sent once (§9 rule
+  1, §38.1 rule 12); no redirect is followed for any request but `GET` or `HEAD`, and PHP joins C and C++
+  in switching off libcurl's re-send (§12.1 rule 3, §34.2 P11); `logout` with a device-certificate or
+  client-credentials token sends nothing and succeeds (§6.1 rule 11); joining a settled, not yet vacated
+  refresh is optional (§9 rule 6(d)); when a sign-in starts, a `200` without bearer or access cookie, a
+  late challenge, a late poll success and a switch back of the tenant (§9 rule 10). Also changed
+  by these: §1.1, §5.2, §6.1, §9, §10, §12.1, §12.3, §12.4, §12.7.3, §12.8, §14.3, §27.4, §27.6, §33.7,
+  §34.2, §38.1, §38.2, §38.5. **Sections changed:** §5.2.2 (`tenant_name`), §5.2.3 (one
   `tenant_scope` per assignment), §6.2 ("Why the client decides" corrected, rules 4, 7 and 8, naming
   map, tests 4–5, second posture table), §8 (rule 1; the v2 nonce rule; the tenant of an audit
   event), §10.1 (rules 1, 6, 13 and 14; "Rule 6 at start-up"; "Rule 14"; negative tests;
@@ -11635,7 +11689,8 @@ this section.
 - A `GET` retries per §16; a `POST`/`PUT`/`DELETE` on this surface issues **exactly one**
   request on a 5xx.
 - A 401 on a management call enters the §9 single-flight refresh guard and the call is
-  retried once after a successful refresh.
+  retried once after a successful refresh. *(Contract 1.75, draft:)* not one that carries
+  `current_password` (§5.2 rule 4).
 - Calling any authenticated operation with no token raises `AuthError` with zero wire calls.
 
 **Manifest**
@@ -15846,10 +15901,13 @@ rule 3, §28.12.2 rule 3 and §33.4 covers the OAuth2 endpoints **in both issuer
 path; a `401` on a tenant-path `bc-authorize` that enters §9 re-sends a request §33.7 rule 1
 says is never sent twice. And "MUST NOT be retried" (§28.12.2 rule 5, §29.7, §30.7, §31.7, §32's
 writes, §33.7 rule 1) includes an HTTP library's own transparent re-send after a dropped
-connection, which an SDK MUST switch off for those requests. *Contract 1.60:* this binds every
+connection, which an SDK MUST switch off for those requests. *(Contract 1.75, draft, normative:)* the
+re-send after a `408` or a `503` is one of these, and so is following a redirect: no redirect is followed
+for any request other than `GET` or `HEAD` (§12.1 rule 3). *Contract 1.60:* this binds every
 SDK whose library has such a re-send, and the remedy where the library has no switch is a
 **fresh connection per never-retried write** that is not reused afterwards: `CURLOPT_FRESH_CONNECT`
-plus `CURLOPT_FORBID_REUSE` on those requests in C and C++. In .NET a fresh connection alone is
+plus `CURLOPT_FORBID_REUSE` on those requests in C, C++ and (contract 1.75, draft) PHP, whose HTTP
+client is libcurl. In .NET a fresh connection alone is
 not enough — `SocketsHttpHandler` still re-sends a request that has no content — so the C# remedy
 is all three of: a dedicated, non-pooled handler for those requests, `Connection: close` on them,
 and content on every one of them (an empty body where the operation has none). A
@@ -17331,7 +17389,7 @@ in its §38.6 row. (f)–(i) change no SDK code.
 change until the version is published, and no SDK states conformance to 1.75 before then. Sources:
 [`claude_dev/security-next-round-plan.md`](../claude_dev/security-next-round-plan.md) and
 [`claude_dev/security-audit-2026-12-16-hardening-triage.md`](../claude_dev/security-audit-2026-12-16-hardening-triage.md).
-Clauses (o) to (aq) come from the independent reviews of the SDK ports.
+Clauses (o) to (aw) come from the independent reviews of the SDK ports.
 
 "Does nothing" answers one question for every clause: is an SDK that implements the 1.74 text and
 changes nothing still **correct** against a 1.75 server?
@@ -17365,7 +17423,7 @@ changes nothing still **correct** against a 1.75 server?
 | (y) A refresh in flight across a login, logout or close restores nothing | §9 rule 8 | normative | all eleven | **wrong otherwise**: a signed-out or replaced session comes back |
 | (z) A request whose session changed before its `401` was handled is neither refreshed for nor replayed | §9 rule 8 | normative | all eleven | **wrong otherwise**: one account's write is replayed as another's |
 | (aa) `logout` and `close` clear the client's own credentials whatever the server answers | §9 rule 9, §18.1 rule 3 | normative | all eleven | a failed or `Set-Cookie`-less logout leaves the client signed in |
-| (ab) Only the current session is written; a `logout` with an expired access token still ends the session at the server; the memo is cleared at adoption and after a refresh; waiting retries and polling loops are abandoned; a late `401` is replayed without a second refresh; twenty-one required tests | §9 rules 6(d), 9 and 10, §17.1 rule 9 | normative | all eleven | **wrong otherwise**: a late answer mixes two sessions, or a logout leaves the session live |
+| (ab) Only the current session is written; a `logout` with an expired access token still ends the session at the server; the memo is cleared at adoption and after a refresh; waiting retries and polling loops are abandoned; a late `401` is replayed without a second refresh; twenty-two required tests | §9 rules 6(d), 9 and 10, §17.1 rule 9 | normative | all eleven | **wrong otherwise**: a late answer mixes two sessions, or a logout leaves the session live |
 | (ac) Sign-ins are ordered by start; one completing after a later-started one was adopted is not adopted | §9 rule 10, test 20 | normative | all eleven | **wrong otherwise**: network timing decides who is signed in |
 | (ad) A device or CIBA poll belongs to the session it started under and is abandoned by any session change | §9 rule 10, test 18, §14.3, §33.7 rule 4 | normative | all eleven | **wrong otherwise**: a poll outlives a logout and hands over tokens |
 | (ae) A sign-in request does not carry the previous session's cookies or bearer | §9 rule 10 | SHOULD | all eleven | correct: the server ignores them at sign-in |
@@ -17376,11 +17434,17 @@ changes nothing still **correct** against a 1.75 server?
 | (aj) Resource identity is name within parent (none: a root); ambiguity on the server or in the manifest is refused | §27.6 rule 2, §27.9 | normative | all eleven | **wrong** where it takes the first match or creates a duplicate |
 | (ak) Unassign-first only when `inherit` alone changes, with restore, report and a README warning | §27.6.1 | normative | all eleven | correct except for the README warning |
 | (al) Adopting a bearer credential is a login | §9 rule 10, test 21 | normative | all eleven, where a credential is adopted | **wrong otherwise**: the previous user's cookies win over the new bearer |
-| (am) A late `401` is replayed once without a second refresh | §9 rule 6(d), test 19 | normative | all eleven | a needless second refresh |
-| (an) A sign-in answered `200` without its session cookies fails and changes nothing | §9 rule 10, test 9 | normative | all eleven, except over a transport that owns its cookies | **wrong otherwise**: success is reported and the old or no session is used |
+| (am) A late `401` is replayed once without a second refresh, except a request of (ar) | §9 rule 6(d), test 19 | normative | all eleven | a needless second refresh |
+| (an) A sign-in answered `200` with neither a bearer nor a live access cookie fails and changes nothing | §9 rule 10, test 9 | normative | all eleven, except over a caller's transport that owns its cookies, and a browser | **wrong otherwise**: success is reported and the old or no session is used |
 | (ao) `logout` still tries once after a running refresh fails with `5xx` or a network error | §9 rule 9, test 17 | normative | all eleven | the failure is reported, and a session that could be ended stays live |
 | (ap) A paged walk advances by rows received and ends on an empty page or at `total`; the server caps a page at 200 | §27.4 rule 4, §27.9 | normative | all eleven | **wrong** where it advances by `limit` or stops on a short page |
 | (aq) Required tests for late `401`, overlapping sign-ins, adopted bearer after a password login, missing `id_token`, `limit` 500 against the cap | §9 tests 19–21, §12.4 rule 9, §27.9 | normative | all eleven | the clauses above are unproven |
+| (ar) A `current_password` or single-use proof is not sent again after a `401`, which starts no refresh | §5.2 rule 4, §38.1 rule 12, §9 test 22 | normative | all eleven | **wrong otherwise**: one wrong password counts twice toward the lockout |
+| (as) No redirect is followed, and no library re-send happens, for any request but `GET` or `HEAD` | §12.1 rule 3, §34.2 P11 | normative | all eleven | **wrong otherwise**: a password or a write reaches another host, or the server twice |
+| (at) Account operations, `webauthn_register_start` and `list_my_provider_links` refresh and replay once; the four other link operations are sent once | §9 rule 1, §38.1 rule 12, §38.5 test 4 | normative | all eleven | an expired access token fails these calls until another call refreshes |
+| (au) `logout` with a device-certificate or client-credentials token sends nothing and succeeds; an adopted user token is sent | §6.1 rule 11, §9 rule 9 | normative | all eleven, where the token is adopted | a misleading `401`, or a user session left live |
+| (av) Joining a settled, not yet vacated refresh is optional; a WebAuthn login starts with its finish request | §9 rules 6(d) and 10 | MAY (join), normative (start) | all eleven | correct where it joins |
+| (aw) A poll success in flight at a session change is dropped; a tenant switch back counts; a late challenge is not stored | §9 rule 10, tests 18 and 20 | normative | all eleven | **wrong otherwise**: a result of an ended session is returned or stored |
 
 (b), (l) and (a) are the three that most change what an existing application sees; (o), (p), (q) and
 (u) add refusals only of input that was already defective. (b) is a start-up error
@@ -18349,9 +18413,10 @@ Rules 1–8 are the server's; rules 9–13 bind an SDK that ships the operations
     (the server holds them). `redirect_uri` must be on the deployment's SPA origin list; an SDK
     passes it verbatim and does not validate it.
 12. **No retry, no fallback.** No operation here is retried by the SDK on `400`, `401`, `403`,
-    `409` or `429` (§16), and a request carrying `current_password` is not re-sent by the §9
-    guard where the guard can exempt it (§5.2 rule 4). `already_linked: true` is a success, not an
-    error. A `409` is not turned into an unlink and re-link.
+    `409` or `429` (§16). *(Contract 1.75, draft, normative:)* `list_my_provider_links` follows §9 like
+    any read: one refresh and one replay on a `401`. The four other operations are sent once, and their
+    `401` starts no refresh (§5.2 rule 4). `already_linked: true` is a success, not an error. A `409` is
+    not turned into an unlink and re-link.
 13. **Show what was linked.** The result's `link.external_account` is surfaced to the caller on
     every success (rule 3); the SDK does not reduce the result to a boolean.
 
@@ -18362,7 +18427,7 @@ The general table of §3 applies unchanged; the rows below say what each status 
 | Status | Meaning here | Error type (§3) |
 |---|---|---|
 | `400` | missing current password, invalid redirect URI, provider disabled or not linkable this way, invalid/expired/used/revoked invitation, refused native ID token (one generic description) | `NetworkError` |
-| `401` | wrong current password (for a directory account: refused by the directory); unknown, spent, foreign or expired state; a SAML response answering no request issued to the caller; a provider that did not authenticate the user again | `AuthError` — a refresh does not cure it; the §9 guard re-sends at most once |
+| `401` | wrong current password (for a directory account: refused by the directory); unknown, spent, foreign or expired state; a SAML response answering no request issued to the caller; a provider that did not authenticate the user again | `AuthError` — a refresh does not cure it; not re-sent (§38.1 rule 12) |
 | `403` | the caller lacks `users:update` (invitation); the token is not a console sign-in (including a token minted for an OAuth2 client on the legacy pair); the account has no password of its own to step up with | `AuthzError` |
 | `404` | link not the caller's; user or provider not in the acting tenant (not told apart from "does not exist") | the SDK's §27 not-found error |
 | `409` | identity linked to another account; unlink would remove the last way in; invitee already linked | `AuthzError` |
@@ -18402,8 +18467,8 @@ Per SDK, against a mocked server, for the operations it ships.
    to a success exposing `link.external_account`; `list_my_provider_links` decodes both arrays,
    an unknown `protocol` or `provider_kind` included.
 4. **`link_errors_mapped_once`.** `400`, `401`, `403`, `404`, `409` and `429` map per §38.2, each
-   after exactly one request (no §16 retry; where the §9 guard is exempted for these requests,
-   no refresh either).
+   after exactly one request and no refresh. *(Contract 1.75, draft:)* except `401` on
+   `list_my_provider_links`: one refresh and one replay (§38.1 rule 12).
 5. **`link_secrets_not_logged`.** With fixture values for `current_password`, `invitation_token`,
    `id_token`, `nonce` and `code`, a success and each failure of test 4 run at the most verbose
    logging level leave none of them in logs, error messages or debug renderings.

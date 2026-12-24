@@ -5636,6 +5636,43 @@ pub trait PendingSamlRequestRepository: Send + Sync {
 }
 
 // ---------------------------------------------------------------------------
+// Login-hop records (tenant-scoped) (H-009)
+// ---------------------------------------------------------------------------
+
+/// Storage for the first leg of an authorization request that demands an
+/// interaction; see [`crate::models::login_hop`].
+///
+/// Every method takes the `tenant_id`; a handle digest belonging to another
+/// tenant is not found, exactly as one that does not exist.
+pub trait LoginHopRepository: Send + Sync {
+    /// Store a first leg.
+    fn create(
+        &self,
+        input: crate::models::login_hop::NewLoginHop,
+    ) -> impl Future<Output = AxiamResult<()>> + Send;
+
+    /// The pending, unexpired record with this handle digest, or `None`. A
+    /// read: it consumes nothing.
+    fn get_pending(
+        &self,
+        tenant_id: Uuid,
+        handle_hash: &str,
+    ) -> impl Future<Output = AxiamResult<Option<crate::models::login_hop::LoginHop>>> + Send;
+
+    /// Consume the record with this handle digest: `true` for exactly one
+    /// caller, `false` for every other (consumed, expired, unknown, or lost the
+    /// race). The X6 two-layer arbiter.
+    fn consume(
+        &self,
+        tenant_id: Uuid,
+        handle_hash: &str,
+    ) -> impl Future<Output = AxiamResult<bool>> + Send;
+
+    /// Remove every expired row, in every tenant; returns how many.
+    fn cleanup_expired(&self) -> impl Future<Output = AxiamResult<u64>> + Send;
+}
+
+// ---------------------------------------------------------------------------
 // SAML IdP participants and logout runs (tenant-scoped) (G-2, T23.2.4)
 // ---------------------------------------------------------------------------
 

@@ -60,6 +60,7 @@ pub(crate) const TOMBSTONE_STATEMENTS: &str = "\
      DELETE saml_service_provider WHERE tenant_id = $tombstone_id; \
      DELETE saml_idp_credential WHERE tenant_id = $tombstone_id; \
      DELETE saml_authn_request WHERE tenant_id = $tombstone_id; \
+     DELETE oauth2_login_hop WHERE tenant_id = $tombstone_id; \
      DELETE saml_sp_session WHERE tenant_id = $tombstone_id; \
      DELETE saml_logout_run WHERE tenant_id = $tombstone_id; \
      DELETE ssf_event_buffer WHERE tenant_id = $tombstone_id; \

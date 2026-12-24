@@ -41,6 +41,7 @@ use axiam_db::{SurrealAuditLogRepository, SurrealTenantRepository};
 use crate::extractors::auth::{AuthenticatedUser, MaybeAuthenticatedUser};
 use crate::extractors::cert_auth::VerifiedClientCert;
 use crate::extractors::client_info::{client_ip, peer_ip};
+use crate::login_hop_record::NewHop;
 use crate::state::AppState;
 
 /// Cap for the caller-supplied `client_id` recorded in a failed-client-auth
@@ -1052,6 +1053,7 @@ async fn resolve_authorize_principal<C: Connection + Clone>(
     // conformance suite matches on.
     let mut pushed_idp_hint = None;
     let mut pushed_fresh_authentication = false;
+    let mut pushed_interaction = false;
     if classify_request_object(q.request.as_deref(), q.request_uri.as_deref()).is_none()
         && let Some(request_uri) = q.request_uri.as_deref()
         && let Err(refusal) = state
@@ -1066,6 +1068,7 @@ async fn resolve_authorize_principal<C: Connection + Clone>(
             .map(|peeked| {
                 pushed_idp_hint = peeked.axiam_idp_hint;
                 pushed_fresh_authentication = peeked.fresh_authentication;
+                pushed_interaction = peeked.interaction;
             })
     {
         // RFC 6749 §4.1.2.1, answered exactly as the `prompt=none` arm above
@@ -1098,9 +1101,23 @@ async fn resolve_authorize_principal<C: Connection + Clone>(
     // makes the authorization response the return leg produces carry the tenant
     // issuer in its RFC 9207 `iss` — the issuer the client discovered.
     let authorize_path = authorize_path_of(http_req);
-    let Some(return_to) =
-        axiam_oauth2::login_hop::build_return_to_at(&authorize_path, &client_query_of(http_req))
-    else {
+    // H-009 — a request that asks for an interaction is recorded before the
+    // browser leaves, and its return leg names the record. Honour lane only,
+    // as the parameters themselves are; everything else keeps the plain marker.
+    let asks_for_interaction = honour
+        && if q.request_uri.is_some() {
+            pushed_interaction
+        } else {
+            authn_params
+                .as_ref()
+                .is_some_and(AuthnRequestParams::asks_for_interaction)
+        };
+    let hop = asks_for_interaction.then(NewHop::mint);
+    let Some(return_to) = axiam_oauth2::login_hop::build_bound_return_to_at(
+        &authorize_path,
+        &client_query_of(http_req),
+        hop.as_ref().map_or("1", NewHop::handle),
+    ) else {
         // Nothing safe to come back to. Answer as if the request had been
         // anonymous with no `browser_sso` at all rather than send a browser
         // somewhere on a value that did not validate.
@@ -1176,6 +1193,31 @@ async fn resolve_authorize_principal<C: Connection + Clone>(
     let location =
         axiam_oauth2::login_hop::build_login_redirect_for(&return_to, stale, None, &cosmetic);
 
+    let binding = match hop {
+        None => None,
+        Some(hop) => match hop
+            .store(
+                state,
+                tenant_id,
+                &q.client_id,
+                &authorize_path,
+                stale || cosmetic.fresh_authentication,
+            )
+            .await
+        {
+            Ok(cookie) => Some(cookie),
+            // Without the record the return leg would be refused after the
+            // person typed a password. Say so now.
+            Err(e) => {
+                tracing::error!(error = %e, %tenant_id, "could not record a login hop");
+                return Err(Box::new(authorize_error_response(
+                    http_req,
+                    &OAuth2Error::ServerError("could not record the authorization request".into()),
+                )));
+            }
+        },
+    };
+
     let mut builder = HttpResponse::Found();
     builder
         .append_header((actix_web::http::header::LOCATION, location))
@@ -1183,6 +1225,9 @@ async fn resolve_authorize_principal<C: Connection + Clone>(
         // cached, and it must not travel onward as a referrer.
         .append_header((actix_web::http::header::CACHE_CONTROL, "no-store"))
         .append_header(("Referrer-Policy", "no-referrer"));
+    if let Some(cookie) = binding {
+        builder.cookie_0_18(cookie);
+    }
     if stale {
         // T23.1.8: the copy this request could have carried — the tenant one on
         // a tenant path, the bare one otherwise — and only that copy. The
@@ -1754,6 +1799,17 @@ pub async fn authorize<C: Connection + Clone>(
     // `redirect_uri` and the rest (F4 W4 P23W4-02, T-404) — never on the marker
     // alone, which any page can put on a link.
     let return_leg = axiam_oauth2::login_hop::is_return_leg(q.login_hop.as_deref());
+    // H-009 — the first leg this server recorded, if the marker names it. Read
+    // here and spent below, once a code exists.
+    let hop = crate::login_hop_record::find(
+        &state,
+        &http_req,
+        user.tenant_id,
+        &q.client_id,
+        q.login_hop.as_deref(),
+    )
+    .await;
+    let first_leg = hop.as_ref().map(|hop| hop.first_leg);
 
     // B5. The pushed copy wins; the query string's copies are IGNORED, not
     // merged and not refused.
@@ -1920,9 +1976,8 @@ pub async fn authorize<C: Connection + Clone>(
                 via_par: true,
                 id_token_hint: decode_authorize_id_token_hint(&state, &authn_params),
                 inline_authn_params_beside_request_uri,
-                login_hop_return_leg: axiam_oauth2::login_hop::is_return_leg(
-                    q.login_hop.as_deref(),
-                ),
+                login_hop_return_leg: return_leg,
+                first_leg,
                 authn_params,
                 request_object,
                 session_evidence,
@@ -2054,9 +2109,8 @@ pub async fn authorize<C: Connection + Clone>(
                 // Not a pushed request: there is no second copy to conflict
                 // with.
                 inline_authn_params_beside_request_uri: false,
-                login_hop_return_leg: axiam_oauth2::login_hop::is_return_leg(
-                    q.login_hop.as_deref(),
-                ),
+                login_hop_return_leg: return_leg,
+                first_leg,
                 authn_params,
                 request_object,
                 session_evidence,
@@ -2184,12 +2238,43 @@ pub async fn authorize<C: Connection + Clone>(
     // only if one is built: with a live session and no interaction there is
     // no sign-in page, and the hint is moot.
     let idp_hint = req.authn_params.idp_hint.clone();
+    // H-009 — captured before `req` moves: whether a sign-in hop below needs a
+    // record, and whether the one this request came back with is to be spent.
+    let asks_for_interaction = req.authn_params.asks_for_interaction();
 
     // T21.6 — see `resolve_authorize_principal`'s use of the same value: an
     // interaction hop comes back to the endpoint the request arrived at.
     let authorize_path = authorize_path_of(&http_req);
 
-    let authorized = state.oauth2.authorize_service.authorize(req).await;
+    let mut authorized = state.oauth2.authorize_service.authorize(req).await;
+    // H-009 — one record, one code. Spent when a code exists and before it is
+    // disclosed: of two return legs with one record the loser's code never
+    // leaves the server. A consent hop in between issues no code, so the record
+    // is still there for the leg that follows it.
+    let spent_hop = hop.filter(|_| {
+        asks_for_interaction
+            && matches!(
+                authorized,
+                Ok(axiam_oauth2::authorize::AuthorizeOutcome::Code(_))
+            )
+    });
+    if let Some(hop) = &spent_hop {
+        match hop.consume(&state, user.tenant_id).await {
+            Ok(true) => {}
+            Ok(false) => {
+                authorized = Err(OAuth2Error::LoginRequired(
+                    "the sign-in this authorization request came back from has already been used"
+                        .into(),
+                ));
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "could not spend a login hop's record");
+                authorized = Err(OAuth2Error::ServerError(
+                    "could not complete the authorization request".into(),
+                ));
+            }
+        }
+    }
     // G-5 (D-53 (1)), after the request is known to be a valid one: the return
     // leg of a step-up tells SSF receivers the level changed. A request the
     // service refused consumes nothing (F4 W4 P23W4-02).
@@ -2242,8 +2327,15 @@ pub async fn authorize<C: Connection + Clone>(
             // would answer the consent question with the login hop's evidence.
             // T23.1.8: the query as the client sent it — see `client_query_of`.
             let client_query = client_query_of(&http_req);
+            // H-009 — recorded exactly as on the anonymous first leg.
+            let hop = (asks_for_interaction && interaction.reason.requires_reauthentication())
+                .then(NewHop::mint);
             let built = if interaction.reason.requires_reauthentication() {
-                axiam_oauth2::login_hop::build_return_to_at(&authorize_path, &client_query)
+                axiam_oauth2::login_hop::build_bound_return_to_at(
+                    &authorize_path,
+                    &client_query,
+                    hop.as_ref().map_or("1", NewHop::handle),
+                )
             } else {
                 axiam_oauth2::login_hop::build_consent_return_to_at(&authorize_path, &client_query)
             };
@@ -2306,11 +2398,41 @@ pub async fn authorize<C: Connection + Clone>(
                 interaction.required_acr,
                 &cosmetic,
             );
-            return HttpResponse::Found()
+            let mut builder = HttpResponse::Found();
+            builder
                 .append_header((actix_web::http::header::LOCATION, location))
                 .append_header((actix_web::http::header::CACHE_CONTROL, "no-store"))
-                .append_header(("Referrer-Policy", "no-referrer"))
-                .finish();
+                .append_header(("Referrer-Policy", "no-referrer"));
+            if let Some(hop) = hop {
+                // This session is not trusted for the request, so only a later
+                // authentication will do.
+                match hop
+                    .store(
+                        &state,
+                        user.tenant_id,
+                        &authorized_client_id,
+                        &authorize_path,
+                        true,
+                    )
+                    .await
+                {
+                    Ok(cookie) => {
+                        builder.cookie_0_18(cookie);
+                    }
+                    Err(e) => {
+                        tracing::error!(error = %e, "could not record a login hop");
+                        return build_error_redirect(
+                            &resolved_redirect_uri,
+                            &OAuth2Error::ServerError(
+                                "could not record the authorization request".into(),
+                            ),
+                            resolved_state.as_deref(),
+                            &issuer_config(&http_req, &state),
+                        );
+                    }
+                }
+            }
+            return builder.finish();
         }
         other => other.map(|o| match o {
             axiam_oauth2::authorize::AuthorizeOutcome::Code(resp) => resp,
@@ -2364,9 +2486,12 @@ pub async fn authorize<C: Connection + Clone>(
                         url.query_pairs_mut().append_pair("state", state);
                     }
                     append_issuer(&mut url, &issuer_config(&http_req, &state));
-                    HttpResponse::Found()
-                        .append_header(("Location", url.to_string()))
-                        .finish()
+                    let mut builder = HttpResponse::Found();
+                    builder.append_header(("Location", url.to_string()));
+                    if let Some(hop) = &spent_hop {
+                        builder.cookie_0_18(hop.clear_cookie(&authorize_path));
+                    }
+                    builder.finish()
                 }
                 Err(_) => {
                     // Never leak the authorization code to an

@@ -1496,12 +1496,31 @@ async fn a_login_hop_marker_is_not_mistaken_for_a_consent_one() {
     let login = location(&first);
     assert!(login.starts_with("/login?"), "{login}");
     let leg2 = query_param(&login, "return_to").expect("a return_to");
-    assert!(leg2.contains("axiam_login_hop=1"), "{leg2}");
+    assert!(leg2.contains("axiam_login_hop="), "{leg2}");
     assert!(!leg2.contains("axiam_consent_hop"), "{leg2}");
+
+    // H-009: the hop is recorded, and its return leg is the browser that left,
+    // signed in after it did.
+    let binding = first
+        .response()
+        .cookies_0_18()
+        .find(|c| c.name().starts_with("axiam_login_hop_"))
+        .map(|c| format!("{}={}", c.name(), c.value()))
+        .expect("the binding cookie");
+    let signed_in = session_token(&fx, &auth).await;
+    let come_back = async |return_to: &str| {
+        let req = test::TestRequest::get()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri(return_to)
+            .insert_header(("Authorization", format!("Bearer {signed_in}")))
+            .insert_header(("Cookie", binding.clone()))
+            .to_request();
+        test::call_service(&app, req).await
+    };
 
     // Leg 2: back from the sign-in page. The consent question has still not
     // been asked, so it is asked now — not answered `access_denied`.
-    let second = authorize(&app, &token, leg2.split('?').nth(1).unwrap()).await;
+    let second = come_back(&leg2).await;
     let consent = location(&second);
     assert!(
         consent.starts_with("/consent?"),
@@ -1512,7 +1531,7 @@ async fn a_login_hop_marker_is_not_mistaken_for_a_consent_one() {
 
     // Leg 3: back from the consent page with nothing recorded — now it is a
     // decline, and the chain stops.
-    let third = authorize(&app, &token, leg3.split('?').nth(1).unwrap()).await;
+    let third = come_back(&leg3).await;
     let final_location = location(&third);
     assert!(final_location.starts_with(REDIRECT_URI), "{final_location}");
     assert_eq!(

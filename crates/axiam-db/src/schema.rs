@@ -693,6 +693,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "federation_provisioned_backfill",
         sql: SCHEMA_V132,
     },
+    Migration {
+        version: 133,
+        name: "oauth2_login_hop",
+        sql: SCHEMA_V133,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -6384,9 +6389,47 @@ UPDATE user SET federation_provisioned_at = created_at
     RETURN NONE;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v133 — H-009: the login hop's first leg
+// -----------------------------------------------------------------------
+//
+// Additive DDL only: one new table, nothing backfilled. A return leg that was
+// under way when the server was upgraded has no row and is answered
+// `login_required` once.
+//
+// **`oauth2_login_hop`** holds the first leg of an authorization request that
+// demands an interaction, while the browser is on the sign-in page; see
+// `axiam_core::models::login_hop`. Digests only. Rows go with their tenant
+// (`SurrealTenantRepository::delete`) and are swept when expired.
+const SCHEMA_V133: &str = "\
+DEFINE TABLE IF NOT EXISTS oauth2_login_hop SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS tenant_id ON TABLE oauth2_login_hop TYPE string;
+DEFINE FIELD IF NOT EXISTS client_id ON TABLE oauth2_login_hop TYPE string;
+DEFINE FIELD IF NOT EXISTS reauthenticate ON TABLE oauth2_login_hop TYPE bool;
+DEFINE FIELD IF NOT EXISTS handle_hash ON TABLE oauth2_login_hop TYPE string
+    ASSERT string::len($value) = 64;
+DEFINE FIELD IF NOT EXISTS binding_hash ON TABLE oauth2_login_hop TYPE string
+    ASSERT string::len($value) = 64;
+DEFINE FIELD IF NOT EXISTS status ON TABLE oauth2_login_hop TYPE string
+    ASSERT $value IN ['pending', 'consumed'];
+DEFINE FIELD IF NOT EXISTS consumption_id ON TABLE oauth2_login_hop TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS created_at ON TABLE oauth2_login_hop TYPE datetime;
+DEFINE FIELD IF NOT EXISTS expires_at ON TABLE oauth2_login_hop TYPE datetime;
+DEFINE INDEX IF NOT EXISTS idx_oauth2_login_hop_handle ON TABLE oauth2_login_hop
+    COLUMNS handle_hash UNIQUE;
+DEFINE INDEX IF NOT EXISTS idx_oauth2_login_hop_expires ON TABLE oauth2_login_hop
+    COLUMNS expires_at;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// H-009 — v133 adds one table and touches nothing else.
+    #[test]
+    fn v133_is_additive() {
+        assert!(is_additive(SCHEMA_V133));
+    }
 
     /// RS-1 — v130 only adds; v131 writes the derived column and nothing else,
     /// removes no row, and drops the old index after the backfill.
@@ -8894,8 +8937,9 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&132),
-            "v132 is the newest migration (H-137: it writes `user.federation_provisioned_at` \
+            Some(&133),
+            "v133 is the newest migration (H-009: the `oauth2_login_hop` table, additive); \
+             v132 was (H-137: it writes `user.federation_provisioned_at` \
              on accounts older than v128, no other column); \
              v131 was (RS-1: it writes `has_role.scope_key` on the edges \
              older than v130 and removes `idx_has_role_unique`; no other column is touched); \

@@ -1029,6 +1029,7 @@ impl<C: Connection + Clone> AppState<C> {
                 // T21.5 — empty; it fills only for a tenant that enables
                 // client ID metadata documents.
                 cimd_cache: axiam_oauth2::cimd::ClientMetadataCache::new(),
+                login_hop_repo: axiam_db::SurrealLoginHopRepository::new(db.clone()),
             },
             federation: bundles::FederationState {
                 federation_config_repo: federation_config_repo.clone(),

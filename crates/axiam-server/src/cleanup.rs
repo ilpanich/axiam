@@ -182,6 +182,9 @@ pub struct CleanupTask<C: Connection> {
     /// G-5 (T23.5.3, D-53 (1)): the step-up records, whose ten-minute expiry the
     /// `ssf_step_up` sweep removes. `None` runs no sweep.
     ssf_step_up_repo: Option<Arc<axiam_db::SurrealSsfStepUpRepository<C>>>,
+    /// H-009: the login-hop records, whose ten-minute expiry the
+    /// `oauth2_login_hop` sweep removes. `None` runs no sweep.
+    login_hop_repo: Option<axiam_db::SurrealLoginHopRepository<C>>,
     /// G-5 (D-52): tells SSF receivers an account was purged (the account as it
     /// was before the erasure). `None` — the default — tells nobody.
     ssf_sink: Option<Arc<dyn SsfSystemAccountSink>>,
@@ -3367,6 +3370,7 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             public_base_url: String::new(),
             ssf_buffer_repo: None,
             ssf_step_up_repo: None,
+            login_hop_repo: None,
             ssf_sink: None,
             subject_flush: None,
             scim_reconciliation: None,
@@ -3437,6 +3441,14 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
         reconciliation: Arc<dyn axiam_scim::outbound::ScimReconciliation>,
     ) -> Self {
         self.scim_reconciliation = Some(reconciliation);
+        self
+    }
+
+    /// Run the login-hop sweep (H-009). A builder step, as [`Self::with_ssf`]
+    /// is one.
+    #[must_use]
+    pub fn with_login_hops(mut self, repo: axiam_db::SurrealLoginHopRepository<C>) -> Self {
+        self.login_hop_repo = Some(repo);
         self
     }
 
@@ -3735,6 +3747,18 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             &self.job_health,
             "ssf_step_up",
             self.sweep_ssf_step_up().await,
+            tracing::Level::DEBUG,
+        );
+
+        if self.stop_requested() {
+            return;
+        }
+        // H-009: login hops nobody came back from within ten minutes, and the
+        // spent ones. A size bound: a read never returns an expired one.
+        Self::record(
+            &self.job_health,
+            "oauth2_login_hop",
+            self.sweep_login_hops().await,
             tracing::Level::DEBUG,
         );
 
@@ -4062,6 +4086,16 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             return Ok(0);
         };
         repo.delete_expired(Utc::now()).await
+    }
+
+    /// Remove login-hop records past their expiry (H-009). `Ok(0)` without the
+    /// repository.
+    async fn sweep_login_hops(&self) -> Result<u64, AxiamError> {
+        use axiam_core::repository::LoginHopRepository as _;
+        let Some(repo) = &self.login_hop_repo else {
+            return Ok(0);
+        };
+        repo.cleanup_expired().await
     }
 
     /// Delete refresh-token rows past their expiry plus the replay-detection

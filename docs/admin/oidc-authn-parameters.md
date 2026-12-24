@@ -169,6 +169,13 @@ interaction `prompt=none` forbids. A positive `max_age` is unchanged: the
 comparison is `elapsed >= max_age` with no leeway in the relying party's favour,
 and a sign-in that still does not meet it is answered `login_required`.
 
+**The sign-in must have happened.** For `prompt=login`, `prompt=consent`,
+`prompt=select_account` and `max_age=0` the server records the request when it
+sends the browser to the sign-in page, and answers it with a code only for a
+sign-in after that, in the same browser and once. Otherwise the relying party
+gets `login_required`. See
+[the loop guard](browser-login-hop.md#the-marker-is-not-proof-of-a-sign-in).
+
 **`prompt=none` is a login-status oracle, and it is audited.** A registered
 relying party learns, without interaction, whether this browser is signed in.
 That is inherent to the parameter; it is bounded to clients registered in the

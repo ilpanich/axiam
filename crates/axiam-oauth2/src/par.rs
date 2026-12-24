@@ -397,7 +397,7 @@ where
     ///
     /// # The one value it does hand back (G-B, #817)
     ///
-    /// [`PeekedRequest`] carries the pushed `axiam_idp_hint`, one bool (below)
+    /// [`PeekedRequest`] carries the pushed `axiam_idp_hint`, two bools (below)
     /// and nothing else.
     /// The anonymous browser this runs for is about to be sent to the sign-in
     /// page, and that page is the only place the hint means anything; without
@@ -420,6 +420,8 @@ where
     /// itself for a request that says `prompt=login` or `max_age=0`, and under
     /// PAR only this server can see that it does. A bool authorizes nothing
     /// and selects nothing, so the property above holds.
+    /// [`PeekedRequest::interaction`] (H-009) is its superset, for the record
+    /// of the first leg.
     pub async fn peek(
         &self,
         tenant_id: Uuid,
@@ -449,20 +451,20 @@ where
             ));
         }
 
-        // #835 (D-N28) — one bool, through the honour lane's own parse, so
+        // #835 (D-N28) — two bools, through the honour lane's own parse, so
         // the marker reads `prompt`/`max_age` exactly as `crate::honour` will
         // when the request is consumed. The values themselves stay here.
-        let fresh_authentication =
+        let asked =
             crate::authn_params::AuthnRequestParams::parse(&crate::authn_params::RawAuthnParams {
                 prompt: stored.params.prompt.as_deref(),
                 max_age: stored.params.max_age.as_deref(),
                 ..Default::default()
-            })
-            .demands_fresh_authentication();
+            });
 
         Ok(PeekedRequest {
             axiam_idp_hint: stored.params.axiam_idp_hint,
-            fresh_authentication,
+            fresh_authentication: asked.demands_fresh_authentication(),
+            interaction: asked.asks_for_interaction(),
         })
     }
 }
@@ -486,6 +488,11 @@ pub struct PeekedRequest {
     /// turns it into the hop's `fresh=1`; the pushed values themselves are not
     /// handed out.
     pub fresh_authentication: bool,
+    /// H-009 — whether the pushed request asks for an interaction at all
+    /// ([`crate::authn_params::AuthnRequestParams::asks_for_interaction`]), so
+    /// that the caller records the first leg its return leg will need. A bool,
+    /// for the reasons above.
+    pub interaction: bool,
 }
 
 /// The single answer given for a `request_uri` that is unknown, expired or
@@ -839,6 +846,7 @@ mod tests {
             PeekedRequest {
                 axiam_idp_hint: Some("corp-okta".into()),
                 fresh_authentication: false,
+                interaction: false,
             }
         );
         assert_eq!(svc.par_repo.consumes.load(Ordering::SeqCst), 0);
@@ -883,6 +891,7 @@ mod tests {
                 PeekedRequest {
                     axiam_idp_hint: None,
                     fresh_authentication: fresh,
+                    interaction: fresh || prompt.is_some(),
                 },
                 "prompt={prompt:?} max_age={max_age:?}"
             );

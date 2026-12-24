@@ -1753,6 +1753,9 @@ where
     // D-53 (1): the step-up record the honour lane writes and the return leg
     // consumes; its ten-minute expiry is swept by the cleanup scheduler.
     let ssf_step_up_repo = axiam_db::SurrealSsfStepUpRepository::new(pool.handle_for_repo());
+    // H-009: the first legs of authorization requests that demand an
+    // interaction; the ten-minute expiry is swept by the cleanup scheduler.
+    let login_hop_repo = axiam_db::SurrealLoginHopRepository::new(pool.handle_for_repo());
     // D-55: SSF requires per-tenant issuers in a deployment of more than one
     // tenant. One gate for the process: the emitter, the poll endpoint,
     // discovery and the push deliverer ask it; a change is audited per tenant
@@ -3289,6 +3292,8 @@ where
         Arc::new(ssf_step_up_repo.clone()),
         ssf_account_sink.clone(),
     )
+    // H-009: the login hops nobody came back from.
+    .with_login_hops(login_hop_repo.clone())
     // G-7 (T23.7.1): the CIBA pending-request expiry.
     .with_ciba(Arc::new(ciba_request_repo.clone()))
     // #638: the shared rate-limit table's stale buckets.
@@ -3499,6 +3504,7 @@ where
             // rest of `AppState`; see `OAuth2State::cimd_cache`.
             cimd_cache: axiam_oauth2::cimd::ClientMetadataCache::new()
                 .with_operator_http(config.oauth2.cimd_allow_http),
+            login_hop_repo,
         },
         federation: bundles::FederationState {
             federation_config_repo: federation_config_repo.clone(),

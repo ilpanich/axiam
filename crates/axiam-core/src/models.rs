@@ -18,6 +18,7 @@ pub mod federation;
 pub mod federation_claims;
 pub mod gdpr;
 pub mod group;
+pub mod login_hop;
 pub mod mail;
 pub mod mds;
 pub mod mfa_method;

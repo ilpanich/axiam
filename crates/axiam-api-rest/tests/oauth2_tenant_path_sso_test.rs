@@ -2224,3 +2224,63 @@ async fn h010_no_code_is_minted_in_a_tenant_the_principal_does_not_live_in() {
     );
     assert_eq!(resp.status().as_u16(), 401);
 }
+
+/// **H-009, with the real sign-in, on the tenant path.** `prompt=login` from a
+/// browser with a live OP session: the first leg is recorded and bound by a
+/// cookie scoped to the tenant's endpoint; coming back without signing in is
+/// `login_required`; the sign-in the page performs is what gets the code, once.
+#[actix_rt::test]
+async fn h009_a_prompt_login_hop_on_the_tenant_path_needs_the_sign_in() {
+    let (db, org_id, tenant_id, user_id) = setup_db().await;
+    let auth = test_auth_config();
+    let app = test_app!(db, auth);
+    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let (client_id, _) = create_client(&app, &jwt, honour_client()).await;
+    let before = sign_in(&app, org_id, tenant_id).await;
+
+    let first = tenant_authorize(
+        &app,
+        tenant_id,
+        &format!("{}&prompt=login", tenant_query(&client_id)),
+        Some(&op(&before)),
+    )
+    .await;
+    let loc = location(&first);
+    assert!(is_login_hop(&loc) && loc.contains("&reauth=1"), "{loc}");
+    let binding = first
+        .response()
+        .cookies_0_18()
+        .find(|c| c.name().starts_with("axiam_login_hop_"))
+        .expect("the binding cookie")
+        .into_owned();
+    assert_eq!(binding.path(), Some(tenant_path(tenant_id).as_str()));
+    let return_to = query_param(&format!("https://spa.example.test{loc}"), "return_to").unwrap();
+    let query = return_to.split_once('?').unwrap().1;
+    let cookies =
+        |session: &str| format!("{}; {}={}", op(session), binding.name(), binding.value());
+
+    let skipped = tenant_authorize(&app, tenant_id, query, Some(&cookies(&before))).await;
+    assert_eq!(
+        query_param(&location(&skipped), "error").as_deref(),
+        Some("login_required"),
+        "{}",
+        location(&skipped)
+    );
+
+    let after = sign_in(&app, org_id, tenant_id).await;
+    let back = tenant_authorize(&app, tenant_id, query, Some(&cookies(&after))).await;
+    assert!(is_code_for_rp(&location(&back)), "{}", location(&back));
+    let cleared = back
+        .response()
+        .cookies_0_18()
+        .find(|c| c.name() == binding.name())
+        .expect("the spent cookie is removed")
+        .into_owned();
+    assert_eq!(cleared.value(), "");
+
+    let replayed = tenant_authorize(&app, tenant_id, query, Some(&cookies(&after))).await;
+    assert_eq!(
+        query_param(&location(&replayed), "error").as_deref(),
+        Some("login_required")
+    );
+}

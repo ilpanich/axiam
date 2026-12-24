@@ -392,6 +392,8 @@ pub const TENANT_PURGE_ORDER: &[PurgeStep] = &[
     // O-7 (schema v124): the "this wasn't me" link of an email-change notice.
     PurgeStep::by_tenant("email_change_notice", Grants),
     PurgeStep::by_tenant("saml_authn_request", Grants),
+    // H-009 (schema v133): the login hops waiting for their return leg.
+    PurgeStep::by_tenant("oauth2_login_hop", Grants),
     PurgeStep::by_tenant("saml_sp_session", Grants),
     PurgeStep::by_tenant("saml_logout_run", Grants),
     PurgeStep::by_tenant("ssf_step_up", Grants),

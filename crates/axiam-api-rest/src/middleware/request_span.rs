@@ -29,6 +29,7 @@ use actix_web::Error;
 use actix_web::HttpMessage;
 use actix_web::body::MessageBody;
 use actix_web::dev::{ServiceRequest, ServiceResponse};
+use axiam_oauth2::login_hop::LOGIN_HOP_MARKER;
 use tracing::Span;
 use tracing_actix_web::{DefaultRootSpanBuilder, RequestId, RootSpanBuilder};
 
@@ -88,7 +89,10 @@ pub fn redacted_target(path: &str, query: &str, pattern: Option<&str>) -> String
                 out.push_str(name);
                 out.push('=');
                 let decoded = percent_decoded_name(name);
-                if KEPT_QUERY_PARAMETERS.contains(&decoded.as_str()) {
+                // H-009: the login-hop marker is `1`, or the handle of a stored
+                // first leg.
+                let is_handle = decoded == LOGIN_HOP_MARKER && value != "1";
+                if KEPT_QUERY_PARAMETERS.contains(&decoded.as_str()) && !is_handle {
                     out.push_str(value);
                 } else {
                     out.push_str(REDACTED);
@@ -188,6 +192,14 @@ mod tests {
         assert_eq!(
             target,
             "/saml/v2/0b5f1d6e-6f0a-4c39-9d1e-2b8f2a1c7e10/sso/continue?handle=[redacted]&axiam_login_hop=1"
+        );
+        assert_eq!(
+            redacted_target(
+                "/oauth2/authorize",
+                "prompt=login&axiam_login_hop=AbC-_09",
+                None
+            ),
+            "/oauth2/authorize?prompt=login&axiam_login_hop=[redacted]"
         );
         for sensitive in [
             "RelayState",

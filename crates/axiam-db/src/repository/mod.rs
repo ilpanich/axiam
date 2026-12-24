@@ -23,6 +23,7 @@ mod federation_link;
 mod federation_link_invitation;
 mod federation_login_state;
 mod group;
+mod login_hop;
 mod mail_cap;
 mod mds;
 mod minimal_profile_lease;
@@ -98,6 +99,7 @@ pub use federation_link::SurrealFederationLinkRepository;
 pub use federation_link_invitation::SurrealFederationLinkInvitationRepository;
 pub use federation_login_state::SurrealFederationLoginStateRepository;
 pub use group::SurrealGroupRepository;
+pub use login_hop::SurrealLoginHopRepository;
 pub use mds::SurrealMdsRepository;
 pub use minimal_profile_lease::{LeaseClaim, LeaseRecord, SurrealMinimalProfileLeaseRepository};
 pub use network::{

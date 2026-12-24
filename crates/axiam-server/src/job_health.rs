@@ -49,6 +49,8 @@ pub const SWEEP_JOBS: &[&str] = &[
     "ssf_event_buffer",
     // G-5 (T23.5.3, D-53 (1)): the step-up record's ten-minute expiry.
     "ssf_step_up",
+    // H-009: the login-hop record's ten-minute expiry.
+    "oauth2_login_hop",
     // G-7 (T23.7.1): the CIBA pending-request store's expiry.
     "ciba_request",
     // #753: refresh-token rows past their expiry plus the replay-detection
@@ -262,6 +264,7 @@ mod tests {
             "saml_logout_run",
             "ssf_event_buffer",
             "ssf_step_up",
+            "oauth2_login_hop",
             "scim_reconcile",
             "ciba_request",
             // G-A (#816): the native sign-in replay store.

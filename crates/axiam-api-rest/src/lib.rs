@@ -12,6 +12,7 @@ pub mod error;
 pub mod extractors;
 pub mod handlers;
 pub mod health;
+pub mod login_hop_record;
 pub mod middleware;
 pub mod network_decide_guard;
 pub mod network_gate;

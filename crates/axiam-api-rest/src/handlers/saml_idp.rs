@@ -334,18 +334,18 @@ pub(crate) fn post_form_page(
 // Handles and the browser binding
 // ---------------------------------------------------------------------------
 
-fn random_token() -> String {
+pub(crate) fn random_token() -> String {
     let mut bytes = [0u8; 32];
     rand::rng().fill_bytes(&mut bytes);
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-fn sha256_hex(value: &str) -> String {
+pub(crate) fn sha256_hex(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))
 }
 
 /// A well-formed handle: exactly what [`random_token`] mints.
-fn is_handle(value: &str) -> bool {
+pub(crate) fn is_handle(value: &str) -> bool {
     value.len() == HANDLE_LEN
         && value
             .bytes()

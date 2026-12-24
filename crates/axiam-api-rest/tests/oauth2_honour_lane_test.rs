@@ -393,6 +393,64 @@ async fn id_token_claims(
     claims_of(tokens["id_token"].as_str().expect("an ID token"))
 }
 
+/// The return leg of a login hop as the browser makes it: the query of the
+/// `return_to` it was given, and the cookie that binds the record to it.
+struct ReturnLeg {
+    query: String,
+    cookie: Option<String>,
+}
+
+/// The return leg `resp`, a redirect to the sign-in page, prepared.
+fn return_leg_of(resp: &actix_web::dev::ServiceResponse) -> ReturnLeg {
+    let loc = location(resp);
+    assert!(loc.starts_with("/login?return_to="), "a login hop: {loc}");
+    let return_to =
+        query_param(&format!("https://spa.example.test{loc}"), "return_to").expect("a return_to");
+    ReturnLeg {
+        query: return_to.split_once('?').expect("a query").1.to_owned(),
+        cookie: resp
+            .response()
+            .cookies_0_18()
+            .find(|c| c.name().starts_with("axiam_login_hop_"))
+            .map(|c| format!("{}={}", c.name(), c.value())),
+    }
+}
+
+/// `GET` the return leg in the session `token` belongs to.
+async fn come_back(
+    app: &impl TestApp,
+    token: &str,
+    leg: &ReturnLeg,
+) -> actix_web::dev::ServiceResponse {
+    let mut req = test::TestRequest::get()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri(&format!("/oauth2/authorize?{}", leg.query))
+        .insert_header(("Authorization", format!("Bearer {token}")));
+    if let Some(cookie) = &leg.cookie {
+        req = req.insert_header(("Cookie", cookie.clone()));
+    }
+    test::call_service(app, req.to_request()).await
+}
+
+/// The code an authorization response carries.
+fn code_of(resp: &actix_web::dev::ServiceResponse) -> String {
+    let loc = location(resp);
+    assert!(loc.starts_with(REDIRECT_URI), "{loc}");
+    query_param(&loc, "code").unwrap_or_else(|| panic!("a code in {loc}"))
+}
+
+/// `login_required` at the relying party, and no code beside it.
+fn assert_login_required(resp: &actix_web::dev::ServiceResponse, case: &str) {
+    let loc = location(resp);
+    assert!(loc.starts_with(REDIRECT_URI), "{case}: {loc}");
+    assert_eq!(
+        query_param(&loc, "error").as_deref(),
+        Some("login_required"),
+        "{case}: {loc}"
+    );
+    assert!(query_param(&loc, "code").is_none(), "{case}: {loc}");
+}
+
 /// Decode a JWT's claims without verifying — the signature has its own suite.
 fn claims_of(jwt: &str) -> serde_json::Value {
     let payload = jwt.split('.').nth(1).expect("a JWT has three parts");
@@ -669,6 +727,7 @@ async fn t1_5_prompt_login_reauthenticates_and_moves_auth_time_forward() {
             == "no-store",
         "the redirect carries the whole authorization request"
     );
+    let leg = return_leg_of(&resp);
 
     // The sign-in the page performs, and the return leg it navigates to.
     let (_, fresh) = session_token(
@@ -681,37 +740,32 @@ async fn t1_5_prompt_login_reauthenticates_and_moves_auth_time_forward() {
         vec![Amr::Pwd],
     )
     .await;
-    let after = id_token_claims(
-        &app,
-        tenant_id,
-        &fresh,
-        &client_id,
-        &secret,
-        "&prompt=login&axiam_login_hop=1",
-    )
-    .await;
+    let code = code_of(&come_back(&app, &fresh, &leg).await);
+    let tokens = token_exchange(&app, tenant_id, &client_id, &secret, &code).await;
+    let after = claims_of(tokens["id_token"].as_str().expect("an ID token"));
     assert!(
         after["auth_time"].as_i64().expect("auth_time") > before_auth_time,
         "the reauthentication must move auth_time forward: {before} → {after}"
     );
 }
 
-/// **T23.1.3 — what a forged return-leg marker buys.** `axiam_login_hop` is in
-/// a URL and is not bound to anything, so a caller can attach it to a
-/// `prompt=login` request that never went through the sign-in page. The
-/// marker selects which of two truthful answers is given (`honour` module
-/// docs); this pins the word *truthful*. The code is issued — the interaction
-/// is skipped, which only the request's own author could have asked for — and
-/// the ID token's `auth_time` is still the hour-old authentication the
-/// session really holds, so a relying party that checks it (OIDC Core
-/// §3.1.2.1, §2) sees that no reauthentication happened.
+/// **H-009 — what a forged return-leg marker buys: nothing.** `axiam_login_hop`
+/// is in a URL, so a caller can attach one to a `prompt=login` request that
+/// never went through the sign-in page. Without the record of a first leg it
+/// proves no sign-in, and the answer is `login_required`. It used to be a code
+/// with a truthful, hour-old `auth_time`.
 #[actix_rt::test]
 async fn a_forged_return_leg_marker_cannot_make_an_old_session_look_reauthenticated() {
+    assert_forged_marker_is_refused("&prompt=login").await;
+}
+
+/// An hour-old session, `demand` and a forged marker: `login_required`.
+async fn assert_forged_marker_is_refused(demand: &str) {
     let (db, org_id, tenant_id, user_id) = setup_db().await;
     let auth = test_auth_config();
     let app = test_app!(db, auth);
     let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
-    let (client_id, secret) = create_client(&app, &jwt, honour_client()).await;
+    let (client_id, _) = create_client(&app, &jwt, honour_client()).await;
     let (_, token) = session_token(
         &db,
         &auth,
@@ -723,22 +777,18 @@ async fn a_forged_return_leg_marker_cannot_make_an_old_session_look_reauthentica
     )
     .await;
 
-    let claims = id_token_claims(
-        &app,
-        tenant_id,
-        &token,
-        &client_id,
-        &secret,
-        "&prompt=login&axiam_login_hop=1",
-    )
-    .await;
-    let auth_time = claims["auth_time"].as_i64().expect("auth_time");
-    let an_hour_ago = (chrono::Utc::now() - chrono::Duration::hours(1)).timestamp();
-    assert!(
-        (auth_time - an_hour_ago).abs() <= 5,
-        "auth_time must describe the session's authentication, not the request's \
-         wish: {auth_time} vs {an_hour_ago}"
-    );
+    for marker in ["1", "", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"] {
+        let resp = authorize(
+            &app,
+            &token,
+            &format!(
+                "{}{demand}&axiam_login_hop={marker}",
+                base_query(&client_id)
+            ),
+        )
+        .await;
+        assert_login_required(&resp, &format!("{demand}, marker {marker:?}"));
+    }
 }
 
 /// **T23.1.3 — and what it cannot buy.** `max_age` is a requirement on the
@@ -782,6 +832,8 @@ async fn a_forged_return_leg_marker_cannot_satisfy_max_age_with_an_old_session()
 
 /// A `prompt=login` request that has already been through the sign-in page is
 /// answered rather than sent there again. Without this the deployment loops.
+/// That holds for a marker with no record behind it too: `login_required`, and
+/// not a second hop, however fresh the session is.
 #[actix_rt::test]
 async fn the_return_leg_of_a_prompt_login_hop_does_not_hop_again() {
     let (db, org_id, tenant_id, user_id) = setup_db().await;
@@ -789,29 +841,30 @@ async fn the_return_leg_of_a_prompt_login_hop_does_not_hop_again() {
     let app = test_app!(db, auth);
     let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
     let (client_id, _) = create_client(&app, &jwt, honour_client()).await;
-    let (_, token) = session_token(
-        &db,
-        &auth,
-        org_id,
-        tenant_id,
-        user_id,
-        chrono::Duration::zero(),
-        vec![Amr::Pwd],
-    )
-    .await;
+    let fresh = || async {
+        session_token(
+            &db,
+            &auth,
+            org_id,
+            tenant_id,
+            user_id,
+            chrono::Duration::zero(),
+            vec![Amr::Pwd],
+        )
+        .await
+        .1
+    };
+    let query = format!("{}&prompt=login", base_query(&client_id));
 
-    let resp = authorize(
-        &app,
-        &token,
-        &format!("{}&prompt=login&axiam_login_hop=1", base_query(&client_id)),
-    )
-    .await;
-    assert_eq!(resp.status().as_u16(), 302);
-    let loc = location(&resp);
+    let leg = return_leg_of(&authorize(&app, &fresh().await, &query).await);
+    let back = come_back(&app, &fresh().await, &leg).await;
     assert!(
-        loc.starts_with(REDIRECT_URI) && query_param(&loc, "code").is_some(),
-        "the interaction has happened; a second one would be the loop: {loc}"
+        !code_of(&back).is_empty(),
+        "the interaction has happened; a second one would be the loop"
     );
+
+    let forged = authorize(&app, &fresh().await, &format!("{query}&axiam_login_hop=1")).await;
+    assert_login_required(&forged, "a marker with no record");
 }
 
 /// The W4 seam. `prompt=consent` has no consent screen to render until W7, and
@@ -895,6 +948,7 @@ async fn t2_1_max_age_zero_reauthenticates_and_the_return_leg_yields_a_fresh_cod
         "…demanding no particular factor, as prompt=login does: {loc}"
     );
     assert!(!loc.contains("code="), "{loc}");
+    let leg = return_leg_of(&resp);
 
     // Return leg, after the sign-in the page performed: a code, and an ID
     // token whose auth_time is the new authentication.
@@ -908,15 +962,9 @@ async fn t2_1_max_age_zero_reauthenticates_and_the_return_leg_yields_a_fresh_cod
         vec![Amr::Pwd],
     )
     .await;
-    let claims = id_token_claims(
-        &app,
-        tenant_id,
-        &fresh,
-        &client_id,
-        &secret,
-        "&max_age=0&axiam_login_hop=1",
-    )
-    .await;
+    let code = code_of(&come_back(&app, &fresh, &leg).await);
+    let tokens = token_exchange(&app, tenant_id, &client_id, &secret, &code).await;
+    let claims = claims_of(tokens["id_token"].as_str().expect("an ID token"));
     let auth_time = claims["auth_time"].as_i64().expect("auth_time");
     let now = chrono::Utc::now().timestamp();
     assert!(
@@ -926,45 +974,12 @@ async fn t2_1_max_age_zero_reauthenticates_and_the_return_leg_yields_a_fresh_cod
     );
 }
 
-/// **D-14 — a forged return-leg marker on `max_age=0`** is exactly what it is
-/// on `prompt=login` (`a_forged_return_leg_marker_cannot_make_an_old_session_look_reauthenticated`):
-/// the interaction is skipped, which only the request's author could have
-/// asked for, and the ID token's `auth_time` is still the hour-old
-/// authentication the session really holds. No fresh-looking token is minted.
+/// **D-14, H-009 — a forged return-leg marker on `max_age=0`** is refused
+/// exactly as on `prompt=login`
+/// (`a_forged_return_leg_marker_cannot_make_an_old_session_look_reauthenticated`).
 #[actix_rt::test]
 async fn d14_a_forged_marker_on_max_age_zero_cannot_make_an_old_session_look_reauthenticated() {
-    let (db, org_id, tenant_id, user_id) = setup_db().await;
-    let auth = test_auth_config();
-    let app = test_app!(db, auth);
-    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
-    let (client_id, secret) = create_client(&app, &jwt, honour_client()).await;
-    let (_, token) = session_token(
-        &db,
-        &auth,
-        org_id,
-        tenant_id,
-        user_id,
-        chrono::Duration::hours(1),
-        vec![Amr::Pwd],
-    )
-    .await;
-
-    let claims = id_token_claims(
-        &app,
-        tenant_id,
-        &token,
-        &client_id,
-        &secret,
-        "&max_age=0&axiam_login_hop=1",
-    )
-    .await;
-    let auth_time = claims["auth_time"].as_i64().expect("auth_time");
-    let an_hour_ago = (chrono::Utc::now() - chrono::Duration::hours(1)).timestamp();
-    assert!(
-        (auth_time - an_hour_ago).abs() <= 5,
-        "auth_time must describe the session's authentication, not the request's \
-         wish: {auth_time} vs {an_hour_ago}"
-    );
+    assert_forged_marker_is_refused("&max_age=0").await;
 }
 
 /// **D-14 — `prompt=none` with `max_age=0`** can never be satisfied without
@@ -2542,4 +2557,239 @@ async fn d_n28_the_marker_is_first_leg_and_honour_lane_only() {
         None,
         "the interaction hop already says reauth=1"
     );
+}
+
+// ---------------------------------------------------------------------------
+// H-009 — the first leg is recorded, and only a later sign-in is admitted
+// ---------------------------------------------------------------------------
+
+/// One deployment, an `honour` client, and sessions of any age.
+struct HopWorld {
+    db: Surreal<TestDb>,
+    auth: AuthConfig,
+    org_id: Uuid,
+    tenant_id: Uuid,
+    user_id: Uuid,
+}
+
+impl HopWorld {
+    async fn new() -> Self {
+        let (db, org_id, tenant_id, user_id) = setup_db().await;
+        Self {
+            db,
+            auth: test_auth_config(),
+            org_id,
+            tenant_id,
+            user_id,
+        }
+    }
+
+    fn admin(&self) -> String {
+        admin_jwt(&self.auth, self.user_id, self.tenant_id, self.org_id)
+    }
+
+    /// An access token of a session that authenticated `age_secs` ago.
+    async fn session(&self, age_secs: i64) -> String {
+        session_token(
+            &self.db,
+            &self.auth,
+            self.org_id,
+            self.tenant_id,
+            self.user_id,
+            chrono::Duration::seconds(age_secs),
+            vec![Amr::Pwd],
+        )
+        .await
+        .1
+    }
+
+    async fn records(&self) -> usize {
+        let mut result = self
+            .db
+            .query("SELECT VALUE meta::id(id) FROM oauth2_login_hop")
+            .await
+            .unwrap();
+        result.take::<Vec<String>>(0).unwrap().len()
+    }
+}
+
+/// The `return_to` the server itself hands out is not a sign-in: navigating to
+/// it in the session that was sent away is refused, for every value that asks
+/// for an interaction. The record survives the refusal, so a sign-in after it
+/// still finishes the request.
+#[actix_rt::test]
+async fn h009_the_return_to_the_server_hands_out_is_not_a_sign_in() {
+    let w = HopWorld::new().await;
+    let app = test_app!(w.db, w.auth);
+    let (client_id, _) = create_client(&app, &w.admin(), honour_client()).await;
+    let old = w.session(1).await;
+    for demand in [
+        "&prompt=login",
+        "&max_age=0",
+        "&prompt=consent",
+        "&prompt=select_account",
+    ] {
+        let query = format!("{}{demand}", base_query(&client_id));
+        let leg = return_leg_of(&authorize(&app, &old, &query).await);
+        assert_login_required(&come_back(&app, &old, &leg).await, demand);
+
+        let fresh = w.session(0).await;
+        code_of(&come_back(&app, &fresh, &leg).await);
+    }
+}
+
+/// One record, one code; and two tabs have one record each, so one sign-in
+/// finishes both requests.
+#[actix_rt::test]
+async fn h009_a_record_is_spent_once_and_two_tabs_have_two() {
+    let w = HopWorld::new().await;
+    let app = test_app!(w.db, w.auth);
+    let (client_id, _) = create_client(&app, &w.admin(), honour_client()).await;
+    let old = w.session(3600).await;
+    let query = format!("{}&prompt=login", base_query(&client_id));
+    let tab_one = return_leg_of(&authorize(&app, &old, &query).await);
+    let tab_two = return_leg_of(&authorize(&app, &old, &query).await);
+
+    let fresh = w.session(0).await;
+    code_of(&come_back(&app, &fresh, &tab_one).await);
+    code_of(&come_back(&app, &fresh, &tab_two).await);
+    assert_login_required(&come_back(&app, &fresh, &tab_one).await, "a spent record");
+}
+
+/// A record serves the browser and the client it was written for, for as long
+/// as it lives.
+#[actix_rt::test]
+async fn h009_a_record_of_another_browser_client_or_time_admits_nothing() {
+    let w = HopWorld::new().await;
+    let app = test_app!(w.db, w.auth);
+    let (client_id, _) = create_client(&app, &w.admin(), honour_client()).await;
+    let (other_client, _) = create_client(&app, &w.admin(), honour_client()).await;
+    let old = w.session(3600).await;
+    let query = format!("{}&prompt=login", base_query(&client_id));
+    let leg = return_leg_of(&authorize(&app, &old, &query).await);
+    let cookie = leg.cookie.clone().expect("the binding cookie");
+    let fresh = w.session(0).await;
+
+    let no_cookie = ReturnLeg {
+        query: leg.query.clone(),
+        cookie: None,
+    };
+    assert_login_required(&come_back(&app, &fresh, &no_cookie).await, "no cookie");
+    let foreign_cookie = ReturnLeg {
+        query: leg.query.clone(),
+        cookie: Some(format!("{}=foreign", cookie.split_once('=').unwrap().0)),
+    };
+    assert_login_required(
+        &come_back(&app, &fresh, &foreign_cookie).await,
+        "another browser's cookie",
+    );
+    let other = ReturnLeg {
+        query: leg.query.replace(&client_id, &other_client),
+        cookie: Some(cookie.clone()),
+    };
+    assert_login_required(&come_back(&app, &fresh, &other).await, "another client");
+
+    w.db.query("UPDATE oauth2_login_hop SET expires_at = time::now() - 1s")
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    assert_login_required(&come_back(&app, &fresh, &leg).await, "an expired record");
+}
+
+/// The first leg of a browser with no session, inline and pushed: a sign-in
+/// after it finishes the request, a session that is older does not.
+#[actix_rt::test]
+async fn h009_an_anonymous_first_leg_is_recorded_too() {
+    let w = HopWorld::new().await;
+    let app = test_app!(w.db, w.auth);
+    let (client_id, secret) = create_client(&app, &w.admin(), honour_client()).await;
+    let tenant_id = w.tenant_id;
+    for demand in ["&prompt=login", "&max_age=0"] {
+        for pushed in [false, true] {
+            let case = format!("{demand}, pushed: {pushed}");
+            let query = if pushed {
+                let uri = push_request(&app, tenant_id, &client_id, &secret, demand).await;
+                format!("client_id={client_id}&request_uri={uri}&tenant_id={tenant_id}")
+            } else {
+                format!("{}&tenant_id={tenant_id}{demand}", base_query(&client_id))
+            };
+            let older = w.session(60).await;
+            let leg = return_leg_of(&anonymous_authorize(&app, &query, None).await);
+            // A pushed request is spent by the first return leg, so each
+            // half of the pushed case is its own request.
+            if pushed {
+                let uri = push_request(&app, tenant_id, &client_id, &secret, demand).await;
+                let query =
+                    format!("client_id={client_id}&request_uri={uri}&tenant_id={tenant_id}");
+                let second = return_leg_of(&anonymous_authorize(&app, &query, None).await);
+                assert_login_required(&come_back(&app, &older, &second).await, &case);
+            } else {
+                assert_login_required(&come_back(&app, &older, &leg).await, &case);
+            }
+            let fresh = w.session(0).await;
+            code_of(&come_back(&app, &fresh, &leg).await);
+        }
+    }
+}
+
+/// `prompt=select_account` and `prompt=consent` ask a question, not for a
+/// credential (D-N28): from a browser with no session they are answered by a
+/// sign-in whose upstream provider authenticated the user earlier. Such a
+/// record does not carry over to a request that demands a fresh one.
+#[actix_rt::test]
+async fn h009_a_question_is_answered_by_an_earlier_upstream_authentication() {
+    let w = HopWorld::new().await;
+    let app = test_app!(w.db, w.auth);
+    let (client_id, _) = create_client(&app, &w.admin(), honour_client()).await;
+    let federated = w.session(3600).await;
+    let query = format!(
+        "{}&tenant_id={}&prompt=select_account",
+        base_query(&client_id),
+        w.tenant_id
+    );
+    let leg = return_leg_of(&anonymous_authorize(&app, &query, None).await);
+    let login = ReturnLeg {
+        query: leg.query.replace("prompt=select_account", "prompt=login"),
+        cookie: leg.cookie.clone(),
+    };
+    assert_login_required(&come_back(&app, &federated, &login).await, "prompt=login");
+    code_of(&come_back(&app, &federated, &leg).await);
+}
+
+/// A record is written only where the return leg will need one: not for a
+/// request that demands no interaction, and not off the honour lane. The
+/// binding cookie reaches the authorization endpoint and nothing else.
+#[actix_rt::test]
+async fn h009_a_record_is_written_only_for_a_demanded_interaction() {
+    let w = HopWorld::new().await;
+    let app = test_app!(w.db, w.auth);
+    let (honour_id, _) = create_client(&app, &w.admin(), honour_client()).await;
+    let (ignore_id, _) = create_client(&app, &w.admin(), ignore_client()).await;
+    for (client, extra) in [
+        (&honour_id, ""),
+        (&honour_id, "&max_age=60"),
+        (&ignore_id, "&prompt=login"),
+    ] {
+        let query = format!("{}&tenant_id={}{extra}", base_query(client), w.tenant_id);
+        let resp = anonymous_authorize(&app, &query, None).await;
+        let leg = return_leg_of(&resp);
+        assert!(leg.query.ends_with("&axiam_login_hop=1"), "{extra}");
+        assert!(leg.cookie.is_none(), "{extra}");
+    }
+    assert_eq!(w.records().await, 0);
+
+    let query = format!("{}&prompt=login", base_query(&honour_id));
+    let resp = authorize(&app, &w.session(60).await, &query).await;
+    assert_eq!(w.records().await, 1);
+    let cookie = resp
+        .response()
+        .cookies_0_18()
+        .find(|c| c.name().starts_with("axiam_login_hop_"))
+        .expect("the binding cookie")
+        .into_owned();
+    assert_eq!(cookie.http_only(), Some(true));
+    assert_eq!(cookie.secure(), Some(true));
+    assert_eq!(cookie.path(), Some("/oauth2/authorize"));
+    assert!(cookie.to_string().contains("SameSite=Lax"), "{cookie}");
 }

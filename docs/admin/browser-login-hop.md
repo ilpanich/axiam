@@ -330,9 +330,9 @@ that is gone, and an audit trail that cannot tell the two apart is worth less.
 could produce a third — a browser refusing cookies, a user signing into a
 different tenant, a session expiring between the legs.
 
-It cannot. Every login redirect the server builds carries `axiam_login_hop=1`
+It cannot. Every login redirect the server builds carries `axiam_login_hop`
 inside its `return_to`, and an authorization request that **arrives** carrying
-that marker is never redirected again. If it still has no principal it is
+that marker is never redirected again, whatever its value. If it still has no principal it is
 answered:
 
 ```json
@@ -352,6 +352,30 @@ the two candidates: the browser is refusing the cookie (a third-party-cookie
 blocker with an over-broad rule, a `Secure` cookie on a plaintext origin), or
 the user signed into a tenant other than the `tenant_id` the request named.
 It is logged at `warn` with the tenant and client id.
+
+### The marker is not proof of a sign-in
+
+Anybody holding the browser can add the marker to a URL. On the `honour` lane,
+a request that asks for an interaction (`prompt=login`, `prompt=consent`,
+`prompt=select_account` or `max_age=0`) is therefore recorded on the server when
+the browser leaves for the sign-in page, for ten minutes. For such a request the
+marker's value is an opaque handle of that record instead of `1`, and the
+response sets a cookie, `axiam_login_hop_` and sixteen hex digits (`HttpOnly`,
+`Secure`, `SameSite=Lax`, scoped to the authorization endpoint).
+
+The request gets a code when it comes back only if the record is still live, was
+written for the same tenant, client and browser, has not been used, and the
+session authenticated **after** it was written. For `prompt=consent` and
+`prompt=select_account` from a browser that held no session, any sign-in counts,
+also one through a provider that authenticated the user earlier. Anything else is
+answered `login_required` at the relying party. Two tabs have a record each.
+
+What a user can run into: `login_required` after a sign-in page was left open for
+more than ten minutes, after the cookie was blocked or deleted, when a
+federated provider's clock is behind AXIAM's by more than the sign-in took, and,
+once, for a sign-in that was under way while the server was upgraded to this
+version. Starting again from the relying party is the way out of the first and
+the last.
 
 ---
 

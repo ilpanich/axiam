@@ -66,27 +66,30 @@
 //!
 //! The marker is in a URL and the user agent could strip it. That costs the
 //! guard nothing: the loop it prevents is a loop in *that same browser*, so
-//! removing the guard only harms whoever removed it, and no security decision
-//! anywhere reads the marker. It selects an error message and the shape of a
-//! response; it never selects a principal.
+//! removing the guard only harms whoever removed it. The marker's **presence**
+//! is never evidence in a security decision: it selects an error message and
+//! the shape of a response; it never selects a principal and never shows that
+//! somebody signed in.
 //!
-//! # What W4 added to the marker, and why it is still not a security decision
+//! # What the honour lane reads, and the record behind it (H-009)
 //!
 //! W3 read the marker in one place: an anonymous return leg is answered rather
-//! than redirected again. W4's honour lane reads it in two more (see
+//! than redirected again. The honour lane reads its presence in two more (see
 //! [`crate::honour`]) — a requirement that survives one interaction is
 //! answered rather than retried, and `prompt=none` on a request that has been
-//! through the sign-in page is refused because the interaction it forbade has
-//! happened.
+//! through the sign-in page is refused.
 //!
-//! Both are still, exactly, "which of two truthful answers to give". A relying
-//! party can forge the marker on its own authorization request, and the
-//! strongest thing forging it achieves is that the server skips an interaction
-//! *the forger asked for*: no principal changes, no claim is added, and
-//! `auth_time`, `acr` and `amr` still describe the authentication that really
-//! happened rather than the one the request wanted. A third party cannot forge
-//! it into somebody else's request without already being able to write that
-//! request, at which point it is the relying party.
+//! A forged marker makes both answers a refusal, or a token whose claims are
+//! true. It must not make them a code for `prompt=login`, `prompt=consent`,
+//! `prompt=select_account` or `max_age=0`: those demand that something
+//! *happened*, and until H-009 the marker was taken as proof that it had. For
+//! them the server now stores the first leg
+//! ([`axiam_core::models::login_hop`]), and the marker's **value** is that
+//! record's opaque, single-use handle ([`build_bound_return_to_at`]). The
+//! return leg is admitted on the record, never on the marker: it must be live,
+//! belong to the tenant, the client and (by a cookie) the browser, and the
+//! session must have authenticated after it was written. A marker that names no
+//! such record still ends the chain, with `login_required`.
 //!
 //! # What W5 adds, and why it is all allow-listed types
 //!
@@ -341,10 +344,18 @@ pub fn build_return_to(query: &str) -> Option<String> {
 /// empty query, and a result this module would not accept back.
 #[must_use]
 pub fn build_return_to_at(authorize_path: &str, query: &str) -> Option<String> {
+    build_bound_return_to_at(authorize_path, query, "1")
+}
+
+/// [`build_return_to_at`], for a request that demands an interaction: the
+/// marker's value is the `handle` of the record of this first leg (H-009, see
+/// the module docs) instead of `1`.
+#[must_use]
+pub fn build_bound_return_to_at(authorize_path: &str, query: &str, handle: &str) -> Option<String> {
     if query.is_empty() {
         return None;
     }
-    let candidate = format!("{authorize_path}?{query}&{LOGIN_HOP_MARKER}=1");
+    let candidate = format!("{authorize_path}?{query}&{LOGIN_HOP_MARKER}={handle}");
     validate_return_to_at(&candidate, authorize_path).ok()?;
     Some(candidate)
 }
@@ -795,6 +806,20 @@ mod tests {
             built.contains(&format!("{LOGIN_HOP_MARKER}=1")),
             "every built return_to carries the loop guard's marker: {built}"
         );
+    }
+
+    /// H-009 — a bound `return_to` differs in the marker's value only, and is
+    /// a return leg like any other.
+    #[test]
+    fn a_bound_return_to_carries_the_handle_as_the_markers_value() {
+        let path = tenant_authorize_path(uuid::Uuid::from_u128(1));
+        assert_eq!(
+            build_bound_return_to_at(&path, "client_id=oa_1", "AbC-_09"),
+            Some(format!("{path}?client_id=oa_1&{LOGIN_HOP_MARKER}=AbC-_09"))
+        );
+        assert_eq!(build_bound_return_to_at(&path, "", "AbC-_09"), None);
+        assert_eq!(build_bound_return_to_at(&path, "a=b", "x y"), None);
+        assert!(is_return_leg(Some("AbC-_09")));
     }
 
     /// T0.3 — the open-redirect family, one case per member.

@@ -258,6 +258,9 @@ pub struct OAuth2State<C: Connection + Clone> {
     /// would be N times the outbound fetches for the same document, which is
     /// the amplification `cimd.min_cache_secs` exists to bound.
     pub cimd_cache: ClientMetadataCache,
+    /// H-009 — the first legs of authorization requests that demand an
+    /// interaction, while the browser is on the sign-in page.
+    pub login_hop_repo: axiam_db::SurrealLoginHopRepository<C>,
 }
 
 /// Inbound SAML and OIDC federation.

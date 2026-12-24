@@ -154,6 +154,10 @@ pub struct AuthorizeRequest {
     /// survives one interaction is answered rather than retried. See
     /// [`crate::honour`].
     pub login_hop_return_leg: bool,
+    /// H-009 — the record of this request's first leg, when the marker names a
+    /// live one of this tenant, client and browser. The honour lane admits the
+    /// return leg of a demanded interaction on it, and on nothing else.
+    pub first_leg: Option<crate::honour::FirstLeg>,
     /// RFC 9449 §10 — the DPoP key this authorization is pinned to, if any.
     ///
     /// Resolved by the handler, which is the only layer holding both of
@@ -497,6 +501,7 @@ where
                 client_id: &req.client_id,
                 id_token_hint: req.id_token_hint.as_ref(),
                 return_leg: req.login_hop_return_leg,
+                first_leg: req.first_leg,
                 now: Utc::now(),
             }) {
                 crate::honour::Outcome::Proceed { acr } => acr.map(str::to_owned),
@@ -1357,6 +1362,7 @@ mod tests {
             id_token_hint: None,
             inline_authn_params_beside_request_uri: false,
             login_hop_return_leg: false,
+            first_leg: None,
             dpop_jkt: None,
             requested_userinfo_claims: Vec::new(),
             resource: None,

@@ -2186,9 +2186,10 @@ All SDKs that manage token state (access + refresh tokens) MUST implement a sing
    - **(d) A caller arriving after full settlement gets a fresh refresh.** Once an outcome has
      been published (rule a) and the slot fully vacated (rules b–c), a subsequently arriving
      caller MUST perform its own new refresh attempt, never be handed a previous burst's outcome
-     as if it were current. Joining is only for callers whose request predates or coincides with
-     a *live* attempt (rule b); it is never for callers arriving after that attempt has already
-     concluded.
+     as if it were current. *(Contract 1.75, draft, wording:)* the line is the **vacating of the
+     slot**, not the settlement. A caller that arrives after the outcome is published and before the
+     slot is vacated still joins that outcome (the 1.6 test below requires it); only a caller arriving
+     after the slot is vacated starts a new refresh.
 
    These four properties are what "an equally strong mechanism" (rule 5) means in practice; a
    mechanism that satisfies rules 1–4's *stated* behavior on the happy path but admits a window
@@ -2240,30 +2241,20 @@ All SDKs that manage token state (access + refresh tokens) MUST implement a sing
    that is cancelled while it leads or waits for a refresh (a timeout, a closed connection, a cancelled
    task or context) MUST NOT leave the guard or any lock of it held, and MUST NOT abort the shared
    refresh or decide its outcome for the others: every other waiter still receives that one call's
-   outcome (rule 2), and a later caller gets a fresh refresh (6d). **Required test**, in every SDK
-   whose language can cancel a caller: with a refresh held on the wire, cancel first the caller that
-   started it and, in a second run, one waiter; then release the response. The other callers receive
-   its outcome, the wire-call count is 1, and a refresh requested afterwards completes.
+   outcome (rule 2), and a later caller gets a fresh refresh (6d).
 
    **A late refresh does not bring a session back (contract 1.75, draft, normative).** A refresh still
    in flight when a `login` (any operation that establishes a new session or credential), a `logout` or
    a `close` happens MUST NOT restore the earlier session's tokens or cookies, in the client's own
    state or its cookie jar, and MUST NOT clear or overwrite what the newer operation set. Its result is
    discarded, and the callers waiting on it fail with `AuthError`; their requests are not replayed
-   under the new session. **Required tests**, with the refresh response held on the wire: "refresh in
-   flight, then login" (release it afterwards; the client holds only the new login's tokens and
-   cookies, and the next request sends them) and "refresh in flight, then logout" (afterwards the
-   client holds no token or session cookie, and the next authenticated call is `AuthError` with no
-   wire call).
+   under the new session. (A `logout` waiting on it for rule 9's purpose is not such a caller.)
 
    **A request belongs to the session it was sent under (contract 1.75, draft, normative).** When a
    `login` (as above), a `logout`, a `close` or a tenant switch on the sending client happens before a
    request's `401` (gRPC `UNAUTHENTICATED`) is handled, the SDK neither refreshes for that request nor
-   replays it: the caller gets the authentication error. The comparison is made again immediately
-   before the replay, after any wait for a refresh. A refresh alone does not start a new session.
-   **Required test**, over REST and, where shipped, gRPC: hold a `POST` sent as account A at the
-   server, complete a login as B, then answer it `401`; exactly one `POST` arrives, no refresh follows,
-   the caller gets `AuthError` and B's session is untouched.
+   replays it (`logout`'s own private refresh, rule 9, excepted): the caller gets the authentication
+   error. The comparison is made again immediately before the replay, after any wait for a refresh. A refresh alone does not start a new session.
 9. **Logout and close clear the client's own credentials (contract 1.75, draft, normative).** After
    `logout`, **whatever the server answered** (success, an error status, a timeout or no answer), and
    after `close` ([§18.1](#§181-semantics-normative) rule 3), the client holds none of the session's
@@ -2272,9 +2263,85 @@ All SDKs that manage token state (access + refresh tokens) MUST implement a sing
    authenticated call afterwards fails with no wire call; a client that holds another valid credential
    of its own (a bearer token the application supplied, a client certificate) is not affected by this
    sentence. In a browser the platform owns the `httpOnly` cookies: the SDK clears what it can reach,
-   and its README says so. **Required tests:** `logout` answered `204` without `Set-Cookie`, answered
-   `500`, and timing out; after each the client holds no session cookie, token or CSRF token, and the
-   next authenticated call fails with zero wire calls.
+   and its README says so.
+
+   **Logout when the access token or cookie has expired (contract 1.75, draft, normative).**
+   `POST /api/v1/auth/logout` needs a valid access token. `logout` first detaches the credentials it
+   needs and clears local state, **before** it sends anything. When no usable access token is among
+   them, or the logout is answered `401`, and a refresh credential is held, the SDK makes **one**
+   private refresh with the detached credentials and then sends the logout **once** with what it
+   returned. That result serves this logout only: nothing of it, `Set-Cookie` and CSRF token included,
+   is committed to the client. A refresh rotates the session (the server consumes it and creates its
+   successor), so the logout with the new token is the one that ends it. If a refresh of the same
+   session is already in flight, `logout` waits for it, within its deadline, and uses its result for
+   this purpose, instead of presenting the same single-use refresh token twice.
+
+   - **Success:** the logout is answered `204`, or the private refresh is refused with `401` (the
+     session is already over at the server).
+   - **Failure:** any other answer of either call, a network error or a timeout. It is reported to the
+     caller, because the session may still be live at the server; local state stays cleared.
+
+   In a browser the platform owns the cookies: on a `401`, refresh once, then log out once, and skip
+   both if another login has happened meanwhile.
+10. **Only the current session is written (contract 1.75, draft, normative).** A **session change** is
+    a `login` (rule 8), a `logout`, a `close` or an in-place tenant switch; a refresh is not one.
+    - Every request is bound to the session it was sent under. Its answer's cookies, tokens, CSRF
+      token and user are committed only if no session change happened since; this covers every
+      operation (management, account, WebAuthn, linking), not the refresh alone.
+    - The session is checked as the last step before a refresh is sent, so that one session's refresh
+      never carries another's refresh cookie.
+    - A login is adopted in one step (cookies, tokens, CSRF token, user, memo cleared). A login that
+      completes after a `logout` or `close` signs nobody in, and its caller gets an error. A login
+      that fails to yield a session (an undecodable body, an MFA challenge) leaves the previous session
+      either whole or ended, never mixed with the new response's cookies.
+    - An operation that makes several requests (manifest `plan` and `apply`, auto-paging) stops with
+      an error before its next request once the session has changed.
+    - `login`, `refresh` and `logout` have a finite total deadline that covers reading the body.
+    - After any kind of sign-in, a slug-configured client included, a refresh has the tenant and
+      organization it needs.
+
+**Required tests for session changes (contract 1.75, draft).** One client, users A then B; the test
+holds and releases the server's answers, with no sleeps. Each test runs over REST, and over gRPC where
+shipped; a test that cannot occur in an SDK is replaced by a stated reason. An "old answer" is the
+answer to something sent under A.
+
+1. A's refresh is in flight, B's login completes, the old answer arrives: B's cookies, tokens, CSRF
+   token and user are unchanged, and A's waiters get the authentication error.
+2. A's refresh is created but not yet sent, B's login completes: no refresh is sent with B's cookie.
+3. A's refresh is in flight or created, then `logout` or `close`: nothing is restored and no refresh is
+   sent afterwards.
+4. A's `POST` is held, B's login completes, it is answered `401`: exactly one request arrives, no
+   refresh follows, the caller gets `AuthError`.
+5. As 4, with B's login completing between the refresh and the replay: no replay.
+6. A's `logout` is in flight, B's login completes, the logout is answered (`204` with and without
+   `Set-Cookie`, `500`, timeout): B stays signed in.
+7. `logout` answered `204` without `Set-Cookie`, `500` or timing out, the access cookie already
+   expired: no credential is left and the next authenticated call fails with no wire call.
+8. B's login is in flight, then `logout` or `close`: the late login neither signs the client in nor
+   refills a closed client, and its caller gets an error.
+9. B's login answers `200` with an undecodable body, or an MFA challenge: A's session is whole or
+   ended, never B's cookies with A's state.
+10. Any other late answer of A carrying `Set-Cookie` or `X-CSRF-Token`, after a session change: both
+    are ignored.
+11. With the §17 memo on, A's check completes while B's login is in flight: B never gets A's decision.
+    A successful refresh clears the memo too.
+12. A `plan`, `apply` or auto-paged listing with a login, `logout` or in-place tenant switch between two
+    of its requests: it stops with an error before the next one.
+13. The access cookie is dropped by the jar on its own `Max-Age`, the refresh cookie still valid, after
+    each kind of sign-in, a slug-only client included: the refresh succeeds for the right tenant and
+    organization.
+14. The server sends headers and stalls the body of a login, refresh or logout: the deadline applies,
+    waiters are released, and `logout` still clears.
+15. The caller of a login, `logout` or refresh is cancelled at any point: the state is one session or
+    none, and the shared refresh goes on. In particular, with a refresh held, cancel the caller that
+    started it, and in a second run one waiter: the others receive its outcome, one call was made, and
+    a later refresh completes.
+16. After a refresh refused with `401`, and after test 1: a later call neither loops nor reuses a
+    settled result (rule 6(d)).
+17. `logout` with an expired access cookie: the server sees the refresh, then the logout with the new
+    token, and the client holds nothing. Then: the refresh refused (success); the refresh answered
+    `500` (failure reported); `logout` while a refresh is in flight (no second use of its token).
+
 
 Per-language implementation guidance:
 | Language   | Mechanism                                                         |
@@ -5508,7 +5575,9 @@ memo mirrors that bound rather than inventing a second staleness story.
 9. **Invalidated by identity change.** `login`, `logout`, `refresh` and any credential change
    MUST clear the memo entirely. Entries are keyed by subject, not by session, so a
    re-authentication as a different principal would otherwise read the previous principal's
-   decisions.
+   decisions. *(Contract 1.75, draft:)* a `login` clears it when it starts **and again when it is
+   adopted**, and a `refresh` also clears it once it has succeeded; a decision asked under an earlier
+   session is not stored (§9 rule 10).
 10. **Not consulted by the guard's fail-closed path.** When the authz endpoint is unreachable
     §11.2 rule 5 denies. An SDK MUST NOT serve a stale allow from the memo to paper over an
     outage — that inverts fail-closed into fail-open at exactly the moment it matters.
@@ -6150,7 +6219,9 @@ recorded here until one exists.
   late refresh restores no earlier session (§9 rule 8); informative: `user.pre_create` now fires before
   every just-in-time account, and both it and `login.post_auth` before any write (§22.5); a request is
   replayed only under the session that sent it, and `logout`/`close` clear credentials whatever the
-  server answers (§9 rules 8 and 9, §18.1). Also changed
+  server answers (§9 rules 8 and 9, §18.1); only the current session is written, `logout` with an expired
+  token still ends the session, and the memo is cleared at adoption (§9 rules 6(d), 9 and 10, §17.1
+  rule 9). Also changed
   by these: §9, §10, §12.7.3, §12.8. **Sections changed:** §5.2.2 (`tenant_name`), §5.2.3 (one
   `tenant_scope` per assignment), §6.2 ("Why the client decides" corrected, rules 4, 7 and 8, naming
   map, tests 4–5, second posture table), §8 (rule 1; the v2 nonce rule; the tenant of an audit
@@ -17160,7 +17231,7 @@ in its §38.6 row. (f)–(i) change no SDK code.
 change until the version is published, and no SDK states conformance to 1.75 before then. Sources:
 [`claude_dev/security-next-round-plan.md`](../claude_dev/security-next-round-plan.md) and
 [`claude_dev/security-audit-2026-12-16-hardening-triage.md`](../claude_dev/security-audit-2026-12-16-hardening-triage.md).
-Clauses (o) to (aa) come from the independent reviews of the SDK ports.
+Clauses (o) to (ab) come from the independent reviews of the SDK ports.
 
 "Does nothing" answers one question for every clause: is an SDK that implements the 1.74 text and
 changes nothing still **correct** against a 1.75 server?
@@ -17194,6 +17265,7 @@ changes nothing still **correct** against a 1.75 server?
 | (y) A refresh in flight across a login, logout or close restores nothing | §9 rule 8 | normative | all eleven | **wrong otherwise**: a signed-out or replaced session comes back |
 | (z) A request whose session changed before its `401` was handled is neither refreshed for nor replayed | §9 rule 8 | normative | all eleven | **wrong otherwise**: one account's write is replayed as another's |
 | (aa) `logout` and `close` clear the client's own credentials whatever the server answers | §9 rule 9, §18.1 rule 3 | normative | all eleven | a failed or `Set-Cookie`-less logout leaves the client signed in |
+| (ab) Only the current session is written; a `logout` with an expired access token still ends the session at the server; the memo is cleared at adoption and after a refresh; seventeen required tests | §9 rules 6(d), 9 and 10, §17.1 rule 9 | normative | all eleven | **wrong otherwise**: a late answer mixes two sessions, or a logout leaves the session live |
 
 (b), (l) and (a) are the three that most change what an existing application sees; (o), (p), (q) and
 (u) add refusals only of input that was already defective. (b) is a start-up error

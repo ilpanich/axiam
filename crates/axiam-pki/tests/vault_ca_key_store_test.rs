@@ -6,9 +6,13 @@
 //! status is read. A store that talked to Vault correctly and misread a 404 as
 //! a transport failure would pass every unit test in the module.
 
+#[allow(dead_code)] // only the fake Vault is used here
+mod support;
+
 use axiam_core::ca_keys::{CaKeyCustody, CaKeyRef, CaKeyStore, StoredCaKey};
 use axiam_pki::{VaultCaKeyConfig, VaultCaKeyStore};
 use serde_json::json;
+use support::VaultServer;
 use uuid::Uuid;
 use wiremock::matchers::{body_json_schema, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -43,7 +47,7 @@ fn key_ref(org: Uuid, ca: Uuid) -> CaKeyRef {
 
 #[tokio::test]
 async fn store_writes_the_key_and_returns_a_locator_without_the_address() {
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     let (org, ca) = (Uuid::new_v4(), Uuid::new_v4());
 
     Mock::given(method("POST"))
@@ -79,7 +83,7 @@ async fn store_writes_the_key_and_returns_a_locator_without_the_address() {
 async fn store_sends_the_key_under_the_field_load_reads_back() {
     // The two halves have to agree on the field name, and nothing but a
     // round-trip proves it.
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     let (org, ca) = (Uuid::new_v4(), Uuid::new_v4());
 
     Mock::given(method("POST"))
@@ -103,7 +107,7 @@ async fn store_sends_the_key_under_the_field_load_reads_back() {
 async fn a_refused_write_names_the_policy_rather_than_the_status_alone() {
     // The commonest real failure: a token whose policy grants read and not
     // create. An error saying only "403" sends an operator to the wrong place.
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(403))
         .mount(&server)
@@ -139,7 +143,7 @@ async fn a_refused_write_names_the_policy_rather_than_the_status_alone() {
 async fn a_sealed_vault_is_not_reported_as_a_policy_problem() {
     // A 503 is Vault sealed, not a missing capability. Printing an ACL rule
     // under one sends the reader to a file where the answer is not.
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(503))
         .mount(&server)
@@ -166,7 +170,7 @@ async fn a_sealed_vault_is_not_reported_as_a_policy_problem() {
 
 #[tokio::test]
 async fn load_reads_the_key_back_out_of_a_kv_v2_envelope() {
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     let (org, ca) = (Uuid::new_v4(), Uuid::new_v4());
 
     Mock::given(method("GET"))
@@ -191,7 +195,7 @@ async fn load_also_accepts_a_kv_v1_envelope() {
     // KV v1 does not nest under `data.data`. A deployment on the older engine
     // must not be told its key is absent — the same tolerance the startup
     // secret provider has.
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     let (org, ca) = (Uuid::new_v4(), Uuid::new_v4());
 
     Mock::given(method("GET"))
@@ -213,7 +217,7 @@ async fn a_missing_secret_is_a_custody_problem_not_a_transport_one() {
     // These mean different things and a retry fixes only one of them. A CA row
     // pointing at a secret that is not there is something an operator has to
     // fix; the message says which of the two ways that happens.
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     let (org, ca) = (Uuid::new_v4(), Uuid::new_v4());
 
     Mock::given(method("GET"))
@@ -245,7 +249,7 @@ async fn a_secret_without_the_expected_field_says_which_field() {
     // Someone wrote to the path by hand, or a prefix collides with another
     // system's secrets. "No key" would send an operator looking for the wrong
     // thing.
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "data": { "data": { "some_other_field": "value" } }
@@ -265,7 +269,7 @@ async fn a_secret_without_the_expected_field_says_which_field() {
 
 #[tokio::test]
 async fn a_non_json_response_is_reported_as_such() {
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(200).set_body_string("<html>a proxy</html>"))
         .mount(&server)
@@ -285,7 +289,7 @@ async fn a_non_json_response_is_reported_as_such() {
 async fn load_ignores_the_rows_inline_ciphertext() {
     // Every custodian is handed it, and only the database one reads it. A vault
     // store that preferred it would open a stale key after a custody migration.
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "data": { "data": { "private_key_pem": PEM } }
@@ -312,7 +316,7 @@ async fn delete_targets_the_metadata_path_so_every_version_goes() {
     // A KV v2 DELETE on the *data* path soft-deletes the latest version and
     // leaves it readable by version number. For a CA signing key that is not
     // deletion, and this is the assertion that keeps it that way.
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     let (org, ca) = (Uuid::new_v4(), Uuid::new_v4());
 
     Mock::given(method("DELETE"))
@@ -330,7 +334,7 @@ async fn delete_targets_the_metadata_path_so_every_version_goes() {
 async fn deleting_a_key_that_is_already_gone_succeeds() {
     // Revocation calls this, and a second revocation must not fail because the
     // first one worked.
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     Mock::given(method("DELETE"))
         .respond_with(ResponseTemplate::new(404))
         .mount(&server)
@@ -344,7 +348,7 @@ async fn deleting_a_key_that_is_already_gone_succeeds() {
 
 #[tokio::test]
 async fn a_refused_delete_is_reported() {
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     Mock::given(method("DELETE"))
         .respond_with(ResponseTemplate::new(403))
         .mount(&server)
@@ -424,8 +428,8 @@ async fn an_unreachable_vault_names_the_operation_that_failed() {
 /// headers on a cross-host redirect.
 #[tokio::test]
 async fn a_redirect_from_vault_is_an_error_and_the_other_host_sees_nothing() {
-    let vault = MockServer::start().await;
-    let elsewhere = MockServer::start().await;
+    let vault = VaultServer::start().await;
+    let elsewhere = VaultServer::start().await;
     Mock::given(wiremock::matchers::any())
         .respond_with(
             ResponseTemplate::new(307)

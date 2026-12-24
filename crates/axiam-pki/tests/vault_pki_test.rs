@@ -30,6 +30,7 @@ use chrono::{Duration, Utc};
 use rcgen::{CertificateParams, DnType, IsCa, Issuer, KeyPair};
 use serde_json::json;
 use std::sync::Arc;
+use support::VaultServer;
 use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
 use uuid::Uuid;
@@ -164,7 +165,7 @@ fn create_ca(subject: &str, org: Uuid) -> CreateCaCertificate {
 
 #[tokio::test]
 async fn generating_a_ca_walks_the_root_then_intermediate_sequence() {
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     let root = ca_pair("Acme Root", None);
     let int = ca_pair("Acme Intermediate", Some(&root));
     mock_generation(&server, &root, &int).await;
@@ -207,7 +208,7 @@ async fn generating_a_ca_walks_the_root_then_intermediate_sequence() {
 /// before the custodian is asked for anything.
 #[tokio::test]
 async fn a_subject_too_long_for_the_default_intermediate_name_never_reaches_vault() {
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     // A mock that fails the test if it is ever called, whatever the path.
     Mock::given(wiremock::matchers::any())
         .respond_with(ResponseTemplate::new(500))
@@ -237,7 +238,7 @@ async fn a_subject_too_long_for_the_default_intermediate_name_never_reaches_vaul
 
 #[tokio::test]
 async fn the_locator_addresses_both_tiers_by_the_ids_vault_minted() {
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     let root = ca_pair("Acme Root", None);
     let int = ca_pair("Acme Intermediate", Some(&root));
     mock_generation(&server, &root, &int).await;
@@ -271,7 +272,7 @@ async fn the_locator_addresses_both_tiers_by_the_ids_vault_minted() {
 
 #[tokio::test]
 async fn issue_from_root_skips_the_intermediate_entirely() {
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     let root = ca_pair("Acme Root", None);
 
     Mock::given(method("POST"))
@@ -307,7 +308,7 @@ async fn issue_from_root_skips_the_intermediate_entirely() {
 async fn a_refused_call_names_what_vault_said_rather_than_the_status_alone() {
     // The failure an operator actually meets: a token whose policy does not
     // cover the mount. "500 internal error" sends them to the wrong system.
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v1/pki/root/generate/internal"))
         .respond_with(
@@ -331,8 +332,8 @@ async fn a_refused_call_names_what_vault_said_rather_than_the_status_alone() {
 /// cross-host hop, so `X-Vault-Token` would have followed.
 #[tokio::test]
 async fn a_redirect_from_vault_is_an_error_and_the_other_host_sees_nothing() {
-    let vault = MockServer::start().await;
-    let elsewhere = MockServer::start().await;
+    let vault = VaultServer::start().await;
+    let elsewhere = VaultServer::start().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(307).insert_header(
             "location",
@@ -375,7 +376,7 @@ async fn the_key_cannot_be_loaded_and_the_refusal_says_why() {
     // Not an error condition — the property this custodian exists for. The
     // message has to reach the caller, so it is a `Validation` rather than the
     // `Certificate` variant that renders as an opaque 500.
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     let store = VaultPkiCaKeyStore::new(VaultPkiConfig {
         address: server.uri(),
         token: TOKEN.into(),
@@ -406,7 +407,7 @@ async fn the_key_cannot_be_loaded_and_the_refusal_says_why() {
 async fn revoking_removes_the_issuer_before_the_key_it_uses() {
     // Vault refuses to delete a key an issuer still references, so the order is
     // load-bearing rather than tidy.
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     let root = ca_pair("Acme Root", None);
     let int = ca_pair("Acme Intermediate", Some(&root));
     mock_generation(&server, &root, &int).await;
@@ -449,7 +450,7 @@ async fn revoking_removes_the_issuer_before_the_key_it_uses() {
 
 #[tokio::test]
 async fn importing_a_ca_hands_vault_the_key_and_certificate_together() {
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     let (key_pem, cert_pem) = ca_pair("Acme Offline Root", None);
     let expected_key = key_pem.clone();
     let expected_cert = cert_pem.clone();
@@ -508,7 +509,7 @@ async fn importing_a_certificate_vault_holds_no_key_for_is_refused() {
     // The failure this prevents: a CA that lists as issuable and dies at the
     // first signature, with a message about key material that names nothing the
     // operator did.
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     let (key_pem, cert_pem) = ca_pair("Acme Offline Root", None);
 
     Mock::given(method("POST"))
@@ -578,7 +579,7 @@ impl Respond for SignVerbatim {
 
 #[tokio::test]
 async fn issuing_a_leaf_sends_a_csr_and_records_the_certificate_that_came_back() {
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     let root = ca_pair("Acme Root", None);
     let int = ca_pair("Acme Intermediate", Some(&root));
     mock_generation(&server, &root, &int).await;
@@ -787,7 +788,7 @@ async fn mount_tenant_signature(
 
 #[tokio::test]
 async fn a_tenant_signing_ca_is_signed_by_the_root_not_the_leaf_issuer() {
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     let root = ca_pair("Acme Root", None);
     let int = ca_pair("Acme Intermediate", Some(&root));
     let tenant_int = ca_pair("Acme R&D Signing CA", Some(&root));
@@ -853,7 +854,7 @@ async fn a_tenant_signing_ca_is_signed_by_the_root_not_the_leaf_issuer() {
 
 #[tokio::test]
 async fn signing_a_tenant_csr_uses_sign_intermediate_not_sign_verbatim() {
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     let root = ca_pair("Acme Root", None);
     let int = ca_pair("Acme Intermediate", Some(&root));
     let tenant_ca = ca_pair("Offline Tenant CA", Some(&root));
@@ -969,7 +970,7 @@ async fn signing_a_caller_csr_sends_the_csr_verbatim_and_states_the_usages() {
     // bytes unaltered, and states the AXIAM-decided fields explicitly rather
     // than inheriting whichever defaults the Vault version in front of it
     // happens to have (`DigitalSignature`, `KeyAgreement`, `KeyEncipherment`).
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     let root = ca_pair("Acme Root", None);
     let int = ca_pair("Acme Intermediate", Some(&root));
     mock_generation(&server, &root, &int).await;
@@ -1069,7 +1070,7 @@ async fn a_generated_leaf_states_the_same_profile_as_a_caller_csr() {
     // caller-CSR path stated `[]` — two shapes for one request, on one
     // custodian. The profile ends that: both paths, both custodians, one
     // function. Leaves issued before it keep the shape they have.
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     let root = ca_pair("Acme Root", None);
     let int = ca_pair("Acme Intermediate", Some(&root));
     mock_generation(&server, &root, &int).await;
@@ -1152,7 +1153,7 @@ async fn a_caller_csr_asking_for_a_key_usage_never_reaches_vault() {
     // deployment and refused on a Vault one — and Vault would have issued
     // whatever the CSR asked for in the meantime, because `sign-verbatim`
     // discards the parameters that would have said otherwise.
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     let root = ca_pair("Acme Root", None);
     let int = ca_pair("Acme Intermediate", Some(&root));
     mock_generation(&server, &root, &int).await;
@@ -1222,7 +1223,7 @@ fn csr_with_subject(attributes: &[(DnType, &str)]) -> String {
 /// Sign `csr_pem` under a `vault_pki` CA whose `sign-verbatim` endpoint is
 /// mounted to expect **no** request, and return the refusal.
 async fn a_csr_vault_must_never_see(csr_pem: String) -> axiam_core::error::AxiamError {
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     let root = ca_pair("Acme Root", None);
     let int = ca_pair("Acme Intermediate", Some(&root));
     mock_generation(&server, &root, &int).await;
@@ -1331,9 +1332,9 @@ async fn vault_fixture(
     Uuid,
     Uuid,
     Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
-    MockServer,
+    VaultServer,
 ) {
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     let root = ca_pair("Acme Root", None);
     let int = ca_pair("Acme Intermediate", Some(&root));
     mock_generation(&server, &root, &int).await;
@@ -1643,7 +1644,7 @@ struct RevocationFixture {
     /// A second service over the same store and Vault: another replica.
     other_replica:
         CertService<SurrealCaCertificateRepository<TestDb>, SurrealCertificateRepository<TestDb>>,
-    server: MockServer,
+    server: VaultServer,
 }
 
 async fn revocation_fixture() -> RevocationFixture {
@@ -1666,7 +1667,7 @@ fn vault_serial(public_cert_pem: &str) -> String {
 }
 
 async fn revocation_fixture_with(leaf_count: u64) -> RevocationFixture {
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     let root = ca_pair("Acme Root", None);
     let int = ca_pair("Acme Intermediate", Some(&root));
     mock_generation(&server, &root, &int).await;
@@ -2056,7 +2057,7 @@ struct TenantCaFixture {
     tenant_ca: Uuid,
     /// The tenant CA's serial as Vault spells it.
     serial: String,
-    server: MockServer,
+    server: VaultServer,
 }
 
 async fn tenant_ca_fixture() -> TenantCaFixture {
@@ -2067,7 +2068,7 @@ async fn tenant_ca_fixture() -> TenantCaFixture {
 /// the tenant CA's issuer and key, expected once each. A test that scripts the
 /// release itself passes `false`.
 async fn tenant_ca_fixture_with(release_mocks: bool) -> TenantCaFixture {
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     let root = ca_pair("Acme Root", None);
     let int = ca_pair("Acme Intermediate", Some(&root));
     let tenant_int = ca_pair("Acme R&D Signing CA", Some(&root));
@@ -2552,7 +2553,7 @@ impl Respond for SignVerbatimWithExtra {
 /// use must not stay valid there. It is revoked in Vault by serial.
 #[tokio::test]
 async fn a_leaf_the_profile_check_refuses_is_revoked_in_vault() {
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     let root = ca_pair("Acme Root", None);
     let int = ca_pair("Acme Intermediate", Some(&root));
     mock_generation(&server, &root, &int).await;
@@ -2620,7 +2621,7 @@ async fn a_leaf_the_profile_check_refuses_is_revoked_in_vault() {
 /// H-109 — the same floor where Vault does the signing.
 #[tokio::test]
 async fn an_rsa_2048_tenant_csr_never_reaches_sign_intermediate() {
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     let root = ca_pair("Acme Root", None);
     let int = ca_pair("Acme Intermediate", Some(&root));
     mount_org_ca(&server, &root, &int).await;
@@ -2675,7 +2676,7 @@ async fn h056_a_foreign_o_or_ou_never_reaches_sign_verbatim() {
 /// H-056 — and on a tenant signing CA.
 #[tokio::test]
 async fn h056_a_foreign_o_never_reaches_sign_intermediate() {
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     let root = ca_pair("Acme Root", None);
     let int = ca_pair("Acme Intermediate", Some(&root));
     mount_org_ca(&server, &root, &int).await;
@@ -2713,7 +2714,7 @@ async fn h056_a_foreign_o_never_reaches_sign_intermediate() {
 /// kept attributes are stated to it, as lists.
 #[tokio::test]
 async fn h056_the_kept_subject_is_stated_to_sign_intermediate() {
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     let root = ca_pair("Acme Root", None);
     let int = ca_pair("Acme Intermediate", Some(&root));
     let tenant_ca = ca_pair("Tenant CA", Some(&root));
@@ -2889,7 +2890,7 @@ async fn a_system_name_never_reaches_vault_even_when_it_is_the_organizations() {
 /// Vault is asked.
 #[tokio::test]
 async fn a_system_name_or_a_forged_country_never_reaches_sign_intermediate() {
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     let root = ca_pair("Acme Root", None);
     let int = ca_pair("Acme Intermediate", Some(&root));
     mount_org_ca(&server, &root, &int).await;
@@ -2944,4 +2945,42 @@ async fn a_name_with_an_equals_sign_never_reaches_vault_even_when_it_is_the_orga
         .expect_err(name);
         assert!(matches!(err, AxiamError::Validation { .. }), "{err:?}");
     }
+}
+
+/// Dropping the fake Vault must not depend on how much a test did before: a
+/// task that has spent its tokio budget still gets to the end.
+#[test]
+fn the_fake_vault_is_dropped_by_a_task_that_has_spent_its_budget() {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let server = VaultServer::start().await;
+                let spare = tokio::sync::Semaphore::new(1);
+                while tokio::task::coop::has_budget_remaining() {
+                    drop(spare.acquire().await.unwrap());
+                }
+                drop(server);
+            });
+        done.send(()).unwrap();
+    });
+    finished
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("the test hangs in the server's drop");
+}
+
+/// The server is dropped on another thread, and an expectation that was not met
+/// still fails the test there.
+#[tokio::test]
+#[should_panic(expected = "Verifications failed")]
+async fn an_unmet_expectation_of_the_fake_vault_still_fails_the_test() {
+    let server = VaultServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
 }

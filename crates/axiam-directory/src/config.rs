@@ -40,7 +40,9 @@
 use std::collections::BTreeSet;
 
 use axiam_core::error::AxiamError;
-use axiam_core::models::directory::{GROUP_MAPPINGS_MAX, GroupStrategy, NewDirectoryConfig};
+use axiam_core::models::directory::{
+    DirectoryConfig, GROUP_MAPPINGS_MAX, GroupStrategy, NewDirectoryConfig,
+};
 use url::Url;
 use x509_parser::prelude::{FromDer, X509Certificate};
 
@@ -110,6 +112,14 @@ pub enum ConfigError {
         /// What is wrong with it.
         defect: AttributeDefect,
     },
+    /// A write chooses, for `user_attribute_map.external_id`, an attribute that
+    /// directory users commonly write themselves (H-083).
+    #[error(
+        "directory user_attribute_map.external_id must name an identifier the directory \
+         assigns and its users cannot write, such as entryUUID or objectGUID; the given \
+         attribute is one that users commonly change themselves"
+    )]
+    ExternalIdUserWritable,
     /// The group nesting depth is outside `0..=GROUP_NESTING_DEPTH_MAX`.
     #[error("directory group_nesting_depth must be between 0 and {GROUP_NESTING_DEPTH_MAX}")]
     NestingDepth,
@@ -453,6 +463,151 @@ fn validate_dn(field: &'static str, dn: &str) -> Result<(), ConfigError> {
     Err(ConfigError::Dn { field, defect })
 }
 
+/// What is known of an attribute used as `user_attribute_map.external_id`, the
+/// value an account is bound to its directory entry by (H-083).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExternalIdAttribute {
+    /// Assigned by the directory server and never changed.
+    Immutable,
+    /// One that users commonly write on their own entry: whoever sets it to
+    /// another person's value would be taken for that person.
+    UserWritable,
+    /// Neither: whether users can write it depends on the directory's rules.
+    Unknown,
+}
+
+/// Identifiers the common directory servers assign, in lower case.
+const IMMUTABLE_IDENTIFIERS: &[&str] = &[
+    "entryuuid",
+    "guid",
+    "ibm-entryuuid",
+    "ipauniqueid",
+    "nsuniqueid",
+    "objectguid",
+    "objectsid",
+    "orclguid",
+];
+
+/// Attributes that Active Directory's *Personal Information* and *Web
+/// Information* property sets, or the usual self-write rules of an LDAP
+/// server, let users change on their own entry, and descriptive attributes
+/// that identify nobody. In lower case, aliases included.
+const USER_WRITABLE_ATTRIBUTES: &[&str] = &[
+    "assistant",
+    "audio",
+    "c",
+    "carlicense",
+    "cn",
+    "co",
+    "comment",
+    "commonname",
+    "description",
+    "displayname",
+    "facsimiletelephonenumber",
+    "fax",
+    "gecos",
+    "givenname",
+    "gn",
+    "homephone",
+    "homepostaladdress",
+    "hometelephonenumber",
+    "info",
+    "initials",
+    "internationalisdnnumber",
+    "ipphone",
+    "jpegphoto",
+    "l",
+    "labeleduri",
+    "localityname",
+    "loginshell",
+    "mail",
+    "middlename",
+    "mobile",
+    "mobiletelephonenumber",
+    "otherfacsimiletelephonenumber",
+    "otherhomephone",
+    "otheripphone",
+    "othermailbox",
+    "othermobile",
+    "otherpager",
+    "othertelephone",
+    "pager",
+    "pagertelephonenumber",
+    "personaltitle",
+    "photo",
+    "physicaldeliveryofficename",
+    "postaladdress",
+    "postalcode",
+    "postofficebox",
+    "preferreddeliverymethod",
+    "preferredlanguage",
+    "primaryinternationalisdnnumber",
+    "primarytelexnumber",
+    "registeredaddress",
+    "rfc822mailbox",
+    "roomnumber",
+    "seealso",
+    "sn",
+    "sshpublickey",
+    "st",
+    "street",
+    "streetaddress",
+    "surname",
+    "telephonenumber",
+    "teletexterminalidentifier",
+    "telexnumber",
+    "thumbnailphoto",
+    "title",
+    "url",
+    "usercertificate",
+    "userpassword",
+    "userpkcs12",
+    "usersmimecertificate",
+    "wwwhomepage",
+    "x121address",
+];
+
+/// Classify an attribute name used as `user_attribute_map.external_id`. LDAP
+/// attribute names compare without regard to case (RFC 4512 §2.5).
+#[must_use]
+pub fn external_id_attribute(name: &str) -> ExternalIdAttribute {
+    let name = name.to_ascii_lowercase();
+    if IMMUTABLE_IDENTIFIERS.contains(&name.as_str()) {
+        ExternalIdAttribute::Immutable
+    } else if USER_WRITABLE_ATTRIBUTES.contains(&name.as_str()) {
+        ExternalIdAttribute::UserWritable
+    } else {
+        ExternalIdAttribute::Unknown
+    }
+}
+
+/// Refuse a write that **chooses** a user-writable `external_id` (H-083): a
+/// new configuration, or one whose attribute differs from the stored one.
+///
+/// Not part of [`validate`]: a configuration stored before this rule must keep
+/// working and stay editable, so a write that leaves the attribute as it is
+/// passes. Returns the attribute's class, for the caller to warn on.
+///
+/// # Errors
+///
+/// [`ConfigError::ExternalIdUserWritable`].
+pub fn check_external_id_choice(
+    input: &NewDirectoryConfig,
+    stored: Option<&DirectoryConfig>,
+) -> Result<ExternalIdAttribute, ConfigError> {
+    let chosen = &input.user_attribute_map.external_id;
+    let class = external_id_attribute(chosen);
+    let unchanged = stored.is_some_and(|c| {
+        c.user_attribute_map
+            .external_id
+            .eq_ignore_ascii_case(chosen)
+    });
+    if class == ExternalIdAttribute::UserWritable && !unchanged {
+        return Err(ConfigError::ExternalIdUserWritable);
+    }
+    Ok(class)
+}
+
 fn validate_attribute(field: &'static str, name: &str) -> Result<(), ConfigError> {
     let defect = if name.is_empty() {
         AttributeDefect::Empty
@@ -587,6 +742,33 @@ mod tests {
     use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
     use uuid::Uuid;
     use zeroize::Zeroizing;
+
+    /// H-083 — the lists are lower case, sorted and disjoint, every kind's
+    /// default is a known identifier, and the case of the name does not matter.
+    #[test]
+    fn the_external_id_lists_are_well_formed_and_hold_the_defaults() {
+        for list in [IMMUTABLE_IDENTIFIERS, USER_WRITABLE_ATTRIBUTES] {
+            assert!(list.windows(2).all(|w| w[0] < w[1]), "sorted, no duplicate");
+            assert!(list.iter().all(|n| **n == n.to_ascii_lowercase()));
+        }
+        assert!(
+            IMMUTABLE_IDENTIFIERS
+                .iter()
+                .all(|n| !USER_WRITABLE_ATTRIBUTES.contains(n))
+        );
+        for name in ["entryUUID", "objectGUID", "nsUniqueId", "ipaUniqueID"] {
+            assert_eq!(external_id_attribute(name), ExternalIdAttribute::Immutable);
+        }
+        for name in ["mail", "Mail", "telephoneNumber", "wWWHomePage"] {
+            assert_eq!(
+                external_id_attribute(name),
+                ExternalIdAttribute::UserWritable
+            );
+        }
+        for name in ["uid", "sAMAccountName", "employeeNumber"] {
+            assert_eq!(external_id_attribute(name), ExternalIdAttribute::Unknown);
+        }
+    }
 
     /// A configuration that validates; each test breaks exactly one thing.
     fn valid() -> NewDirectoryConfig {

@@ -38,6 +38,7 @@ use rustls::ClientConfig;
 use uuid::Uuid;
 
 use crate::client::{DirectoryClient, DirectoryTarget, transport_is_encrypted};
+use crate::config::{ExternalIdAttribute, external_id_attribute};
 use crate::groups::{GroupLookup, mapped_group_ids};
 use crate::sync_lookup::DirectorySession;
 use crate::tls::client_config;
@@ -244,6 +245,20 @@ impl<R: DirectoryConfigRepository> RepositoryDirectoryAuthenticator<R> {
         let config = self.enabled_config(tenant_id).await?;
         let secret = self.bind_secret(tenant_id).await?;
         let target = self.target(&config)?;
+        // H-083: a configuration stored before the rule keeps working; once per
+        // run its operator is told.
+        let external_id = &config.user_attribute_map.external_id;
+        let class = external_id_attribute(external_id);
+        if class != ExternalIdAttribute::Immutable {
+            tracing::warn!(
+                target: "axiam::directory",
+                %tenant_id,
+                attribute = %external_id,
+                user_writable = class == ExternalIdAttribute::UserWritable,
+                "user_attribute_map.external_id is not a known immutable identifier: a user who \
+                 can write it on their own entry can be taken for another account"
+            );
+        }
         Ok(DirectorySession {
             config,
             target,

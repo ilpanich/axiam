@@ -56,6 +56,27 @@ pub(crate) fn refused_as_native_id_token(normalized: &str) -> bool {
     ACCESS_TOKEN_TYPES.contains(&normalized) || NEITHER_ACCESS_NOR_ID_TYPES.contains(&normalized)
 }
 
+/// The largest time claim read: the end of the year 9999.
+const MAX_NUMERIC_DATE: f64 = 253_402_300_799.0;
+
+/// A time claim as whole seconds (H-089). `Ok(None)` when absent; `Err` when it
+/// is not an RFC 7519 §2 `NumericDate` from 0 to [`MAX_NUMERIC_DATE`] — a
+/// fraction is one, `null` or a string is not. `round` is `floor` for `exp` and
+/// `ceil` for `nbf` and `iat`, so no token lives longer for its fraction.
+///
+/// Checked before any arithmetic, so a hostile value cannot overflow or wrap.
+pub(crate) fn numeric_date(
+    claim: Option<&serde_json::Value>,
+    round: fn(f64) -> f64,
+) -> Result<Option<i64>, ()> {
+    let Some(claim) = claim else { return Ok(None) };
+    claim
+        .as_f64()
+        .filter(|n| (0.0..=MAX_NUMERIC_DATE).contains(n))
+        .map(|n| Some(round(n) as i64))
+        .ok_or(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

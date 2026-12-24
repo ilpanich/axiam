@@ -822,6 +822,62 @@ async fn a_suspended_user_is_not_resurrected_by_a_partner_token() {
     assert_eq!(body["error"], "invalid_grant");
 }
 
+/// The status an exchange of a partner token with `mutate` applied answers.
+async fn exchange_status(mutate: impl FnOnce(&mut serde_json::Map<String, Value>)) -> (u16, Value) {
+    let f = setup(TrustSpec::default()).await;
+    let app = test_app!(f);
+    let token = partner_token(&f, mutate);
+    exchange!(app, f, subject_param(&token, TOKEN_TYPE_JWT))
+}
+
+/// H-089 — `nbf` is honoured when present, and every time claim is a finite
+/// number from 0 to the end of the year 9999.
+#[actix_web::test]
+async fn a_partner_tokens_time_claims_are_bounded_and_nbf_is_honoured() {
+    for (claim, value) in [
+        ("nbf", json!(now() + 3600)),
+        ("nbf", json!("soon")),
+        ("nbf", json!(null)),
+        ("nbf", json!(-1)),
+        ("nbf", json!(253_402_300_800_i64)),
+        ("nbf", json!(u64::MAX)),
+        ("exp", json!(253_402_300_800_i64)),
+        ("exp", json!(i64::MAX)),
+        ("exp", json!(u64::MAX)),
+        ("exp", json!(1e300)),
+        ("exp", json!(-1)),
+        ("exp", json!("later")),
+        ("iat", json!(i64::MAX)),
+        ("iat", json!(u64::MAX)),
+        ("iat", json!(i64::MIN)),
+        ("iat", json!(-1)),
+        ("iat", json!("now")),
+    ] {
+        let (status, body) = exchange_status(|c| {
+            c.insert(claim.into(), value.clone());
+        })
+        .await;
+        assert_eq!(status, 400, "{claim}={value}: {body:?}");
+        assert_eq!(body["error"], "invalid_grant", "{claim}={value}");
+    }
+
+    // Inside their windows: a past `nbf`, one within the clock tolerance, and
+    // fractions (RFC 7519 `NumericDate`).
+    for (claim, value) in [
+        ("nbf", json!(now() - 10)),
+        ("nbf", json!(now() + 30)),
+        ("nbf", json!((now() - 10) as f64 + 0.5)),
+        ("iat", json!((now() - 10) as f64 + 0.5)),
+        ("exp", json!((now() + 600) as f64 + 0.5)),
+    ] {
+        let (status, body) = exchange_status(|c| {
+            c.insert(claim.into(), value.clone());
+        })
+        .await;
+        assert_eq!(status, 200, "{claim}={value}: {body:?}");
+    }
+}
+
 // ===========================================================================
 // Scopes
 // ===========================================================================

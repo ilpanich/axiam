@@ -43,6 +43,7 @@ use crate::oidc::{
     OidcFederationService, find_jwk, map_algorithm_strings, reject_alg_none_raw,
     unverified_issuer_of,
 };
+use crate::token_shape::numeric_date;
 
 /// Clock-skew tolerance, matching the OIDC login path (D-05 / REQ-5).
 const LEEWAY_SECS: u64 = crate::oidc::CLOCK_SKEW_LEEWAY_SECS;
@@ -57,8 +58,13 @@ const LEEWAY_SECS: u64 = crate::oidc::CLOCK_SKEW_LEEWAY_SECS;
 struct ExternalClaims {
     sub: String,
     aud: Option<serde_json::Value>,
-    exp: Option<i64>,
-    iat: Option<i64>,
+    /// The time claims, untyped so [`numeric_date`] judges what was written.
+    #[serde(default, deserialize_with = "present")]
+    exp: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "present")]
+    iat: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "present")]
+    nbf: Option<serde_json::Value>,
     /// Untyped: a `jti` that is not a string is ignored, not a parse failure.
     jti: Option<serde_json::Value>,
     // ---- scope-bearing claims (see `asserted_values`) -------------------
@@ -79,6 +85,32 @@ struct ExternalClaims {
     /// Some IdPs (notably Keycloak) put the token kind in a `typ` *claim*
     /// rather than only in the JOSE header.
     typ: Option<String>,
+}
+
+/// Keeps a `null` apart from an absent claim.
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<serde_json::Value>, D::Error> {
+    serde_json::Value::deserialize(d).map(Some)
+}
+
+/// [`numeric_date`] for the claim `name`, as this path refuses it.
+fn time_claim(
+    name: &str,
+    claim: Option<&serde_json::Value>,
+    round: fn(f64) -> f64,
+) -> Result<Option<i64>, ExternalSubjectError> {
+    numeric_date(claim, round)
+        .map_err(|()| ExternalSubjectError::rejected(format!("unusable '{name}' claim")))
+}
+
+/// RFC 7519 §4.1.5: a token is not accepted before its `nbf`, with the same
+/// leeway as its other times. Absent is valid.
+fn check_nbf(nbf: Option<i64>, now: i64) -> Result<(), ExternalSubjectError> {
+    if nbf.is_some_and(|nbf| nbf > now.saturating_add(LEEWAY_SECS as i64)) {
+        return Err(ExternalSubjectError::rejected(
+            "token is not valid yet ('nbf')",
+        ));
+    }
+    Ok(())
 }
 
 /// What a successful external verification established.
@@ -532,7 +564,13 @@ where
             ));
         }
         reject_wrong_token_kind(&claims, header.typ.as_deref())?;
-        check_age(claims.iat, now, trust.max_token_age_secs)?;
+        let exp = time_claim("exp", claims.exp.as_ref(), f64::floor)?;
+        check_nbf(time_claim("nbf", claims.nbf.as_ref(), f64::ceil)?, now)?;
+        check_age(
+            time_claim("iat", claims.iat.as_ref(), f64::ceil)?,
+            now,
+            trust.max_token_age_secs,
+        )?;
 
         let audiences = flatten_audience(claims.aud.as_ref());
         if !trust.audience_accepted(&audiences) {
@@ -541,9 +579,8 @@ where
             ));
         }
 
-        let subject_exp = claims
-            .exp
-            .ok_or_else(|| ExternalSubjectError::rejected("token has no 'exp' claim"))?;
+        let subject_exp =
+            exp.ok_or_else(|| ExternalSubjectError::rejected("token has no 'exp' claim"))?;
         if subject_exp <= now {
             return Err(ExternalSubjectError::rejected("token has expired"));
         }
@@ -763,8 +800,9 @@ mod tests {
         ExternalClaims {
             sub: "partner-user-1".into(),
             aud: Some(json!("https://api.axiam.example")),
-            exp: Some(0),
-            iat: Some(0),
+            exp: Some(json!(0)),
+            iat: Some(json!(0)),
+            nbf: None,
             jti: None,
             scope: None,
             scp: None,

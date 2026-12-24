@@ -92,6 +92,11 @@ block. Send `[]` and `false` to clear them.
 | `allowed_client_ids` | `[]` | The OAuth2 clients (`client_id`) that may exchange this provider's tokens. Empty: any client registered for the exchange grant. At most 64. |
 | `single_use` | `false` | Accept each token of this provider for one exchange only. |
 
+**Time claims.** `exp` and `iat` are required; `nbf` is honoured when present and
+may be at most 60 seconds (the clock leeway) in the future. All three must be
+numbers from 0 to 253402300799 (the end of the year 9999); a fraction is
+accepted.
+
 A change of either of the last two is audited as
 `federation.token_exchange_restrictions_changed`, with the old and the new value.
 

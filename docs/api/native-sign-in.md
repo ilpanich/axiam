@@ -340,7 +340,8 @@ The order is the design. Each step runs before the next.
    `aud` containing a listed ID or the provider's web client ID; or, with no
    `azp`, a single listed `aud`. `exp` is in the future (60 seconds of clock
    leeway). `iat` is no older than `max_token_age_secs` and not in the future
-   beyond the leeway.
+   beyond the leeway. An `nbf`, when present, is not in the future beyond the
+   leeway, and `exp` and `nbf` are numbers from 0 to the end of the year 9999.
 6. **Shape and nonce.** The token has ID-token shape: `nonce` present and
    equal to the SHA-256 hex of the request's `nonce` (hex case ignored), and no access-token,
    refresh-token or logout-token `typ` (`at+jwt` and the like) in the header or

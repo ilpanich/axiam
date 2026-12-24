@@ -1045,6 +1045,33 @@ async fn an_expired_token_is_refused() {
     );
 }
 
+/// H-089 — the time claims are bounded before any arithmetic, and `nbf` is
+/// honoured when present.
+#[tokio::test]
+async fn hostile_time_claims_are_refused() {
+    let fx = Fx::new().await;
+    for patch in [
+        json!({ "exp": u64::MAX }),
+        json!({ "exp": i64::MAX }),
+        json!({ "exp": 253_402_300_800_i64 }),
+        json!({ "exp": -1 }),
+        json!({ "iat": u64::MAX }),
+        json!({ "iat": i64::MAX }),
+        json!({ "iat": -1 }),
+        json!({ "nbf": now() + 3600 }),
+        json!({ "nbf": u64::MAX }),
+        json!({ "nbf": -1 }),
+        json!({ "nbf": "soon" }),
+    ] {
+        let outcome = fx.sign_in(&fx.token(patch.clone())).await;
+        assert!(outcome.is_err(), "{patch}: {outcome:?}");
+    }
+    for nbf in [now() - 10, now() + 30] {
+        let outcome = fx.sign_in(&fx.token(json!({ "nbf": nbf }))).await;
+        assert!(outcome.is_ok(), "nbf={nbf}: {outcome:?}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Step 5 — shape
 // ---------------------------------------------------------------------------

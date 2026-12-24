@@ -118,6 +118,7 @@ use crate::oidc::{
 use crate::provider_resolution::effective_providers;
 use crate::token_exchange::flatten_audience;
 use crate::token_shape;
+use crate::token_shape::numeric_date;
 
 /// The one description a client is given for any refusal (OAuth2
 /// `invalid_grant`). Deliberately says nothing about which check failed.
@@ -804,9 +805,16 @@ where
             raw.get("azp"),
         )?;
         check_iat(claims.iat, now, trust.max_token_age_secs)?;
-        let id_token_exp = claims
-            .exp
-            .and_then(|v| i64::try_from(v).ok())
+        // H-089: `nbf` is honoured when present, and `exp` is bounded.
+        if numeric_date(raw.get("nbf"), f64::ceil)
+            .map_err(|()| NativeLoginError::ClaimRejected("unusable 'nbf'".into()))?
+            .is_some_and(|nbf| nbf > now.saturating_add(CLOCK_SKEW_LEEWAY_SECS as i64))
+        {
+            return Err(NativeLoginError::ClaimRejected("not valid yet".into()));
+        }
+        let id_token_exp = numeric_date(raw.get("exp"), f64::floor)
+            .ok()
+            .flatten()
             .ok_or_else(|| NativeLoginError::ClaimRejected("no usable 'exp'".into()))?;
         if claims.sub.trim().is_empty() {
             return Err(NativeLoginError::ClaimRejected("empty 'sub'".into()));

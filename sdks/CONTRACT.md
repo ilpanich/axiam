@@ -2446,14 +2446,18 @@ refused.
 **Time claims (contract 1.75, draft, normative).** This binds `exp`, `nbf` and `iat` of every token an
 SDK judges, on this path or any other: the access token, the ID token, the logout token, the Security
 Event Token, the DPoP proof, and the `exp` of a permission entry (rule 14). Each such claim that is
-present and judged MUST be a finite JSON number with an integer value from 0 to 253402300799 (the end
-of the year 9999), checked on the raw payload **before** any conversion or arithmetic, because a
-library that multiplies by 1000 wraps a huge `nbf` into the past and admits the token. An integral
-`5.0` or `1e10` counts as an integer. Anything else (a string, `null`, NaN, a number that overflows, a
-fraction, a negative or a larger number) is that path's ordinary typed refusal. Which claims a path
-requires is unchanged. **Required test**, per verifier the SDK ships: an otherwise valid token whose
-time claim is a string, `-1`, `1.5`, `253402300800` or `1e400` is refused, for each of these claims
-that path reads, and the same claim written as an integral `n.0` is judged as `n`.
+present and judged MUST be a finite JSON number from 0 to 253402300799 (the end of the year 9999), a
+fraction included, as RFC 7519's `NumericDate` allows; this withdraws the permission of
+[§34.2](#§342-clarifications-normative-from-159) P7 to refuse a fractional `iat`. It is checked on the
+raw payload **before** any conversion or arithmetic, because a library that multiplies by 1000 wraps a
+huge `nbf` into the past and admits the token. An SDK that works in whole seconds rounds so that the
+token never lives longer: `exp` down, `nbf` and `iat` up. Anything else (a string, `null`, NaN, an
+infinity, a number that overflows, a negative or a larger number) is that path's ordinary typed
+refusal. Which claims a path requires is unchanged. **One exception:** a permission entry's `exp` stays
+an **integer** in that range, as rule 14 item 3 demands. **Required test**, per verifier the SDK
+ships: an otherwise valid token whose time claim is a string, `-1`, `253402300800` or `1e400` is
+refused, for each of these claims that path reads; the same claim written with a fraction, inside its
+window, is accepted (a fractional `iat` of a DPoP proof included).
 
 **Rule 9 — sender-constrained tokens (contract 1.15; extended for DPoP in
 contract 1.16. RFC 8705 §3 / RFC 9449 §6 / RFC 7800).**
@@ -2730,7 +2734,7 @@ an RPT wherever a token stands for its user, REST and gRPC alike
 3. **The opt-in, by name.** `accept_permission_tokens`, a boolean, `false` by default, is for a
    service that is itself a **UMA resource server**. With it set, the guard admits an RPT only when
    the claim is **well-formed**: an array whose every entry is an object with a `resource_id` (a UUID
-   string), `resource_scopes` (an array of strings) and `exp` (seconds since the epoch, under "Time claims" above).
+   string), `resource_scopes` (an array of strings) and `exp` (an integer, seconds since the epoch, in the range of "Time claims" above).
    Anything else, `null` included, is still `401`: opting in accepts permission tokens, not
    unreadable ones. The empty array is well-formed and grants nothing. Ordinary tokens are admitted
    as before.
@@ -4536,12 +4540,14 @@ rule 1 is the same discipline for the relying party.
 5. **The tenant of the exchange (contract 1.75, draft, normative).** The callback's code exchange
    carries the tenant ([§12.3](#§123-cross-cutting-rules-normative-identical-in-all-sdks) rule 4),
    and an application that never signed in has none to resolve. Each packaged handler takes an
-   **optional tenant id** and, without it, uses the client's configured tenant when that is a UUID.
-   With neither, it fails with a configuration error that names the setting to fill in. It MUST fail
+   **optional tenant id**. The tenant is that option; else the client's configured tenant when that is a
+   UUID; else the tenant UUID an earlier login resolved, as §12.3 rule 4 allows. Only when there is
+   none of the three does it fail with a configuration error that names the setting to fill in. It MUST fail
    **before the user is sent to sign in** wherever the SDK can know it there (when the login route is
    built, or on its first request before the redirect). **Required test:** a slug-configured client
-   with no tenant id gets that error and no redirect (a callback handler shipped on its own: no token
-   request); with the option set, the token request carries it as `tenant_id`.
+   with no tenant id and no earlier login gets that error and no redirect (a callback handler shipped on its own: no token
+   request); with the option set, the token request carries it as `tenant_id`; where the SDK resolves a
+   tenant at login, the same client after that login carries the resolved UUID.
 
 This section obliges the seven SDKs that ship login glue — TypeScript, Python, Java, Kotlin, C#,
 PHP and Go (Go's `middleware.OidcLoginHandler` and `OidcCallbackHandler`; as of contract 1.72
@@ -6098,7 +6104,7 @@ recorded here until one exists.
   groups, and offers `prefer_strongest_kex` only where every hybrid transport honours it (§6.2
   rules 7 and 8); the `source: "group"` test is for user-side reconcilers, and a binding on a
   resource not yet created matches no assignment (§27.6.1, §27.9). **Added after the SDK reviews,
-  same draft:** time claims are bounded integers checked before any arithmetic (§10.1 "Time claims");
+  same draft:** time claims are bounded finite numbers checked before any arithmetic (§10.1 "Time claims");
   an ID token's `sub`, and a logout token's `sub` and `sid` where present, are non-empty strings
   (§12.4 rule 8, §12.7.3); two manifest specs with one natural name are refused (§27.6.1 item 4); a
   nonce survives a failed acknowledgement, and the default nonce store is per queue (§8); an
@@ -15562,7 +15568,8 @@ A SET that arrives within the minute after a failed fetch makes no fetch: `verif
 `NetworkError` with no reason code — no verdict — and `poll` leaves it unjudged (P1, P3).
 
 **P7 — what else `verify_set` and `poll` may check (§32.7).** `iat` is a JSON number; AXIAM
-emits an integer and an SDK MAY refuse a non-integer as `invalid_request`. `sub_id` is an
+emits an integer and an SDK MAY refuse a non-integer as `invalid_request` *(withdrawn in contract
+1.75, draft: [§10.1](#§101-minimum-local-verification-set-normative), "Time claims")*. `sub_id` is an
 object. `poll` MAY refuse a SET whose key in the poll response's `sets` map differs from its
 `jti`, as `invalid_request`. `poll` is not retried on a `4xx` **other than `408` and `429`**,
 which §16.3 retries.
@@ -17108,7 +17115,7 @@ changes nothing still **correct** against a 1.75 server?
 | (l) Guards refuse a UMA permission token unless opted in with `accept_permission_tokens`; what each §11 helper does with one | §10.1 rule 14, §10.3, §11.2 rule 12, §20.4, §20.7, §28.6 | normative | all eleven (**breaking** for a UMA resource server that presents RPTs to its guard; it sets the opt-in) | works, and admits a permission token as its user's sign-in for the token's life (at most 300 s) |
 | (m) Directory: a user-writable `external_id` is a `400`; the links of a vanished account are deleted (H-083, H-135) | §30.2, §30.3 rules 11–12 | normative for the server; an SDK documents rule 11 | none beyond that sentence | correct: the `400` is already mapped by §30.4 |
 | (n) A caller-supplied tolerance that is not finite is refused or clamped, never used | §10.1 "A tolerance that is not finite", §8, §12.4 rule 5, §13.3 rule 5, §21.7.2 row 7, §22.2, §32.7 step 8 | normative | every SDK that lets a caller set such a value | correct while no caller passes NaN or an infinity; **wrong otherwise**: the check can accept anything |
-| (o) `exp`, `nbf` and `iat` are integer-valued numbers from 0 to 253402300799, checked on the raw payload before any conversion | §10.1 "Time claims" and rule 14, §12.4 rule 5, §12.7.3 rule 6, §21.7.2 row 7, §32.7 step 8 | normative | all eleven | correct for every token AXIAM mints; **wrong otherwise** where a huge value wraps: a token not yet valid is admitted |
+| (o) `exp`, `nbf` and `iat` are finite numbers from 0 to 253402300799, fractions included, checked on the raw payload before any conversion (a permission entry's `exp` stays an integer) | §10.1 "Time claims" and rule 14, §12.4 rule 5, §12.7.3 rule 6, §21.7.2 row 7, §32.7 step 8 | normative | all eleven | correct for every token AXIAM mints; **wrong otherwise** where a huge value wraps: a token not yet valid is admitted |
 | (p) `sub` of an ID token is a non-empty string; `sub` and `sid` of a logout token too, where present | §12.4 rule 8, §12.7.3 rule 5 | normative | all eleven (the logout half: every SDK that ships `verify_logout_token`) | correct for every token AXIAM mints |
 | (q) Two manifest specs of one kind with one natural name are refused before any request | §27.6.1 item 4, §27.9, §27.13 S-10 rule 4 | normative | all eleven | each spec removes what the other lists, on every `apply` |
 | (r) A nonce is released only on the consumer's own requeue after a handler failure; the default nonce store is not shared between queues | §8 v2 | normative | the AMQP SDKs | **wrong** with a process-wide default store: a second consumer on another queue loses the event |

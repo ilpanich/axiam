@@ -1147,7 +1147,9 @@ SDK's obligation is to offer, not to obtain.
    `SecP384r1MLKEM1024` (`0x11ED`; ML-KEM-1024 with P-384). They are for a peer limited to the NIST
    curves, which cannot take `X25519MLKEM768` and today falls back to a classical group. The
    default order is `X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`, X25519, P-256,
-   P-384, less whatever the library lacks. Rule 1 stands: `X25519MLKEM768` is still a MUST and still
+   P-384, less whatever the library lacks. Where the library's API **replaces** the whole group list,
+   the SDK keeps the library's other default classical groups, after these. A deployment-wide group
+   configuration that the SDK's list overrides is named in the README. Rule 1 stands: `X25519MLKEM768` is still a MUST and still
    **first**, and X25519 is still offered. The SDK SHOULD NOT send a key share for either further
    group by default (they add about 1.2 and 1.7 KB to every `ClientHello`): a server that wants one
    asks for it with a `HelloRetryRequest`. The pure groups `MLKEM512`, `MLKEM768` and `MLKEM1024`
@@ -1160,9 +1162,9 @@ SDK's obligation is to offer, not to obtain.
    the library lacks, on every TLS transport that client builds; this is the one exception to rule
    1's "first", and the application asks for it by name. It is a preference: it MUST NOT make a
    handshake fail that would succeed without it (rule 2), and it MUST NOT touch another client or
-   any process-global state (rule 3). An SDK whose TLS library cannot order `SecP384r1MLKEM1024`
-   first on any of its transports MUST NOT ship the setting; one that can on some transports only
-   names in its README those that ignore it. The README also states the cost: a larger first
+   any process-global state (rule 3). An SDK offers the setting only if **every** transport on which
+   it offers hybrid groups honours it, that is, can order `SecP384r1MLKEM1024` first there; otherwise
+   the SDK records that it declines it, and why. The README also states the cost: a larger first
    flight, or one more round trip.
 
 **This is not a claim of FIPS compliance.** The two further groups use NIST curves, and the ML-KEM
@@ -1595,7 +1597,8 @@ New fields (always emitted — never omitted — so they are inside the signed b
 **Consumer (SDK) obligations for v2 — hard-cutover parity with the server.**
 After a valid HMAC signature, an SDK consumer MUST additionally nack
 (requeue:false) when: (a) `key_version < 2`; (b) `issued_at` is outside the
-±skew freshness window; (c) the `nonce` has already been seen (SDKs that
+±skew freshness window *(contract 1.75, draft: a caller-supplied skew that is not finite follows
+[§10.1](#§101-minimum-local-verification-set-normative), "A tolerance that is not finite")*; (c) the `nonce` has already been seen (SDKs that
 persist state SHOULD dedup nonces durably; at minimum reject within the
 freshness window). The three gates read `key_version`, `nonce` and `issued_at`
 from the verified canonical bytes (step 2f), which the HMAC covers.
@@ -1617,10 +1620,11 @@ received body; from 1.69 none may — step 2.)*
    gate; and a delivery refused as `replay` never releases the nonce it repeated. The redelivered
    copy passes every gate again, the freshness one included.
 
-A consumer that never requeues has nothing to release. A pluggable nonce store gains the release
-operation; where a caller-supplied store has none, or the release fails, the SDK still nacks as its
-documentation says, and the documentation MUST say that the redelivery will then be refused as a
-replay. A broker redelivery the consumer did not ask for (a dropped connection before the ack) is
+A consumer that never requeues has nothing to release. A pluggable nonce store gains a release
+operation that is **optional and backward compatible**: a store written before 1.75 still compiles
+(or loads) and works without it. Where a caller-supplied store has none, or the release fails, the
+SDK still nacks, the redelivery is then **discarded as `replay`** and the message is not handled, and
+the SDK's README MUST say so. A broker redelivery the consumer did not ask for (a dropped connection before the ack) is
 not covered: the nonce stays recorded, as today. **Required tests:** a handler that fails
 transiently once and then succeeds is called twice for one requeued message and the message is
 acked; the same body delivered again after that ack is refused as `replay`; a stale message followed
@@ -2399,6 +2403,15 @@ verified identity or claims:
 | 12 | `kid` (*contract 1.68*) | **REQUIRED.** The key MUST be selected from the JWKS by the header's `kid`. A token with no `kid` MUST be rejected; an SDK MUST NOT fall back to "the only key in the set", or to trying every key, on this path. An unknown `kid` follows [§12.4](#§124-id-token-validation-checklist-normative-for-oidc_exchange) rule 2 (at most one re-fetch per cooldown window, then reject). |
 | 13 | `sub` (*contract 1.75, draft*) | **REQUIRED, and a non-empty string.** A token with no `sub`, with a `sub` that is not a string, or with `""` MUST be rejected. An identity whose subject is empty is nobody, and code downstream reads it as an anonymous or a first user. |
 | 14 | `permissions` (*contract 1.75, draft*) | **A token whose claim set contains a `permissions` member is a UMA permission token (an RPT, [§20](#§20-uma-20--protection-api-and-ticket-grant-x2)) and MUST be rejected**, whatever the value of the member (an empty array, a malformed value and `null` included), unless the application opted in with `accept_permission_tokens`. It is read from the verified payload itself, as rule 11 reads `purpose`. See "Rule 14" below. |
+
+**A tolerance that is not finite (contract 1.75, draft, normative).** This binds every value a
+caller supplies for how much time may differ or pass, in this section or any other: clock skew and
+leeway, the AMQP and webhook freshness windows, DPoP proof age, the SSF replay window. A value that
+is not finite (NaN or an infinity) MUST be refused as a configuration error, or clamped to the
+maximum the contract documents for it (with `config_clamped`,
+[§19](#§19-telemetry-hooks-d5) rule 6). It is never used: `abs(now − t) > NaN` is false for every
+`t`, so the check it belongs to would accept anything. Where no maximum is documented, the value is
+refused.
 
 **Rule 9 — sender-constrained tokens (contract 1.15; extended for DPoP in
 contract 1.16. RFC 8705 §3 / RFC 9449 §6 / RFC 7800).**
@@ -3974,6 +3987,9 @@ requirement:
       JWK carries none, the one its key type implies: `kty` `OKP` with `crv` `Ed25519` is `EdDSA`,
       and no other type implies anything. A JWK whose algorithm is not in the list, or whose `alg`
       contradicts its `kty` and `crv`, is not a usable key, and the token is refused.
+      *(Contract 1.75, draft:)* "carries none" means the member is **absent**. An `alg` member that
+      is present and is not a listed algorithm, `""`, `null` and a non-string value included, verifies
+      nothing: it is never read as unspecified, and the set still loads (below).
    d. The header `alg` MUST equal the JWK's algorithm. A token whose header names another one is
       refused, even one that is in the list.
    e. The signature is verified with the **JWK's** algorithm. The header's value is not passed to
@@ -3990,8 +4006,8 @@ requirement:
    ([§10.1](#§101-minimum-local-verification-set-normative) rule 1), the ID token, the logout token
    ([§12.7.3](#§1273-verify_logout_token-rules-normative) rule 1) and the Security Event Token
    ([§32.7](#§327-the-receiver-helper-should-seven-sdks) step 3). **Required tests:** a one-key JWKS
-   whose Ed25519 key says `alg: "ES256"` verifies nothing; the same key with no `alg` verifies an
-   `EdDSA` token; a JWKS with the Ed25519 key beside an entry `{"kty":"AKP","alg":"ML-DSA-65",…}`
+   whose Ed25519 key says `alg: "ES256"` verifies nothing, and so does the same key with `alg` `""`,
+   `null` or `7`; the same key with no `alg` member verifies an `EdDSA` token; a JWKS with the Ed25519 key beside an entry `{"kty":"AKP","alg":"ML-DSA-65",…}`
    still verifies an `EdDSA` token, and a token with header `alg: ML-DSA-65` naming that entry's
    `kid` is refused with no JWKS fetch.
 2. **Signature.** Verify the Ed25519 signature against the key from `jwks_uri` (schema
@@ -4092,7 +4108,9 @@ requirement:
 5. **Time.** `exp` MUST be in the future and `iat` MUST NOT be in the future; `nbf` MUST be
    honored when present. Permitted clock skew is at most 60 seconds in either direction and
    MUST NOT be configurable above that bound (a larger configured value MUST be clamped down,
-   not rejected). Clarified in contract 1.5: `exp` and `iat` are both treated as **required** —
+   not rejected). *(Contract 1.75, draft:)* a value that is not finite follows
+   [§10.1](#§101-minimum-local-verification-set-normative), "A tolerance that is not finite",
+   which also allows refusing it. Clarified in contract 1.5: `exp` and `iat` are both treated as **required** —
    an ID token missing either is rejected — and every failure of this rule reports the single
    reason code `token_expired`, per the closed-vocabulary note in
    [§12.3](#§123-cross-cutting-rules-normative-identical-in-all-sdks) rule 3.
@@ -4513,7 +4531,9 @@ request body bytes**, and a freshness `tolerance` defaulting to **300 s**. A
 4. **Constant-time comparison** over the decoded MAC bytes. Never `==` on hex
    strings, never an early-return byte loop. Failed hex decode fails closed.
 5. **Freshness is two-sided.** Reject when `abs(now - t) > tolerance`, so a
-   future-dated timestamp is rejected as well as a stale one.
+   future-dated timestamp is rejected as well as a stale one. *(Contract 1.75, draft:)* a
+   `tolerance` that is not finite follows
+   [§10.1](#§101-minimum-local-verification-set-normative), "A tolerance that is not finite".
 6. **Fail closed and quiet.** Return a typed error or `false`; never surface
    the expected signature in an error message, and never log the secret or the
    computed MAC at any level.
@@ -5992,12 +6012,18 @@ recorded here until one exists.
   removes an assignment of a role it names for a subject on a scope it does not list, and plan
   entries gain `Remove` (§27.6.1), a source break where the action type is matched exhaustively;
   empty AMQP signing keys and webhook secrets are refused (§8, §13); an SSF receiver refuses a SET
-  older than its replay window (§32.7). **Sections changed:** §5.2.2 (`tenant_name`), §5.2.3 (one
+  older than its replay window (§32.7). **Added after the first SDK port, same draft:** only an
+  absent JWK `alg` member is unspecified (§12.4 rule 1); a SET's `iat` is a finite number in a
+  two-sided wall-clock range (§32.7 step 8); a tolerance that is not finite is refused or clamped
+  (§10.1); the nonce store's release operation is optional (§8); the SDK keeps the other classical
+  groups, and offers `prefer_strongest_kex` only where every hybrid transport honours it (§6.2
+  rules 7 and 8); the `source: "group"` test is for user-side reconcilers, and a binding on a
+  resource not yet created matches no assignment (§27.6.1, §27.9). **Sections changed:** §5.2.2 (`tenant_name`), §5.2.3 (one
   `tenant_scope` per assignment), §6.2 ("Why the client decides" corrected, rules 4, 7 and 8, naming
   map, tests 4–5, second posture table), §8 (rule 1; the v2 nonce rule; the tenant of an audit
   event), §10.1 (rules 1, 6, 13 and 14; "Rule 6 at start-up"; "Rule 14"; negative tests;
   compatibility note), §10.3, §11.1, §11.2 (rule 12), §12.4 (rule 1), §13.3 (rule 8), §13.4, §15.3,
-  §15.7, §20.4, §20.7, §21.8, §22.5, §27.1 (`password_reset_sent`), §27.6 (rules 3 and 4), §27.6.1,
+  §15.7, §20.4, §20.7, §21.7.2, §21.8, §22.2, §22.5, §27.1 (`password_reset_sent`), §27.6 (rules 3 and 4), §27.6.1,
   §27.9, §27.10, §27.13 (S-10 rule 4), §27.17 (new), §28.2 (rule 9), §28.5 (rules 1, 2 and 3),
   §28.6, §28.9, §28.11 (R-10), §30.2, §30.3 (rules 11 and 12), §32.7 (steps 3, 8 and 9), §32.8
   (helper test 5), §32.10, §34.19 (new). **Left out: placeholders, no text yet, each waits for its
@@ -7724,7 +7750,7 @@ success:
 | 4 | The `jwk` carries **no private key material** (`d`, `p`, `q`, `dp`, `dq`, `qi`, `oth`, `k`) — reject if it does | RFC 9449 §4.3. Many JWK libraries silently drop these when parsing into a public-key type, so the check MUST be made against the raw header JSON |
 | 5 | `htm` equals the request method | |
 | 6 | `htu` equals the request URI **with query and fragment removed**, compared without further normalisation | A normalising comparison is where two unequal URIs become equal |
-| 7 | `iat` is within a small window of now, in **both** directions (RECOMMENDED 60 s, a named constant) | |
+| 7 | `iat` is within a small window of now, in **both** directions (RECOMMENDED 60 s, a named constant) | *(Contract 1.75, draft:)* where a caller can set the window, a value that is not finite follows [§10.1](#§101-minimum-local-verification-set-normative), "A tolerance that is not finite" |
 | 8 | `jti` is present, non-empty, and **single-use within that window** | Freshness bounds the window; the `jti` guard is what makes the window unusable. An SDK that cannot store `jti` MUST document that it does not prevent replay within the freshness window |
 | 9 | `ath` equals the base64url-unpadded SHA-256 of the access token | Without it, a proof captured on one request can be re-aimed at another token held by the same key |
 | 10 | The `jkt` (RFC 7638 thumbprint of the `jwk`) equals the token's `cnf.jkt` | This is the step that ties the proof to the token; the other nine are what make the proof mean anything |
@@ -7985,7 +8011,9 @@ defines:
   anything else about it is considered;
 - `issued_at` must lie within ±`DEFAULT_FRESHNESS_SKEW_SECS` (300 s) of the
   verifier's clock, in **both** directions — a future timestamp is not "extra
-  fresh", it is the shape of a captured message held for later;
+  fresh", it is the shape of a captured message held for later *(contract 1.75, draft: a
+  caller-supplied window that is not finite follows
+  [§10.1](#§101-minimum-local-verification-set-normative), "A tolerance that is not finite")*;
 - `nonce` is a fresh UUIDv4 per message and is **inside** the signed bytes.
 
 What is new here is that the signing is **symmetric in direction**. The server
@@ -10935,7 +10963,9 @@ was an `Update`.)*
   not declare is named by its id. An SDK that finds binding drift only inside `apply` has a `plan`
   that lies about it. **Moving a role** from one resource to another is not an action of its own: it
   is a `Create` and a `Remove`. A role the subject holds and its `roles[]` does not name is left
-  alone and is not in the plan.
+  alone and is not in the plan. A binding on a resource that does not exist yet at `plan` time has
+  no id to compare and matches **no** existing assignment, the tenant-wide one included: it is a
+  `Create`, never a `NoChange` or an `Update` of that one.
 - **Order within one subject and role: `Create`s, then `Update`s, then `Remove`s (contract 1.75,
   draft, normative).** `Create`s and `Update`s follow the manifest's order; `Remove`s have the
   tenant-wide scope first, then the resources in ascending order of id, so that `plan` is stable
@@ -11343,7 +11373,12 @@ implements role bindings, for **each** subject kind it binds, alongside rule 6's
   error names the subject and the role, and the transport saw no method but `GET`. The same two
   with only a scope removed: `plan` succeeds. Held assignments without a `tenant_scope`: the
   assign's body has no `tenant_scope` key.
-- For `users`, a `source: "group"` row for the role produces neither a `NoChange` nor a `Remove`.
+- For `users`, in an SDK that reconciles from the user-side listing (`users.list_roles`), a
+  `source: "group"` row for the role produces neither a `NoChange` nor a `Remove`. An SDK that reads
+  the role-side listing (`roles.list_users`) tests instead that **all** rows of one subject are read:
+  held at A and B and listed at both, the plan is two `NoChange`s.
+- A binding on a resource the same manifest creates, for a subject that already holds the role
+  tenant-wide and no longer lists it so, is a `Create` and a `Remove`.
 
 **Manifest, `network` (contract 1.62, §27.6.2)** — required of an SDK that implements it, alongside
 rule 6's idempotence test, which covers it:
@@ -14565,7 +14600,7 @@ and both perform I/O only to fetch the JWKS and, for `poll`, to call the poll en
 6. `iss` equal to the configured issuer, exactly [`invalid_issuer`];
 7. `aud` equal to the configured audience, or an array containing it [`invalid_audience`];
 8. no `exp` and no `sub`; `jti`, `iat`, `sub_id` present; `events` exactly one member; *(contract
-   1.75, draft)* `iat` within the window below [`invalid_request`];
+   1.75, draft)* `iat` a finite number inside the two-sided range below [`invalid_request`];
 9. a `jti` not seen before within the helper's replay window — default **seven days**, the
    transmitter's buffer retention, configurable but never below it — kept in a pluggable store
    (in-memory by default) [`replayed`]. The `jti` is recorded only after steps 1–8 passed.
@@ -14575,6 +14610,13 @@ and both perform I/O only to fetch the JWKS and, for `poll`, to call the poll en
 again after seven days, for as long as its signing key was published. Step 8 now bounds the age, and
 step 9 remembers for longer than step 8 accepts:
 
+- **One range, on a finite number.** A SET passes only when
+  `now − replay window ≤ iat ≤ now + 300 s`, both ends included. An `iat` that is NaN, infinite or
+  not representable in the SDK's number or time type is refused (`invalid_request`, or `malformed`
+  where the JSON decoder already rejects it at step 1), and it MUST NOT raise a trap, a panic, an
+  overflow or any other error: test the range before converting. Write the check as "accept only if
+  inside", because every comparison with NaN is false. A replay window that is not finite follows
+  [§10.1](#§101-minimum-local-verification-set-normative), "A tolerance that is not finite".
 - **Too old.** Refuse when `now − iat` is greater than the replay window. The window is step 9's own
   (seven days by default, never less), and no second setting is added. It fits every genuine SET:
   `iat` is the time of the **event**, not of the delivery, and the transmitter holds an event for at
@@ -14587,7 +14629,8 @@ step 9 remembers for longer than step 8 accepts:
   seconds** (twice the allowance above, so that no boundary second is left open): its record is still
   there when `iat` alone starts to refuse the SET. The store's interface does not change; it is asked
   to keep the entry for that length.
-- `now` comes from an injectable clock, as elsewhere in this contract, so that the tests need no sleep.
+- `now` is **wall-clock** time (seconds since the Unix epoch), never a monotonic or uptime clock,
+  and the clock is injectable, as elsewhere in this contract, so that the tests need no sleep.
 
 **What is left.** The default in-memory store forgets everything when the process restarts and is
 not shared between instances, so a SET captured inside the window can be accepted once more after a
@@ -14669,7 +14712,8 @@ SETs the test signs (no key literal):
    `invalid_request`, and 300 seconds ahead verifies. **The replay itself:** a SET whose `iat` is 300
    seconds ahead is accepted; presented again one second later, a full window later, and a window
    plus 300 seconds later, it is `replayed` each time, and a window plus 301 seconds later it is
-   `invalid_request`. A SET that step 8 refuses leaves its `jti` out of the store.
+   `invalid_request`. An `iat` of `1e300` and one of `1e400` are refused, with no crash. A SET that step 8 refuses leaves
+   its `jti` out of the store.
 6. The same SET twice → the second `replayed`; a replay window below seven days is refused at
    configuration. A store that **cannot answer** for a SET (contract 1.60,
    [§34.2](#§342-clarifications-normative-from-159) P4) → `verify_set` raises `NetworkError` with
@@ -16949,19 +16993,20 @@ changes nothing still **correct** against a 1.75 server?
 
 | Clause | Where | Level | SDKs it obliges | An SDK that does nothing |
 |---|---|---|---|---|
-| (a) One role on several scopes: natural key `(subject, role, resource)`, complete list, `Remove`, create before remove, `tenant_scope` carried or refused; the port is not published before the 1.75 server (RS-1) | §27.6 rules 3–4, §27.6.1, §27.9, §27.13 S-10 rule 4, §27.17 (a) | normative | all eleven (each ships the manifest) | correct while no subject holds a role on more than one scope; **wrong otherwise**: its manifest sees one of the assignments and can leave or replace the wrong one. The imperative operations stay correct |
+| (a) One role on several scopes: natural key `(subject, role, resource)`, complete list, `Remove`, create before remove, `tenant_scope` carried or refused; a binding on a resource not yet created matches no assignment; the port is not published before the 1.75 server (RS-1) | §27.6 rules 3–4, §27.6.1, §27.9, §27.13 S-10 rule 4, §27.17 (a) | normative | all eleven (each ships the manifest) | correct while no subject holds a role on more than one scope; **wrong otherwise**: its manifest sees one of the assignments and can leave or replace the wrong one. The imperative operations stay correct |
 | (b) Guards state their audience (H-059) | §10.1 rule 6 and "Rule 6 at start-up", §28.5 rules 2–3 | normative | all eleven (**breaking** for a guard configured without an audience; source-breaking in Swift, whose factory functions become throwing, and in C, where the guard gains an init function) | works, and stays open to tokens minted for another audience of the tenant |
-| (c) Two further hybrid groups; "prefer the strongest group" (PQ-1) | §6.2 rules 4, 7 and 8, tests 4–5 | SHOULD (groups), MAY (setting) | all eleven, where the TLS stack allows it | correct: another group is negotiated |
-| (d) The JWK decides the algorithm; `ML-DSA-65` reserved, refused (CA-07, SDK half) | §12.4 rule 1, §10.1 rule 1, §32.7 step 3 | normative | all eleven | correct today, since `EdDSA` is the only algorithm issued and accepted |
-| (e) SET age bound; the `jti` outlives it (H-116) | §32.7 steps 8–9, §32.8 helper test 5 | normative | every SDK that ships the helper (all eleven) | works, and accepts a captured SET again after its replay window |
+| (c) Two further hybrid groups, the library's other classical defaults kept after them; "prefer the strongest group", only where every hybrid transport honours it (PQ-1) | §6.2 rules 4, 7 and 8, tests 4–5 | SHOULD (groups), MAY (setting) | all eleven, where the TLS stack allows it | correct: another group is negotiated |
+| (d) The JWK decides the algorithm, and only an absent `alg` member is unspecified; `ML-DSA-65` reserved, refused (CA-07, SDK half) | §12.4 rule 1, §10.1 rule 1, §32.7 step 3 | normative | all eleven | correct today, since `EdDSA` is the only algorithm issued and accepted |
+| (e) SET `iat` bounded on both sides, finite, wall-clock; the `jti` outlives the bound (H-116) | §32.7 steps 8–9, §32.8 helper test 5 | normative | every SDK that ships the helper (all eleven) | works, and accepts a captured SET again after its replay window |
 | (f) Empty AMQP signing key refused at construction | §8 rule 1 | normative | the seven AMQP SDKs, and every SDK that ships the §22 runtime | works when a key is configured |
-| (g) Nonce recorded last, released on the consumer's own requeue (H-058) | §8 v2, "A nonce is spent …" | normative | the AMQP SDKs whose consumer requeues | loses a genuine message after one transient handler failure |
+| (g) Nonce recorded last, released on the consumer's own requeue; the store's release operation is optional (H-058) | §8 v2, "A nonce is spent …" | normative | the AMQP SDKs whose consumer requeues | loses a genuine message after one transient handler failure |
 | (h) Empty webhook secret refused (H-046) | §13.3 rule 8, §13.4 | normative | all eleven | works when a secret is configured |
 | (i) `sub` required and not empty (H-045) | §10.1 rule 13 | normative | all eleven | correct for every token AXIAM mints |
 | (j) RPT refused as an exchange or `claim_token` input and on gRPC; `login.post_auth` before a first exchange's account; per-provider exchange restrictions | §15.3, §15.7, §20.4, §22.5 | informative | none; a test that used an RPT as input is updated | correct |
 | (k) `LoginUserInfo.tenant_name`; status and model notes | §5.2.2, §5.2.3, §8 (audit ingestion), §21.8, §27.1, §27.17 (b)–(i) | informative | none beyond the §27.8 regeneration | correct |
 | (l) Guards refuse a UMA permission token unless opted in with `accept_permission_tokens`; what each §11 helper does with one | §10.1 rule 14, §10.3, §11.2 rule 12, §20.4, §20.7, §28.6 | normative | all eleven (**breaking** for a UMA resource server that presents RPTs to its guard; it sets the opt-in) | works, and admits a permission token as its user's sign-in for the token's life (at most 300 s) |
 | (m) Directory: a user-writable `external_id` is a `400`; the links of a vanished account are deleted (H-083, H-135) | §30.2, §30.3 rules 11–12 | normative for the server; an SDK documents rule 11 | none beyond that sentence | correct: the `400` is already mapped by §30.4 |
+| (n) A caller-supplied tolerance that is not finite is refused or clamped, never used | §10.1 "A tolerance that is not finite", §8, §12.4 rule 5, §13.3 rule 5, §21.7.2 row 7, §22.2, §32.7 step 8 | normative | every SDK that lets a caller set such a value | correct while no caller passes NaN or an infinity; **wrong otherwise**: the check can accept anything |
 
 (b), (l) and (a) are the three that change what an existing application sees. (b) is a start-up error
 with the fix in its message. (l) is a `401` for a token that was admitted before, and concerns only

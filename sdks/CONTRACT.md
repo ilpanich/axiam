@@ -2453,8 +2453,7 @@ raw payload **before** any conversion or arithmetic, because a library that mult
 huge `nbf` into the past and admits the token. An SDK that works in whole seconds rounds so that the
 token never lives longer: `exp` down, `nbf` and `iat` up. Anything else (a string, `null`, NaN, an
 infinity, a number that overflows, a negative or a larger number) is that path's ordinary typed
-refusal. Which claims a path requires is unchanged. **One exception:** a permission entry's `exp` stays
-an **integer** in that range, as rule 14 item 3 demands. **Required test**, per verifier the SDK
+refusal. Which claims a path requires is unchanged. **Required test**, per verifier the SDK
 ships: an otherwise valid token whose time claim is a string, `-1`, `253402300800` or `1e400` is
 refused, for each of these claims that path reads; the same claim written with a fraction, inside its
 window, is accepted (a fractional `iat` of a DPoP proof included).
@@ -2734,7 +2733,7 @@ an RPT wherever a token stands for its user, REST and gRPC alike
 3. **The opt-in, by name.** `accept_permission_tokens`, a boolean, `false` by default, is for a
    service that is itself a **UMA resource server**. With it set, the guard admits an RPT only when
    the claim is **well-formed**: an array whose every entry is an object with a `resource_id` (a UUID
-   string), `resource_scopes` (an array of strings) and `exp` (an integer, seconds since the epoch, in the range of "Time claims" above).
+   string), `resource_scopes` (an array of strings) and `exp` (seconds since the epoch, under "Time claims" above, a fraction rounded down).
    Anything else, `null` included, is still `401`: opting in accepts permission tokens, not
    unreadable ones. The empty array is well-formed and grants nothing. Ordinary tokens are admitted
    as before.
@@ -2769,8 +2768,9 @@ are each `401` by default; the same five with `accept_any_tenant_audience` set a
 the opt-in, the valid entry and `[]` are admitted and the identity shows the list, while `null`, the
 string and the malformed entry are still `401`; with the opt-in, an RPT whose `aud` is not the
 expected one is `401`; with the opt-in, a token without the member is admitted and its identity does
-not say it is an RPT. An SDK that ships a guard over introspection adds the first and third for that
-path.
+not say it is an RPT. With the opt-in, an entry whose `exp` carries a fraction inside its window is
+admitted, and one whose `exp` is a string or `-1` is `401`. An SDK that ships a guard over
+introspection adds the first and third for that path.
 
 **Rule 8 is about control flow, not claims.** Rules 1–7 ask *"is this token
 good?"*; rule 8 asks *"is this the token the decision is about?"*. A guard can
@@ -17115,7 +17115,7 @@ changes nothing still **correct** against a 1.75 server?
 | (l) Guards refuse a UMA permission token unless opted in with `accept_permission_tokens`; what each §11 helper does with one | §10.1 rule 14, §10.3, §11.2 rule 12, §20.4, §20.7, §28.6 | normative | all eleven (**breaking** for a UMA resource server that presents RPTs to its guard; it sets the opt-in) | works, and admits a permission token as its user's sign-in for the token's life (at most 300 s) |
 | (m) Directory: a user-writable `external_id` is a `400`; the links of a vanished account are deleted (H-083, H-135) | §30.2, §30.3 rules 11–12 | normative for the server; an SDK documents rule 11 | none beyond that sentence | correct: the `400` is already mapped by §30.4 |
 | (n) A caller-supplied tolerance that is not finite is refused or clamped, never used | §10.1 "A tolerance that is not finite", §8, §12.4 rule 5, §13.3 rule 5, §21.7.2 row 7, §22.2, §32.7 step 8 | normative | every SDK that lets a caller set such a value | correct while no caller passes NaN or an infinity; **wrong otherwise**: the check can accept anything |
-| (o) `exp`, `nbf` and `iat` are finite numbers from 0 to 253402300799, fractions included, checked on the raw payload before any conversion (a permission entry's `exp` stays an integer) | §10.1 "Time claims" and rule 14, §12.4 rule 5, §12.7.3 rule 6, §21.7.2 row 7, §32.7 step 8 | normative | all eleven | correct for every token AXIAM mints; **wrong otherwise** where a huge value wraps: a token not yet valid is admitted |
+| (o) `exp`, `nbf` and `iat` are finite numbers from 0 to 253402300799, fractions included, checked on the raw payload before any conversion | §10.1 "Time claims" and rule 14, §12.4 rule 5, §12.7.3 rule 6, §21.7.2 row 7, §32.7 step 8 | normative | all eleven | correct for every token AXIAM mints; **wrong otherwise** where a huge value wraps: a token not yet valid is admitted |
 | (p) `sub` of an ID token is a non-empty string; `sub` and `sid` of a logout token too, where present | §12.4 rule 8, §12.7.3 rule 5 | normative | all eleven (the logout half: every SDK that ships `verify_logout_token`) | correct for every token AXIAM mints |
 | (q) Two manifest specs of one kind with one natural name are refused before any request | §27.6.1 item 4, §27.9, §27.13 S-10 rule 4 | normative | all eleven | each spec removes what the other lists, on every `apply` |
 | (r) A nonce is released only on the consumer's own requeue after a handler failure; the default nonce store is not shared between queues | §8 v2 | normative | the AMQP SDKs | **wrong** with a process-wide default store: a second consumer on another queue loses the event |

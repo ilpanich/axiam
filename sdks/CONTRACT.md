@@ -2188,8 +2188,13 @@ All SDKs that manage token state (access + refresh tokens) MUST implement a sing
      caller MUST perform its own new refresh attempt, never be handed a previous burst's outcome
      as if it were current. *(Contract 1.75, draft, wording:)* the line is the **vacating of the
      slot**, not the settlement. A caller that arrives after the outcome is published and before the
-     slot is vacated still joins that outcome (the 1.6 test below requires it); only a caller arriving
-     after the slot is vacated starts a new refresh.
+     slot is vacated still joins that outcome (the 1.6 test below requires it); a caller arriving after
+     the slot is vacated starts a new refresh, with one exception. **A late `401`:** a settled refresh
+     may still serve a `401` whose request carried an **earlier** access token than the current one, in
+     the same session: that request is retried with the current token and no new refresh is made. It
+     never serves a `401` that refused the current token, nor an explicit `refresh`. **Required test:**
+     hold a request, complete a refresh, then answer the held request `401`: no second refresh call;
+     a `401` on the new token, and an explicit `refresh`, each make one.
 
    These four properties are what "an equally strong mechanism" (rule 5) means in practice; a
    mechanism that satisfies rules 1–4's *stated* behavior on the happy path but admits a window
@@ -2296,6 +2301,9 @@ All SDKs that manage token state (access + refresh tokens) MUST implement a sing
       either whole or ended, never mixed with the new response's cookies.
     - An operation that makes several requests (manifest `plan` and `apply`, auto-paging) stops with
       an error before its next request once the session has changed.
+    - A [§16](#§16-retry-policy-d5) retry that is waiting, and a polling loop that acts for a session
+      (device grant, CIBA), are abandoned when a `login`, `logout` or `close` happens: no further request
+      goes out, and the caller gets the authentication error, never an answer of the newer session.
     - `login`, `refresh` and `logout` have a finite total deadline that covers reading the body.
     - After any kind of sign-in, a slug-configured client included, a refresh has the tenant and
       organization it needs.
@@ -2341,6 +2349,9 @@ answer to something sent under A.
 17. `logout` with an expired access cookie: the server sees the refresh, then the logout with the new
     token, and the client holds nothing. Then: the refresh refused (success); the refresh answered
     `500` (failure reported); `logout` while a refresh is in flight (no second use of its token).
+18. A's request is answered `429`, `503` or a network error, and while the retry waits, B's login, a
+    `logout` or a `close` completes: no further request goes out and the caller gets the authentication
+    error. The same for each polling loop that acts for a session.
 
 
 Per-language implementation guidance:
@@ -2376,7 +2387,9 @@ a production bug survived the pre-1.6 test requirement under):
   second wire call. Assert the wire-call count stays at 1.
 - A caller whose request lands strictly after a refresh's slot has been fully vacated MUST
   trigger its own new wire call, not receive the prior burst's outcome. Assert a second wire call
-  occurs and that this caller's outcome is that second call's, not the first's.
+  occurs and that this caller's outcome is that second call's, not the first's. *(Contract 1.75,
+  draft:)* the caller here is an explicit refresh or a `401` on the current token; rule 6(d)'s late
+  `401` is the exception.
 - Where the guard's owner is identified across concurrent attempts (rule 6c), a failed or
   cancelled attempt MUST NOT clear a different, still-live attempt's slot. Construct the race
   (a lagging failure/cancellation unwinding after a new leader has already been elected) and
@@ -5481,7 +5494,8 @@ errors carry no status. An SDK whose errors *do* carry the status MUST NOT retry
 
 [§11.2](#§112-semantics-normative-identical-in-all-sdks) rule 5 requires the route guard to
 **fail closed** — deny with `503 authz_unavailable` — when the authz endpoint is unreachable.
-§16 does not soften that. The retry budget is spent *first*; when it is exhausted the guard
+§16 does not soften that. *(Contract 1.75, draft:)* a waiting retry is abandoned when the session
+changes ([§9](#§9-single-flight-refresh-guard) rule 10, test 18). The retry budget is spent *first*; when it is exhausted the guard
 denies. An SDK MUST NOT extend the budget because the caller is a guard, and MUST NOT admit a
 request because retries were attempted.
 
@@ -17265,7 +17279,7 @@ changes nothing still **correct** against a 1.75 server?
 | (y) A refresh in flight across a login, logout or close restores nothing | §9 rule 8 | normative | all eleven | **wrong otherwise**: a signed-out or replaced session comes back |
 | (z) A request whose session changed before its `401` was handled is neither refreshed for nor replayed | §9 rule 8 | normative | all eleven | **wrong otherwise**: one account's write is replayed as another's |
 | (aa) `logout` and `close` clear the client's own credentials whatever the server answers | §9 rule 9, §18.1 rule 3 | normative | all eleven | a failed or `Set-Cookie`-less logout leaves the client signed in |
-| (ab) Only the current session is written; a `logout` with an expired access token still ends the session at the server; the memo is cleared at adoption and after a refresh; seventeen required tests | §9 rules 6(d), 9 and 10, §17.1 rule 9 | normative | all eleven | **wrong otherwise**: a late answer mixes two sessions, or a logout leaves the session live |
+| (ab) Only the current session is written; a `logout` with an expired access token still ends the session at the server; the memo is cleared at adoption and after a refresh; waiting retries and polling loops are abandoned; a settled refresh may serve a late `401`; eighteen required tests | §9 rules 6(d), 9 and 10, §17.1 rule 9 | normative | all eleven | **wrong otherwise**: a late answer mixes two sessions, or a logout leaves the session live |
 
 (b), (l) and (a) are the three that most change what an existing application sees; (o), (p), (q) and
 (u) add refusals only of input that was already defective. (b) is a start-up error

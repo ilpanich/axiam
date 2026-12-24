@@ -2390,7 +2390,7 @@ verified identity or claims:
 | 3 | `nbf` | **Honoured when present.** A token whose `nbf` is in the future MUST be rejected. Absent `nbf` is valid. |
 | 4 | `tenant_id` | **REQUIRED and asserted.** MUST equal the client's configured tenant. Absent claim, or no configured tenant to compare against, MUST fail closed. The JWKS trust anchor is **organization-wide**, so signature validity alone does not bound a token to a tenant. |
 | 5 | `iss` | **Checked when the SDK is configured with an expected issuer**; absent configuration means no check. When configured, a mismatch MUST be rejected. |
-| 6 | `aud` | **Checked when the SDK is configured with an expected audience.** When configured, a token whose `aud` does not contain it MUST be rejected. SDKs guarding a user-facing resource server SHOULD expect `axiam:user`; one guarding a **machine-facing** resource server SHOULD expect `axiam:m2m`, which is what *every* service-account token now carries — both the client-credentials grant and the mTLS device path (§12.1) — or the resource URL an MCP server fronts, once minted through RFC 8707 (`docs/api/resource-indicators.md`; §28 is the MCP resource-server helpers that configure this rule in that case). *(Contract 1.75, draft:)* **in the C#, PHP, Java and Kotlin SDKs a guard with no expected audience refuses to start** unless the application opts out by name; see "Rule 6 at start-up" below. |
+| 6 | `aud` | **Checked when the SDK is configured with an expected audience.** When configured, a token whose `aud` does not contain it MUST be rejected. SDKs guarding a user-facing resource server SHOULD expect `axiam:user`; one guarding a **machine-facing** resource server SHOULD expect `axiam:m2m`, which is what *every* service-account token now carries — both the client-credentials grant and the mTLS device path (§12.1) — or the resource URL an MCP server fronts, once minted through RFC 8707 (`docs/api/resource-indicators.md`; §28 is the MCP resource-server helpers that configure this rule in that case). *(Contract 1.75, draft:)* **in every SDK a guard with no expected audience refuses to start** unless the application opts out by name; see "Rule 6 at start-up" below. |
 | 7 | clock skew | Rules 2 and 3 MAY allow a **small, named, documented** leeway (RECOMMENDED 60 s). It MUST be a named constant, not an inline literal, and MUST NOT be operator-configurable to an unbounded value. |
 | 8 | subject of the decision | The guard MUST decide on **the caller's credential and no other**. When that credential fails any rule above, the guard MUST reject. It MUST NOT retry, refresh, or fall back to a *different* credential — in particular not the SDK client's own session — and MUST NOT admit the request under any identity other than the one the caller presented. |
 | 9 | `cnf` | **A token carrying `cnf` is not a bearer token, and MUST NOT be accepted as one.** When the claim is present the guard MUST verify **every** sender constraint it names, or reject. See the normative rules below. |
@@ -2398,6 +2398,7 @@ verified identity or claims:
 | 11 | `purpose` (*contract 1.68*) | **A token whose claim set contains a `purpose` member MUST be rejected**, whatever its value (`null` included) and whatever `typ` says. It is read from the verified payload itself, not from the SDK's claims model, which may ignore unknown members. |
 | 12 | `kid` (*contract 1.68*) | **REQUIRED.** The key MUST be selected from the JWKS by the header's `kid`. A token with no `kid` MUST be rejected; an SDK MUST NOT fall back to "the only key in the set", or to trying every key, on this path. An unknown `kid` follows [§12.4](#§124-id-token-validation-checklist-normative-for-oidc_exchange) rule 2 (at most one re-fetch per cooldown window, then reject). |
 | 13 | `sub` (*contract 1.75, draft*) | **REQUIRED, and a non-empty string.** A token with no `sub`, with a `sub` that is not a string, or with `""` MUST be rejected. An identity whose subject is empty is nobody, and code downstream reads it as an anonymous or a first user. |
+| 14 | `permissions` (*contract 1.75, draft*) | **A token whose claim set contains a `permissions` member is a UMA permission token (an RPT, [§20](#§20-uma-20--protection-api-and-ticket-grant-x2)) and MUST be rejected**, whatever the value of the member (an empty array, a malformed value and `null` included), unless the application opted in with `accept_permission_tokens`. It is read from the verified payload itself, as rule 11 reads `purpose`. See "Rule 14" below. |
 
 **Rule 9 — sender-constrained tokens (contract 1.15; extended for DPoP in
 contract 1.16. RFC 8705 §3 / RFC 9449 §6 / RFC 7800).**
@@ -2528,7 +2529,8 @@ more than access tokens with the same Ed25519 key: the MFA challenge and MFA set
 the WebAuthn ceremony state, which the public discoverable-start endpoint hands an anonymous
 caller with the nil UUID as `sub`. They carry `sub`, `tenant_id`, `iss` and `exp` — everything
 rules 1–5 look at — and no `aud`, so a guard configured without an expected audience (rule 6's
-default) and with a single-key fallback for a header with no `kid` admitted an MFA challenge as
+default until contract 1.75) and with a single-key fallback for a header with no `kid` admitted an
+MFA challenge as
 the user it names before the second factor, and the WebAuthn state as the tenant's nil user
 (N14, found in the Rust SDK). Since 1.67 the server names every token's kind in `typ`
 ([§34.11](#§3411-contract-167--security-audit-2026-11-14-wave-1-status-changes-one-additive-response-member)
@@ -2562,7 +2564,9 @@ mints, so they are defence in depth and none may be skipped because another is p
   server accepts is recorded in §34.11 (e).
 - **Required negative tests**, each asserting rejection with an otherwise-valid token for the
   configured tenant, signed by the JWKS key, with no `aud`, and a verifier configured with no
-  expected audience: `typ: JWT`; `typ: axiam-mfa-challenge+jwt`; `typ: logout+jwt` (with a valid
+  expected audience *(contract 1.75, draft: that is, with `accept_any_tenant_audience` set, so that
+  rule 6 does not do the refusing)*: `typ: JWT`; `typ: axiam-mfa-challenge+jwt`;
+  `typ: logout+jwt` (with a valid
   `kid`, as the server signs it from contract 1.69); a header
   with **no `kid`** against a **one-key** JWKS (the fallback this rule removes); claims carrying
   `purpose: "mfa_challenge"` with `typ: at+jwt` and a valid `kid`; and the WebAuthn shape —
@@ -2570,52 +2574,144 @@ mints, so they are defence in depth and none may be skipped because another is p
   `typ: AT+JWT` and `typ: application/at+jwt` each verify, and so does a token with no `typ`
   that passes every other rule.
 
-**Rule 6 at start-up: a guard states its audience (contract 1.75, draft, normative for C#, PHP,
-Java and Kotlin; H-059).** Rule 6 checks `aud` only when an expected audience is configured, and a
-guard configured without one says nothing about it. It then admits every access token of the tenant,
-including one minted for another resource server or for a machine (`axiam:m2m`), and the
-omission is visible nowhere. In these four SDKs the omission becomes an error the application sees
-at start-up:
+**Rule 6 at start-up: a guard states its audience (contract 1.75, draft, normative for all eleven
+SDKs; H-059).** Rule 6 checks `aud` only when an expected audience is configured, and a guard
+configured without one says nothing about it. It then admits every access token of the tenant,
+including one minted for another resource server or for a machine (`axiam:m2m`), and the omission is
+visible nowhere. From this version the omission is an error the application sees at start-up:
 
-1. **Refuse to start.** A guard — every §10 middleware, filter, plug-in, authentication handler or
-   interceptor the SDK ships — MUST refuse to be constructed, registered or started when neither an
-   expected audience nor the opt-out of item 3 is configured. It refuses before the first request,
-   with the same client-side configuration error [§28.5](#§285-the-resource_metadata_url-middleware-option-normative)
-   rule 2 uses, and the message names both the audience option and the opt-out. A client that
-   constructs no guard is not affected: constructing a plain SDK client never asks for an audience.
+1. **Refuse to start.** A guard — every §10 middleware, filter, plug-in, extractor, dependency,
+   authentication handler or interceptor the SDK ships — MUST refuse to be constructed, registered
+   or started when neither an expected audience nor the opt-out of item 3 is configured. It refuses
+   before the first request, with the same client-side configuration error
+   [§28.5](#§285-the-resource_metadata_url-middleware-option-normative) rule 2 uses, and the message
+   names both the audience option and the opt-out. What "start" is in each SDK is in the table
+   below. A client that constructs no guard is not affected: constructing a plain SDK client never
+   asks for an audience, and neither does the SDK's own use of the same verifier for an ID token, a
+   logout token or a Security Event Token, whose sections state their own audience rule.
    A public verify function that is a guard entry point without being constructed as one ("Every
    entry point is a guard" above) refuses the **call** with that configuration error, before it
-   reads the token; it is not an authentication failure and MUST NOT be reported as a `401`.
+   reads the token; it is not an authentication failure and MUST NOT be reported as a `401`, nor as
+   the "no identity" value (`null`, `false`) the function returns for a bad token.
 2. **One audience or several.** The option accepts one or more values, and the token passes rule 6
    when its `aud` contains **at least one** of them, compared exactly. An SDK that already has a
    single-value option keeps it as the one-element form; giving both forms is allowed only when they
    name the same set. A blank value, an empty list and a list with a blank member all count as **not
    configured** (an unset environment variable is the usual cause) and are refused by item 1; they
    never mean "any".
-3. **The opt-out, by name.** `accept_any_tenant_audience` (C# `AcceptAnyTenantAudience`; PHP, Java
-   and Kotlin `acceptAnyTenantAudience`; as a configuration key `accept_any_tenant_audience` for PHP and
-   `axiam.accept-any-tenant-audience` for Java), a boolean, `false` by default. It means "**any
-   audience of this tenant**": rule 6 is skipped and **every other rule still applies**, rule 4
-   (`tenant_id`) first among them. It never means "any tenant" and it relaxes nothing else. Set
-   together with an expected audience, or with `resource_metadata_url` (§28.5 rule 2), it is refused
-   by item 1's error. Its documentation says in one sentence what the guard then admits.
+3. **The opt-out, by name.** `accept_any_tenant_audience`, a boolean, `false` by default, spelled as
+   the option table below says. It means "**any audience of this tenant**": rule 6 is skipped and
+   **every other rule still applies**, rule 4 (`tenant_id`) and rule 14 (`permissions`) among them.
+   It never means "any tenant" and it relaxes nothing else. Set together with an expected audience,
+   or with `resource_metadata_url` (§28.5 rule 2), it is refused by item 1's error. Its
+   documentation says in one sentence what the guard then admits.
 4. **No silent default.** The SDK MUST NOT fill in `axiam:user` or any other audience when none was
    given. The error message SHOULD name `axiam:user` as the value for a resource server that serves
    people and `axiam:m2m` for one that serves machines, so the fix is one line.
+5. **Breaking, and said so.** Each SDK's changelog lists items 1 and 2 as a breaking change, with
+   the one-line fix.
 
-**The other seven SDKs** (Rust, TypeScript, Python, Go, Swift, C, C++) keep rule 6 as it stands: the
-audience is checked when configured, and leaving it out is not an error. This version adds no
-obligation that breaks their callers. They SHOULD say, in the README section that documents the
-guard, that a guard without an expected audience accepts a token of any audience of the tenant, and
-MAY accept several audiences with item 2's meaning. An SDK of the seven that adopts items 1–4 does so
-as a breaking change of its own, recorded in its changelog.
+**What "start" is, per SDK.** The refusal is raised by the first thing the application runs that
+makes the guard exist. A name marked † does not exist yet; the SDK's README records the one it ships.
 
-**Required tests** (the four SDKs, per guard they ship): construction with neither option fails and
-the message names both; the same for `""`, an empty list and a list holding `""`; construction with
+| SDK | The guard starts when | It refuses with |
+|---|---|---|
+| rust | the finishing step of the guard's verifier is called (†, fallible), whose result is the only type the `AxiamUser` extractor accepts from `app_data`; the general-purpose `JwksVerifier` constructor does not ask | `Err(AxiamError)`, the variant §28.5 rule 2 uses |
+| typescript | the factory is called: `axiamMiddleware`, `requireAuth` (Express), `axiamPlugin`, `requireAuthHook` (Fastify). The NestJS `AxiamGuard` verifies no token: it is a §11 helper over the identity one of these injected, and has nothing to refuse | thrown `ValidationError` |
+| python | FastAPI: the dependency factory is called (`require_authenticated_user` and the §11 factories built on it); Django: the middleware's `__init__`, which Django runs when it loads the application | raised `ValidationError` |
+| java | the constructor of `AxiamAuthenticationFilter` runs, so a Spring context that defines the filter does not start | thrown `ValidationError` |
+| kotlin | `install(AxiamAuthentication)` runs; Spring Boot as java | thrown `ValidationError` |
+| csharp | the middleware's constructor runs, when ASP.NET Core builds the pipeline at application start | thrown `ValidationError` |
+| php | the constructor of the Laravel middleware or Symfony subscriber runs. PHP-FPM builds it once per HTTP request, so the application starts and **every guarded request** fails with the framework's `500`, before the token is read | thrown `ValidationError` |
+| go | `middleware.Middleware(...)` is called | `panic`, as the function already does for its other configuration errors |
+| swift | `makeAuthenticator()` or `makeGuards()` is called; both become throwing. `AxiamConfig` does not ask, because clients without a guard build one too | thrown configuration error |
+| c | the guard's init function is called (`axiam_guard_init(client, &err)` †); client construction does not ask | an error code other than `AXIAM_OK`, and `err` filled in |
+| cplusplus | `TokenAuthenticator` is constructed, `make_authenticator` included | thrown `std::invalid_argument` |
+
+- **C has functions and no guard object**, so an application can skip the init function. Every C
+  guard function on a client whose guard was never successfully initialised MUST refuse the request
+  with a status of its own that is neither the `401` nor the `403` one (`AXIAM_GUARD_MISCONFIGURED` †,
+  answered as `500`), reads no token and never returns `AXIAM_GUARD_ALLOW`.
+- **A guard over a caller-supplied authentication function** (C++ `AxiamGuard`) has no audience of its
+  own. The rule binds the SDK's authenticator such a function wraps; one written entirely by the
+  application is outside this contract, and the documentation says so.
+- **Where the framework turns any error in the authentication step into a `401`**, the SDK MUST make
+  the configuration error escape that step.
+
+| Option | Spelling |
+|---|---|
+| `accept_any_tenant_audience` | rust, python, cplusplus `accept_any_tenant_audience`; typescript, java, kotlin, php, swift `acceptAnyTenantAudience`; csharp `AcceptAnyTenantAudience`; go `WithAcceptAnyTenantAudience()`; c `axiam_client_config_set_accept_any_tenant_audience`. As configuration keys: `axiam.accept-any-tenant-audience` (Spring), `AXIAM_ACCEPT_ANY_TENANT_AUDIENCE` (Django settings), `accept_any_tenant_audience` (Laravel, Symfony) |
+| `accept_permission_tokens` (rule 14) | the same pattern: `accept_permission_tokens`, `acceptPermissionTokens`, `AcceptPermissionTokens`, `WithAcceptPermissionTokens()`, `axiam_client_config_set_accept_permission_tokens`; `axiam.accept-permission-tokens`, `AXIAM_ACCEPT_PERMISSION_TOKENS`, `accept_permission_tokens` |
+
+**Required tests** (all eleven SDKs, per guard they ship): starting with neither option fails and
+the message names both; the same for `""`, an empty list and a list holding `""`; starting with
 an audience **and** the opt-out fails; with two audiences, a token carrying either is admitted and
 one carrying a third is refused; with the opt-out, a token carrying any audience of the tenant is
 admitted, and one of **another tenant**, an expired one and one with `typ: JWT` are still refused;
-a client with no guard is constructed without either option.
+a public verify function called with neither option reports the configuration error for a **valid**
+token, and not an authentication failure; a client with no guard is constructed without either
+option. C: a guard function called before the init function, and one called after an init that
+failed, each return the misconfiguration status for a valid token.
+
+**Rule 14 — a UMA permission token is not a sign-in (contract 1.75, draft, normative for all eleven
+SDKs).** An RPT is signed by the same key as every access token, carries `typ: at+jwt`, a `kid`,
+the user's `sub`, `tenant_id` and `sid`, and `aud: axiam:user`. It passes rules 1–13. What it
+stands for is narrower: the `(resource, scopes)` pairs of one ticket ([§20.2](#§202-semantics-normative)
+rule 7), given to whichever client redeemed that ticket. A guard that admits one as its user gives
+that client everything the user may do in the application, for up to 300 seconds. The server refuses
+an RPT wherever a token stands for its user, REST and gRPC alike
+([§20.4](#§204-error-mapping)); this is the same refusal on the relying party's side.
+
+1. **The marker.** A token is an RPT when its verified payload has a `permissions` member. **The
+   member's presence decides, not its content**: `[]` marks an RPT that authorizes nothing, and it is
+   still not a sign-in. A value the SDK cannot read (a string, an object, an array with a malformed
+   entry) and `null` are present, so they are refused too. The SDK MUST NOT decide from a typed claims
+   model that drops the member, or that reads `null` or `[]` as absent. AXIAM mints the claim on RPTs
+   only, never with an empty list and never as `null`; no other claim, header or `typ` value marks an
+   RPT.
+2. **Refused by default, with `401`.** The guard answers §10's ordinary authentication failure. With
+   §28's challenge configured it is vector 2 (`error="invalid_token"`), like any other refused token.
+   The message MAY say that the token is a permission token; it MUST NOT echo the claim.
+3. **The opt-in, by name.** `accept_permission_tokens`, a boolean, `false` by default, is for a
+   service that is itself a **UMA resource server**. With it set, the guard admits an RPT only when
+   the claim is **well-formed**: an array whose every entry is an object with a `resource_id` (a UUID
+   string), `resource_scopes` (an array of strings) and `exp` (an integer, seconds since the epoch).
+   Anything else, `null` included, is still `401`: opting in accepts permission tokens, not
+   unreadable ones. The empty array is well-formed and grants nothing. Ordinary tokens are admitted
+   as before.
+4. **The identity says what it is.** The identity built from an admitted RPT MUST carry the
+   permission list, and it MUST be distinguishable from an ordinary identity: absent for a token that
+   is not an RPT, present, possibly empty, for one that is. An entry whose own `exp` has passed counts
+   as absent (rule 7's leeway applies). The documentation says that a handler behind the bare guard
+   must look at the list, because reaching the handler proves only that the token is genuine.
+5. **It is independent of the audience rule.** The two options answer different questions and neither
+   implies the other. `accept_any_tenant_audience` does **not** admit an RPT; `accept_permission_tokens`
+   relaxes rule 14 alone and does not satisfy item 1 of "Rule 6 at start-up". An RPT carries
+   `aud: axiam:user`, so a UMA resource server configures that audience **and** the opt-in. A guard
+   that expects a resource URL (§28) or `axiam:m2m` refuses every RPT by rule 6, opted in or not.
+6. **Local verification and introspection alike.** The rule binds every path by which an SDK turns a
+   token into an identity. A guard that asks the server applies it to the answer: over REST, an
+   introspection response with a `permissions` member is an RPT (the server omits the member for any
+   other token); over gRPC, `introspect_token` with a non-empty `permissions` list is one (proto3
+   cannot tell an empty list from an absent one, and the server mints no RPT with an empty list).
+   gRPC `validate_token` answers `valid: true` for an RPT and has no field that says so: a guard MUST
+   NOT build an identity from that answer alone. No SDK ships such a guard today; the client
+   operations themselves are not guards and keep returning the RPT's fields unchanged.
+7. **Which §11 helpers accept one** is [§11.2](#§112-semantics-normative-identical-in-all-sdks)
+   rule 12: `require_auth` and, within the token's own permissions, `require_access`; never
+   `require_role` or `require_scope`.
+8. **The SDK's own UMA documentation and example.** A resource server that emits §20.3's challenge
+   sends its callers to fetch an RPT, so its guard has to accept one. The SDK's UMA resource-server
+   example MUST set the opt-in, and the challenger's documentation MUST name it.
+
+**Required tests** (all eleven SDKs, per guard), each with a token that passes rules 1–13:
+`permissions` with one valid entry, `[]`, `null`, a string, and an array holding a malformed entry
+are each `401` by default; the same five with `accept_any_tenant_audience` set are each `401`; with
+the opt-in, the valid entry and `[]` are admitted and the identity shows the list, while `null`, the
+string and the malformed entry are still `401`; with the opt-in, an RPT whose `aud` is not the
+expected one is `401`; with the opt-in, a token without the member is admitted and its identity does
+not say it is an RPT. An SDK that ships a guard over introspection adds the first and third for that
+path.
 
 **Rule 8 is about control flow, not claims.** Rules 1–7 ask *"is this token
 good?"*; rule 8 asks *"is this the token the decision is about?"*. A guard can
@@ -2647,7 +2743,8 @@ The SDK's own guards MUST route through the full set.
 **Required negative tests**, per SDK, each asserting rejection: expired token;
 token with **no** `exp`; token with a non-numeric `exp`; token whose `nbf` is in
 the future; token for a **different tenant**; token with no `tenant_id`; *(contract 1.75, draft,
-rule 13)* token with no `sub`, and one with `sub: ""`; and
+rule 13)* token with no `sub`, and one with `sub: ""`; *(rule 14)* a token with a `permissions`
+member; and
 `alg: none` plus an HS-signed token bearing an EdDSA key id. Where the SDK
 supports issuer/audience configuration, add a mismatch case for each. For rule 8,
 where the SDK ships a request guard: a failing caller token MUST still yield 401
@@ -2659,7 +2756,10 @@ client session is unusable passes vacuously and does not satisfy this clause.
 > AXIAM server minted is unaffected — it always carries `exp` and never a future
 > `nbf` — but a guard fed tokens from another signer sharing the org JWKS may
 > start rejecting what it used to accept. That is the intent, and it MUST be
-> called out as a breaking change in each SDK's CHANGELOG.
+> called out as a breaking change in each SDK's CHANGELOG. *(Contract 1.75, draft.)* The
+> same goes for "Rule 6 at start-up" and for rule 14: a guard without an audience
+> stops starting, and a UMA resource server that relied on RPTs being admitted
+> must opt in.
 
 ### §10.2 Revocation posture differs per transport (informative, MUST be documented)
 
@@ -2792,7 +2892,7 @@ and this one did not:
 | `cnf` | both | `CnfClaim { x5t_s256, jkt }`. **Absent** for an unbound token. |
 | `token_type` | both | `"Bearer"` or `"DPoP"` (RFC 9449 §5). |
 | `scope`, `client_id` | introspect | RFC 7662 §2.2 parity. |
-| `permissions` | introspect | UMA 2.0 RPT permissions (§20). |
+| `permissions` | introspect | UMA 2.0 RPT permissions (§20). *(Contract 1.75, draft:)* a non-empty list marks an RPT, which a guard refuses unless opted in (§10.1 rule 14). `ValidateToken` has no such field. |
 | `ext_exchange_iss` | introspect | X4 cross-domain provenance. |
 
 All are additive proto fields; a client built against the older schema keeps
@@ -2855,7 +2955,7 @@ contract 1.68), following the §1-style naming discipline:
 
 | Canonical operation | Requirement | Semantics |
 |---------------------|-------------|-----------|
-| `require_auth` | SHOULD | Endpoint requires an authenticated AXIAM identity. Pure sugar over the §10 guard for frameworks where the guard is opt-in per route rather than global. 401 on failure. |
+| `require_auth` | SHOULD | Endpoint requires an authenticated AXIAM identity. Pure sugar over the §10 guard for frameworks where the guard is opt-in per route rather than global. 401 on failure. *(Contract 1.75, draft:)* where the helper is itself the guard, both §10.1 options bind it: it refuses to start without an audience, and refuses an RPT unless opted in. |
 | `require_access(action, resource[, scope])` | SHOULD | Endpoint requires the **authenticated caller** to pass an AXIAM authorization check for `action` on a resource resolved from the request. 401 if unauthenticated, 403 if denied. Argument order follows §1: action before resource, always. |
 | `require_role(role...)` | MAY | Local check that the verified token's `roles` **claim** contains at least one of the given roles. No server round-trip. Cheaper but coarser than `require_access`; documented as NOT a substitute for resource-level checks. 403 on failure, and 403 when the token carries no `roles` claim (*contract 1.68*; rule 11). Never derived from `scope`. |
 | `require_scope(scope...)` | MAY; SHOULD where `require_role` ships (*contract 1.68*) | Local check that the verified token's `scope` claim contains at least one of the given scopes. No server round-trip. 403 on failure, and 403 when the token carries no `scope` claim (rule 11). |
@@ -3085,6 +3185,27 @@ the Ktor `requireScope(...)`, **Swift** `requireScope(_:)`, **C++** `require_sco
    This rule obliges every SDK that ships `require_role` — and its fix is the Java, Kotlin and
    PHP SDKs' defect (N15) — plus, for `require_scope`, every SDK that ships `require_role`
    (SHOULD) or chooses to ship `require_scope` (MAY).
+12. **A permission token in the helpers (contract 1.75, draft, normative).** Without
+   `accept_permission_tokens` no helper ever sees an RPT: the §10 guard answered `401`
+   ([§10.1](#§101-minimum-local-verification-set-normative) rule 14). With it, the identity may be one
+   built from an RPT, and each helper treats it as follows:
+
+   | Helper | An RPT identity |
+   |---|---|
+   | `require_auth` | **accepted**. It proves a genuine token, not an authority; the handler reads the permission list |
+   | `require_access(action, resource[, scope])` | **accepted only within the token's permissions**: an unexpired entry has this `resource_id` and lists `action` in `resource_scopes`, each compared exactly (the UUID as a value, not as text). Otherwise `403` `authorization_denied`, **with no call to the check endpoint**. When an entry covers the pair, the ordinary server check for the token's subject still runs, with `scope` passed through, and its answer is final: the list is a record, not a live decision (§20.2 rule 7) |
+   | `require_role`, `require_scope` | **refused**, `403` `authorization_denied`. The server puts neither claim on an RPT; the helper refuses because the identity is an RPT, so a claim that appears there one day changes nothing |
+
+   An RPT can therefore narrow what its user may do through a helper, and never widen it. A `403`
+   from the second row is a denial like any other: where the application configured §20.3's
+   challenger, the ticket it mints is the way to an RPT that does cover the pair. It is not eligible
+   for §28.5 rule 5's challenge, because no decision was asked for and there is no `reason_code`.
+
+   **Required tests**, with the opt-in set: `require_auth` admits an RPT; `require_access` for a pair
+   the RPT lists makes exactly one check and follows its answer, allow and deny; for a pair it does
+   not list, for another resource, for an entry whose `exp` has passed and for an RPT with `[]` it is
+   `403` with **zero** check requests; `require_role` and `require_scope` are `403` for an RPT whose
+   payload also carries matching `roles` and `scope` claims.
 
 ---
 
@@ -5600,8 +5721,12 @@ session's `sid` and introspects `active: false` as soon as the session ends. An 
 a REST user credential: `/api/v1/*` answers it `401`. *(Contract 1.75, draft, informative.)* **Nor is
 it one anywhere else a token stands for its user**: gRPC answers it `UNAUTHENTICATED` as call
 metadata, the ticket grant refuses it as `claim_token`, and the token exchange refuses it as
-`subject_token` or `actor_token` (§15.3), each with `invalid_grant`. A client that wants further
-permissions presents the user's own access token. Introspection, over REST and gRPC, still reads an
+`subject_token` or `actor_token` (§15.3), each with `invalid_grant`. *(Normative half, contract
+1.75, draft:)* an
+**SDK route guard refuses it too**, with `401`, unless the application opted in with
+`accept_permission_tokens` ([§10.1](#§101-minimum-local-verification-set-normative) rule 14). A client
+that wants further permissions presents the user's own access token. Introspection, over REST and
+gRPC, still reads an
 RPT; gRPC `ValidateToken` answers `valid: true` for one and has no field that says it is one, so a
 resource server that validates over gRPC and must tell them apart calls `introspect_token`. A DPoP proof presented with a PAT (or an
 SSF receiver token) is single-use, as everywhere else (§21): a replayed proof is `401`. An SDK
@@ -5652,6 +5777,12 @@ SDK or surfaces the server's `403` unchanged; `uma_parse_challenge` parses a wel
 header and does **not** perform an exchange (assert zero outbound requests); and no ticket,
 `claim_token`, PAT or RPT value appears in any log or error payload (scan the serialized
 payload for the fixture value, as §12/§14/§15 require).
+
+*(Contract 1.75, draft.)* And the loop as a whole, for an SDK that ships both §20.3's emitting half
+and the §11 helpers, with `accept_permission_tokens` set and `axiam:user` expected: a `require_access`
+denial carries a ticket; an RPT whose `permissions` name that resource and action, presented to the
+same route, is admitted when the check then allows; the same RPT on the same route **without** the
+opt-in is `401`.
 
 ---
 
@@ -5852,21 +5983,25 @@ No SDK currently ships a dedicated `CHANGELOG.md`; breaking changes to this cont
 recorded here until one exists.
 
 - **2026-12-23 (contract 1.75, DRAFT, not released)** — **Decided items of the 2026-12-16 audit
-  round: one role on several scopes, guards that state their audience, two further hybrid groups,
-  the JWK decides the algorithm, SET age bound.** No operation is added; the version line and the
-  generated artifacts are unchanged until the release. **Behaviour-breaking:** a C#, PHP, Java or
-  Kotlin guard with no expected audience refuses to start unless `accept_any_tenant_audience` is
-  set (§10.1); a manifest `apply` removes an assignment of a role it names for a subject on a scope
-  it does not list, and plan entries gain `Remove` (§27.6.1), a source break where the action type is
-  matched exhaustively; empty AMQP signing keys and webhook secrets are refused (§8, §13); an SSF
-  receiver refuses a SET older than its replay window (§32.7). **Sections changed:** §5.2.2
-  (`tenant_name`), §5.2.3 (one `tenant_scope` per assignment), §6.2 ("Why the client decides"
-  corrected, rules 4, 7 and 8, naming map, tests 4–5, second posture table), §8 (rule 1; the v2
-  nonce rule; the tenant of an audit event), §10.1 (rules 1, 6 and 13; "Rule 6 at start-up";
-  negative tests), §12.4 (rule 1), §13.3 (rule 8), §13.4, §15.3, §15.7, §20.4, §21.8, §22.5, §27.1
-  (`password_reset_sent`), §27.6 (rules 3 and 4), §27.6.1, §27.9, §27.10, §27.13 (S-10 rule 4),
-  §27.17 (new), §28.2 (rule 9), §28.5 (rules 2 and 3), §32.7 (steps 3, 8 and 9), §32.8 (helper
-  test 5), §32.10, §34.19 (new). **Left out: placeholders, no text yet, each waits for its server half:**
+  round: one role on several scopes, guards that state their audience and refuse permission tokens,
+  two further hybrid groups, the JWK decides the algorithm, SET age bound.** No operation is added;
+  the version line and the generated artifacts are unchanged until the release.
+  **Behaviour-breaking:** in all eleven SDKs a route guard with no expected audience refuses to
+  start unless `accept_any_tenant_audience` is set (§10.1), and refuses a UMA permission token
+  unless `accept_permission_tokens` is set (§10.1 rule 14, §11.2 rule 12); a manifest `apply`
+  removes an assignment of a role it names for a subject on a scope it does not list, and plan
+  entries gain `Remove` (§27.6.1), a source break where the action type is matched exhaustively;
+  empty AMQP signing keys and webhook secrets are refused (§8, §13); an SSF receiver refuses a SET
+  older than its replay window (§32.7). **Sections changed:** §5.2.2 (`tenant_name`), §5.2.3 (one
+  `tenant_scope` per assignment), §6.2 ("Why the client decides" corrected, rules 4, 7 and 8, naming
+  map, tests 4–5, second posture table), §8 (rule 1; the v2 nonce rule; the tenant of an audit
+  event), §10.1 (rules 1, 6, 13 and 14; "Rule 6 at start-up"; "Rule 14"; negative tests;
+  compatibility note), §10.3, §11.1, §11.2 (rule 12), §12.4 (rule 1), §13.3 (rule 8), §13.4, §15.3,
+  §15.7, §20.4, §20.7, §21.8, §22.5, §27.1 (`password_reset_sent`), §27.6 (rules 3 and 4), §27.6.1,
+  §27.9, §27.10, §27.13 (S-10 rule 4), §27.17 (new), §28.2 (rule 9), §28.5 (rules 1, 2 and 3),
+  §28.6, §28.9, §28.11 (R-10), §30.2, §30.3 (rules 11 and 12), §32.7 (steps 3, 8 and 9), §32.8
+  (helper test 5), §32.10, §34.19 (new). **Left out: placeholders, no text yet, each waits for its
+  server half:**
   - H-063: revoking a dynamic-registration initial access token through the management API.
   - H-131, with CA-08: the webhook delivery id under the signature, and further signature versions in the same header.
   - H-034: which reply queues an AMQP authorization request may name.
@@ -10847,6 +10982,14 @@ was an `Update`.)*
 - **Against a server older than contract 1.75**, which still keys on `(subject, role)`, a `Create`
   for a role the subject already holds answers `409 already_exists`. It is that action's failure:
   nothing was changed and `apply` stops. An SDK MUST NOT answer the `409` by unassigning first.
+  What a user of the SDK sees there: `plan` shows the `Create` and the `Remove`; `apply` fails at the
+  `Create` with the conflict error, the subject still holds the role where it held it before, and
+  every further `apply` fails at the same place. A manifest that moves no role and gives none a second
+  scope is unaffected. The error SHOULD say that several scopes for one role need a 1.75 server.
+  **An SDK release that implements this rule MUST NOT be published before the first AXIAM server
+  release that implements contract 1.75**, and its release notes MUST name that server version as the
+  minimum for moving a role with a manifest: against an older server the port loses the move that the
+  SDK before it could make.
 - A global role (`is_global: true`) bound with `inherit: false` is refused by the server
   with `400`. When the manifest declares the role global, an SDK MUST refuse the binding
   client-side, before any request (contract 1.52; it was a MAY, and all eleven already
@@ -11951,7 +12094,8 @@ by §2.
   for the imperative operations. No request or response shape changes; what changes is that a role
   can appear more than once in a listing. Code that builds a map keyed on the role alone, or on the
   subject alone, from one of these listings keeps the last row and loses the others: it MUST key
-  on the resource as well.
+  on the resource as well. The release order is part of the clause: server first, then the ports
+  (§27.6.1, "Against a server older than contract 1.75").
 - **(b) `users.update` (S1).** `status: "Inactive"` and `status: "Locked"` end the account's sessions
   and refresh tokens; `status: "Deleted"` and `status: "Anonymized"` answer `400` (an account is
   deleted with `users.delete` or erased, never by a status write). A `5xx` can come after the status
@@ -12358,7 +12502,8 @@ One option on the §10 middleware/route-guard, off by default.
 1. **Setting it is what turns the section on.** With the option unset, the
    guard's behaviour is byte-identical to what it is today: no
    `WWW-Authenticate` header on any response, no status changed, no body
-   changed. §28.9's regression asserts this, and it is the rule most likely to
+   changed. *(Contract 1.75, draft: "today" is the guard of the SDK's same version, with §10.1's
+   start-up refusal and rule 14 in place; neither depends on this option.)* §28.9's regression asserts this, and it is the rule most likely to
    be broken by an implementation that emits a bare `Bearer` challenge
    "harmlessly" when the option is absent.
 2. **`expected_audience` MUST be set when `resource_metadata_url` is.** A
@@ -12370,8 +12515,10 @@ One option on the §10 middleware/route-guard, off by default.
    existing configuration under whatever name that SDK already gives it; an SDK
    MUST NOT add a second audience option for §28.
    *(Contract 1.75, draft.)* §10.1's opt-out `accept_any_tenant_audience` does not satisfy this
-   rule: the two together are refused in the same way. In the four SDKs whose guards refuse to start
-   without an audience, that refusal and this one are the same check.
+   rule: the two together are refused in the same way. Every SDK's guard now refuses to start without
+   an audience or the opt-out (§10.1, "Rule 6 at start-up"), whether or not this option is set; that
+   refusal and this one are the same check, made at the same moment. What this rule still adds is that
+   with `resource_metadata_url` the opt-out is no way out.
 3. **Two strings must agree, and they are compared exactly.** Where the SDK can
    see both the guard and a `protected_resource_metadata` value configured on
    the same application, it MUST refuse the configuration at startup unless:
@@ -12476,7 +12623,8 @@ Each is a section §28 *consumes*:
 
 | Section | Unchanged |
 |---|---|
-| §10.1 row 6 | the audience check, its configuration and its failure. §28.5 rule 2 makes it **required** in one configuration; it does not alter what it does |
+| §10.1 row 6 | the audience check, its configuration and its failure. §28.5 rule 2 makes it **required** in one configuration; it does not alter what it does. *(Contract 1.75, draft:)* §10.1 itself now requires an audience or the opt-out in every configuration; §28 takes the opt-out away |
+| §10.1 rule 14 (*contract 1.75, draft*) | the refusal of permission tokens. A resource server that expects its own URL refuses an RPT by row 6 already, since an RPT carries `aud: axiam:user`; `accept_permission_tokens` therefore has no effect there and is not an error. The refusal is an ordinary `invalid_token` 401 with the challenge |
 | §10.1 rule 9 | `cnf`. A `jkt`- or `x5t#S256`-bound token is exactly as bound as before, and its refusal is an ordinary `invalid_token` 401 that now carries a challenge |
 | §10.2 | the revocation posture, including the MUST NOT on per-request polling. An MCP server on a gRPC data plane under the default posture admits a logged-out user for the token's remaining lifetime, and publishing a metadata document does not change that. §10.4's feed remains the bounded answer, and remains off by default |
 | §10.3, §21.7 | DPoP. §28 neither requires nor weakens proof verification. An SDK that declines DPoP still rejects `jkt`-bound tokens, and §28 gives that rejection a challenge rather than an exemption |
@@ -12646,12 +12794,15 @@ expected_audience        = "https://mcp.example.com/mcp"  # equal to `resource`
    positive alongside them: a token carrying
    `aud: "https://mcp.example.com/mcp"` is admitted. And the configuration
    negative: constructing the guard with `resource_metadata_url` set and no
-   expected audience **fails at construction**, naming both options.
+   expected audience **fails at construction**, naming both options. *(Contract 1.75, draft:)* so
+   does constructing it with `resource_metadata_url` and `accept_any_tenant_audience`; and a token
+   with this `aud` and a `permissions` member is refused `401` with vector 2.
 
 **And one regression that matters more than all five: with
 `resource_metadata_url` unset, nothing changes.** Every response the guard
 produces — `200`, `401`, `403` — is byte-for-byte what that SDK produced before
-§28 existed, and carries **no** `WWW-Authenticate` header. Assert the header's
+§28 existed (*contract 1.75, draft:* or, for a guard §10.1 now refuses to start, produces with the
+audience configured), and carries **no** `WWW-Authenticate` header. Assert the header's
 absence explicitly rather than asserting the status; a 401 that grew a header is
 still a 401, and an implementation that emits a bare challenge unconditionally
 passes every other test in this list. This is the §28 form of the rule §10.4 and
@@ -12722,7 +12873,7 @@ recorded** (neither is wrong; the divergence is real and permanent), or
 | R-7 | `error` is a closed type in seven SDKs and a validated string in four, so §28.9 test 2's `invalid_grant` vector is unreachable in the first group | closed: TypeScript, Rust, Python, Java, Kotlin, Swift, C++ · string: C#, PHP, Go, C | §28.4, §28.9 test 2 | **contract fixed** | §28.4 and §28.9 test 2 above: the typing is the SDK's choice, the property is what binds, and the vector is discharged structurally with a comment where it cannot be written |
 | R-8 | A §11 helper that receives an already-resolved identity cannot tell vector 1 from vector 2, so its missing-identity 401 carries no challenge | PHP (`enforceAuth`), C++ (bare `require_auth()`) | §28.5 rule 4 | **contract fixed** | §28.5 rule 4 above. The 401 is reachable only where the §10 guard did not run, and where it did its own 401 already carried the vector |
 | R-9 | `RequireRole`'s missing-identity 401 carries no challenge, although its handler holds the request and its sibling `RequireAuth` does carry one | Go | §28.5 rule 4 | **SDK fixed** | `RequireRole`'s variadic is spent on `roles`, but an additive options-carrying companion constructor was available and is what the fix adds (F-28-03) |
-| R-10 | §28.5 rule 2's "refuse at construction" is honoured by six different mechanisms | thrown `ValidationError` (TypeScript, Python, Java, Kotlin, PHP, C#) · `Result<Self, AxiamError>` (Rust) · `panic` (Go) · throwing initializer (Swift) · `std::invalid_argument` (C++) · `NULL` + `axiam_error_t` (C) | §28.5 rule 2, §28.6 | **forced by the language, recorded** | §28.7 above: "raises the SDK's `ValidationError`" is a per-language mapping. Every one refuses **at construction**, which is what the rule says; none invents a type for §28, which is what §28.6 forbids. All eleven name both options in the refusal |
+| R-10 | §28.5 rule 2's "refuse at construction" is honoured by six different mechanisms | thrown `ValidationError` (TypeScript, Python, Java, Kotlin, PHP, C#) · `Result<Self, AxiamError>` (Rust) · `panic` (Go) · throwing initializer (Swift) · `std::invalid_argument` (C++) · `NULL` + `axiam_error_t` (C) | §28.5 rule 2, §28.6 | **forced by the language, recorded** | §28.7 above: "raises the SDK's `ValidationError`" is a per-language mapping. Every one refuses **at construction**, which is what the rule says; none invents a type for §28, which is what §28.6 forbids. All eleven name both options in the refusal. *(Contract 1.75, draft:)* §10.1's "Rule 6 at start-up" uses the same mechanism per language, except C, where it is an init function's error code |
 | R-11 | The `reason_code` §28.5 rule 5 needs was not on the pre-existing access-check surface | Go (`AccessDecisionChecker`), PHP (`checkAccessDecision`), C# (`CheckAccessDecisionAsync`) | §28.5 rule 5, §11.2 rule 9 | **forced by the language, recorded** | Verified in all three: one wire call, never two (Go's is an `if`/`else`, PHP's and C#'s bare-bool check now delegates to the richer one), and a checker implementing only the old interface still compiles and still behaves as before |
 | R-12 | `Rule8CallerCredentialTest`'s constructor pin (§10.1 rule 8 / SEC-085) widened from "exactly one constructor, these two parameters" to "every public constructor takes only a verifier and Strings" | Java | §10.1 rule 8 | **SDK fixed** | The widened pin still refuses every object-shaped credential and still pins the constructor count, but it would now admit a **String-shaped** one. Repaired by *adding* a field allow-list rather than by restoring the old assertion (F-28-04) |
 | R-13 | Where a §20.3 UMA challenge and a §28.5 rule 5 challenge both apply to one 403, the UMA challenge wins and exactly one value is emitted | every SDK that ships §20.3's emit half | §28.5 rule 5 vs §20.3 | **forced by the language, recorded** | Not a divergence after all: independently reached and identically resolved in all of them. §28 does not mention §20.3 and does not need to — §28.4's exact-string vectors leave no room for a combined value, and the UMA ticket names a remedy where §28's names a scope |
@@ -13405,7 +13556,7 @@ model's (`axiam_core::models::directory::DirectoryConfig`), unchanged:
 | `bind_dn` | string | The service account the search runs as. |
 | `base_dn` | string | Where users are searched for. |
 | `user_filter` | string | One `{username}` placeholder in value position, e.g. `(&(objectClass=person)(uid={username}))`. |
-| `user_attribute_map` | object | `{ username, email, display_name, external_id }` — attribute names. |
+| `user_attribute_map` | object | `{ username, email, display_name, external_id }` — attribute names. *(Contract 1.75, draft:)* `external_id` is restricted on a write, §30.3 rule 11. |
 | `group_base_dn` | string \| null | |
 | `group_filter` | string \| null | |
 | `group_member_attribute` | string | |
@@ -13560,6 +13711,31 @@ point. Counts of what a run did are in its audit rows (`directory.sync_run`,
     trust anchor's content. A refused write that names a P23W2-01 or address-guard rule is
     audited too, with the rule. `link_account` writes the existing
     `directory.account_linked` row (identifiers and counts only).
+11. **The attribute that identifies an account must not be one its owner can write (contract 1.75,
+    draft; H-083).** `user_attribute_map.external_id` binds an account to its directory entry. A `set`
+    or `update` that **newly chooses** an attribute that directory users commonly write on their own
+    entry (`mail`, `telephoneNumber`, `displayName`, `cn` and others; the server keeps the list, names
+    compared without regard to case) is `400 validation_error`, whose `message` names
+    `user_attribute_map.external_id`, and changes nothing. That covers a first configuration and a
+    write that changes the attribute. A write that leaves a **stored** value of that kind unchanged is
+    accepted, so an older configuration stays editable; the server records a warning in its log and a
+    flag in the audit row, and **the response carries no warning**. The same log and flag, and no
+    refusal, meet an attribute the server does not know (`uid`, `sAMAccountName`, `employeeNumber`).
+    The defaults (`entryUUID`, `objectGUID`) are assigned by the directory and always accepted. An SDK
+    MUST NOT copy the list (§30.9); its documentation of `set` says that the attribute has to be one
+    that users cannot write.
+12. **What happens to an account's sign-in links when its entry goes (contract 1.75, draft,
+    informative; H-135).** The links are the account's federation links (its sign-ins with a linked
+    provider), not the directory link of rule 6. An account the directory **disables** is set
+    `Inactive` and **keeps** its links, suspended with it: none of them signs in until an administrator
+    makes the account active again, and then they work as before. When the entry has **vanished**, the
+    run that notices sets the account `Inactive`, and the **next full run** that still finds no entry
+    **deletes** the links, whoever deactivated the account; after a re-activation the user links the
+    provider again. The deletion is withheld when the run found no entry for any account, or when
+    these deletions and the run's deactivations together exceed the safety valve's thresholds
+    (rule 7). The counts are in the audit rows (`directory.account_links_deleted`,
+    `directory.sync_run`); no response shape changes, and a listing of such an account's links is
+    simply empty afterwards.
 
 ### §30.4 Error mapping
 
@@ -16773,8 +16949,8 @@ changes nothing still **correct** against a 1.75 server?
 
 | Clause | Where | Level | SDKs it obliges | An SDK that does nothing |
 |---|---|---|---|---|
-| (a) One role on several scopes: natural key `(subject, role, resource)`, complete list, `Remove`, create before remove, `tenant_scope` carried or refused (RS-1) | §27.6 rules 3–4, §27.6.1, §27.9, §27.13 S-10 rule 4, §27.17 (a) | normative | all eleven (each ships the manifest) | correct while no subject holds a role on more than one scope; **wrong otherwise**: its manifest sees one of the assignments and can leave or replace the wrong one. The imperative operations stay correct |
-| (b) Guards state their audience (H-059) | §10.1 rule 6 and "Rule 6 at start-up", §28.5 rules 2–3 | normative | C#, PHP, Java, Kotlin (**breaking** for a guard configured without an audience); SHOULD document, for the other seven | works, and stays open to tokens minted for another audience of the tenant |
+| (a) One role on several scopes: natural key `(subject, role, resource)`, complete list, `Remove`, create before remove, `tenant_scope` carried or refused; the port is not published before the 1.75 server (RS-1) | §27.6 rules 3–4, §27.6.1, §27.9, §27.13 S-10 rule 4, §27.17 (a) | normative | all eleven (each ships the manifest) | correct while no subject holds a role on more than one scope; **wrong otherwise**: its manifest sees one of the assignments and can leave or replace the wrong one. The imperative operations stay correct |
+| (b) Guards state their audience (H-059) | §10.1 rule 6 and "Rule 6 at start-up", §28.5 rules 2–3 | normative | all eleven (**breaking** for a guard configured without an audience; source-breaking in Swift, whose factory functions become throwing, and in C, where the guard gains an init function) | works, and stays open to tokens minted for another audience of the tenant |
 | (c) Two further hybrid groups; "prefer the strongest group" (PQ-1) | §6.2 rules 4, 7 and 8, tests 4–5 | SHOULD (groups), MAY (setting) | all eleven, where the TLS stack allows it | correct: another group is negotiated |
 | (d) The JWK decides the algorithm; `ML-DSA-65` reserved, refused (CA-07, SDK half) | §12.4 rule 1, §10.1 rule 1, §32.7 step 3 | normative | all eleven | correct today, since `EdDSA` is the only algorithm issued and accepted |
 | (e) SET age bound; the `jti` outlives it (H-116) | §32.7 steps 8–9, §32.8 helper test 5 | normative | every SDK that ships the helper (all eleven) | works, and accepts a captured SET again after its replay window |
@@ -16784,9 +16960,12 @@ changes nothing still **correct** against a 1.75 server?
 | (i) `sub` required and not empty (H-045) | §10.1 rule 13 | normative | all eleven | correct for every token AXIAM mints |
 | (j) RPT refused as an exchange or `claim_token` input and on gRPC; `login.post_auth` before a first exchange's account; per-provider exchange restrictions | §15.3, §15.7, §20.4, §22.5 | informative | none; a test that used an RPT as input is updated | correct |
 | (k) `LoginUserInfo.tenant_name`; status and model notes | §5.2.2, §5.2.3, §8 (audit ingestion), §21.8, §27.1, §27.17 (b)–(i) | informative | none beyond the §27.8 regeneration | correct |
+| (l) Guards refuse a UMA permission token unless opted in with `accept_permission_tokens`; what each §11 helper does with one | §10.1 rule 14, §10.3, §11.2 rule 12, §20.4, §20.7, §28.6 | normative | all eleven (**breaking** for a UMA resource server that presents RPTs to its guard; it sets the opt-in) | works, and admits a permission token as its user's sign-in for the token's life (at most 300 s) |
+| (m) Directory: a user-writable `external_id` is a `400`; the links of a vanished account are deleted (H-083, H-135) | §30.2, §30.3 rules 11–12 | normative for the server; an SDK documents rule 11 | none beyond that sentence | correct: the `400` is already mapped by §30.4 |
 
-(b) and (a) are the two that change what an existing application sees. (b) is a start-up error with the
-fix in its message. (a) removes, on `apply`, an assignment made by hand beside one the manifest names
+(b), (l) and (a) are the three that change what an existing application sees. (b) is a start-up error
+with the fix in its message. (l) is a `401` for a token that was admitted before, and concerns only
+services whose callers present RPTs. (a) removes, on `apply`, an assignment made by hand beside one the manifest names
 for the same subject and role; the release notes of each SDK MUST say so and SHOULD tell the reader to
 run `plan` first.
 

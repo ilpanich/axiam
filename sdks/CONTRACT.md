@@ -6126,7 +6126,8 @@ recorded here until one exists.
   helpers ask about the request's user (§10, §11.2 rule 13); packaged callback handlers carry the
   tenant (§12.8 rule 5); a cancelled caller does not hold the refresh guard (§9 rule 8); a future `nbf` is refused on logout
   tokens and SETs (§12.7.3, §32.7); a metadata URL with several audiences refuses to start (§28.5); a
-  late refresh restores no earlier session (§9 rule 8). Also changed
+  late refresh restores no earlier session (§9 rule 8); informative: `user.pre_create` now fires before
+  every just-in-time account, and both it and `login.post_auth` before any write (§22.5). Also changed
   by these: §9, §10, §12.7.3, §12.8. **Sections changed:** §5.2.2 (`tenant_name`), §5.2.3 (one
   `tenant_scope` per assignment), §6.2 ("Why the client decides" corrected, rules 4, 7 and 8, naming
   map, tests 4–5, second posture table), §8 (rule 1; the v2 nonce rule; the tenant of an audit
@@ -8326,15 +8327,9 @@ partner's token is the credential and the resolved or JIT-provisioned user is wh
 it signs in — so `login.post_auth` fires after the partner's token verifies and
 the user resolves, and before any token is minted. A veto, a `fail_closed`
 failure or a `require_mfa` answer (the grant has no step-up branch) refuses the
-exchange as the generic `invalid_grant`. *(Contract 1.75, draft, informative;
-H-153.)* On a **first** exchange, whose subject has no account yet, the event
-fires **before the account is created**: a refusal leaves neither an account nor
-a link. The payload keeps its shape, and its `user_id` and `username` are those
-the account is then created with. A reactor can therefore see a `user_id` that is
-not a user yet, and a refused first exchange is asked about again under **another**
-id, so a deny list is keyed on `username`, never on that id. A first SAML, OIDC,
-OAuth2 or native sign-in is still the other way round: the account exists before
-the event fires. `token.pre_issue` fires, with the
+exchange as the generic `invalid_grant`. A **first** exchange, whose subject has no account yet, is
+judged before the account is created ("before a new account", below).
+`token.pre_issue` fires, with the
 payload `sub`, `sub_kind`, `client_id`, `tenant_id` and `scopes`, on authorization
 code, refresh token, client credentials, device code, CIBA, token exchange (the
 same-domain and the external path), the UMA ticket grant (the RPT; `scopes` are
@@ -8347,6 +8342,31 @@ are gated by `login.post_auth` where they authenticate and do not fire
 the UMA ticket grant minted tokens no reactor was asked about, although this
 section's row for `login.post_auth` and the `token.pre_issue` registry entry read
 as covering them.
+
+**`user.pre_create` and `login.post_auth` before a new account (contract 1.75, draft, informative;
+H-153, PC-1).** `user.pre_create` fires before every account an administrator creates
+(`POST /api/v1/users`) and before every account created just in time at a first external sign-in:
+SAML, OIDC, OAuth2/social, the native provider ID token, the external token exchange and a directory
+sign-in.
+
+SCIM create and bootstrap do not fire it.
+
+At a first sign-in the order is `user.pre_create`, then `login.post_auth`, both before any write and
+each once. The `user_id` in that `login.post_auth` does not name an account yet, and a refused sign-in
+is asked about again under **another** id, so a deny list is keyed on `username`, never on that id.
+The one exception to "once": when another request creates the account while the reactors decide, that
+account is used and `login.post_auth` is asked again, about it.
+
+- A refusal (a `deny`, a `fail_closed` failure, or an answer the path cannot apply) leaves no account,
+  link or group membership. Browser and directory sign-ins answer `401`; the native and exchange grants
+  answer `invalid_grant`. (`POST /api/v1/users` answers a veto with `403`, as before.)
+- A mutation is applied as for `POST /api/v1/users`. A directory sign-in accepts only `metadata.`
+  changes: a changed `username` or `email` refuses the sign-in.
+- `require_mfa` is refused on `user.pre_create`. On `login.post_auth` a first directory sign-in still
+  honours it as a step-up; the other first sign-ins refuse it.
+- **Upgrade note.** A reactor already registered on `user.pre_create` now also sees first sign-ins,
+  and one that is unreachable and set to `fail_closed` blocks them. Accounts that already exist keep
+  signing in.
 
 One difference is worth stating because it is not discoverable from the table.
 The federated paths have no step-up branch — a SAML or OIDC sign-in completes in
@@ -17133,7 +17153,7 @@ changes nothing still **correct** against a 1.75 server?
 | (g) Nonce recorded last, released on the consumer's own requeue; the store's release operation is optional (H-058) | §8 v2, "A nonce is spent …" | normative | the AMQP SDKs whose consumer requeues | loses a genuine message after one transient handler failure |
 | (h) Empty webhook secret refused (H-046) | §13.3 rule 8, §13.4 | normative | all eleven | works when a secret is configured |
 | (i) `sub` required and not empty (H-045) | §10.1 rule 13 | normative | all eleven | correct for every token AXIAM mints |
-| (j) RPT refused as an exchange or `claim_token` input and on gRPC; `login.post_auth` before a first exchange's account; per-provider exchange restrictions | §15.3, §15.7, §20.4, §22.5 | informative | none; a test that used an RPT as input is updated | correct |
+| (j) RPT refused as an exchange or `claim_token` input and on gRPC; `user.pre_create` and `login.post_auth` asked before every just-in-time account (PC-1); per-provider exchange restrictions | §15.3, §15.7, §20.4, §22.5 | informative | none; a test that used an RPT as input is updated | correct |
 | (k) `LoginUserInfo.tenant_name`; status and model notes | §5.2.2, §5.2.3, §8 (audit ingestion), §21.8, §27.1, §27.17 (b)–(i) | informative | none beyond the §27.8 regeneration | correct |
 | (l) Guards refuse a UMA permission token unless opted in with `accept_permission_tokens`; what each §11 helper does with one | §10.1 rule 14, §10.3, §11.2 rule 12, §20.4, §20.7, §28.6 | normative | all eleven (**breaking** for a UMA resource server that presents RPTs to its guard; it sets the opt-in) | works, and admits a permission token as its user's sign-in for the token's life (at most 300 s) |
 | (m) Directory: a user-writable `external_id` is a `400`; the links of a vanished account are deleted (H-083, H-135) | §30.2, §30.3 rules 11–12 | normative for the server; an SDK documents rule 11 | none beyond that sentence | correct: the `400` is already mapped by §30.4 |

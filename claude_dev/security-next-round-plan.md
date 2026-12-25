@@ -823,3 +823,8 @@ LDAP server, two replicas or in a browser.
 writes #1054 had missed: SCIM group `PUT` and "remove all members", deleting a service account or a network segment, UMA resource set
 `PUT` and `DELETE`, and a user delete that fails half way (#1061). Those deletes can now answer 503 while the broadcast is not confirmed.
 **Residual.** Every SCIM group `PUT` flushes the tenant's decision cache; directory sync and erasure only log a failed broadcast.
+
+> **S2 GATE CLOSED (2026-12-25, state `839a754`).** FULL tier over the S2 crates: lib and all integration binaries of db, auth, federation,
+> directory, pki, scim, api-grpc (feature `client`), api-rest and server, about 6,450 tests, 0 failed; clippy `--all-targets` and fmt
+> clean. oauth2 (249) and core (23) ran on `93b154c`; oauth2 has not changed since, core has had its lib tests run after its change.
+> The browser suite ran on `fcc97d4`, before S2f to S2h; it runs again at the end of S5.

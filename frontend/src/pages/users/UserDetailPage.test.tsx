@@ -668,6 +668,23 @@ describe("UserDetailPage", () => {
       expect(await screen.findByText("No roles assigned to this user.")).toBeInTheDocument();
     });
 
+    it("shows the reason in the dialog when an unassign is refused", async () => {
+      apiMock.get.mockImplementation((url: string) => {
+        const map: Record<string, unknown> = { ...defaults(), "/api/v1/users/u1/roles": [direct] };
+        return Promise.resolve(res(url in map ? map[url] : []));
+      });
+      apiMock.delete.mockRejectedValue({
+        response: { status: 403, data: { message: "missing permission roles:unassign" } },
+      });
+      renderPage();
+      await userEvent.click(await screen.findByRole("button", { name: "Unassign Admin" }));
+      const dialog = await screen.findByRole("dialog");
+      await userEvent.click(within(dialog).getByRole("button", { name: "Unassign" }));
+      expect(
+        await within(dialog).findByText("missing permission roles:unassign")
+      ).toBeInTheDocument();
+    });
+
     // S2-R6: 404 — the assignment was removed by somebody else.
     it("re-reads the list when the assignment is already gone", async () => {
       let present = true;

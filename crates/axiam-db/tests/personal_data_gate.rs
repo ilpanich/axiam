@@ -174,3 +174,16 @@ async fn every_address_and_user_agent_column_is_declared() {
         );
     }
 }
+
+/// CONSENT-IP: no store is allowed to keep an address or user agent in place
+/// after the account is erased; it deletes them, clears them or lets them expire.
+#[test]
+fn no_store_keeps_personal_data_after_erasure() {
+    use axiam_core::personal_data::{AtErasure, STORES_OUTSIDE_USER_ROW};
+    let kept: Vec<&str> = STORES_OUTSIDE_USER_ROW
+        .iter()
+        .filter(|store| store.at_erasure == AtErasure::Kept)
+        .map(|store| store.table)
+        .collect();
+    assert!(kept.is_empty(), "{kept:?}");
+}

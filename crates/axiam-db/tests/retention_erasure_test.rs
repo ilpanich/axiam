@@ -1,21 +1,23 @@
 //! Retention and erasure: what stops blocking a new export request (H-072) and
 //! what an erasure takes with the account (H-072, H-074), and what a directory
 //! deactivation takes (H-147), and when a delete mark is stale (H-139). Each deletion is also tested for what
-//! it must leave alone.
+//! it must leave alone, and the address and user agent of kept consent rows
+//! (CONSENT-IP).
 
-use axiam_core::models::gdpr::CreateExportJob;
+use axiam_core::models::gdpr::{CreateConsent, CreateExportJob};
 use axiam_core::models::oauth2_client::CreateSessionClient;
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::password_reset::CreatePasswordResetToken;
 use axiam_core::models::tenant::CreateTenant;
 use axiam_core::models::user::{CreateUser, User};
 use axiam_core::repository::{
-    ExportJobRepository, OrganizationRepository, PasswordResetTokenRepository,
+    ConsentRepository, ExportJobRepository, OrganizationRepository, PasswordResetTokenRepository,
     SessionClientRepository, TenantRepository, UserRepository,
 };
 use axiam_db::repository::{
-    SurrealExportJobRepository, SurrealOrganizationRepository, SurrealPasswordResetTokenRepository,
-    SurrealSessionClientRepository, SurrealTenantRepository, SurrealUserRepository,
+    SurrealConsentRepository, SurrealExportJobRepository, SurrealOrganizationRepository,
+    SurrealPasswordResetTokenRepository, SurrealSessionClientRepository, SurrealTenantRepository,
+    SurrealUserRepository,
 };
 use axiam_test_support::test_password;
 use chrono::{Duration, Utc};
@@ -305,5 +307,65 @@ async fn a_delete_mark_is_cleared_only_when_no_delete_has_stamped_it_lately() {
     assert!(!marked(&db, stale).await);
     for id in [fresh, retried, beating] {
         assert!(marked(&db, id).await, "{id}");
+    }
+}
+
+#[tokio::test]
+async fn erasure_and_admin_delete_keep_the_consent_and_drop_its_address_and_user_agent() {
+    let (db, tenant_id) = setup().await;
+    let users = SurrealUserRepository::new(db.clone());
+    let consents = SurrealConsentRepository::new(db.clone());
+    let other_tenant = Uuid::new_v4();
+
+    let erased = user(&db, tenant_id, "erased").await;
+    let deleted = user(&db, tenant_id, "deleted").await;
+    let kept = user(&db, tenant_id, "kept").await;
+    let owners = [
+        (tenant_id, erased.id),
+        (tenant_id, deleted.id),
+        (tenant_id, kept.id),
+        (other_tenant, erased.id),
+    ];
+    let mut given = Vec::new();
+    for (tenant, id) in owners {
+        given.push(
+            consents
+                .create(CreateConsent {
+                    tenant_id: tenant,
+                    user_id: id,
+                    consent_type: "terms_of_service".into(),
+                    version: "v3".into(),
+                    ip_address: Some("192.0.2.7".into()),
+                    user_agent: Some("test-agent".into()),
+                })
+                .await
+                .unwrap(),
+        );
+    }
+
+    users
+        .anonymize_user(tenant_id, erased.id, "hash", "pseudonym")
+        .await
+        .unwrap();
+    users.delete(tenant_id, deleted.id).await.unwrap();
+
+    for (before, stays) in given.iter().zip([false, false, true, true]) {
+        let rows = consents
+            .list_by_user(before.tenant_id, before.user_id)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1, "the proof of consent is kept");
+        let after = &rows[0];
+        assert_eq!(after.id, before.id);
+        assert_eq!(after.consent_type, before.consent_type);
+        assert_eq!(after.version, before.version);
+        assert_eq!(after.accepted_at, before.accepted_at);
+        assert_eq!(
+            after.ip_address,
+            stays.then(|| "192.0.2.7".into()),
+            "{}",
+            before.user_id
+        );
+        assert_eq!(after.user_agent, stays.then(|| "test-agent".into()));
     }
 }

@@ -514,12 +514,17 @@ column is missing from it.
 | `session_client` | which clients took part in a session | deleted | |
 | `export_job` | the encrypted export | deleted | the job is over (see §1) |
 | `audit_log` | IP address | cleared by Art. 17 erasure only | audit retention |
-| `consent` | IP address, user agent | **kept** | the tenant is purged |
+| `consent` | IP address, user agent | cleared, by erasure and by administrative deletion; the record is kept | the tenant is purged |
 | `rate_limit_bucket` | client address in the record key | untouched | within the hour |
 
-`consent` rows are the Art. 7(1) record that consent was given. Whether the
-address and user agent have to stay in that record after an erasure has not been
-decided.
+`consent` rows are the Art. 7(1) record that consent was given. What was agreed,
+its version, when, and the account id (by then a pseudonymous tombstone) stay;
+the IP address and user agent of that moment are removed, in the same
+transaction as the rest of the erasure, so no erasure proof is written when
+that fails. For accounts erased under Art. 17 before this was so, the cleanup
+task's `erased_consent_client_data` job clears them in batches, finding them by
+their `erasure_proof` record. An account an administrator deleted before then
+has no such record and keeps the two values.
 
 ---
 

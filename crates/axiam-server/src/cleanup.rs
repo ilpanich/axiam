@@ -611,6 +611,12 @@ pub const REFRESH_SWEEP_MAX_BATCHES: u32 = 10;
 pub const REFRESH_REPLAY_RETENTION: chrono::TimeDelta =
     chrono::TimeDelta::seconds(axiam_oauth2::token::REFRESH_REPLAY_RETENTION_SECS);
 
+/// Rows one batch of the `erased_consent_client_data` job clears (CONSENT-IP).
+pub const ERASED_CONSENT_BATCH: u32 = 500;
+
+/// Batches one run of the `erased_consent_client_data` job may take.
+pub const ERASED_CONSENT_MAX_BATCHES: u32 = 20;
+
 /// Rows one batch of the `certificate_retention` sweep deletes (R101W1-05).
 pub const CERTIFICATE_RETENTION_BATCH: u32 = 500;
 
@@ -3787,6 +3793,17 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
         if self.stop_requested() {
             return;
         }
+        // CONSENT-IP: accounts erased before erasure cleared these.
+        Self::record(
+            &self.job_health,
+            "erased_consent_client_data",
+            self.clear_erased_consent_client_data().await,
+            tracing::Level::INFO,
+        );
+
+        if self.stop_requested() {
+            return;
+        }
         // Audit retention sweep (T-119).
         // INFO because this is the one sweep that destroys records
         // nothing else can reconstruct: that it ran, and how much it
@@ -4190,6 +4207,26 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             return Ok(0);
         };
         repo.cleanup_expired().await
+    }
+
+    /// Clear the address and user agent from the consent rows of erased
+    /// accounts, a batch at a time.
+    async fn clear_erased_consent_client_data(&self) -> Result<u64, AxiamError> {
+        let mut cleared = 0_u64;
+        for _ in 0..ERASED_CONSENT_MAX_BATCHES {
+            if self.stop_requested() {
+                break;
+            }
+            let batch = self
+                .consent_repo
+                .clear_erased_client_data(ERASED_CONSENT_BATCH)
+                .await?;
+            cleared += batch;
+            if batch < u64::from(ERASED_CONSENT_BATCH) {
+                break;
+            }
+        }
+        Ok(cleared)
     }
 
     /// Delete refresh-token rows past their expiry plus the replay-detection

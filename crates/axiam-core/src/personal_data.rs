@@ -386,8 +386,8 @@ pub const USER_COLUMNS: &[UserColumn] = &[
 pub enum AtErasure {
     /// The account's rows are deleted.
     Deleted,
-    /// The rows stay with the columns cleared, by the Art. 17 pseudonymisation
-    /// only.
+    /// The rows stay with the columns cleared; the store's note says by which
+    /// kinds of erasure.
     Scrubbed,
     /// Nothing: the rows age out on their own.
     Expires,
@@ -441,9 +441,11 @@ pub const STORES_OUTSIDE_USER_ROW: &[StoreOutsideUserRow] = &[
     StoreOutsideUserRow {
         table: "consent",
         columns: &["ip_address", "user_agent"],
-        at_erasure: AtErasure::Kept,
-        note: "kept as the Art. 7(1) record that consent was given; whether the address \
-               and user agent are needed for that after erasure has not been decided",
+        at_erasure: AtErasure::Scrubbed,
+        note: "the row stays as the Art. 7(1) record that consent was given; Art. 17 \
+               erasure and an administrator's deletion clear the address and user agent, \
+               and the `erased_consent_client_data` job clears them for accounts erased \
+               before they did",
     },
     StoreOutsideUserRow {
         table: "rate_limit_bucket",

@@ -81,6 +81,34 @@ impl<C: Connection> SurrealConsentRepository<C> {
         let db = db.into();
         Self { db }
     }
+
+    /// CONSENT-IP: remove the IP address and user agent from at most `limit`
+    /// consent rows whose account has an erasure proof, and return how many
+    /// rows that was. Erasure clears them itself; this is for the accounts
+    /// erased before it did. A cleared row no longer matches, so repeated calls
+    /// drain the backlog.
+    pub async fn clear_erased_client_data(&self, limit: u32) -> AxiamResult<u64> {
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "LET $doomed = (SELECT VALUE id FROM consent \
+                     WHERE (ip_address != NONE OR user_agent != NONE) \
+                       AND array::len((SELECT VALUE id FROM erasure_proof \
+                             WHERE tenant_id = $parent.tenant_id \
+                               AND user_id = $parent.user_id LIMIT 1)) > 0 \
+                     LIMIT $limit); \
+                 UPDATE $doomed SET ip_address = NONE, user_agent = NONE; \
+                 RETURN array::len($doomed)",
+            )
+            .bind(("limit", limit))
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(|e| DbError::Migration(e.to_string()))?;
+        let cleared: Option<u64> = result.take(2).map_err(DbError::from)?;
+        Ok(cleared.unwrap_or(0))
+    }
 }
 
 impl<C: Connection> ConsentRepository for SurrealConsentRepository<C> {

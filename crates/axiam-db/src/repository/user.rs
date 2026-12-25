@@ -56,6 +56,9 @@ use crate::record_cache::RecordCaches;
 /// ready one holds. H-074: and the record of which clients took part in the
 /// account's sessions, which goes with the sessions it describes.
 ///
+/// CONSENT-IP: the consent records stay (Art. 7(1) proof), without the IP
+/// address and user agent of the moment they were given.
+///
 /// Keyed on `$tenant_id` and `$id`, the user's record id, which every statement
 /// binds.
 const SAML_ERASURE_STATEMENTS: &str = "\
@@ -70,6 +73,8 @@ const SAML_ERASURE_STATEMENTS: &str = "\
     DELETE password_reset_token WHERE tenant_id = $tenant_id AND user_id = $id; \
     DELETE email_verification_token WHERE tenant_id = $tenant_id AND user_id = $id; \
     DELETE export_job WHERE tenant_id = $tenant_id AND user_id = $id; \
+    UPDATE consent SET ip_address = NONE, user_agent = NONE \
+        WHERE tenant_id = $tenant_id AND user_id = $id; \
     DELETE session_client WHERE tenant_id = $tenant_id AND user_id = $id; \
     DELETE session WHERE tenant_id = $tenant_id AND user_id = $id; \
     UPDATE oauth2_refresh_token SET revoked = true \

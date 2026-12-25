@@ -1,4 +1,5 @@
-//! One tick of the real [`CleanupTask`] over expired and stale rows (H-072): what it removes, and what it must leave.
+//! One tick of the real [`CleanupTask`] over expired and stale rows (H-072,
+//! CONSENT-IP): what it removes, and what it must leave.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,12 +9,13 @@ use axiam_auth::AuthService;
 use axiam_auth::config::AuthConfig;
 use axiam_core::models::email_verification::CreateEmailVerificationToken;
 use axiam_core::models::gdpr::CreateExportJob;
+use axiam_core::models::gdpr::{CreateConsent, CreateErasureProof};
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::password_reset::CreatePasswordResetToken;
 use axiam_core::models::tenant::CreateTenant;
 use axiam_core::repository::{
-    EmailVerificationTokenRepository, ExportJobRepository, OrganizationRepository,
-    PasswordResetTokenRepository, TenantRepository,
+    ConsentRepository, EmailVerificationTokenRepository, ErasureProofRepository,
+    ExportJobRepository, OrganizationRepository, PasswordResetTokenRepository, TenantRepository,
 };
 use axiam_db::run_migrations;
 use axiam_server::cleanup::{CleanupTask, SweptClientGrants};
@@ -114,7 +116,7 @@ fn task(db: &Surreal<Db>, health: JobHealth, stop: watch::Receiver<bool>) -> Cle
 
 /// Run the task's first tick to its end and stop it. The tick is over when its
 /// last always-recorded sweep, `tenant_purge` onwards, has reported.
-async fn one_tick(db: &Surreal<Db>) {
+async fn one_tick(db: &Surreal<Db>) -> JobHealth {
     let health = JobHealth::new(Duration::from_secs(3600));
     let (stop, stopped) = watch::channel(false);
     let run = tokio::spawn(task(db, health.clone(), stopped).run());
@@ -134,6 +136,7 @@ async fn one_tick(db: &Surreal<Db>) {
     .expect("the tick did not finish");
     stop.send(true).unwrap();
     run.await.unwrap().unwrap();
+    health
 }
 
 async fn values(db: &Surreal<Db>, query: &str) -> Vec<String> {
@@ -315,4 +318,63 @@ async fn a_tick_clears_a_left_over_delete_mark_and_keeps_a_running_one() {
         .await,
         ["running"]
     );
+}
+
+#[tokio::test]
+async fn a_tick_clears_address_and_user_agent_from_consents_of_erased_accounts() {
+    let (db, tenant_id) = setup().await;
+    let consents = axiam_db::SurrealConsentRepository::new(db.clone());
+    // Erased before the upgrade: a proof exists, the consent still has both.
+    let erased = Uuid::new_v4();
+    let living = Uuid::new_v4();
+    let other_tenant = Uuid::new_v4();
+    axiam_db::SurrealErasureProofRepository::new(db.clone())
+        .create(CreateErasureProof {
+            tenant_id,
+            user_id: erased,
+            pseudonym: "pseudonym".into(),
+            erased_at: Utc::now(),
+        })
+        .await
+        .unwrap();
+    // The other tenant must exist, or the tick purges it.
+    run(
+        &db,
+        &format!(
+            "CREATE type::record('tenant', '{other_tenant}') SET name = 'o', slug = 'o', \
+             organization_id = (SELECT VALUE organization_id FROM tenant)[0]"
+        ),
+    )
+    .await;
+    for (tenant, user_id) in [
+        (tenant_id, erased),
+        (tenant_id, living),
+        (other_tenant, erased),
+    ] {
+        consents
+            .create(CreateConsent {
+                tenant_id: tenant,
+                user_id,
+                consent_type: "terms_of_service".into(),
+                version: "v3".into(),
+                ip_address: Some("192.0.2.7".into()),
+                user_agent: Some("test-agent".into()),
+            })
+            .await
+            .unwrap();
+    }
+
+    one_tick(&db).await;
+
+    for (tenant, user_id, stays) in [
+        (tenant_id, erased, false),
+        (tenant_id, living, true),
+        (other_tenant, erased, true),
+    ] {
+        let rows = consents.list_by_user(tenant, user_id).await.unwrap();
+        assert_eq!(rows.len(), 1, "the consent itself is kept");
+        assert_eq!(rows[0].version, "v3");
+        assert_eq!(rows[0].ip_address.is_some(), stays, "{user_id} in {tenant}");
+        assert_eq!(rows[0].user_agent.is_some(), stays);
+    }
 }

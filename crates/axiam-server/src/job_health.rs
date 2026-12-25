@@ -75,6 +75,8 @@ pub const SWEEP_JOBS: &[&str] = &[
     "email_verification_token",
     // H-072: export jobs that are over (failed, downloaded or expired).
     "gdpr_export_retention",
+    // CONSENT-IP: address and user agent on the consents of erased accounts.
+    "erased_consent_client_data",
     "audit_retention",
     // P23W4-06 (#535): the dynamic-registration sweeps. DCR and CIMD are tenant
     // settings, not a process switch, so the sweeps run on every start (each

@@ -31,13 +31,18 @@ the `.p8` signing key, without them it is sent to the provider as it is.
 
 ## An email that already belongs to a local account
 
-A first sign-in through a provider creates an AXIAM user from the provider's
-verified email. If a **local account already uses that email**, nothing is
+A first sign-in through a provider, OIDC, OAuth2 or SAML, creates an AXIAM user
+from the provider's verified email (for SAML, the address in the signed
+assertion). If a **local account already uses that email**, nothing is
 created and the sign-in answers `409` with: "This account is not linked to this
 identity provider. Sign in with your password and link it from your profile, or
 ask your administrator." The SPA callback page shows the same sentence naming
 the provider. The message is produced only after the provider has authenticated
 the caller and vouched for the email, and it does not repeat the address.
+
+If only the **username** is taken, by an account with another address, the new
+account gets a variant of it: the username, a hyphen and eight random
+characters. The existing account is not touched.
 
 How the person links it, and how an administrator can invite them to:
 [Linking a sign-in provider to an existing account](federation-account-linking.md).

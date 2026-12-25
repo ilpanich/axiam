@@ -10,10 +10,9 @@ use std::sync::Arc;
 
 use axiam_auth::new_account::NewAccountGate;
 use axiam_core::error::AxiamError;
-use axiam_core::models::federation::{CreateFederationLink, FederationConfig, FederationProtocol};
+use axiam_core::models::federation::{FederationConfig, FederationProtocol};
 use axiam_core::models::federation_claims::{MappedIdentity, map_identity};
 use axiam_core::models::tenant::SharedTenantAdmission;
-use axiam_core::models::user::CreateUser;
 use axiam_core::repository::{
     AssertionReplayRepository, FederationConfigRepository, FederationLinkRepository, UserRepository,
 };
@@ -31,7 +30,8 @@ use tracing::info;
 use uuid::Uuid;
 
 use crate::error::FederationError;
-use crate::oidc::FederationCallbackResult;
+use crate::oidc::{FederationCallbackResult, unmapped_username};
+use crate::provisioning::{NewAccount, Provisioning};
 use crate::saml_gate::CryptoGate;
 use crate::saml_idp::request::{
     ALLOWED_XML_SIGNATURE_ALGORITHMS, receiver_parser_options, refuse_markup_declarations,
@@ -566,7 +566,6 @@ where
                 config.id,
                 &verified.name_id,
                 verified.email.as_deref(),
-                verified.display_name.as_deref(),
                 new_account,
             )
             .await?;
@@ -919,87 +918,14 @@ where
         config_id: Uuid,
         name_id: &str,
         email: Option<&str>,
-        display_name: Option<&str>,
         new_account: &NewAccountGate,
     ) -> Result<FederationCallbackResult, FederationError> {
-        match self.linked_account(tenant_id, config_id, name_id).await? {
-            Some(existing) => Ok(existing),
-            None => {
-                self.provision_new_user(
-                    tenant_id,
-                    config_id,
-                    name_id,
-                    email,
-                    display_name,
-                    new_account,
-                )
-                .await
-            }
-        }
-    }
-
-    /// The account `name_id` is linked to in `tenant_id`, if any.
-    async fn linked_account(
-        &self,
-        tenant_id: Uuid,
-        config_id: Uuid,
-        name_id: &str,
-    ) -> Result<Option<FederationCallbackResult>, FederationError> {
-        let existing_link = self
-            .federation_link_repo
-            .get_by_external_subject(tenant_id, config_id, name_id)
-            .await;
-
-        match existing_link {
-            Ok(link) => {
-                let user = self
-                    .user_repo
-                    .get_by_id(tenant_id, link.user_id)
-                    .await
-                    .map_err(|e| {
-                        FederationError::ProvisioningFailed(format!(
-                            "Failed to fetch linked user: {e}"
-                        ))
-                    })?;
-
-                info!(
-                    tenant_id = %tenant_id,
-                    user_id = %user.id,
-                    name_id = %name_id,
-                    "Returning existing SAML-federated user"
-                );
-
-                Ok(Some(FederationCallbackResult {
-                    user,
-                    federation_link: link,
-                    newly_provisioned: false,
-                    // Set by the caller that owns the assertion.
-                    upstream_auth_time: None,
-                }))
-            }
-            Err(AxiamError::NotFound { .. }) => Ok(None),
-            Err(e) => Err(FederationError::ProvisioningFailed(format!(
-                "Failed to check existing federation link: {e}"
-            ))),
-        }
-    }
-
-    /// Create a new local user and federation link for a SAML identity.
-    async fn provision_new_user(
-        &self,
-        tenant_id: Uuid,
-        config_id: Uuid,
-        name_id: &str,
-        email: Option<&str>,
-        _display_name: Option<&str>,
-        new_account: &NewAccountGate,
-    ) -> Result<FederationCallbackResult, FederationError> {
-        // Derive a deterministic unique username: prefer email (likely
-        // unique per-tenant), otherwise use config_id + name_id. Display
-        // names are neither stable nor unique, so they are not used.
+        // Prefer the email as the username (likely unique per tenant),
+        // otherwise use config_id + name_id. Display names are neither stable
+        // nor unique, so they are not used.
         let username = email
             .map(String::from)
-            .unwrap_or_else(|| format!("federated-{config_id}-{name_id}"));
+            .unwrap_or_else(|| unmapped_username(config_id, name_id));
 
         // Prefer an explicit email attribute; otherwise, if the SAML NameID is
         // itself email-shaped (the common `emailAddress` NameID format), use it
@@ -1010,78 +936,28 @@ where
             .or_else(|| name_id.contains('@').then(|| name_id.to_string()))
             .unwrap_or_else(|| format!("{name_id}.{config_id}@federated.local"));
 
-        // Federated users get a random non-usable password since they
-        // authenticate through the external IdP.
-        //
-        // Deliberately v4, not `new_id()`: this value must be unguessable, and
-        // a v7 id spends 48 bits on a timestamp that an attacker can bound from
-        // the user's creation time. See `axiam_core::id` — v7 is for
-        // identifiers, never for secrets.
-        let random_password = Uuid::new_v4().to_string();
-
-        let mut create_user = CreateUser {
+        Provisioning {
+            link_repo: &self.federation_link_repo,
+            user_repo: &self.user_repo,
             tenant_id,
-            username,
-            email: user_email.clone(),
-            password: random_password,
-            metadata: Some(serde_json::json!({
-                "federation_config_id": config_id.to_string(),
-                "external_subject": name_id,
-                "provisioned_by": "saml_federation",
-            })),
-        };
-
-        // PC-1: asked before anything is written. Another request may have
-        // provisioned this identity while the reactors were deciding; its
-        // account is then the answer.
-        let user_id = axiam_core::id::new_id();
-        new_account
-            .ask(user_id, &mut create_user)
-            .await
-            .map_err(FederationError::SignInRefused)?;
-        if let Some(existing) = self.linked_account(tenant_id, config_id, name_id).await? {
-            return Ok(existing);
+            config_id,
+            external_subject: name_id,
         }
-        let user = self
-            .user_repo
-            .create_with_id(user_id, create_user)
-            .await
-            .map_err(|e| {
-                FederationError::ProvisioningFailed(format!("Failed to create user: {e}"))
-            })?;
-        crate::oidc::mark_federation_provisioned(&self.user_repo, tenant_id, user.id).await;
-
-        let create_link = CreateFederationLink {
-            tenant_id,
-            user_id: user.id,
-            federation_config_id: config_id,
-            external_subject: name_id.to_string(),
-            external_email: Some(user_email),
-        };
-
-        let link = self
-            .federation_link_repo
-            .create(create_link)
-            .await
-            .map_err(|e| {
-                FederationError::ProvisioningFailed(format!(
-                    "Failed to create federation link: {e}"
-                ))
-            })?;
-
-        info!(
-            tenant_id = %tenant_id,
-            user_id = %user.id,
-            name_id = %name_id,
-            "Provisioned new SAML-federated user"
-        );
-
-        Ok(FederationCallbackResult {
-            user,
-            federation_link: link,
-            newly_provisioned: true,
-            upstream_auth_time: None,
-        })
+        .link_or_create(
+            NewAccount {
+                user_id: axiam_core::id::new_id(),
+                username,
+                email: user_email.clone(),
+                link_email: Some(user_email),
+                metadata: serde_json::json!({
+                    "federation_config_id": config_id.to_string(),
+                    "external_subject": name_id,
+                    "provisioned_by": "saml_federation",
+                }),
+            },
+            new_account,
+        )
+        .await
     }
 }
 
@@ -2553,13 +2429,69 @@ pub(crate) mod tests {
     pub(crate) struct RecordingUserRepo {
         preset: Option<User>,
         fail_create: bool,
+        /// The username and address of accounts that are there already.
+        taken: Vec<(&'static str, &'static str)>,
         created: Mutex<Vec<CreateUser>>,
     }
+    /// The row `input` makes.
+    fn stored(id: Uuid, input: &CreateUser) -> User {
+        User {
+            id,
+            tenant_id: input.tenant_id,
+            username: input.username.clone(),
+            email: input.email.clone(),
+            password_hash: "x".into(),
+            status: UserStatus::Active,
+            mfa_enabled: false,
+            mfa_secret: None,
+            totp_last_used_step: None,
+            failed_login_attempts: 0,
+            last_failed_login_at: None,
+            locked_until: None,
+            email_verified_at: None,
+            deletion_pending: false,
+            scheduled_purge_at: None,
+            phone_number: None,
+            phone_number_verified_at: None,
+            address: None,
+            directory_external_id: None,
+            credential_changed_at: None,
+            credential_version: 0,
+            metadata: input.metadata.clone().unwrap_or(serde_json::Value::Null),
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        }
+    }
     impl RecordingUserRepo {
+        fn holder(
+            &self,
+            held: impl Fn(&(&'static str, &'static str)) -> bool,
+        ) -> axiam_core::error::AxiamResult<User> {
+            let (name, email) =
+                self.taken
+                    .iter()
+                    .find(|account| held(account))
+                    .ok_or(AxiamError::NotFound {
+                        entity: "user".into(),
+                        id: "free".into(),
+                    })?;
+            Ok(stored(
+                Uuid::new_v4(),
+                &CreateUser {
+                    tenant_id: Uuid::new_v4(),
+                    username: (*name).into(),
+                    email: (*email).into(),
+                    password: String::new(),
+                    metadata: None,
+                },
+            ))
+        }
+
         pub(crate) fn provisioning() -> Self {
             Self {
                 preset: None,
                 fail_create: false,
+                taken: Vec::new(),
                 created: Mutex::new(Vec::new()),
             }
         }
@@ -2576,32 +2508,16 @@ pub(crate) mod tests {
             if self.fail_create {
                 return Err(AxiamError::Database("user create boom".into()));
             }
-            let user = User {
-                id,
-                tenant_id: input.tenant_id,
-                username: input.username.clone(),
-                email: input.email.clone(),
-                password_hash: "x".into(),
-                status: UserStatus::Active,
-                mfa_enabled: false,
-                mfa_secret: None,
-                totp_last_used_step: None,
-                failed_login_attempts: 0,
-                last_failed_login_at: None,
-                locked_until: None,
-                email_verified_at: None,
-                deletion_pending: false,
-                scheduled_purge_at: None,
-                phone_number: None,
-                phone_number_verified_at: None,
-                address: None,
-                directory_external_id: None,
-                credential_changed_at: None,
-                credential_version: 0,
-                metadata: input.metadata.clone().unwrap_or(serde_json::Value::Null),
-                created_at: Utc::now(),
-                updated_at: Utc::now(),
-            };
+            if self
+                .taken
+                .iter()
+                .any(|(name, email)| input.username == *name || input.email == *email)
+            {
+                return Err(AxiamError::AlreadyExists {
+                    entity: "user".into(),
+                });
+            }
+            let user = stored(id, &input);
             self.created.lock().unwrap().push(input);
             Ok(user)
         }
@@ -2611,11 +2527,19 @@ pub(crate) mod tests {
                 id: "no-user".into(),
             })
         }
-        async fn get_by_username(&self, _: Uuid, _: &str) -> axiam_core::error::AxiamResult<User> {
-            unimplemented!()
+        async fn get_by_username(
+            &self,
+            _: Uuid,
+            wanted: &str,
+        ) -> axiam_core::error::AxiamResult<User> {
+            self.holder(|(name, _)| *name == wanted)
         }
-        async fn get_by_email(&self, _: Uuid, _: &str) -> axiam_core::error::AxiamResult<User> {
-            unimplemented!()
+        async fn get_by_email(
+            &self,
+            _: Uuid,
+            wanted: &str,
+        ) -> axiam_core::error::AxiamResult<User> {
+            self.holder(|(_, email)| *email == wanted)
         }
         async fn update(
             &self,
@@ -2725,6 +2649,71 @@ pub(crate) mod tests {
         assert_eq!(result.federation_link.external_subject, "user@example.com");
     }
 
+    // ----- handle_saml_response: a name or an address that is taken (A-O4) -----
+
+    /// The fixture's person, beside an account holding `name` and `email`.
+    async fn first_sign_in_beside(
+        name: &'static str,
+        email: &'static str,
+    ) -> (
+        AcsService,
+        Result<FederationCallbackResult, FederationError>,
+    ) {
+        let cfg = acs_config();
+        let cfg_id = cfg.id;
+        let svc = make_acs_service(
+            Some(cfg),
+            RecordingLinkRepo::provisioning(),
+            RecordingUserRepo {
+                taken: vec![(name, email)],
+                ..RecordingUserRepo::provisioning()
+            },
+        );
+        let result = svc
+            .handle_saml_response(
+                Uuid::new_v4(),
+                cfg_id,
+                &well_signed_b64(),
+                None,
+                None,
+                None,
+                false,
+            )
+            .await;
+        (svc, result)
+    }
+
+    /// A username alone is nobody's identity: the newcomer gets a variant of
+    /// it, as through an OIDC provider, and the other account is not joined.
+    #[tokio::test]
+    async fn a_first_saml_sign_in_whose_username_is_taken_gets_a_free_variant() {
+        let (svc, result) = first_sign_in_beside("user@example.com", "other@example.com").await;
+        let user = result.expect("provisioned").user;
+        assert!(
+            user.username.starts_with("user@example.com-"),
+            "{}",
+            user.username
+        );
+        assert_eq!(user.email, "user@example.com");
+        let links = svc.federation_link_repo.created.lock().unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].user_id, user.id);
+    }
+
+    /// An address that has an account is the clear refusal OIDC gives. Nothing
+    /// is written.
+    #[tokio::test]
+    async fn a_first_saml_sign_in_whose_address_is_taken_is_a_conflict() {
+        let (svc, result) = first_sign_in_beside("other", "user@example.com").await;
+        let error = result.map(|_| ()).unwrap_err();
+        assert!(
+            matches!(error, FederationError::ProvisioningConflict(_)),
+            "{error:?}"
+        );
+        assert!(svc.user_repo.created.lock().unwrap().is_empty());
+        assert!(svc.federation_link_repo.created.lock().unwrap().is_empty());
+    }
+
     // ----- handle_saml_response: existing link returns the linked user -----
 
     #[tokio::test]
@@ -2778,6 +2767,7 @@ pub(crate) mod tests {
             created: Mutex::new(Vec::new()),
         };
         let user_repo = RecordingUserRepo {
+            taken: Vec::new(),
             preset: Some(preset_user),
             fail_create: false,
             created: Mutex::new(Vec::new()),

@@ -742,8 +742,32 @@ mod saml {
         suspended: bool,
         returning: Option<&ReturningUser>,
     ) -> SamlOutcome {
+        run_saml_acs_beside(None, (g, seen), fixture_name, suspended, returning).await
+    }
+
+    /// [`run_saml_acs_gated`], beside a local account holding `local`'s
+    /// username and address.
+    async fn run_saml_acs_beside(
+        local: Option<(&str, &str)>,
+        (g, seen): (SharedReactorGate, GateLog),
+        fixture_name: &str,
+        suspended: bool,
+        returning: Option<&ReturningUser>,
+    ) -> SamlOutcome {
         let (db, _org_id, tenant_id) = setup_db().await;
         let auth = test_auth_config();
+        if let Some((username, email)) = local {
+            axiam_db::repository::SurrealUserRepository::new(db.clone())
+                .create(axiam_core::models::user::CreateUser {
+                    tenant_id,
+                    username: username.into(),
+                    email: email.into(),
+                    password: axiam_test_support::test_password(),
+                    metadata: None,
+                })
+                .await
+                .unwrap();
+        }
 
         let config_id = Uuid::new_v4();
         db.query(
@@ -1052,6 +1076,29 @@ mod saml {
         let served = ReturningUser::locked_for(-60);
         let out = run_saml_acs_gated(allow(), RESPONSE, false, Some(&served)).await;
         assert_eq!(out.status, 200, "{}", out.body);
+    }
+
+    /// S2 review A-O4 — the address of a first SAML sign-in already has an
+    /// account: the `409` an OIDC provider's first sign-in gets, with the same
+    /// message, and nothing written. The local account is not joined.
+    #[actix_rt::test]
+    async fn a_first_saml_sign_in_for_an_existing_local_address_is_a_409() {
+        let out = run_saml_acs_beside(
+            Some(("somebody", FIXTURE_NAME_ID)),
+            gate(ReactorOutcome::Allow),
+            "scd_valid_response.xml",
+            false,
+            None,
+        )
+        .await;
+        assert_eq!(out.status, 409, "{}", out.body);
+        assert_eq!(out.body["error"], "conflict");
+        assert_eq!(
+            out.body["message"],
+            axiam_federation::error::UNLINKED_ACCOUNT_MESSAGE
+        );
+        assert!(!out.has_access_cookie);
+        assert_eq!((out.users, out.federation_links, out.sessions), (1, 0, 0));
     }
 
     /// Percent-encode the base64 alphabet's `+`, `/` and `=` for a form body.

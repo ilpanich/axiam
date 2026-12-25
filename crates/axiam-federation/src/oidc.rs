@@ -11,11 +11,11 @@ use axiam_auth::new_account::NewAccountGate;
 use axiam_core::error::AxiamError;
 use axiam_core::models::directory_profile::clean_display_name;
 use axiam_core::models::federation::{
-    CreateFederationLink, FederationConfig, FederationLink, FederationProtocol, ProviderKind,
+    FederationConfig, FederationLink, FederationProtocol, ProviderKind,
 };
 use axiam_core::models::federation_claims::{MappedIdentity, map_identity};
 use axiam_core::models::tenant::SharedTenantAdmission;
-use axiam_core::models::user::{CreateUser, User};
+use axiam_core::models::user::User;
 use axiam_core::repository::{
     FederationConfigRepository, FederationLinkRepository, UserRepository,
 };
@@ -29,6 +29,7 @@ use crate::credentialed_fetch::redirect_refusal;
 use crate::discovery_cache::DiscoveryCache;
 use crate::error::FederationError;
 use crate::jwks_cache::JwksCache;
+use crate::provisioning::{NewAccount, Provisioning};
 use crate::secrets::decrypt_client_secret_or_legacy;
 use crate::token_shape::numeric_date;
 // X4: the unverified-issuer reader is shared with `axiam-oauth2`'s exchange
@@ -1168,93 +1169,13 @@ where
         new_user_id: Uuid,
         new_account: &NewAccountGate,
     ) -> Result<FederationCallbackResult, FederationError> {
-        match self.linked_account(tenant_id, config_id, identity).await? {
-            Some(existing) => Ok(existing),
-            None => {
-                self.provision_new_user(tenant_id, config_id, identity, new_user_id, new_account)
-                    .await
-            }
-        }
-    }
-
-    /// The account `identity` is linked to in `tenant_id`, if any.
-    async fn linked_account(
-        &self,
-        tenant_id: Uuid,
-        config_id: Uuid,
-        identity: &MappedIdentity,
-    ) -> Result<Option<FederationCallbackResult>, FederationError> {
-        let existing_link = self
-            .federation_link_repo
-            .get_by_external_subject(tenant_id, config_id, &identity.external_subject)
-            .await;
-
-        match existing_link {
-            Ok(link) => {
-                let user = self
-                    .user_repo
-                    .get_by_id(tenant_id, link.user_id)
-                    .await
-                    .map_err(|e| {
-                        FederationError::ProvisioningFailed(format!(
-                            "Failed to fetch linked user: {e}"
-                        ))
-                    })?;
-
-                info!(
-                    tenant_id = %tenant_id,
-                    user_id = %user.id,
-                    external_subject = %identity.external_subject,
-                    "Returning existing federated user"
-                );
-
-                Ok(Some(FederationCallbackResult {
-                    user,
-                    federation_link: link,
-                    newly_provisioned: false,
-                    // Set by the caller that owns the assertion: this function
-                    // links an identity and never sees a token.
-                    upstream_auth_time: None,
-                }))
-            }
-            Err(AxiamError::NotFound { .. }) => Ok(None),
-            Err(e) => Err(FederationError::ProvisioningFailed(format!(
-                "Failed to check existing federation link: {e}"
-            ))),
-        }
-    }
-
-    async fn provision_new_user(
-        &self,
-        tenant_id: Uuid,
-        config_id: Uuid,
-        identity: &MappedIdentity,
-        new_user_id: Uuid,
-        new_account: &NewAccountGate,
-    ) -> Result<FederationCallbackResult, FederationError> {
         // The fallbacks are unchanged from before `attribute_map` was applied,
         // and with an empty map the mapped values are the same ones this used
         // to read directly — so an existing config provisions identically.
-        let username = identity
-            .username
-            .clone()
-            .unwrap_or_else(|| unmapped_username(config_id, &identity.external_subject));
-
-        let email = identity.email.clone().unwrap_or_else(|| {
-            format!(
-                "{}.{}@federated.local",
-                identity.external_subject, config_id
-            )
-        });
-
-        // Deliberately v4, not `new_id()`: a non-usable password must still be
-        // unguessable, and v7 trades randomness for a sortable timestamp.
-        // See `axiam_core::id` — v7 is for identifiers, never for secrets.
-        let random_password = Uuid::new_v4().to_string();
-
+        let subject = &identity.external_subject;
         let mut metadata = serde_json::json!({
             "federation_config_id": config_id.to_string(),
-            "external_subject": identity.external_subject,
+            "external_subject": subject,
             "provisioned_by": "oidc_federation",
         });
         // `User` has no display-name column, so a mapped one goes here rather
@@ -1263,119 +1184,30 @@ where
         if let Some(ref display_name) = identity.display_name {
             metadata["display_name"] = serde_json::Value::String(display_name.clone());
         }
-
-        // U-bundle review L6: a username is not an account's identity, an
-        // email is. When the mapped username alone is taken (by an account
-        // with another address), the newcomer gets a free variant of it rather
-        // than the refusal meant for an address that already has an account
-        // ("not linked, sign in with your password"), which would send them to
-        // sign in as somebody else.
-        //
-        // PC-1: `new_account` is asked about the account as it would be stored,
-        // so what is already known to be taken is settled first, and its
-        // mutation is held to the same uniqueness as every account.
-        if self.email_in_use(tenant_id, &email).await? {
-            return Err(FederationError::ProvisioningConflict(
-                "the address is another account's".into(),
-            ));
-        }
-        let mut candidate = username.clone();
-        let mut renamed = 0;
-        let user = loop {
-            let mut create_user = CreateUser {
-                tenant_id,
-                username: candidate.clone(),
-                email: email.clone(),
-                password: random_password.clone(),
-                metadata: Some(metadata.clone()),
-            };
-            let created = if self.username_in_use(tenant_id, &candidate).await? {
-                Err(AxiamError::AlreadyExists {
-                    entity: "user".into(),
-                })
-            } else {
-                new_account
-                    .ask(new_user_id, &mut create_user)
-                    .await
-                    .map_err(FederationError::SignInRefused)?;
-                // Another request may have provisioned this identity while the
-                // reactors were deciding; its account is then the answer.
-                if let Some(existing) = self.linked_account(tenant_id, config_id, identity).await? {
-                    return Ok(existing);
-                }
-                self.user_repo
-                    .create_with_id(new_user_id, create_user.clone())
-                    .await
-            };
-            match created {
-                Ok(user) => break user,
-                Err(AxiamError::AlreadyExists { .. })
-                    if !self.email_in_use(tenant_id, &create_user.email).await? =>
-                {
-                    if renamed == USERNAME_VARIANT_ATTEMPTS {
-                        return Err(FederationError::ProvisioningFailed(
-                            "no free variant of the mapped username was found".into(),
-                        ));
-                    }
-                    renamed += 1;
-                    candidate = username_variant(&username);
-                }
-                // The mapped email is another account's. Its own variant so
-                // native sign-in can answer it as a refusal (F4-W2-10) and the
-                // browser callback as a 409 (U-2a).
-                Err(e @ AxiamError::AlreadyExists { .. }) => {
-                    return Err(FederationError::ProvisioningConflict(format!(
-                        "Failed to create user: {e}"
-                    )));
-                }
-                Err(e) => {
-                    return Err(FederationError::ProvisioningFailed(format!(
-                        "Failed to create user: {e}"
-                    )));
-                }
-            }
-        };
-        if renamed > 0 {
-            info!(
-                tenant_id = %tenant_id,
-                user_id = %user.id,
-                "federated sign-in: the mapped username was taken by another account; \
-                 provisioned under a variant of it"
-            );
-        }
-        mark_federation_provisioned(&self.user_repo, tenant_id, user.id).await;
-
-        let create_link = CreateFederationLink {
+        Provisioning {
+            link_repo: &self.federation_link_repo,
+            user_repo: &self.user_repo,
             tenant_id,
-            user_id: user.id,
-            federation_config_id: config_id,
-            external_subject: identity.external_subject.clone(),
-            external_email: identity.email.clone(),
-        };
-
-        let link = self
-            .federation_link_repo
-            .create(create_link)
-            .await
-            .map_err(|e| {
-                FederationError::ProvisioningFailed(format!(
-                    "Failed to create federation link: {e}"
-                ))
-            })?;
-
-        info!(
-            tenant_id = %tenant_id,
-            user_id = %user.id,
-            external_subject = %identity.external_subject,
-            "Provisioned new federated user"
-        );
-
-        Ok(FederationCallbackResult {
-            user,
-            federation_link: link,
-            newly_provisioned: true,
-            upstream_auth_time: None,
-        })
+            config_id,
+            external_subject: subject,
+        }
+        .link_or_create(
+            NewAccount {
+                user_id: new_user_id,
+                username: identity
+                    .username
+                    .clone()
+                    .unwrap_or_else(|| unmapped_username(config_id, subject)),
+                email: identity
+                    .email
+                    .clone()
+                    .unwrap_or_else(|| format!("{subject}.{config_id}@federated.local")),
+                link_email: identity.email.clone(),
+                metadata,
+            },
+            new_account,
+        )
+        .await
     }
 }
 
@@ -1383,74 +1215,9 @@ where
 // Private helpers (also used by unit tests via direct calls)
 // ---------------------------------------------------------------------------
 
-/// How many variants of a taken username a first federated sign-in tries.
-const USERNAME_VARIANT_ATTEMPTS: u32 = 3;
-
 /// The username of an account provisioned for an identity that maps none.
 pub(crate) fn unmapped_username(config_id: Uuid, external_subject: &str) -> String {
     format!("federated-{config_id}-{external_subject}")
-}
-
-/// `username` with a short random suffix: a candidate for a newcomer whose
-/// mapped username another account already holds.
-fn username_variant(username: &str) -> String {
-    let suffix = Uuid::new_v4().simple().to_string();
-    format!("{username}-{}", &suffix[..8])
-}
-
-impl<FC, FL, UR> OidcFederationService<FC, FL, UR>
-where
-    UR: UserRepository,
-{
-    /// Whether `email` is already an account's address in `tenant_id` — what
-    /// tells a provisioning conflict on the address (refused) from one on the
-    /// username alone (renamed).
-    async fn email_in_use(&self, tenant_id: Uuid, email: &str) -> Result<bool, FederationError> {
-        match self.user_repo.get_by_email(tenant_id, email).await {
-            Ok(_) => Ok(true),
-            Err(AxiamError::NotFound { .. }) => Ok(false),
-            Err(e) => Err(FederationError::ProvisioningFailed(format!(
-                "Failed to look up the address: {e}"
-            ))),
-        }
-    }
-
-    /// Whether `username` is already an account's in `tenant_id`.
-    async fn username_in_use(
-        &self,
-        tenant_id: Uuid,
-        username: &str,
-    ) -> Result<bool, FederationError> {
-        match self.user_repo.get_by_username(tenant_id, username).await {
-            Ok(_) => Ok(true),
-            Err(AxiamError::NotFound { .. }) => Ok(false),
-            Err(e) => Err(FederationError::ProvisioningFailed(format!(
-                "Failed to look up the username: {e}"
-            ))),
-        }
-    }
-}
-
-/// Record that a just-provisioned account came from a federated sign-in
-/// (U-bundle review L3, schema v128). The account exists either way; a
-/// failure here leaves it reading as an account with a password, which the link
-/// step-up then asks for, and is logged.
-pub(crate) async fn mark_federation_provisioned<UR: UserRepository>(
-    user_repo: &UR,
-    tenant_id: Uuid,
-    user_id: Uuid,
-) {
-    if let Err(error) = user_repo
-        .mark_federation_provisioned(tenant_id, user_id)
-        .await
-    {
-        tracing::warn!(
-            %tenant_id,
-            %user_id,
-            %error,
-            "federated provisioning: the federation marker was not recorded"
-        );
-    }
 }
 
 /// Belt-and-suspenders `alg=none` rejection (D-04).
@@ -2002,7 +1769,7 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
 
     use axiam_core::error::{AxiamError, AxiamResult};
     use axiam_core::models::federation::{
-        CreateFederationConfig, FederationConfig, UpdateFederationConfig,
+        CreateFederationConfig, CreateFederationLink, FederationConfig, UpdateFederationConfig,
     };
     use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
     use axiam_core::repository::{PaginatedResult, Pagination};

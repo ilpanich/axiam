@@ -139,6 +139,8 @@ fn test_auth_config() -> AuthConfig {
         .into(),
         access_token_lifetime_secs: 900,
         jwt_issuer: "axiam-test".into(),
+        // The login hop resolves its `return_to` against the deployment origin.
+        oauth2_issuer_url: "https://spa.example.com".into(),
         // R-3: since the deployment-origin rule applies to all four federated
         // start paths (not only the cross-site two), a fixture whose SPA is on
         // a different origin than the issuer has to name it — exactly what a
@@ -815,4 +817,112 @@ async fn reauthentication_an_old_auth_time_on_an_ordinary_sign_in_is_accepted() 
     idp.mount_token(&s.nonce, Some(now_secs() - 3600), 1).await;
     let (status, body) = callback(&app, &s.state, Some(s.binding.clone())).await;
     assert_eq!(status, 200, "{body}");
+}
+
+/// S2 review B, L2: the provider authenticated the user again, and its clock is
+/// ten seconds behind. `check_fresh` allows that, so the session must also
+/// answer the `prompt=login` that sent the browser there.
+#[actix_rt::test]
+async fn reauthentication_at_a_provider_with_a_lagging_clock_answers_prompt_login() {
+    fixture!(db, org_id, tenant_id, auth, app, idp, config_id);
+    let create = test::TestRequest::post()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri("/api/v1/oauth2-clients")
+        .insert_header((
+            "Authorization",
+            format!(
+                "Bearer {}",
+                mint_token(&auth, Uuid::new_v4(), tenant_id, org_id)
+            ),
+        ))
+        .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+        .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+        .set_json(json!({
+            "name": "L2",
+            "redirect_uris": ["https://rp.example.com/cb"],
+            "grant_types": ["authorization_code"],
+            "scopes": ["openid"],
+            "authn_request_params": "honour",
+            "browser_sso": true,
+        }))
+        .to_request();
+    let resp = test::call_service(&app, create).await;
+    assert_eq!(resp.status().as_u16(), 201);
+    let client: serde_json::Value = test::read_body_json(resp).await;
+
+    let first = test::TestRequest::get()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri(&format!(
+            "/oauth2/authorize?response_type=code&client_id={}&scope=openid&state=s\
+             &redirect_uri=https://rp.example.com/cb&prompt=login&tenant_id={tenant_id}",
+            client["client_id"].as_str().unwrap()
+        ))
+        .to_request();
+    let first = test::call_service(&app, first).await;
+    let sent_to = first
+        .headers()
+        .get("Location")
+        .map(|l| l.to_str().unwrap().to_owned())
+        .unwrap_or_default();
+    assert!(sent_to.starts_with("/login?"), "{sent_to}");
+    let hop_cookie = first
+        .response()
+        .cookies_0_18()
+        .find(|c| c.name().starts_with("axiam_login_hop_"))
+        .expect("the binding cookie")
+        .into_owned();
+    let login = url::Url::parse("https://spa.example.com")
+        .unwrap()
+        .join(&sent_to)
+        .unwrap();
+    let return_to = login
+        .query_pairs()
+        .find(|(k, _)| k == "return_to")
+        .unwrap()
+        .1
+        .into_owned();
+
+    let s = start(&app, org_id, tenant_id, &config_id, None, true).await;
+    idp.mount_token(&s.nonce, Some(now_secs() - 10), 1).await;
+    let signed_in = test::TestRequest::post()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri("/api/v1/auth/federation/oidc/callback")
+        .cookie_0_18(s.binding.clone())
+        .set_json(json!({ "state": s.state, "code": "mock-authorization-code" }))
+        .to_request();
+    let signed_in = test::call_service(&app, signed_in).await;
+    assert_eq!(signed_in.status().as_u16(), 200);
+    let session = signed_in
+        .response()
+        .cookies_0_18()
+        .find(|c| c.name() == "axiam_op_session")
+        .expect("the OP session cookie")
+        .into_owned();
+
+    let back = test::TestRequest::get()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri(&return_to)
+        .cookie_0_18(session)
+        .cookie_0_18(hop_cookie)
+        .to_request();
+    let back = test::call_service(&app, back).await;
+    let location = back
+        .headers()
+        .get("Location")
+        .map(|l| l.to_str().unwrap().to_owned())
+        .unwrap_or_default();
+    assert!(
+        location.starts_with("https://rp.example.com/cb?code="),
+        "{location}"
+    );
+
+    // Dated no earlier than the sign-in began, and no later than now.
+    let mut result = db
+        .query("SELECT VALUE authenticated_at FROM session")
+        .await
+        .unwrap();
+    let dated: Vec<chrono::DateTime<chrono::Utc>> = result.take(0).unwrap();
+    assert_eq!(dated.len(), 1);
+    let age = chrono::Utc::now() - dated[0];
+    assert!(age >= chrono::Duration::zero() && age < chrono::Duration::seconds(10));
 }

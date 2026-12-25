@@ -676,11 +676,14 @@ pub(crate) fn require_browser_binding(
 /// the provider's instant as the callback bounded it
 /// ([`super::federation::verified_upstream_auth_time`]). The rule, and why an
 /// absent instant passes, is [`axiam_federation::reauth::check_fresh`].
+///
+/// Answers the instant to date the session with, which is not the provider's
+/// when its clock is behind ([`axiam_federation::reauth::dated`]).
 pub(crate) fn require_fresh_upstream(
     config: &FederationConfig,
     reauthenticate_after: Option<chrono::DateTime<chrono::Utc>>,
     upstream_auth_time: Option<chrono::DateTime<chrono::Utc>>,
-) -> Result<(), AxiamApiError> {
+) -> Result<Option<chrono::DateTime<chrono::Utc>>, AxiamApiError> {
     if reauthenticate_after.is_some() && upstream_auth_time.is_none() {
         // The documented residual: nothing to compare. Logged so an operator
         // can see which providers re-authenticate on request alone.
@@ -707,7 +710,11 @@ pub(crate) fn require_fresh_upstream(
                     .into(),
             })
         },
-    )
+    )?;
+    Ok(axiam_federation::reauth::dated(
+        reauthenticate_after,
+        upstream_auth_time,
+    ))
 }
 
 /// Mint a handoff code and `303` the browser back into the SPA with it.
@@ -1114,7 +1121,7 @@ pub async fn oauth2_callback_public<C: Connection + Clone>(
         )
         .await
         .map_err(AxiamError::from)?;
-    require_fresh_upstream(
+    let upstream_auth_time = require_fresh_upstream(
         &resolved.config,
         login_state.reauthenticate_after,
         result.upstream_auth_time,
@@ -1136,7 +1143,7 @@ pub async fn oauth2_callback_public<C: Connection + Clone>(
         // A plain OAuth2 provider issues no ID token and therefore asserts no
         // authentication instant; the fallback is this moment, which is when
         // AXIAM verified the provider's answer.
-        result.upstream_auth_time,
+        upstream_auth_time,
     )
     .await
 }
@@ -1237,7 +1244,7 @@ pub async fn oidc_form_callback_public<C: Connection + Clone>(
     let upstream_auth_time =
         super::federation::verified_upstream_auth_time(&resolved.config, result.upstream_auth_time);
     // #838 — refused before a handoff code exists.
-    require_fresh_upstream(
+    let upstream_auth_time = require_fresh_upstream(
         &resolved.config,
         login_state.reauthenticate_after,
         upstream_auth_time,
@@ -1378,7 +1385,7 @@ pub async fn saml_acs_form_public<C: Connection + Clone>(
         callback_result.upstream_auth_time,
     );
     // #838 — `ForceAuthn` was asked for; refused before a handoff code exists.
-    require_fresh_upstream(
+    let upstream_auth_time = require_fresh_upstream(
         &resolved.config,
         login_state.reauthenticate_after,
         upstream_auth_time,

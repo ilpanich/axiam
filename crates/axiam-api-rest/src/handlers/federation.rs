@@ -3025,7 +3025,7 @@ pub async fn oidc_callback_public<C: Connection + Clone>(
         verified_upstream_auth_time(&resolved.config, callback_result.upstream_auth_time);
     // #838 — a re-authentication hop must not be answered by an upstream
     // session older than the sign-in itself.
-    require_fresh_upstream(
+    let callback_upstream_auth_time = require_fresh_upstream(
         &resolved.config,
         login_state.reauthenticate_after,
         callback_upstream_auth_time,
@@ -3275,7 +3275,7 @@ pub async fn saml_acs_public<C: Connection + Clone>(
     let callback_upstream_auth_time =
         verified_upstream_auth_time(&resolved.config, callback_result.upstream_auth_time);
     // #838 — `ForceAuthn` was asked for; `AuthnInstant` must show it happened.
-    require_fresh_upstream(
+    let callback_upstream_auth_time = require_fresh_upstream(
         &resolved.config,
         login_state.reauthenticate_after,
         callback_upstream_auth_time,

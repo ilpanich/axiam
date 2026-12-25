@@ -383,11 +383,17 @@ browser keeps at most ten of these cookies; an eleventh removes the oldest, and
 the sign-in that one belonged to is answered `login_required`.
 
 What a user can run into: `login_required` after a sign-in page was left open for
-more than ten minutes, after the cookie was blocked or deleted, when a
-federated provider's clock is behind AXIAM's by more than the sign-in took, and,
+more than ten minutes, after the cookie was blocked or deleted, and,
 once, for a sign-in that was under way while the server was upgraded to this
 version. Starting again from the relying party is the way out of the first and
 the last.
+
+Clocks matter here. A re-authentication at a federated provider whose clock is up
+to 60 seconds behind is dated at the moment AXIAM sent the user there, so it
+counts; a provider further behind is refused as before. AXIAM's own nodes are
+compared without any tolerance: if the node that signs the user in is behind the
+node that recorded the request by more than the sign-in took, the answer is
+`login_required`. Run NTP on every node.
 
 ---
 

@@ -116,9 +116,38 @@ pub fn check_fresh(
     Ok(())
 }
 
+/// The instant to record for a sign-in that [`check_fresh`] accepted.
+///
+/// A re-authentication happened after the sign-in was started, whatever the
+/// provider's clock says within the leeway. Recorded as the provider stated it,
+/// an instant a few seconds behind would predate the authorization request the
+/// user signed in for, which would then never be satisfied. So it is not dated
+/// before `not_before`, and no later than what is known.
+#[must_use]
+pub fn dated(
+    not_before: Option<DateTime<Utc>>,
+    upstream_auth_time: Option<DateTime<Utc>>,
+) -> Option<DateTime<Utc>> {
+    match (not_before, upstream_auth_time) {
+        (Some(not_before), Some(upstream)) => Some(upstream.max(not_before)),
+        (_, upstream) => upstream,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reauthentication_is_dated_no_earlier_than_its_start() {
+        let start = Utc::now();
+        let (behind, after) = (start - Duration::seconds(10), start + Duration::seconds(5));
+        assert_eq!(dated(Some(start), Some(behind)), Some(start));
+        assert_eq!(dated(Some(start), Some(after)), Some(after));
+        // Nothing stated, and an ordinary sign-in: as before.
+        assert_eq!(dated(Some(start), None), None);
+        assert_eq!(dated(None, Some(behind)), Some(behind));
+    }
 
     const OIDC_KINDS: [ProviderKind; 4] = [
         ProviderKind::Google,

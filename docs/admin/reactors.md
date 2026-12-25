@@ -98,8 +98,12 @@ grant, the external token exchange and a directory sign-in. There both events
 are asked, `user.pre_create` first and `login.post_auth` second, **before
 anything is written**. A veto, a `fail_closed` timeout, or an answer the path
 cannot apply refuses the sign-in as every reactor-refused sign-in is, and leaves
-no account, link or group membership. Each event is asked once; a later sign-in
-to the account asks only `login.post_auth`. Points to plan for:
+no account, link or group membership. Each event is asked once, except that a
+federated sign-in asks `user.pre_create` again, with another `username`, when
+the name turns out to be taken only when the account is written; so an
+interceptor that opens a ticket per question must recognise the account by its
+address. A later sign-in to the account asks only `login.post_auth`. Points to
+plan for:
 
 - A `user.pre_create` interceptor registered for the admin API now also sees
   these accounts, and a `fail_closed` one that is down stops first sign-ins.

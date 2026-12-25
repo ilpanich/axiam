@@ -193,7 +193,7 @@ describe("GroupDetailPage", () => {
     );
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByText(/Unassign Role/)).toBeInTheDocument();
-    await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Unassign" }));
     await waitFor(() =>
       expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/roles/r1/groups/g1", {})
     );
@@ -229,7 +229,7 @@ describe("GroupDetailPage", () => {
       await screen.findByRole("button", { name: "Unassign role Deploy" })
     );
     const dialog = screen.getByRole("dialog");
-    await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Unassign" }));
     await waitFor(() =>
       expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/roles/r1/groups/g1", {
         params: { resource_id: "res1" },
@@ -490,7 +490,7 @@ describe("GroupDetailPage — one role on several scopes (RS-1)", () => {
     );
     const dialog = screen.getByRole("dialog");
     expect(dialog).toHaveTextContent(/other assignments of this role are left alone/);
-    await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Unassign" }));
     await waitFor(() =>
       expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/roles/r1/groups/g1", {
         params: { resource_id: "res2" },

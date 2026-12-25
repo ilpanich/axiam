@@ -642,6 +642,7 @@ export function GroupDetailPage() {
               )}`
             : ""
         }
+        confirmLabel="Unassign"
         isLoading={unassignRoleMutation.isPending}
       />
     </div>

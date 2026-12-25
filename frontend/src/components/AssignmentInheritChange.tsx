@@ -123,9 +123,11 @@ export function InheritChangeDialog({
   const description = next
     ? `Make the assignment of "${target.roleName}" to ${who} under "${resourceName}" and all its descendants again? ` +
       `The role is unassigned and assigned again with inherit: true; between the two calls the ${target.kind} does not hold it there. ` +
+      `If the role denies, the deny is lifted between the two calls. ` +
       `An allow now reaches the whole subtree, and so does a deny.`
     : `Make the assignment of "${target.roleName}" to ${who} apply at "${resourceName}" only, and at none of its descendants? ` +
       `The role is unassigned and assigned again with inherit: false; between the two calls the ${target.kind} does not hold it there. ` +
+      `If the role denies, the deny is lifted between the two calls. ` +
       `On an allow this narrows access; on a deny it re-opens the descendants the deny used to close.`;
 
   return (

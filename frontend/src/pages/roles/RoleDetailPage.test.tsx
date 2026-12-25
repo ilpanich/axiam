@@ -1199,6 +1199,7 @@ describe("RoleDetailPage — inherit (S-10b)", () => {
     const dialog = screen.getByRole("dialog");
     expect(dialog).toHaveTextContent(/between the two calls the user does not hold it/);
     expect(dialog).toHaveTextContent(/on a deny it re-opens the descendants/);
+    expect(dialog).toHaveTextContent(/If the role denies, the deny is lifted between the two calls/);
     await userEvent.click(within(dialog).getByRole("button", { name: "Apply here only" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(apiMock.delete).toHaveBeenCalledWith(`${URLS.users}/u1`, {
@@ -1224,6 +1225,9 @@ describe("RoleDetailPage — inherit (S-10b)", () => {
     await userEvent.click(screen.getByRole("button", { name: "groups" }));
     await userEvent.click(
       screen.getByRole("button", { name: "Extend Admins's Editor assignment to the descendants of Reports" })
+    );
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      /If the role denies, the deny is lifted between the two calls/
     );
     await userEvent.click(
       within(screen.getByRole("dialog")).getByRole("button", { name: "Include descendants" })

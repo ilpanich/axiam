@@ -43,9 +43,8 @@ use crate::users::{
     ScimListQuery, ScimListResponse, ScimMeta, clamp_count, location_url, start_index_to_offset,
 };
 
-/// Cap on the members embedded in an answer — mirrors
-/// `users.rs::EXTERNAL_ID_SCAN_CAP` for the same "documented limitation, not
-/// silent truncation" reason. Only ever for answers: what a write removes is
+/// Cap on the members embedded in an answer, a documented limitation
+/// (`docs/api/scim-provisioning.md`). Only ever for answers: what a write removes is
 /// worked out from [`GroupRepository::get_member_ids`] (SCIM-1000). A group
 /// with more members than this shows only the first [`MEMBER_EMBED_CAP`] (by creation order) in the `members` array; SCIM's
 /// own answer to this (`excludedAttributes=members` + a separate
@@ -210,66 +209,29 @@ pub async fn list<C: Connection + Clone>(
     let offset = start_index_to_offset(query.start_index);
     let limit = clamp_count(query.count);
 
-    let groups: Vec<Group> = match query.filter {
-        None => {
-            let result = state
-                .group_repo
-                .list(
-                    user.tenant_id(),
-                    Pagination {
-                        offset,
-                        limit,
-                        search: None,
-                    },
-                )
-                .await?;
-            let mut resources = Vec::with_capacity(result.items.len());
-            for g in &result.items {
-                let members = scim_members(&state, user.tenant_id(), g.id).await?;
-                resources.push(ScimGroup::build(g, members, &http_req));
-            }
-            return Ok(HttpResponse::Ok().json(ScimListResponse::new(
-                resources,
-                result.total,
-                start_index,
-            )));
-        }
+    let paging = Pagination {
+        offset,
+        limit,
+        search: None,
+    };
+    let result = match query.filter {
+        None => state.group_repo.list(user.tenant_id(), paging).await?,
         Some(raw) => {
             // Groups only support `externalId eq` (B4: `userName eq` is a
             // User-only attribute).
             let filter = crate::filter::parse_eq_filter(&raw, &["externalid"])?;
-            let all = state
+            state
                 .group_repo
-                .list(
-                    user.tenant_id(),
-                    Pagination {
-                        offset: 0,
-                        limit: MEMBER_EMBED_CAP,
-                        search: None,
-                    },
-                )
-                .await?;
-            all.items
-                .into_iter()
-                .filter(|g| {
-                    scim_metadata::get_str(&g.metadata, "externalId").as_deref()
-                        == Some(filter.value.as_str())
-                })
-                .collect()
+                .list_by_external_id(user.tenant_id(), &filter.value, paging)
+                .await?
         }
     };
-
-    let total = groups.len() as u64;
-    let mut resources = Vec::new();
-    for g in groups
-        .into_iter()
-        .skip(offset as usize)
-        .take(limit as usize)
-    {
+    let mut resources = Vec::with_capacity(result.items.len());
+    for g in &result.items {
         let members = scim_members(&state, user.tenant_id(), g.id).await?;
-        resources.push(ScimGroup::build(&g, members, &http_req));
+        resources.push(ScimGroup::build(g, members, &http_req));
     }
-    Ok(HttpResponse::Ok().json(ScimListResponse::new(resources, total, start_index)))
+    Ok(HttpResponse::Ok().json(ScimListResponse::new(resources, result.total, start_index)))
 }
 
 /// `GET /scim/v2/Groups/{id}`

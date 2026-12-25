@@ -311,6 +311,68 @@ impl<C: Connection> SurrealGroupRepository<C> {
     }
 }
 
+/// `externalId eq` over the column SCIM keeps it in (`SCIM_METADATA_KEY`),
+/// served by the v135 index on it.
+const EXTERNAL_ID_FILTER: &str = " AND metadata.scim.externalId = $external_id";
+
+impl<C: Connection> SurrealGroupRepository<C> {
+    /// One page of the tenant's rows that also match `filter`, a fragment that
+    /// may use `$search` and `$external_id`, with the count of all of them.
+    async fn list_matching(
+        &self,
+        tenant_id: Uuid,
+        filter: &str,
+        external_id: &str,
+        pagination: Pagination,
+    ) -> AxiamResult<PaginatedResult<Group>> {
+        let tenant_id_str = tenant_id.to_string();
+
+        // `filter` is applied to both queries below, so the total counts
+        // matches rather than rows.
+        let search_term = search_bind(&pagination);
+
+        let mut count_result = self
+            .db
+            .current()
+            .query(format!(
+                "SELECT count() AS total FROM group \
+                 WHERE tenant_id = $tenant_id{filter} GROUP ALL"
+            ))
+            .bind(("tenant_id", tenant_id_str.clone()))
+            .bind(("search", search_term.clone()))
+            .bind(("external_id", external_id.to_owned()))
+            .await
+            .map_err(DbError::from)?;
+        let count_rows: Vec<CountRow> = count_result.take(0).map_err(DbError::from)?;
+
+        let mut result = self
+            .db
+            .current()
+            .query(format!(
+                "SELECT meta::id(id) AS record_id, * FROM group \
+                 WHERE tenant_id = $tenant_id{filter} \
+                 ORDER BY created_at ASC \
+                 LIMIT $limit START $offset"
+            ))
+            .bind(("tenant_id", tenant_id_str))
+            .bind(("search", search_term))
+            .bind(("external_id", external_id.to_owned()))
+            .bind(("limit", pagination.limit))
+            .bind(("offset", pagination.offset))
+            .await
+            .map_err(DbError::from)?;
+
+        let rows: Vec<GroupRowWithId> = result.take(0).map_err(DbError::from)?;
+
+        let items = rows
+            .into_iter()
+            .map(|row| row.try_into_group())
+            .collect::<Result<Vec<_>, DbError>>()?;
+
+        Ok(paginate(items, count_rows, &pagination))
+    }
+}
+
 impl<C: Connection> GroupRepository for SurrealGroupRepository<C> {
     async fn create(&self, input: CreateGroup) -> AxiamResult<Group> {
         let id = new_id();
@@ -509,53 +571,20 @@ impl<C: Connection> GroupRepository for SurrealGroupRepository<C> {
         tenant_id: Uuid,
         pagination: Pagination,
     ) -> AxiamResult<PaginatedResult<Group>> {
-        let tenant_id_str = tenant_id.to_string();
-
-        // Free-text filter, applied to BOTH queries below so the
-        // total counts matches rather than rows — a pager whose page
-        // count belongs to a different result set than the page it
-        // shows is worse than no pager. Empty when unsearched, so an
-        // unfiltered list runs exactly the query it always ran.
+        // Free-text filter. Empty when unsearched, so an unfiltered list runs
+        // exactly the query it always ran.
         let search = search_filter(&pagination, &["name", "description"]);
-        let search_term = search_bind(&pagination);
+        self.list_matching(tenant_id, &search, "", pagination).await
+    }
 
-        let mut count_result = self
-            .db
-            .current()
-            .query(format!(
-                "SELECT count() AS total FROM group \
-                 WHERE tenant_id = $tenant_id{search} GROUP ALL"
-            ))
-            .bind(("tenant_id", tenant_id_str.clone()))
-            .bind(("search", search_term.clone()))
+    async fn list_by_external_id(
+        &self,
+        tenant_id: Uuid,
+        external_id: &str,
+        pagination: Pagination,
+    ) -> AxiamResult<PaginatedResult<Group>> {
+        self.list_matching(tenant_id, EXTERNAL_ID_FILTER, external_id, pagination)
             .await
-            .map_err(DbError::from)?;
-        let count_rows: Vec<CountRow> = count_result.take(0).map_err(DbError::from)?;
-
-        let mut result = self
-            .db
-            .current()
-            .query(format!(
-                "SELECT meta::id(id) AS record_id, * FROM group \
-                 WHERE tenant_id = $tenant_id{search} \
-                 ORDER BY created_at ASC \
-                 LIMIT $limit START $offset"
-            ))
-            .bind(("tenant_id", tenant_id_str))
-            .bind(("search", search_term))
-            .bind(("limit", pagination.limit))
-            .bind(("offset", pagination.offset))
-            .await
-            .map_err(DbError::from)?;
-
-        let rows: Vec<GroupRowWithId> = result.take(0).map_err(DbError::from)?;
-
-        let items = rows
-            .into_iter()
-            .map(|row| row.try_into_group())
-            .collect::<Result<Vec<_>, DbError>>()?;
-
-        Ok(paginate(items, count_rows, &pagination))
     }
 
     async fn add_member(&self, tenant_id: Uuid, user_id: Uuid, group_id: Uuid) -> AxiamResult<()> {

@@ -421,6 +421,23 @@ pub trait UserRepository: Send + Sync {
         pagination: Pagination,
     ) -> impl Future<Output = AxiamResult<PaginatedResult<User>>> + Send;
 
+    /// The users of a tenant whose SCIM `externalId` is `external_id`, exactly
+    /// and whole, in the order of [`Self::list`]. Nothing keeps the value
+    /// unique, so there may be several. Defaulted to a refusal, so a test double
+    /// cannot pass "none" off as the answer.
+    fn list_by_external_id(
+        &self,
+        _tenant_id: Uuid,
+        _external_id: &str,
+        _pagination: Pagination,
+    ) -> impl Future<Output = AxiamResult<PaginatedResult<User>>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "list_by_external_id is not implemented by this repository".into(),
+            ))
+        }
+    }
+
     /// Atomically increment the failed-login counter (SEC-032).
     ///
     /// Avoids read-modify-write TOCTOU by delegating the increment to the DB
@@ -1928,6 +1945,23 @@ pub trait GroupRepository: Send + Sync {
         tenant_id: Uuid,
         pagination: Pagination,
     ) -> impl Future<Output = AxiamResult<PaginatedResult<Group>>> + Send;
+
+    /// The groups of a tenant whose SCIM `externalId` is `external_id`, exactly
+    /// and whole, in the order of [`Self::list`]. Nothing keeps the value
+    /// unique, so there may be several. Defaulted to a refusal, so a test double
+    /// cannot pass "none" off as the answer.
+    fn list_by_external_id(
+        &self,
+        _tenant_id: Uuid,
+        _external_id: &str,
+        _pagination: Pagination,
+    ) -> impl Future<Output = AxiamResult<PaginatedResult<Group>>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "list_by_external_id is not implemented by this repository".into(),
+            ))
+        }
+    }
 
     /// Add a user to a group (creates a `member_of` edge).
     fn add_member(

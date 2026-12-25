@@ -132,15 +132,15 @@ adds 999 others: one read of the group's member ids, one `DELETE` statement per
 the size of the group. If that fails half way the answer is an error, and
 sending the same request again finishes it.
 
-### Reads show at most 1,000
+### A group shows at most 1,000 members
 
-These answers are cut without saying so; none of them affects what a write does:
+The `members` array of a group, in every answer that carries one, holds the
+first 1,000 members by creation date, without saying that there are more. It does
+not affect what a write does.
 
-- the `members` array of a group, in every answer that carries one, holds the
-  first 1,000 members by creation date;
-- `filter=externalId eq "…"` on `/Users` and `/Groups` searches the first 1,000
-  users or groups of the tenant. `userName eq` is an indexed lookup and always
-  complete, and so is paging without a filter.
+`filter=externalId eq "…"` on `/Users` and `/Groups` searches the whole tenant, for
+exactly that value. AXIAM does not keep `externalId` unique: when two entries hold
+the same one, both are returned, and `totalResults` counts both.
 
 ## Authentication and tenant scoping
 

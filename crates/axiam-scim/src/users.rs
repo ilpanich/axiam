@@ -423,14 +423,6 @@ pub struct ScimListQuery {
     pub count: Option<u64>,
 }
 
-/// Full-tenant scan cap for the `externalId eq` filter (B4's filtering
-/// subset has no indexed lookup for it — only `userName` has a dedicated
-/// repository method). Documented limitation, not a silent truncation: a
-/// tenant with more users than this returns a filtered result computed over
-/// only the first [`EXTERNAL_ID_SCAN_CAP`] (by `created_at`), which is the
-/// same trade-off `axiam-api-rest`'s own admin-UI search boxes make today.
-const EXTERNAL_ID_SCAN_CAP: u64 = 1000;
-
 pub(crate) fn start_index_to_offset(start_index: Option<u64>) -> u64 {
     start_index.unwrap_or(1).max(1) - 1
 }
@@ -481,33 +473,24 @@ pub async fn list<C: Connection + Clone>(
             Ok(HttpResponse::Ok().json(ScimListResponse::new(resources, total, start_index)))
         }
         "externalid" => {
-            let all = state
+            let result = state
                 .user_repo
-                .list(
+                .list_by_external_id(
                     user.tenant_id(),
+                    &filter.value,
                     Pagination {
-                        offset: 0,
-                        limit: EXTERNAL_ID_SCAN_CAP,
+                        offset,
+                        limit,
                         search: None,
                     },
                 )
                 .await?;
-            let matched: Vec<&User> = all
+            let page: Vec<ScimUser> = result
                 .items
                 .iter()
-                .filter(|u| {
-                    scim_metadata::get_str(&u.metadata, "externalId").as_deref()
-                        == Some(filter.value.as_str())
-                })
-                .collect();
-            let total = matched.len() as u64;
-            let page: Vec<ScimUser> = matched
-                .into_iter()
-                .skip(offset as usize)
-                .take(limit as usize)
                 .map(|u| ScimUser::from_user(u, &http_req))
                 .collect();
-            Ok(HttpResponse::Ok().json(ScimListResponse::new(page, total, start_index)))
+            Ok(HttpResponse::Ok().json(ScimListResponse::new(page, result.total, start_index)))
         }
         // parse_eq_filter already rejects anything not in the allow-list.
         _ => unreachable!("parse_eq_filter enforces the allowed-attribute list"),

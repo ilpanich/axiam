@@ -762,6 +762,93 @@ pub(crate) fn user_in_tenant_from_rows(
     row.into_user(id)
 }
 
+/// `externalId eq` over the column SCIM keeps it in (`SCIM_METADATA_KEY`),
+/// served by the v135 index on it.
+const EXTERNAL_ID_FILTER: &str = " AND metadata.scim.externalId = $external_id";
+
+impl<C: Connection> SurrealUserRepository<C> {
+    /// One page of the tenant's rows that also match `filter`, a fragment that
+    /// may use `$search` and `$external_id`, with the count of all of them.
+    async fn list_matching(
+        &self,
+        tenant_id: Uuid,
+        filter: &str,
+        external_id: &str,
+        pagination: Pagination,
+    ) -> AxiamResult<PaginatedResult<User>> {
+        let tenant_id_str = tenant_id.to_string();
+
+        // `filter` is applied to BOTH queries below so the total counts matches
+        // rather than rows — a pager whose page count belongs to a different
+        // result set than the page it shows is worse than no pager.
+        let search_term = search_bind(&pagination);
+
+        // `status != 'Deleted'` here and in the page query below, and the two
+        // MUST agree: a count that includes tombstones with a page that excludes
+        // them gives the admin UI a total it can never fill, so the last page
+        // renders empty and the pagination controls promise rows that do not
+        // exist. See `UserStatus::Deleted` for why the rows stay at all.
+        let mut count_result = self
+            .db
+            .current()
+            .query(format!(
+                "SELECT count() AS total FROM user \
+                 WHERE tenant_id = $tenant_id AND status != 'Deleted'{filter} GROUP ALL"
+            ))
+            .bind(("tenant_id", tenant_id_str.clone()))
+            .bind(("search", search_term.clone()))
+            .bind(("external_id", external_id.to_owned()))
+            .await
+            .map_err(DbError::from)?;
+        let count_rows: Vec<CountRow> = count_result.take(0).map_err(DbError::from)?;
+        let total = count_rows.first().map(|r| r.total).unwrap_or(0);
+
+        let mut result = self
+            .db
+            .current()
+            .query(format!(
+                // SEC-043: explicit column projection — mfa_secret and
+                // totp_last_used_step are intentionally excluded so they are
+                // never hydrated into list responses.
+                "SELECT meta::id(id) AS record_id, \
+                        tenant_id, username, email, password_hash, status, \
+                        mfa_enabled, \
+                        failed_login_attempts, last_failed_login_at, \
+                        locked_until, email_verified_at, \
+                        deletion_pending, scheduled_purge_at, \
+                        phone_number, phone_number_verified_at, address, \
+                        directory_external_id, credential_changed_at, credential_version, \
+                        federation_provisioned_at, \
+                        metadata, created_at, updated_at \
+                 FROM user \
+                 WHERE tenant_id = $tenant_id AND status != 'Deleted'{filter} \
+                 ORDER BY created_at ASC \
+                 LIMIT $limit START $offset"
+            ))
+            .bind(("tenant_id", tenant_id_str))
+            .bind(("search", search_term))
+            .bind(("external_id", external_id.to_owned()))
+            .bind(("limit", pagination.limit))
+            .bind(("offset", pagination.offset))
+            .await
+            .map_err(DbError::from)?;
+
+        let rows: Vec<UserRowWithId> = result.take(0).map_err(DbError::from)?;
+
+        let items = rows
+            .into_iter()
+            .map(|row| row.try_into_user())
+            .collect::<Result<Vec<_>, DbError>>()?;
+
+        Ok(PaginatedResult {
+            items,
+            total,
+            offset: pagination.offset,
+            limit: pagination.limit,
+        })
+    }
+}
+
 impl<C: Connection> UserRepository for SurrealUserRepository<C> {
     async fn create(&self, input: CreateUser) -> AxiamResult<User> {
         self.create_with_id(new_id(), input).await
@@ -2423,77 +2510,20 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
         tenant_id: Uuid,
         pagination: Pagination,
     ) -> AxiamResult<PaginatedResult<User>> {
-        let tenant_id_str = tenant_id.to_string();
-
-        // Free-text filter, applied to BOTH queries below so the total counts
-        // matches rather than rows — a pager whose page count belongs to a
-        // different result set than the page it shows is worse than no pager.
-        // Empty when unsearched, so an unfiltered list runs exactly the query
-        // it always ran.
+        // Free-text filter. Empty when unsearched, so an unfiltered list runs
+        // exactly the query it always ran.
         let search = search_filter(&pagination, &["username", "email"]);
-        let search_term = search_bind(&pagination);
+        self.list_matching(tenant_id, &search, "", pagination).await
+    }
 
-        // `status != 'Deleted'` here and in the page query below, and the two
-        // MUST agree: a count that includes tombstones with a page that excludes
-        // them gives the admin UI a total it can never fill, so the last page
-        // renders empty and the pagination controls promise rows that do not
-        // exist. See `UserStatus::Deleted` for why the rows stay at all.
-        let mut count_result = self
-            .db
-            .current()
-            .query(format!(
-                "SELECT count() AS total FROM user \
-                 WHERE tenant_id = $tenant_id AND status != 'Deleted'{search} GROUP ALL"
-            ))
-            .bind(("tenant_id", tenant_id_str.clone()))
-            .bind(("search", search_term.clone()))
+    async fn list_by_external_id(
+        &self,
+        tenant_id: Uuid,
+        external_id: &str,
+        pagination: Pagination,
+    ) -> AxiamResult<PaginatedResult<User>> {
+        self.list_matching(tenant_id, EXTERNAL_ID_FILTER, external_id, pagination)
             .await
-            .map_err(DbError::from)?;
-        let count_rows: Vec<CountRow> = count_result.take(0).map_err(DbError::from)?;
-        let total = count_rows.first().map(|r| r.total).unwrap_or(0);
-
-        let mut result = self
-            .db
-            .current()
-            .query(format!(
-                // SEC-043: explicit column projection — mfa_secret and
-                // totp_last_used_step are intentionally excluded so they are
-                // never hydrated into list responses.
-                "SELECT meta::id(id) AS record_id, \
-                        tenant_id, username, email, password_hash, status, \
-                        mfa_enabled, \
-                        failed_login_attempts, last_failed_login_at, \
-                        locked_until, email_verified_at, \
-                        deletion_pending, scheduled_purge_at, \
-                        phone_number, phone_number_verified_at, address, \
-                        directory_external_id, credential_changed_at, credential_version, \
-                        federation_provisioned_at, \
-                        metadata, created_at, updated_at \
-                 FROM user \
-                 WHERE tenant_id = $tenant_id AND status != 'Deleted'{search} \
-                 ORDER BY created_at ASC \
-                 LIMIT $limit START $offset"
-            ))
-            .bind(("tenant_id", tenant_id_str))
-            .bind(("search", search_term))
-            .bind(("limit", pagination.limit))
-            .bind(("offset", pagination.offset))
-            .await
-            .map_err(DbError::from)?;
-
-        let rows: Vec<UserRowWithId> = result.take(0).map_err(DbError::from)?;
-
-        let items = rows
-            .into_iter()
-            .map(|row| row.try_into_user())
-            .collect::<Result<Vec<_>, DbError>>()?;
-
-        Ok(PaginatedResult {
-            items,
-            total,
-            offset: pagination.offset,
-            limit: pagination.limit,
-        })
     }
 
     async fn increment_failed_logins(

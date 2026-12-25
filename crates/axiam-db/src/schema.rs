@@ -703,6 +703,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "directory_withdrawn_at",
         sql: SCHEMA_V134,
     },
+    Migration {
+        version: 135,
+        name: "scim_external_id_index",
+        sql: SCHEMA_V135,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -6466,9 +6471,29 @@ const SCHEMA_V134: &str = "\
 DEFINE FIELD IF NOT EXISTS directory_withdrawn_at ON TABLE user TYPE option<datetime>;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v135 — an index for the SCIM `externalId eq` filter (SCIM-SEARCH)
+// -----------------------------------------------------------------------
+//
+// Additive DDL only: two indexes over a value both tables already hold. Not
+// UNIQUE: nothing ever kept the value unique, so old data may hold it twice.
+const SCHEMA_V135: &str = "\
+DEFINE INDEX IF NOT EXISTS idx_user_tenant_scim_external_id ON TABLE user \
+    FIELDS tenant_id, metadata.scim.externalId;
+DEFINE INDEX IF NOT EXISTS idx_group_tenant_scim_external_id ON TABLE group \
+    FIELDS tenant_id, metadata.scim.externalId;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SCIM-SEARCH — v135 adds two indexes, neither of them unique.
+    #[test]
+    fn v135_is_additive() {
+        assert!(is_additive(SCHEMA_V135));
+        assert!(!SCHEMA_V135.contains("UNIQUE"));
+    }
 
     /// S2 review N4 — v134 adds one optional field and touches nothing else.
     #[test]
@@ -8988,8 +9013,9 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&134),
-            "v134 is the newest migration (S2 review N4: the optional \
+            Some(&135),
+            "v135 is the newest migration (SCIM-SEARCH: two indexes, additive); \
+             v134 was (S2 review N4: the optional \
              `user.directory_withdrawn_at`, additive); v133 was (H-009: the `oauth2_login_hop` table, additive); \
              v132 was (H-137: it writes `user.federation_provisioned_at` \
              on accounts older than v128, no other column); \

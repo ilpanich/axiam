@@ -157,3 +157,45 @@ async fn rate_limit_bucket_sweep_selection_is_index_satisfied() {
         "rate_limit_bucket sweep selection",
     );
 }
+
+// ---------------------------------------------------------------------------
+// SCIM-SEARCH: `externalId eq` on users and groups
+// ---------------------------------------------------------------------------
+
+/// The filters of `list_by_external_id` in the user and the group repository.
+#[tokio::test]
+async fn external_id_searches_are_index_satisfied() {
+    let db = fresh_db().await;
+    for (table, status, index) in [
+        (
+            "user",
+            " status != 'Deleted' AND",
+            "idx_user_tenant_scim_external_id",
+        ),
+        ("group", "", "idx_group_tenant_scim_external_id"),
+    ] {
+        for (select, rest) in [
+            ("count() AS total", "GROUP ALL"),
+            ("*", "ORDER BY created_at ASC LIMIT 100 START 0"),
+        ] {
+            let mut res = db
+                .query(format!(
+                    "SELECT {select} FROM {table} WHERE tenant_id = $tenant_id AND{status} \
+                     metadata.scim.externalId = $external_id {rest} EXPLAIN"
+                ))
+                .bind(("tenant_id", uuid::Uuid::new_v4().to_string()))
+                .bind(("external_id", "ext".to_string()))
+                .await
+                .unwrap();
+            let plan: Vec<Json> = res.take(0).unwrap();
+            let what = format!("{table} externalId search");
+            assert_no_table_scan(&plan, &what);
+            // A count one index answers whole is shown without its name; without
+            // that index the plan is an `IndexScan` and a `Filter`.
+            if operators(&plan).iter().any(|o| o == "IndexCountScan") {
+                continue;
+            }
+            assert_uses_index(&plan, index, &what);
+        }
+    }
+}

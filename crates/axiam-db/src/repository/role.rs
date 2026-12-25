@@ -806,6 +806,7 @@ impl<C: Connection> SurrealRoleRepository<C> {
     }
 
     /// [`RoleRepository::unassign_from_service_account`], claiming `claim`.
+    /// Answers whether an assignment was removed.
     ///
     /// # Errors
     ///
@@ -817,7 +818,7 @@ impl<C: Connection> SurrealRoleRepository<C> {
         role_id: Uuid,
         resource_id: Option<Uuid>,
         claim: Option<RoleClaim>,
-    ) -> AxiamResult<()> {
+    ) -> AxiamResult<bool> {
         self.unrelate_subject_from_role(
             "service_account",
             "service account",
@@ -828,7 +829,6 @@ impl<C: Connection> SurrealRoleRepository<C> {
             claim.as_ref(),
         )
         .await
-        .map(|_| ())
     }
 
     /// [`RoleRepository::assign_to_group`], claiming `claim`. Rule 2 is
@@ -859,6 +859,7 @@ impl<C: Connection> SurrealRoleRepository<C> {
     }
 
     /// [`RoleRepository::unassign_from_group`], claiming `claim`.
+    /// Answers whether an assignment was removed.
     ///
     /// # Errors
     ///
@@ -870,7 +871,7 @@ impl<C: Connection> SurrealRoleRepository<C> {
         role_id: Uuid,
         resource_id: Option<Uuid>,
         claim: Option<RoleClaim>,
-    ) -> AxiamResult<()> {
+    ) -> AxiamResult<bool> {
         self.unrelate_subject_from_role(
             "group",
             "group",
@@ -881,7 +882,6 @@ impl<C: Connection> SurrealRoleRepository<C> {
             claim.as_ref(),
         )
         .await
-        .map(|_| ())
     }
 
     /// Shared body of `get_role_user_assignments` / `get_role_group_assignments`.
@@ -1581,6 +1581,7 @@ impl<C: Connection> RoleRepository for SurrealRoleRepository<C> {
     ) -> AxiamResult<()> {
         self.unassign_from_group_claimed(tenant_id, group_id, role_id, resource_id, None)
             .await
+            .map(|_| ())
     }
 
     async fn assign_to_service_account(
@@ -1609,6 +1610,7 @@ impl<C: Connection> RoleRepository for SurrealRoleRepository<C> {
             None,
         )
         .await
+        .map(|_| ())
     }
 
     async fn get_service_account_roles(

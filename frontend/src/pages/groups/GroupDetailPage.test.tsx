@@ -10,6 +10,8 @@ vi.mock("@/lib/api", () => ({ default: apiMock }));
 
 import { GroupDetailPage } from "./GroupDetailPage";
 import { makeClient } from "@/test/renderWithProviders";
+import { setToastDispatch } from "@/hooks/useToast";
+import { ASSIGNMENT_GONE } from "@/lib/assignmentText";
 
 const group = {
   id: "g1",
@@ -197,6 +199,34 @@ describe("GroupDetailPage", () => {
     await waitFor(() =>
       expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/roles/r1/groups/g1", {})
     );
+  });
+
+  // S2-R6: somebody else removed it first. The server says 404; the page
+  // closes the question and reads the list again.
+  it("re-reads the list when the assignment is already gone", async () => {
+    let present = true;
+    const data = defaults();
+    apiMock.get.mockImplementation((url: string) =>
+      Promise.resolve(res(url === URLS.roles && !present ? [] : (data[url] ?? [])))
+    );
+    apiMock.delete.mockImplementation(() => {
+      present = false;
+      return Promise.reject({
+        response: { status: 404, data: { error: "not_found", message: "Entity not found" } },
+      });
+    });
+    const toastSpy = vi.fn();
+    setToastDispatch(toastSpy);
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Unassign role Deploy" })
+    );
+    await userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Unassign" })
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText("Deploy")).not.toBeInTheDocument());
+    expect(toastSpy).toHaveBeenCalledWith({ description: ASSIGNMENT_GONE });
   });
 
   // The panel this page's role list calls — `GET /groups/{id}/roles` — was

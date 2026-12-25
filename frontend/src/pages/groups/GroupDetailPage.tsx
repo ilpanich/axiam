@@ -34,13 +34,14 @@ import {
 } from "@/components/AssignmentInheritChange";
 import { AssignRoleDialog } from "@/components/AssignRoleDialog";
 import {
+  ASSIGNMENT_GONE,
   otherAssignmentsNote,
   unassignLabelSuffix,
 } from "@/lib/assignmentText";
 import { useIsOrganizationScope } from "@/lib/grantReach";
 import { useResourceNames } from "@/hooks/useResourceNames";
 import { useToast } from "@/hooks/useToast";
-import { getApiErrorMessage } from "@/lib/apiError";
+import { getApiErrorMessage, getApiErrorStatus } from "@/lib/apiError";
 import { SectionCard, InfoRow } from "@/components/shared";
 import { invalidateEntity } from "@/lib/queryInvalidation";
 
@@ -300,6 +301,12 @@ export function GroupDetailPage() {
       setUnassignRole(null);
     },
     onError: (err: unknown) => {
+      if (getApiErrorStatus(err) === 404) {
+        invalidateEntity(queryClient, "group-roles");
+        setUnassignRole(null);
+        toast({ description: ASSIGNMENT_GONE });
+        return;
+      }
       toast({ description: getApiErrorMessage(err), variant: "destructive" });
     },
   });

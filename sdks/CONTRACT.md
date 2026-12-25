@@ -11354,6 +11354,11 @@ was an `Update`.)*
   scopes: never more than the old and the new state together. `apply` stops there (rule 7), the
   outcome names the assignment that remains, and running it again removes it. An SDK MUST NOT
   attempt a compensating unassign of the `Create`.
+- **A `404` on an unassign.** *(Contract 1.75, draft, normative:)* `apply` treats it as removed, for
+  a `Remove` and for the first half of an `Update`: the subject no longer holds what the plan wanted
+  gone, for example because somebody else removed it since `plan`. It goes on, and does not report a
+  failure. After such a `404` an `Update` whose assign fails has no previous binding to restore.
+  `roles.unassign_from_*` called directly returns the `404` as its not-found error.
 - **`Update` keeps its 1.51 form.** One scope can hold one assignment, so changing `inherit` is
   **unassign, then assign**, and the subject holds no such assignment between the two calls.
   *(Contract 1.75, draft, normative:)* this is the **only** case in which an existing binding is
@@ -12191,8 +12196,9 @@ listed beside `bearer`. The registry does not carry it. §1's `check_access` and
    another resource is now another assignment, so the listings return **one row per assignment**: a
    subject can appear several times under a role, and a role several times under a subject, told
    apart by `resource_id`. An `unassign_from_*` removes the one assignment it names, and without a
-   `resource_id` it removes the tenant-wide one only. It answers `204` even when nothing matched, so
-   a caller that means a scoped assignment MUST name its resource.)* *(Contract 1.75, draft:)* for the
+   `resource_id` it removes the tenant-wide one only. It answers `404 not_found`, and removes
+   nothing, when the subject does not hold the role on that scope; through 1.74 it answered `204`.
+   A caller that means a scoped assignment MUST name its resource.)* *(Contract 1.75, draft:)* for the
    same reason a manifest may not name one subject or role in two specs (§27.6.1 item 4).
 
 ### §27.14 Cross-SDK conformance review (contract 1.52)

@@ -26,7 +26,7 @@ import {
 import { resourceService } from "@/services/resources";
 import { scopeService } from "@/services/scopes";
 import { useToast } from "@/hooks/useToast";
-import { getApiErrorMessage } from "@/lib/apiError";
+import { getApiErrorMessage, getApiErrorStatus } from "@/lib/apiError";
 import { DataTable, type Column } from "@/components/DataTable";
 import { FormDialog } from "@/components/FormDialog";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -62,6 +62,7 @@ import {
 } from "@/components/AssignmentInheritChange";
 import { useResourceNames } from "@/hooks/useResourceNames";
 import {
+  ASSIGNMENT_GONE,
   otherAssignmentsNote,
   unassignLabelSuffix,
 } from "@/lib/assignmentText";
@@ -1034,6 +1035,12 @@ export function RoleDetailPage() {
       setUnassignUser(null);
     },
     onError: (err: unknown) => {
+      if (getApiErrorStatus(err) === 404) {
+        invalidateEntity(queryClient, "role-users");
+        setUnassignUser(null);
+        toast({ description: ASSIGNMENT_GONE });
+        return;
+      }
       toast({ description: getApiErrorMessage(err), variant: "destructive" });
     },
   });
@@ -1046,6 +1053,12 @@ export function RoleDetailPage() {
       setUnassignGroup(null);
     },
     onError: (err: unknown) => {
+      if (getApiErrorStatus(err) === 404) {
+        invalidateEntity(queryClient, "role-groups");
+        setUnassignGroup(null);
+        toast({ description: ASSIGNMENT_GONE });
+        return;
+      }
       toast({ description: getApiErrorMessage(err), variant: "destructive" });
     },
   });
@@ -1062,6 +1075,12 @@ export function RoleDetailPage() {
       setUnassignServiceAccount(null);
     },
     onError: (err: unknown) => {
+      if (getApiErrorStatus(err) === 404) {
+        invalidateEntity(queryClient, "role-service-accounts");
+        setUnassignServiceAccount(null);
+        toast({ description: ASSIGNMENT_GONE });
+        return;
+      }
       toast({ description: getApiErrorMessage(err), variant: "destructive" });
     },
   });

@@ -2055,6 +2055,22 @@ async fn r110w6_06_each_cleared_network_write_leaves_exactly_one_row_with_its_me
     assert_eq!(rows[0].metadata["grantee"]["id"], user.to_string());
     assert_eq!(rows[0].metadata["permissions"][0]["action"], NETWORK_JOIN);
 
+    // S2-R6: only a removal is recorded as one. The user no longer holds the
+    // role; the device holds it at the root, not tenant-wide.
+    for (kind, subject) in [("users", user), ("service-accounts", device)] {
+        let (status, _err) = call(
+            &app,
+            &t,
+            "DELETE",
+            &format!("/api/v1/roles/{fleet}/{kind}/{subject}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 404, "{kind}");
+        let rows = w.audit("network_role.unassigned").await;
+        assert_eq!(rows.len(), 1, "{kind}: nothing was removed: {rows:?}");
+    }
+
     // A grant and a revoke of a network permission on a role.
     let (status, _err) = call(
         &app,

@@ -639,14 +639,14 @@ async fn revoking_a_scoped_assignment_needs_the_resource_id_the_listing_now_carr
     assert_eq!(rows[0]["user"]["id"], json!(member));
     assert_eq!(rows[0]["resource_id"], json!(resource_id));
 
-    // Revoke as the UI used to, with no resource_id: reported as success, and
-    // the grant is still there.
+    // Revoke as the UI used to, with no resource_id: the member does not hold
+    // the role there, so it is `404` (S2-R6), and the grant is still there.
     let (h, v) = fx.bearer();
     let req = with_csrf(test::TestRequest::delete())
         .uri(&format!("/api/v1/roles/{role_id}/users/{member}"))
         .insert_header((h, v.clone()))
         .to_request();
-    assert_eq!(test::call_service(&app, req).await.status().as_u16(), 204);
+    assert_eq!(test::call_service(&app, req).await.status().as_u16(), 404);
 
     let body = get_json(&app, &fx, &format!("/api/v1/roles/{role_id}/users")).await;
     assert_eq!(
@@ -743,21 +743,33 @@ async fn a_subject_holds_a_role_once_per_scope() {
         let own = get_json(&app, &f.fx, &format!("/api/v1/{held}/{subject}/roles")).await;
         assert_eq!(own.as_array().unwrap().len(), 3, "{collection}");
 
-        for (query, left) in [
+        for (query, status, left) in [
             (
                 format!("?resource_id={}", f.resource_id),
+                204,
                 expected(&[&Value::Null, &site_2]),
             ),
-            (String::new(), expected(&[&site_2])),
-            // Nothing tenant-wide is left: naming no resource is not "all".
-            (String::new(), expected(&[&site_2])),
+            (
+                format!("?resource_id={}", f.resource_id),
+                404,
+                expected(&[&Value::Null, &site_2]),
+            ),
+            (String::new(), 204, expected(&[&site_2])),
+            // Nothing tenant-wide is left: naming no resource is not "all",
+            // and removing nothing is not a success (S2-R6).
+            (String::new(), 404, expected(&[&site_2])),
         ] {
             let (h, v) = f.fx.bearer();
             let req = with_csrf(test::TestRequest::delete())
                 .uri(&format!("{assign}/{subject}{query}"))
                 .insert_header((h, v))
                 .to_request();
-            assert_eq!(test::call_service(&app, req).await.status().as_u16(), 204);
+            let resp = test::call_service(&app, req).await;
+            assert_eq!(resp.status().as_u16(), status, "{collection}{query}");
+            if status == 404 {
+                let body: Value = test::read_body_json(resp).await;
+                assert_eq!(body["error"], "not_found", "{collection}{query}");
+            }
             assert_eq!(scopes().await, left, "{collection}{query}");
         }
     }

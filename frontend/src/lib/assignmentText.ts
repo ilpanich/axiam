@@ -33,3 +33,7 @@ export function otherAssignmentsNote(
     : "";
   return ` ${which}; the other assignments of this role are left alone.${global}`;
 }
+
+/** Said when an unassign is answered `404`: somebody else removed it first. */
+export const ASSIGNMENT_GONE =
+  "This assignment no longer exists. The list has been refreshed.";

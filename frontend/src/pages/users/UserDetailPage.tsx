@@ -10,6 +10,7 @@ import { roleService, type UserRoleAssignment } from "@/services/roles";
 import { resourceService } from "@/services/resources";
 import { AssignmentScopeBadge } from "@/components/AssignmentScope";
 import {
+  ASSIGNMENT_GONE,
   otherAssignmentsNote,
   unassignLabelSuffix,
 } from "@/lib/assignmentText";
@@ -32,6 +33,7 @@ import { Label } from "@/components/ui/label";
 import { Loader2, Trash2, ShieldX, Unlink, Mail } from "lucide-react";
 import { cn, formatDate } from "@/lib/utils";
 import { getApiErrorMessage, getApiErrorStatus } from "@/lib/apiError";
+import { useToast } from "@/hooks/useToast";
 import { useAuthStore } from "@/stores/auth";
 import { SectionCard, ToggleField } from "@/components/shared";
 import { invalidateEntity } from "@/lib/queryInvalidation";
@@ -135,6 +137,7 @@ function MethodTypeBadge({ type }: { type: MfaMethod["method_type"] }) {
 export function UserDetailPage() {
   const { userId } = useParams<{ userId: string }>();
   const queryClient = useQueryClient();
+  const { toast } = useToast();
   const { can } = usePermissions();
 
   // ─── User query ───────────────────────────────────────────────────────────────
@@ -344,6 +347,13 @@ export function UserDetailPage() {
     onSuccess: () => {
       invalidateEntity(queryClient, "role-users");
       setUnassignTarget(null);
+    },
+    // Any other refusal is shown in the dialog.
+    onError: (err: unknown) => {
+      if (getApiErrorStatus(err) !== 404) return;
+      invalidateEntity(queryClient, "role-users");
+      setUnassignTarget(null);
+      toast({ description: ASSIGNMENT_GONE });
     },
   });
 
@@ -806,7 +816,8 @@ export function UserDetailPage() {
         confirmLabel="Unassign"
         isLoading={unassignRoleMutation.isPending}
         error={
-          unassignRoleMutation.isError
+          unassignRoleMutation.isError &&
+          getApiErrorStatus(unassignRoleMutation.error) !== 404
             ? getApiErrorMessage(unassignRoleMutation.error)
             : null
         }

@@ -10,6 +10,8 @@ vi.mock("@/lib/api", () => ({ default: apiMock }));
 
 import { UserDetailPage } from "./UserDetailPage";
 import { makeClient } from "@/test/renderWithProviders";
+import { setToastDispatch } from "@/hooks/useToast";
+import { ASSIGNMENT_GONE } from "@/lib/assignmentText";
 import { useAuthStore, type AuthUser } from "@/stores/auth";
 
 const user = {
@@ -664,6 +666,33 @@ describe("UserDetailPage", () => {
         expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/roles/r1/users/u1", {})
       );
       expect(await screen.findByText("No roles assigned to this user.")).toBeInTheDocument();
+    });
+
+    // S2-R6: 404 — the assignment was removed by somebody else.
+    it("re-reads the list when the assignment is already gone", async () => {
+      let present = true;
+      apiMock.get.mockImplementation((url: string) => {
+        const map: Record<string, unknown> = {
+          ...defaults(),
+          "/api/v1/users/u1/roles": present ? [direct] : [],
+        };
+        return Promise.resolve(res(url in map ? map[url] : []));
+      });
+      apiMock.delete.mockImplementation(() => {
+        present = false;
+        return Promise.reject({
+          response: { status: 404, data: { error: "not_found", message: "Entity not found" } },
+        });
+      });
+      const toastSpy = vi.fn();
+      setToastDispatch(toastSpy);
+      renderPage();
+      await userEvent.click(await screen.findByRole("button", { name: "Unassign Admin" }));
+      const dialog = await screen.findByRole("dialog");
+      await userEvent.click(within(dialog).getByRole("button", { name: "Unassign" }));
+      expect(await screen.findByText("No roles assigned to this user.")).toBeInTheDocument();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(toastSpy).toHaveBeenCalledWith({ description: ASSIGNMENT_GONE });
     });
   });
 

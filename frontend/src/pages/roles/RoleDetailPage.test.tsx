@@ -10,6 +10,7 @@ vi.mock("@/lib/api", () => ({ default: apiMock }));
 
 import { RoleDetailPage } from "./RoleDetailPage";
 import { makeClient } from "@/test/renderWithProviders";
+import { ASSIGNMENT_GONE } from "@/lib/assignmentText";
 import { setToastDispatch } from "@/hooks/useToast";
 import { useAuthStore } from "@/stores/auth";
 
@@ -1030,6 +1031,32 @@ describe("RoleDetailPage — dismissal and refused writes", () => {
         variant: "destructive",
       })
     );
+  });
+
+  // S2-R6: 404 — somebody else removed the assignment first.
+  it.each([
+    ["users", "Unassign alice", URLS.users],
+    ["groups", "Unassign group Admins", URLS.groups],
+    ["service accounts", "Unassign service account ingest-worker", URLS.serviceAccounts],
+  ])("re-reads the %s when the assignment is already gone", async (tab, button, url) => {
+    routeGet(defaultData());
+    apiMock.delete.mockRejectedValue({
+      response: { status: 404, data: { error: "not_found", message: "Entity not found" } },
+    });
+    const toastSpy = vi.fn();
+    setToastDispatch(toastSpy);
+    renderPage();
+    await screen.findByText("Editor");
+    await userEvent.click(screen.getByRole("button", { name: tab }));
+    await userEvent.click(await screen.findByRole("button", { name: button }));
+    const reads = () => apiMock.get.mock.calls.filter(([u]) => u === url).length;
+    const before = reads();
+    await userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" })
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    expect(toastSpy).toHaveBeenCalledWith({ description: ASSIGNMENT_GONE });
   });
 
   it("toasts the 409 an already-assigned user produces, which the dialog swallows", async () => {

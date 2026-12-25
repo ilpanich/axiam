@@ -619,6 +619,12 @@ GET    /api/v1/roles/{role_id}/service-accounts
 GET    /api/v1/service-accounts/{service_account_id}/roles
 ```
 
+An unassign removes one assignment: the one on the resource it names, or the
+tenant-wide one when it names none. If the subject does not hold the role there,
+the answer is `404` and nothing was removed. Through 1.7 it was `204`, so a script
+that forgot `resource_id` took access for removed that was still there. The same
+holds for `/users/{id}` and `/groups/{id}`.
+
 Group membership works the same way, and is the right shape for a fleet: put
 every device's service account in one group, assign the role to the group, and
 the fleet is granted and revoked as one thing rather than one edge per device.

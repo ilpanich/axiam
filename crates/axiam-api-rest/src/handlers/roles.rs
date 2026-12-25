@@ -696,6 +696,19 @@ where
     Ok(HttpResponse::NoContent().finish())
 }
 
+/// `404` for an unassign that matched nothing: the caller would otherwise take
+/// access for removed that is still there on another scope. An error here also
+/// keeps the network audit row, which states a removal, from being written.
+fn require_removed(removed: bool, role_id: Uuid) -> Result<(), AxiamError> {
+    if removed {
+        return Ok(());
+    }
+    Err(AxiamError::NotFound {
+        entity: "role_assignment".into(),
+        id: role_id.to_string(),
+    })
+}
+
 // -----------------------------------------------------------------------
 // Handlers — Role ↔ User assignment
 // -----------------------------------------------------------------------
@@ -791,6 +804,7 @@ pub async fn assign_to_user<C: Connection + Clone>(
     responses(
         (status = 409, description = "`conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale", body = crate::handlers::network::NetworkConflictResponse),
         (status = 204, description = "Role unassigned from user"),
+        (status = 404, description = "`not_found`: the user does not hold this role on this resource, or tenant-wide when the request names none; nothing was removed"),
     ),
     security(("bearer" = []), ("service_account" = []))
 )]
@@ -838,8 +852,10 @@ pub async fn unassign_from_user<C: Connection + Clone>(
         &cleared,
         network_gate::CacheFlush::Subject(p.user_id),
         async move {
-            repo.unassign_from_user_claimed(tenant_id, user_id, role_id, resource_id, claim)
-                .await
+            let removed = repo
+                .unassign_from_user_claimed(tenant_id, user_id, role_id, resource_id, claim)
+                .await?;
+            require_removed(removed, role_id)
         },
     )
     .await
@@ -952,6 +968,7 @@ pub async fn assign_to_service_account<C: Connection + Clone>(
     responses(
         (status = 409, description = "`conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale", body = crate::handlers::network::NetworkConflictResponse),
         (status = 204, description = "Role unassigned from service account"),
+        (status = 404, description = "`not_found`: the service account does not hold this role on this resource, or tenant-wide when the request names none; nothing was removed"),
     ),
     security(("bearer" = []), ("service_account" = []))
 )]
@@ -993,14 +1010,16 @@ pub async fn unassign_from_service_account<C: Connection + Clone>(
         &cleared,
         network_gate::CacheFlush::Subject(p.service_account_id),
         async move {
-            repo.unassign_from_service_account_claimed(
-                tenant_id,
-                service_account_id,
-                role_id,
-                resource_id,
-                claim,
-            )
-            .await
+            let removed = repo
+                .unassign_from_service_account_claimed(
+                    tenant_id,
+                    service_account_id,
+                    role_id,
+                    resource_id,
+                    claim,
+                )
+                .await?;
+            require_removed(removed, role_id)
         },
     )
     .await
@@ -1180,6 +1199,7 @@ pub async fn assign_to_group<C: Connection + Clone>(
     responses(
         (status = 409, description = "`conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale", body = crate::handlers::network::NetworkConflictResponse),
         (status = 204, description = "Role unassigned from group"),
+        (status = 404, description = "`not_found`: the group does not hold this role on this resource, or tenant-wide when the request names none; nothing was removed"),
     ),
     security(("bearer" = []), ("service_account" = []))
 )]
@@ -1222,8 +1242,10 @@ pub async fn unassign_from_group<C: Connection + Clone>(
         &cleared,
         network_gate::CacheFlush::Tenant,
         async move {
-            repo.unassign_from_group_claimed(tenant_id, group_id, role_id, resource_id, claim)
-                .await
+            let removed = repo
+                .unassign_from_group_claimed(tenant_id, group_id, role_id, resource_id, claim)
+                .await?;
+            require_removed(removed, role_id)
         },
     )
     .await

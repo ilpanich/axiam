@@ -3467,7 +3467,30 @@ source docker/.secrets/minimal-credentials.env   # the datastore credentials
 # a distroless image has no shell, so read the volume rather than the container:
 docker run --rm -v axiam-minimal_gdpr-audit-dlq:/d busybox cat /d/gdpr-audit-dlq.jsonl > gdpr-audit-dlq.jsonl
 
-jq -r '(if has("entry") then .entry else . end) as $e | (.occurred_at // null) as $at | (.reason // null) as $why | ($e.metadata // {}) as $m | ((if ($m|type) == "object" then $m else {original_metadata: $m} end) + (if $at then {occurred_at: $at} else {} end) + (if $why then {dead_lettered_reason: $why} else {} end)) as $meta | "CREATE type::record(\"audit_log\", <string>rand::uuid::v7()) SET tenant_id = \($e.tenant_id|@json), actor_id = \($e.actor_id|@json), actor_type = \($e.actor_type|@json), action = \($e.action|@json), resource_id = \($e.resource_id // null | if . == null then "NONE" else @json end), outcome = \($e.outcome|@json), ip_address = \($e.ip_address // null | if . == null then "NONE" else @json end), organization_id = \($e.organization_id // null | if . == null then "NONE" else @json end), metadata = \($meta|tojson);"' \
+jq -r '(if has("entry") then .entry else . end) as $e
+  | (.occurred_at // null) as $at | (.reason // null) as $why | ($e.metadata // {}) as $m
+  | ((if ($m|type) == "object" then $m else {original_metadata: $m} end)
+     + (if $at then {occurred_at: $at} else {} end)
+     + (if $why then {dead_lettered_reason: $why} else {} end)) as $meta
+  # What an erasure leaves of a line whose actor it has erased.
+  | ($meta | del(.forwarded_for_claimed)
+     | reduce ("email", "username", "name", "display_name", "phone") as $k
+         (.; if has($k) then .[$k] = "[redacted]" else . end)) as $clean
+  | (if ($meta.grantee | type) == "object" and $meta.grantee.kind == "user"
+     then $meta.grantee else null end) as $grantee
+  | def q: if . == null then "NONE" else @json end;
+    def proof: "(SELECT VALUE pseudonym FROM erasure_proof WHERE user_id = \(q))[0]";
+    "{ LET $a = \($e.actor_id | proof); LET $r = \($e.resource_id | proof); LET $g = \($grantee.id | proof); "
+  + "LET $erased = $a != NONE AND \($e.action|@json) != \"gdpr.user_pseudonymized\"; "
+  + "LET $m = IF $erased { object::extend(\($clean|tojson), { actor_pseudonym: $a }) } ELSE { \($meta|tojson) }; "
+  + "CREATE type::record(\"audit_log\", <string>rand::uuid::v7()) SET tenant_id = \($e.tenant_id|@json), "
+  + "actor_id = IF $erased { \"00000000-0000-0000-0000-000000000000\" } ELSE { \($e.actor_id|@json) }, "
+  + "actor_type = \($e.actor_type|@json), action = \($e.action|@json), "
+  + "resource_id = IF $r != NONE { \"00000000-0000-0000-0000-000000000000\" } ELSE { \($e.resource_id | q) }, "
+  + "outcome = \($e.outcome|@json), "
+  + "ip_address = IF $erased { NONE } ELSE { \($e.ip_address | q) }, "
+  + "organization_id = \($e.organization_id | q), "
+  + "metadata = IF $g != NONE { object::extend($m, { grantee: \(($grantee // {}) + {id: "00000000-0000-0000-0000-000000000000"} | tojson) }) } ELSE { $m }; };"' \
     gdpr-audit-dlq.jsonl \
   | docker exec -i axiam-minimal-surrealdb /surreal sql --endpoint ws://127.0.0.1:8000 \
       --user "$AXIAM__DB__USERNAME" --pass "$AXIAM__DB__PASSWORD" --ns axiam --db axiam --hide-welcome
@@ -3504,7 +3527,14 @@ GDPR record, so keep the log with the file). A system-partition line (nil
 `tenants.purged` record, or a request row whose organization was resolved — and
 the recipe writes it back, so `GET /api/v1/audit-logs/system` returns the
 replayed row to that organization; a line without one replays with none and is
-returned to nobody, exactly as it would have been written. Like every audit row, it can
+returned to nobody, exactly as it would have been written. **A line written before someone was erased still names them.** Each statement
+therefore looks the line's actor, resource and role grantee up in the erasure
+record (`erasure_proof`) and writes an erased person as the erasure's own scrub
+would have left them: nil id, no client address, personal metadata keys
+redacted. Replay with this statement, not one of your own, and against the
+datastore that holds the erasure records. A tenant that has been purged since
+has none left, so do not replay its lines (the nil-tenant records of its
+deletion and purge are fine). Like every audit row, it can
 neither be updated nor deleted afterwards, so **replay each line once**. Note how many lines you
 replayed (`wc -l gdpr-audit-dlq.jsonl`) and start the next replay after them
 (`tail -n +N`). Do not rename or delete the file while the server runs: the

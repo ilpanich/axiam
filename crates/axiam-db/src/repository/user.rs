@@ -53,7 +53,8 @@ use crate::record_cache::RecordCaches;
 /// the tenant tombstone revokes them), its SSO handoff code, and a passkey or
 /// federation link it enrolled.
 /// H-072: and the account's data-export jobs, with the encrypted export a
-/// ready one holds.
+/// ready one holds. H-074: and the record of which clients took part in the
+/// account's sessions, which goes with the sessions it describes.
 ///
 /// Keyed on `$tenant_id` and `$id`, the user's record id, which every statement
 /// binds.
@@ -69,6 +70,7 @@ const SAML_ERASURE_STATEMENTS: &str = "\
     DELETE password_reset_token WHERE tenant_id = $tenant_id AND user_id = $id; \
     DELETE email_verification_token WHERE tenant_id = $tenant_id AND user_id = $id; \
     DELETE export_job WHERE tenant_id = $tenant_id AND user_id = $id; \
+    DELETE session_client WHERE tenant_id = $tenant_id AND user_id = $id; \
     DELETE session WHERE tenant_id = $tenant_id AND user_id = $id; \
     UPDATE oauth2_refresh_token SET revoked = true \
         WHERE tenant_id = $tenant_id AND user_id = $id AND revoked = false; \

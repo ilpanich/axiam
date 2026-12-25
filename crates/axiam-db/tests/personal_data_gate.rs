@@ -27,7 +27,9 @@
 
 use std::collections::BTreeSet;
 
-use axiam_core::personal_data::{USER_COLUMNS, audit_declarations, shared_erasure_fragment};
+use axiam_core::personal_data::{
+    STORES_OUTSIDE_USER_ROW, USER_COLUMNS, audit_declarations, shared_erasure_fragment,
+};
 use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
 
@@ -116,4 +118,59 @@ async fn the_gate_detects_a_column_the_inventory_does_not_declare() {
 fn the_inventory_itself_is_well_formed() {
     assert!(audit_declarations().is_empty());
     assert!(!shared_erasure_fragment().is_empty());
+}
+
+/// H-074: a table that stores an IP address or a user agent is declared, with
+/// what erasure does to it, and every declaration says why.
+#[tokio::test]
+async fn every_address_and_user_agent_column_is_declared() {
+    let db = Surreal::new::<Mem>(()).await.unwrap();
+    db.use_ns("test").use_db("test").await.unwrap();
+    axiam_db::run_migrations(&db).await.unwrap();
+
+    let mut response = db.query("INFO FOR DB").await.unwrap();
+    let info: Option<serde_json::Value> = response.take(0usize).unwrap();
+    let tables: Vec<String> = info.expect("a row")["tables"]
+        .as_object()
+        .expect("tables")
+        .keys()
+        .cloned()
+        .collect();
+
+    let mut undeclared = Vec::new();
+    let mut found = 0;
+    for table in &tables {
+        let mut response = db.query(format!("INFO FOR TABLE `{table}`")).await.unwrap();
+        let info: Option<serde_json::Value> = response.take(0usize).unwrap();
+        for field in info.expect("a row")["fields"]
+            .as_object()
+            .expect("fields")
+            .keys()
+        {
+            if !(field.ends_with("ip_address") || field.ends_with("user_agent")) {
+                continue;
+            }
+            found += 1;
+            if !STORES_OUTSIDE_USER_ROW
+                .iter()
+                .any(|s| s.table == table && s.columns.contains(&field.as_str()))
+            {
+                undeclared.push(format!("{table}.{field}"));
+            }
+        }
+    }
+
+    assert!(found >= 5, "the introspection found only {found} columns");
+    assert!(
+        undeclared.is_empty(),
+        "declare these in `axiam_core::personal_data::STORES_OUTSIDE_USER_ROW`: {undeclared:?}"
+    );
+    for store in STORES_OUTSIDE_USER_ROW {
+        assert!(!store.note.is_empty(), "{} says why", store.table);
+        assert!(
+            tables.iter().any(|t| t == store.table),
+            "{} is no longer a table",
+            store.table
+        );
+    }
 }

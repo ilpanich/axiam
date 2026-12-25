@@ -482,6 +482,27 @@ and `tenant_test.rs::an_audit_row_written_after_the_export_survives_the_purge`;
 and, for the certificate retention,
 `crl_test.rs::a_deleted_tenants_certificates_stay_on_the_crl_until_they_expire`.
 
+### Personal data outside the user record
+
+The `user` table's columns are declared in `axiam_core::personal_data::USER_COLUMNS`.
+The other places that hold an IP address, a user agent or a copy of a person's
+data are declared beside it in `STORES_OUTSIDE_USER_ROW`, and
+`personal_data_gate.rs` fails when a table with an `ip_address` or `user_agent`
+column is missing from it.
+
+| Store | Data | At erasure or deletion | Until |
+|---|---|---|---|
+| `session` | IP address, user agent | deleted | |
+| `session_client` | which clients took part in a session | deleted | |
+| `export_job` | the encrypted export | deleted | the job is over (see §1) |
+| `audit_log` | IP address | cleared by Art. 17 erasure only | audit retention |
+| `consent` | IP address, user agent | **kept** | the tenant is purged |
+| `rate_limit_bucket` | client address in the record key | untouched | within the hour |
+
+`consent` rows are the Art. 7(1) record that consent was given. Whether the
+address and user agent have to stay in that record after an erasure has not been
+decided.
+
 ---
 
 ## 2a. Audit collection minimisation (Art. 5(1)(c) — data minimisation)

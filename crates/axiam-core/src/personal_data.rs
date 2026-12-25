@@ -35,6 +35,12 @@
 //! while `created_at` is exported and deliberately not erased. Both are
 //! expressible only because the two questions are asked separately.
 //!
+//! # Outside the `user` row
+//!
+//! [`STORES_OUTSIDE_USER_ROW`] declares the other places that hold an IP
+//! address, a user agent or a copy of a person's data, and what erasure does
+//! to each (H-074). A gate fails when a table with such a column is missing.
+//!
 //! # What this inventory does not decide
 //!
 //! Each erasure path keeps its own path-specific clauses: the terminal
@@ -372,6 +378,79 @@ pub const USER_COLUMNS: &[UserColumn] = &[
                `Inactive`. Both erasure paths clear it. Not exported: like \
                `directory_external_id` it belongs to the directory link, and \
                the account's status says the same.",
+    },
+];
+
+/// What erasing an account does to a store outside the `user` row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AtErasure {
+    /// The account's rows are deleted.
+    Deleted,
+    /// The rows stay with the columns cleared, by the Art. 17 pseudonymisation
+    /// only.
+    Scrubbed,
+    /// Nothing: the rows age out on their own.
+    Expires,
+    /// Nothing: the rows stay.
+    Kept,
+}
+
+/// One store outside the `user` row that holds personal data.
+#[derive(Debug, Clone, Copy)]
+pub struct StoreOutsideUserRow {
+    /// The table.
+    pub table: &'static str,
+    /// The columns that hold the data.
+    pub columns: &'static [&'static str],
+    /// What erasure does to the account's rows.
+    pub at_erasure: AtErasure,
+    /// Why, and until when the data lives.
+    pub note: &'static str,
+}
+
+/// The stores outside the `user` row that hold an IP address, a user agent or a
+/// copy of a person's data.
+pub const STORES_OUTSIDE_USER_ROW: &[StoreOutsideUserRow] = &[
+    StoreOutsideUserRow {
+        table: "session",
+        columns: &["ip_address", "user_agent"],
+        at_erasure: AtErasure::Deleted,
+        note: "deleted by Art. 17 erasure and by account deletion",
+    },
+    StoreOutsideUserRow {
+        table: "session_client",
+        columns: &["user_id", "client_id"],
+        at_erasure: AtErasure::Deleted,
+        note: "which clients took part in a session; goes with the sessions",
+    },
+    StoreOutsideUserRow {
+        table: "export_job",
+        columns: &["encrypted_blob"],
+        at_erasure: AtErasure::Deleted,
+        note: "a ready job holds the whole export, addresses and user agents included; \
+               also deleted once the job is over",
+    },
+    StoreOutsideUserRow {
+        table: "audit_log",
+        columns: &["ip_address"],
+        at_erasure: AtErasure::Scrubbed,
+        note: "the append-only audit trail keeps the event; Art. 17 erasure clears the \
+               address, an administrator's deletion does not, and the rows leave with \
+               audit retention",
+    },
+    StoreOutsideUserRow {
+        table: "consent",
+        columns: &["ip_address", "user_agent"],
+        at_erasure: AtErasure::Kept,
+        note: "kept as the Art. 7(1) record that consent was given; whether the address \
+               and user agent are needed for that after erasure has not been decided",
+    },
+    StoreOutsideUserRow {
+        table: "rate_limit_bucket",
+        columns: &["id"],
+        at_erasure: AtErasure::Expires,
+        note: "the record key can hold a client address; the `rate_limit_bucket` job \
+               deletes a bucket once no limiter can read it, within the hour",
     },
 ];
 

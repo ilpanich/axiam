@@ -1,17 +1,19 @@
 //! Retention and erasure: what stops blocking a new export request (H-072) and
-//! what an erasure takes with the account. Each deletion is also tested for what
+//! what an erasure takes with the account (H-072, H-074). Each deletion is also tested for what
 //! it must leave alone.
 
 use axiam_core::models::gdpr::CreateExportJob;
+use axiam_core::models::oauth2_client::CreateSessionClient;
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::tenant::CreateTenant;
 use axiam_core::models::user::{CreateUser, User};
 use axiam_core::repository::{
-    ExportJobRepository, OrganizationRepository, TenantRepository, UserRepository,
+    ExportJobRepository, OrganizationRepository, SessionClientRepository, TenantRepository,
+    UserRepository,
 };
 use axiam_db::repository::{
-    SurrealExportJobRepository, SurrealOrganizationRepository, SurrealTenantRepository,
-    SurrealUserRepository,
+    SurrealExportJobRepository, SurrealOrganizationRepository, SurrealSessionClientRepository,
+    SurrealTenantRepository, SurrealUserRepository,
 };
 use axiam_test_support::test_password;
 use chrono::{Duration, Utc};
@@ -137,10 +139,11 @@ async fn only_a_live_export_job_blocks_a_new_request() {
 }
 
 #[tokio::test]
-async fn an_erasure_takes_the_export_jobs_and_no_one_elses() {
+async fn an_erasure_takes_the_export_jobs_and_session_participations_and_no_one_elses() {
     let (db, tenant_id) = setup().await;
     let users = SurrealUserRepository::new(db.clone());
     let jobs = SurrealExportJobRepository::new(db.clone());
+    let clients = SurrealSessionClientRepository::new(db.clone());
     let other_tenant = Uuid::new_v4();
 
     let erased = user(&db, tenant_id, "erased").await;
@@ -157,6 +160,15 @@ async fn an_erasure_takes_the_export_jobs_and_no_one_elses() {
     for (tenant, id) in owners {
         export_job(&db, tenant, id, "ready", Duration::hours(1)).await;
         queued.push(export_job(&db, tenant, id, "queued", Duration::hours(1)).await);
+        clients
+            .record(CreateSessionClient {
+                tenant_id: tenant,
+                session_id: Uuid::new_v4(),
+                client_id: "client".into(),
+                user_id: id,
+            })
+            .await
+            .unwrap();
     }
 
     users
@@ -175,6 +187,11 @@ async fn an_erasure_takes_the_export_jobs_and_no_one_elses() {
             count(&db, "export_job", tenant, id).await,
             if left { 2 } else { 0 },
             "export jobs of {id} in {tenant}"
+        );
+        assert_eq!(
+            count(&db, "session_client", tenant, id).await,
+            usize::from(left),
+            "session participations of {id} in {tenant}"
         );
     }
 

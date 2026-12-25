@@ -795,3 +795,24 @@ stay lockable by guesses. Equal timing rests on equal writes and was not measure
 lower. Tests that pinned the 204 or the free custody migration were rewritten; none skipped.
 **Residual.** A user who is not signed in still has 60 s under PAR. `sdks/openapi.json` waits for the contract bump.
 **Not verified.** A real Vault, two server processes, these flows in a browser.
+
+### EXECUTED S2 re-check and batch S2h (2026-12-25)
+
+**Re-check** of S2f and S2g by an independent reader: nothing high. Six findings (N1 to N6) and one left open from the first review (A-O4);
+the maintainer approved the three older ones, N5, N6 and A-O4, on 2026-12-25.
+
+| Commit | What | Issue |
+|---|---|---|
+| `a542366` | N1: a revoking write that is retried after a failed cache flush flushes again, then answers 404 or 409 | #1054 |
+| `dfd416c` | N5: the consent page serves clients that registered themselves (frontend only) | #1055 |
+| `ccf9687` | N6: a failed client read asks for consent instead of skipping the question | #1056 |
+| `b3630f4` | A-O4: a first SAML sign-in answers like OIDC when the user name or address is taken; the code is shared | #1057 |
+| `f85e88c` | N3: an account that signs in with its own password is counted by the lockout again | #1058 |
+| `a0ea2e3` | N4: the directory sync keeps an administrator's lock (completes S2-R2) | #1059 |
+| `2f1f506` | N2: documented that `auth_time` can look up to 60 s too young after a re-authentication | - |
+
+**Schema.** v134, additive: `user.directory_withdrawn_at`.
+**Tests.** Two tests that pinned the loss of the lock and three consent expectations were rewritten; the old behaviour was seen failing first.
+**Not anticipated.** The build without SAML was broken by S2e (`login_hop_record.rs` imported from a SAML-only module); found here.
+**Residual.** The consent page can show a self-registered client's id only, since a name needs a server change. Not tried with a real
+LDAP server, two replicas or in a browser.

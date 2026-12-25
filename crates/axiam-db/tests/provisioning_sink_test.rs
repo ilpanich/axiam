@@ -413,6 +413,51 @@ async fn add_and_remove_member_report_the_membership() {
     assert!(f.sink.events().is_empty());
 }
 
+/// SCIM-1000: removing many at once reports each user who was removed and no
+/// other, and another tenant's id reaches nobody.
+#[tokio::test]
+async fn removing_many_members_reports_each_user_who_lost_the_membership() {
+    let f = fixture().await;
+    let a = f.users.create(new_user(f.tenant, "alice")).await.unwrap();
+    let b = f.users.create(new_user(f.tenant, "bob")).await.unwrap();
+    let stranger = f.users.create(new_user(f.tenant, "eve")).await.unwrap();
+    let group = make_group(&f, "staff").await;
+    f.groups.add_member(f.tenant, a.id, group).await.unwrap();
+    f.groups.add_member(f.tenant, b.id, group).await.unwrap();
+    f.sink.clear();
+
+    let other = Uuid::new_v4();
+    let ids = [a.id, stranger.id, b.id];
+    assert!(
+        f.groups
+            .get_member_ids(other, group)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    f.groups.remove_members(other, group, &ids).await.unwrap();
+    assert!(f.sink.events().is_empty());
+    let members = f.groups.get_member_ids(f.tenant, group).await.unwrap();
+    assert_eq!(members.len(), 2);
+    assert!(members.contains(&a.id) && members.contains(&b.id));
+
+    f.groups
+        .remove_members(f.tenant, group, &ids)
+        .await
+        .unwrap();
+    let events = f.sink.events();
+    assert_eq!(events.len(), 2);
+    assert!(events.contains(&member_event(f.tenant, group, a.id)));
+    assert!(events.contains(&member_event(f.tenant, group, b.id)));
+    assert!(
+        f.groups
+            .get_member_ids(f.tenant, group)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
 #[tokio::test]
 async fn deleting_a_group_reports_each_user_who_lost_the_membership() {
     let f = fixture().await;

@@ -6,6 +6,9 @@
 //! cap and no deduplication. These tests pin the bounds: a 64 KiB body limit
 //! (413 in the RFC 7644 §3.12 envelope), a cap on operations and on member
 //! actions per PATCH (400 `tooMany`), and deduplication of repeated member ids.
+//!
+//! SCIM-1000 — a `PUT` and "remove all members" remove every member that should
+//! go, whatever the size of the group.
 
 use std::sync::Arc;
 
@@ -208,18 +211,15 @@ async fn empty_group(w: &World) -> Uuid {
         .id
 }
 
-async fn patch(w: &World, group: Uuid, body: Value) -> (u16, Value) {
+async fn send(w: &World, req: test::TestRequest) -> (u16, Value) {
     let auth = test_auth_config();
     let authz = make_authz(&w.db);
     let app = test_app!(w.db, auth, authz);
     let token = provisioner(w, &auth).await;
     let resp = test::call_service(
         &app,
-        test::TestRequest::patch()
-            .uri(&format!("/scim/v2/Groups/{group}"))
-            .peer_addr(peer())
+        req.peer_addr(peer())
             .insert_header(("Authorization", format!("Bearer {token}")))
-            .set_json(body)
             .to_request(),
     )
     .await;
@@ -229,6 +229,54 @@ async fn patch(w: &World, group: Uuid, body: Value) -> (u16, Value) {
         status,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     )
+}
+
+async fn patch(w: &World, group: Uuid, body: Value) -> (u16, Value) {
+    send(
+        w,
+        test::TestRequest::patch()
+            .uri(&format!("/scim/v2/Groups/{group}"))
+            .set_json(body),
+    )
+    .await
+}
+
+/// `n` active users of the tenant, all members of `group`, written directly:
+/// one at a time through the repository would take minutes.
+async fn seed_members(w: &World, group: Uuid, n: usize) -> Vec<Uuid> {
+    let ids: Vec<Uuid> = (0..n).map(|_| Uuid::new_v4()).collect();
+    w.db.query(
+        "FOR $id IN $ids { \
+             LET $user = type::record('user', $id); \
+             CREATE $user SET tenant_id = $tenant, username = $id, \
+                 email = $id + '@example.com', password_hash = 'x', status = 'Active'; \
+             LET $group = type::record('group', $group_id); \
+             RELATE $user->member_of->$group; \
+         };",
+    )
+    .bind(("ids", ids.iter().map(Uuid::to_string).collect::<Vec<_>>()))
+    .bind(("tenant", w.tenant_id.to_string()))
+    .bind(("group_id", group.to_string()))
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+    assert_eq!(member_count(w, group).await, n);
+    ids
+}
+
+/// Every membership of `group`, service accounts included, counted directly.
+async fn member_count(w: &World, group: Uuid) -> usize {
+    let mut rows =
+        w.db.query(
+            "SELECT VALUE meta::id(in) FROM member_of \
+             WHERE out = type::record('group', $group_id)",
+        )
+        .bind(("group_id", group.to_string()))
+        .await
+        .unwrap();
+    let rows: Vec<String> = rows.take(0).unwrap();
+    rows.len()
 }
 
 fn remove_members(n: usize) -> Value {
@@ -269,6 +317,13 @@ async fn more_member_actions_than_the_cap_is_400_too_many() {
     let (status, body) = patch(&w, group, remove_members(1001)).await;
     assert_eq!(status, 400, "body: {body}");
     assert_eq!(body["scimType"], "tooMany");
+}
+
+fn patch_ops(ops: Vec<Value>) -> Value {
+    json!({
+        "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+        "Operations": ops
+    })
 }
 
 #[actix_rt::test]
@@ -318,4 +373,127 @@ async fn a_repeated_member_id_is_accepted() {
     )
     .await;
     assert_eq!(status, 200, "body: {body}");
+}
+
+fn put_members(group: Uuid, members: &[Uuid]) -> test::TestRequest {
+    let members: Vec<Value> = members.iter().map(|id| json!({ "value": id })).collect();
+    test::TestRequest::put()
+        .uri(&format!("/scim/v2/Groups/{group}"))
+        .set_json(json!({ "displayName": "replaced", "members": members }))
+}
+
+fn clear_members() -> Value {
+    patch_ops(vec![json!({ "op": "remove", "path": "members" })])
+}
+
+/// SCIM-1000: the group's members were read with a limit of 1,000, so the rest
+/// kept their membership although the answer was `200`; and a member past them
+/// that should stay was taken for a new one and refused as a duplicate.
+#[actix_rt::test]
+async fn a_replace_removes_every_member_of_a_large_group() {
+    let w = setup_tenant().await;
+    let group = empty_group(&w).await;
+    let other = empty_group(&w).await;
+    seed_members(&w, other, 2).await;
+    let members = seed_members(&w, group, 2_300).await;
+    // One that stays and one that is new.
+    let kept = members[1_700];
+    let added = user_with_role(&w, "viewer").await;
+
+    let (status, body) = send(&w, put_members(group, &[kept, added])).await;
+    assert_eq!(status, 200, "body: {body}");
+    let mut left: Vec<&str> = body["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["value"].as_str().unwrap())
+        .collect();
+    left.sort_unstable();
+    let mut expected = [kept.to_string(), added.to_string()];
+    expected.sort_unstable();
+    assert_eq!(left, expected);
+    assert_eq!(member_count(&w, group).await, 2);
+    assert_eq!(
+        member_count(&w, other).await,
+        2,
+        "another group is untouched"
+    );
+}
+
+/// SCIM-1000: "remove all members", bare and as the first half of a `replace`.
+#[actix_rt::test]
+async fn removing_all_members_empties_a_large_group() {
+    let w = setup_tenant().await;
+    for replace in [false, true] {
+        let group = empty_group(&w).await;
+        let members = seed_members(&w, group, 2_300).await;
+        let body = if replace {
+            patch_ops(vec![json!({
+                "op": "replace", "path": "members", "value": [{ "value": members[2_000] }]
+            })])
+        } else {
+            clear_members()
+        };
+        let (status, body) = patch(&w, group, body).await;
+        assert_eq!(status, 200, "body: {body}");
+        assert_eq!(member_count(&w, group).await, usize::from(replace));
+    }
+}
+
+/// SCIM-1000: a removal that fails half way is not answered as a success, and
+/// the same request again finishes it. A service account in the group is no
+/// SCIM member and stays.
+#[actix_rt::test]
+async fn a_removal_that_fails_half_way_is_an_error_and_can_be_repeated() {
+    let w = setup_tenant().await;
+    for put in [false, true] {
+        let group = empty_group(&w).await;
+        let members = seed_members(&w, group, 1_200).await;
+        w.db.query(
+            "UPSERT service_account:keeper SET tenant_id = $tenant, name = 'keeper', \
+                 client_id = 'keeper', client_secret_hash = 'x', status = 'Active'; \
+             LET $group = type::record('group', $group_id); \
+             RELATE service_account:keeper->member_of->$group;",
+        )
+        .bind(("tenant", w.tenant_id.to_string()))
+        .bind(("group_id", group.to_string()))
+        .await
+        .unwrap();
+        w.db.query(format!(
+            "DEFINE EVENT OVERWRITE stuck ON TABLE member_of \
+                 WHEN $event = 'DELETE' AND meta::id($before.in) = '{}' \
+                 THEN {{ THROW 'stuck' }};",
+            members[1_150]
+        ))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+        let request = || {
+            if put {
+                put_members(group, &[])
+            } else {
+                test::TestRequest::patch()
+                    .uri(&format!("/scim/v2/Groups/{group}"))
+                    .set_json(clear_members())
+            }
+        };
+
+        let (status, body) = send(&w, request()).await;
+        assert!(status >= 500, "put={put}: {status} {body}");
+        assert!(member_count(&w, group).await > 1);
+
+        w.db.query("REMOVE EVENT stuck ON TABLE member_of")
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        let (status, body) = send(&w, request()).await;
+        assert_eq!(status, 200, "put={put}: {body}");
+        assert_eq!(
+            member_count(&w, group).await,
+            1,
+            "the service account stays"
+        );
+    }
 }

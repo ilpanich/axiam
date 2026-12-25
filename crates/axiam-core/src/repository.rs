@@ -1947,6 +1947,39 @@ pub trait GroupRepository: Send + Sync {
         pagination: Pagination,
     ) -> impl Future<Output = AxiamResult<PaginatedResult<User>>> + Send;
 
+    /// The ids of **every** user in a group, however many there are; service
+    /// accounts are left out, as in [`Self::get_members`]. For a caller that
+    /// works out who has to go: a page would leave the rest in. Defaulted to a
+    /// refusal, so a test double cannot pass an empty group off as the answer.
+    fn get_member_ids(
+        &self,
+        _tenant_id: Uuid,
+        _group_id: Uuid,
+    ) -> impl Future<Output = AxiamResult<Vec<Uuid>>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "get_member_ids is not implemented by this repository".into(),
+            ))
+        }
+    }
+
+    /// Remove these users from a group, in bounded steps, each one statement.
+    /// Users who are not in it are passed over, so an `Err`, after which the
+    /// earlier steps stay done, is answered by calling again. Defaulted to a
+    /// refusal.
+    fn remove_members(
+        &self,
+        _tenant_id: Uuid,
+        _group_id: Uuid,
+        _user_ids: &[Uuid],
+    ) -> impl Future<Output = AxiamResult<()>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "remove_members is not implemented by this repository".into(),
+            ))
+        }
+    }
+
     /// Get all groups a user belongs to.
     fn get_user_groups(
         &self,

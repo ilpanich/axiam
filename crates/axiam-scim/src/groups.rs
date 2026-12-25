@@ -41,10 +41,11 @@ use crate::users::{
     ScimListQuery, ScimListResponse, ScimMeta, clamp_count, location_url, start_index_to_offset,
 };
 
-/// Full-membership scan/embed cap — mirrors `users.rs::EXTERNAL_ID_SCAN_CAP`
-/// for the same "documented limitation, not silent truncation" reason. A
-/// group with more members than this shows only the first
-/// [`MEMBER_EMBED_CAP`] (by creation order) in the `members` array; SCIM's
+/// Cap on the members embedded in an answer — mirrors
+/// `users.rs::EXTERNAL_ID_SCAN_CAP` for the same "documented limitation, not
+/// silent truncation" reason. Only ever for answers: what a write removes is
+/// worked out from [`GroupRepository::get_member_ids`] (SCIM-1000). A group
+/// with more members than this shows only the first [`MEMBER_EMBED_CAP`] (by creation order) in the `members` array; SCIM's
 /// own answer to this (`excludedAttributes=members` + a separate
 /// `/Groups/{id}/members`-style fetch) is out of B4's scope.
 const MEMBER_EMBED_CAP: u64 = 1000;
@@ -153,6 +154,20 @@ async fn flush_member(authz: &AuthzData, tenant_id: Uuid, member: Uuid) -> Resul
         .invalidate_subject(tenant_id, member)
         .await?;
     Ok(())
+}
+
+/// Remove every user from the group. Set-based and in bounded steps; an error
+/// half way is an error, and the request again removes the rest.
+async fn remove_all_members<C: Connection + Clone>(
+    state: &AppState<C>,
+    tenant_id: Uuid,
+    group_id: Uuid,
+) -> Result<(), AxiamError> {
+    let members = state.group_repo.get_member_ids(tenant_id, group_id).await?;
+    state
+        .group_repo
+        .remove_members(tenant_id, group_id, &members)
+        .await
 }
 
 fn build_scim_metadata(external_id: &Option<String>) -> Value {
@@ -316,8 +331,8 @@ pub async fn replace<C: Connection + Clone>(
 ) -> Result<HttpResponse, ScimError> {
     require_scim_provision(&user, authz.get_ref().as_ref()).await?;
     let id = path.into_inner();
-    let current = state.group_repo.get_by_id(user.tenant_id(), id).await?;
     let req = body.into_inner();
+    let current = state.group_repo.get_by_id(user.tenant_id(), id).await?;
 
     let mut metadata = current.metadata.clone();
     if let Some(obj) = metadata.as_object_mut() {
@@ -340,21 +355,13 @@ pub async fn replace<C: Connection + Clone>(
         )
         .await?;
 
+    // Every member, not a page of them (SCIM-1000): one that is not seen here
+    // keeps the rights of the group, or is added a second time.
     let current_member_ids: std::collections::HashSet<Uuid> = state
         .group_repo
-        .get_members(
-            user.tenant_id(),
-            id,
-            Pagination {
-                offset: 0,
-                limit: MEMBER_EMBED_CAP,
-                search: None,
-            },
-        )
+        .get_member_ids(user.tenant_id(), id)
         .await?
-        .items
         .into_iter()
-        .map(|u| u.id)
         .collect();
     let requested_ids: std::collections::HashSet<Uuid> =
         req.members.iter().map(|m| m.value).collect();
@@ -366,13 +373,14 @@ pub async fn replace<C: Connection + Clone>(
                 .add_member(user.tenant_id(), *to_add, id)
                 .await?;
         }
-        for to_remove in current_member_ids.difference(&requested_ids) {
-            state
-                .group_repo
-                .remove_member(user.tenant_id(), *to_remove, id)
-                .await?;
-        }
-        Ok::<(), AxiamError>(())
+        let to_remove: Vec<Uuid> = current_member_ids
+            .difference(&requested_ids)
+            .copied()
+            .collect();
+        state
+            .group_repo
+            .remove_members(user.tenant_id(), id, &to_remove)
+            .await
     }
     .await;
     // D7 (REVOCATION): the tenant and not the members above, on every `PUT`.
@@ -453,28 +461,7 @@ pub async fn patch<C: Connection + Clone>(
                 flush_member(&authz, user.tenant_id(), *member_id).await?;
             }
             MemberAction::RemoveAll => {
-                let existing = state
-                    .group_repo
-                    .get_members(
-                        user.tenant_id(),
-                        id,
-                        Pagination {
-                            offset: 0,
-                            limit: MEMBER_EMBED_CAP,
-                            search: None,
-                        },
-                    )
-                    .await?;
-                let written = async {
-                    for member in existing.items {
-                        state
-                            .group_repo
-                            .remove_member(user.tenant_id(), member.id, id)
-                            .await?;
-                    }
-                    Ok::<(), AxiamError>(())
-                }
-                .await;
+                let written = remove_all_members(&state, user.tenant_id(), id).await;
                 // The tenant, for the reason `replace` gives.
                 authz
                     .get_ref()

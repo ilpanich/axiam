@@ -85,6 +85,24 @@ struct MemberRow {
     updated_at: DateTime<Utc>,
 }
 
+/// Most memberships [`GroupRepository::remove_members`] deletes in one
+/// statement.
+const REMOVE_MEMBERS_STEP: usize = 500;
+
+#[derive(Debug, SurrealValue)]
+struct MemberId {
+    user_id: String,
+}
+
+fn member_ids(rows: Vec<MemberId>) -> AxiamResult<Vec<Uuid>> {
+    rows.into_iter()
+        .map(|row| {
+            Uuid::parse_str(&row.user_id)
+                .map_err(|e| DbError::Migration(format!("invalid UUID: {e}")).into())
+        })
+        .collect()
+}
+
 fn parse_status(s: &str) -> Result<UserStatus, DbError> {
     match s {
         "Active" => Ok(UserStatus::Active),
@@ -214,10 +232,12 @@ impl<C: Connection> SurrealGroupRepository<C> {
         {
             return Ok(Vec::new());
         }
-        #[derive(Debug, SurrealValue)]
-        struct MemberId {
-            user_id: String,
-        }
+        self.user_member_ids(tenant_id, group_id).await
+    }
+
+    /// The ids of every user in the group. Ids only and no order, so that a
+    /// group of any size is one read of its edges.
+    async fn user_member_ids(&self, tenant_id: Uuid, group_id: Uuid) -> AxiamResult<Vec<Uuid>> {
         let mut result = self
             .db
             .current()
@@ -225,19 +245,16 @@ impl<C: Connection> SurrealGroupRepository<C> {
                 "SELECT meta::id(in) AS user_id FROM member_of \
                  WHERE out = type::record('group', $group_id) \
                  AND out.tenant_id = $tenant_id \
-                 AND record::tb(in) = 'user'",
+                 AND record::tb(in) = 'user' \
+                 AND in.tenant_id = $tenant_id",
             )
             .bind(("group_id", group_id.to_string()))
             .bind(("tenant_id", tenant_id.to_string()))
             .await
+            .map_err(DbError::from)?
+            .check()
             .map_err(DbError::from)?;
-        let rows: Vec<MemberId> = result.take(0).map_err(DbError::from)?;
-        rows.into_iter()
-            .map(|row| {
-                Uuid::parse_str(&row.user_id)
-                    .map_err(|e| DbError::Migration(format!("invalid UUID: {e}")).into())
-            })
-            .collect()
+        member_ids(result.take(0).map_err(DbError::from)?)
     }
 }
 
@@ -678,6 +695,53 @@ impl<C: Connection> GroupRepository for SurrealGroupRepository<C> {
             .collect::<Result<Vec<_>, DbError>>()?;
 
         Ok(paginate(items, count_rows, &pagination))
+    }
+
+    async fn get_member_ids(&self, tenant_id: Uuid, group_id: Uuid) -> AxiamResult<Vec<Uuid>> {
+        self.user_member_ids(tenant_id, group_id).await
+    }
+
+    async fn remove_members(
+        &self,
+        tenant_id: Uuid,
+        group_id: Uuid,
+        user_ids: &[Uuid],
+    ) -> AxiamResult<()> {
+        for step in user_ids.chunks(REMOVE_MEMBERS_STEP) {
+            // The tenant guards of `remove_member`. Retried on a write
+            // conflict: the statement commits nothing then, and finds what is
+            // left when it runs again.
+            let removed: Vec<MemberId> = crate::helpers::retry_on_write_conflict(|| async {
+                let mut result = self
+                    .db
+                    .current()
+                    .query(
+                        "LET $users = $user_ids.map(|$id| type::record('user', $id)); \
+                         SELECT meta::id(in) AS user_id FROM \
+                         (DELETE member_of WHERE in IN $users AND \
+                          out = type::record('group', $group_id) AND \
+                          in.tenant_id = $tenant_id AND out.tenant_id = $tenant_id \
+                          RETURN BEFORE)",
+                    )
+                    .bind((
+                        "user_ids",
+                        step.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+                    ))
+                    .bind(("group_id", group_id.to_string()))
+                    .bind(("tenant_id", tenant_id.to_string()))
+                    .await
+                    .map_err(DbError::from)?
+                    .check()
+                    .map_err(|e| classify_write_error(e.to_string(), "group_membership"))?;
+                result.take(1).map_err(DbError::from)
+            })
+            .await?;
+            for user_id in member_ids(removed)? {
+                self.notify_membership_changed(tenant_id, group_id, user_id)
+                    .await;
+            }
+        }
+        Ok(())
     }
 
     async fn get_user_groups(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<Vec<Group>> {

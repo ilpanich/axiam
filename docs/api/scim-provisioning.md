@@ -116,6 +116,20 @@ discards every earlier member action), so a client that re-sends the same id
 costs one repository call. IdPs that push large groups should batch their
 member changes across several requests.
 
+`PUT` and "remove all members" remove **every** member that should go, whatever
+the size of the group. If that fails half way the answer is an error, and
+sending the same request again finishes it.
+
+### Reads show at most 1,000
+
+These answers are cut without saying so; none of them affects what a write does:
+
+- the `members` array of a group, in every answer that carries one, holds the
+  first 1,000 members by creation date;
+- `filter=externalId eq "…"` on `/Users` and `/Groups` searches the first 1,000
+  users or groups of the tenant. `userName eq` is an indexed lookup and always
+  complete, and so is paging without a filter.
+
 ## Authentication and tenant scoping
 
 `/scim/v2/*` uses the same bearer-token authentication as every other

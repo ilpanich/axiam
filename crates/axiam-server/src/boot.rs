@@ -3309,6 +3309,13 @@ where
     .with_email_change_notices(Arc::new(axiam_db::SurrealAccountLockReportRepository::new(
         db_handle.clone(),
     )))
+    // H-143: used and expired password-reset and verification tokens.
+    .with_mail_tokens(
+        Arc::new(SurrealPasswordResetTokenRepository::new(db_handle.clone())),
+        Arc::new(SurrealEmailVerificationTokenRepository::new(
+            db_handle.clone(),
+        )),
+    )
     // T-470: `vault_pki` revocations a revoke request could not forward.
     .with_vault_revocations(Arc::new(cert_service.clone()))
     .with_step_for_tests(opts.cleanup_step_for_tests.take());

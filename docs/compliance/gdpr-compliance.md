@@ -144,6 +144,11 @@ over, with the encrypted export a ready one holds; an expired link then answers
 `404`. Erasing or deleting an account deletes all of its export jobs in the same
 transaction as the change to the account.
 
+The cleanup task also deletes used and expired password-reset and e-mail
+verification tokens (the `password_reset_token` and `email_verification_token`
+jobs). One minted since UTC midnight stays until the day is over, because the
+daily mail limit counts it; a live token is never touched.
+
 ### Encryption at rest and the optional PGP layer
 
 The export blob is encrypted with **AES-256-GCM** before being stored

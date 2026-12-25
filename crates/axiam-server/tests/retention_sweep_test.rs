@@ -6,10 +6,15 @@ use std::time::Duration;
 use axiam_api_rest::health::JobHealthReporter;
 use axiam_auth::AuthService;
 use axiam_auth::config::AuthConfig;
+use axiam_core::models::email_verification::CreateEmailVerificationToken;
 use axiam_core::models::gdpr::CreateExportJob;
 use axiam_core::models::organization::CreateOrganization;
+use axiam_core::models::password_reset::CreatePasswordResetToken;
 use axiam_core::models::tenant::CreateTenant;
-use axiam_core::repository::{ExportJobRepository, OrganizationRepository, TenantRepository};
+use axiam_core::repository::{
+    EmailVerificationTokenRepository, ExportJobRepository, OrganizationRepository,
+    PasswordResetTokenRepository, TenantRepository,
+};
 use axiam_db::run_migrations;
 use axiam_server::cleanup::{CleanupTask, SweptClientGrants};
 use axiam_server::job_health::JobHealth;
@@ -93,6 +98,14 @@ fn task(db: &Surreal<Db>, health: JobHealth, stop: watch::Receiver<bool>) -> Cle
         Arc::new(axiam_db::SurrealRefreshTokenRepository::new(db.clone())),
         health,
         stop,
+    )
+    .with_mail_tokens(
+        Arc::new(axiam_db::SurrealPasswordResetTokenRepository::new(
+            db.clone(),
+        )),
+        Arc::new(axiam_db::SurrealEmailVerificationTokenRepository::new(
+            db.clone(),
+        )),
     )
 }
 
@@ -213,4 +226,54 @@ async fn a_tick_removes_finished_export_jobs_and_keeps_live_ones() {
         values(&db, "SELECT VALUE user_id FROM export_job").await,
         ["queued", "ready"]
     );
+}
+
+#[tokio::test]
+async fn a_tick_removes_expired_mail_tokens_and_keeps_live_ones() {
+    let (db, tenant_id) = setup().await;
+    let user_id = Uuid::new_v4();
+    let reset = axiam_db::SurrealPasswordResetTokenRepository::new(db.clone());
+    let verification = axiam_db::SurrealEmailVerificationTokenRepository::new(db.clone());
+    for (hash, expires_at) in [
+        ("dead", Utc::now() - chrono::Duration::hours(1)),
+        ("live", Utc::now() + chrono::Duration::hours(1)),
+    ] {
+        reset
+            .create(CreatePasswordResetToken {
+                tenant_id,
+                user_id,
+                token_hash: hash.into(),
+                expires_at,
+            })
+            .await
+            .unwrap();
+        verification
+            .create(CreateEmailVerificationToken {
+                tenant_id,
+                user_id,
+                token_hash: hash.into(),
+                expires_at,
+                email: "someone@example.com".into(),
+            })
+            .await
+            .unwrap();
+    }
+    // Minted before today: today's tokens stay for the daily mail cap.
+    for table in ["password_reset_token", "email_verification_token"] {
+        run(
+            &db,
+            &format!("UPDATE {table} SET created_at = time::now() - 2d"),
+        )
+        .await;
+    }
+
+    one_tick(&db).await;
+
+    for table in ["password_reset_token", "email_verification_token"] {
+        assert_eq!(
+            values(&db, &format!("SELECT VALUE token_hash FROM {table}")).await,
+            ["live"],
+            "{table}"
+        );
+    }
 }

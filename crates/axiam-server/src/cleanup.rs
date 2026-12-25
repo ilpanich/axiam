@@ -57,6 +57,12 @@ type AuthSvc<C> = AuthService<
     SurrealRefreshTokenRepository<C>,
 >;
 
+/// The password-reset and e-mail verification token tables (H-143).
+type MailTokenRepos<C> = (
+    Arc<axiam_db::SurrealPasswordResetTokenRepository<C>>,
+    Arc<axiam_db::SurrealEmailVerificationTokenRepository<C>>,
+);
+
 /// The directory sync job over the production repositories (G-3, T23.3.5).
 pub type DirectorySyncJob<C> = axiam_directory::DirectorySync<
     axiam_db::SurrealDirectoryConfigRepository<C>,
@@ -209,6 +215,8 @@ pub struct CleanupTask<C: Connection> {
     /// [`axiam_core::models::account_lock_report::EMAIL_CHANGE_NOTICE_RETENTION_DAYS`].
     /// `None` runs no sweep.
     email_change_notice_repo: Option<Arc<axiam_db::SurrealAccountLockReportRepository<C>>>,
+    /// H-143: the two mailed-token tables. `None` sweeps neither.
+    mail_token_repos: Option<MailTokenRepos<C>>,
     /// T-470: forwards to Vault the revocations of `vault_pki` leaves it does
     /// not have yet, as the `vault_revocation` job. `None` runs no sweep.
     vault_revocations: Option<Arc<VaultRevocationForwarder<C>>>,
@@ -3377,12 +3385,29 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             ciba_request_repo: None,
             rate_limit_bucket_repo: None,
             email_change_notice_repo: None,
+            mail_token_repos: None,
             vault_revocations: None,
             last_orphan_scan: None,
             step_for_tests: None,
             audited: AuditedWork::new(shutdown.clone()),
             shutdown,
         }
+    }
+
+    /// Delete used and expired password-reset and e-mail verification tokens
+    /// (H-143), as the `password_reset_token` and `email_verification_token`
+    /// jobs. A token minted today stays until tomorrow: the daily mail cap
+    /// counts it.
+    ///
+    /// A builder step for the reason [`Self::with_ssf`] is one.
+    #[must_use]
+    pub fn with_mail_tokens(
+        mut self,
+        reset: Arc<axiam_db::SurrealPasswordResetTokenRepository<C>>,
+        verification: Arc<axiam_db::SurrealEmailVerificationTokenRepository<C>>,
+    ) -> Self {
+        self.mail_token_repos = Some((reset, verification));
+        self
     }
 
     /// Sweep the CIBA pending-request store (G-7, T23.7.1), as the
@@ -3689,6 +3714,29 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             self.sweep_pending_exports().await,
             tracing::Level::INFO,
         );
+
+        if self.stop_requested() {
+            return;
+        }
+        // H-143: password-reset and e-mail verification tokens that redeem
+        // nothing any more.
+        if let Some((reset, verification)) = &self.mail_token_repos {
+            use axiam_core::repository::{
+                EmailVerificationTokenRepository as _, PasswordResetTokenRepository as _,
+            };
+            Self::record(
+                &self.job_health,
+                "password_reset_token",
+                reset.delete_expired().await,
+                tracing::Level::DEBUG,
+            );
+            Self::record(
+                &self.job_health,
+                "email_verification_token",
+                verification.delete_expired().await,
+                tracing::Level::DEBUG,
+            );
+        }
 
         if self.stop_requested() {
             return;

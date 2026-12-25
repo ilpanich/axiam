@@ -68,6 +68,9 @@ pub const SWEEP_JOBS: &[&str] = &[
     "external_token_exchange_replay",
     "gdpr_purge",
     "gdpr_export",
+    // H-143: used and expired mailed tokens.
+    "password_reset_token",
+    "email_verification_token",
     // H-072: export jobs that are over (failed, downloaded or expired).
     "gdpr_export_retention",
     "audit_retention",

@@ -29,7 +29,8 @@ else here.
 | `opaque_setup_key` | 32-byte hex | **A password reset for every user in every tenant.** It encrypts each tenant's OPRF seed; without it no OPAQUE record can be opened. |
 | `jwt_private_key_pem` | Ed25519 PEM | **Total compromise.** Whoever holds it can mint a token for any principal in any tenant. |
 | `pki_encryption_key` | 32-byte hex | **CA compromise.** It encrypts CA private keys at rest *under database custody*; a leak lets an attacker issue certificates every mTLS client trusts. CAs whose keys are in Vault do not depend on it — see [CA key custody](../pki/README.md#ca-key-custody). Still needed to open any CA created before you switched. |
-| `auth_pepper` | text | Every stored password hash is invalidated if it *changes*; a leak makes offline attack on stolen hashes cheaper. |
+| `auth_pepper` | text | Every stored password hash and client secret stops verifying if it is lost, or replaced without `auth_pepper_previous`; a leak makes offline attack on stolen hashes cheaper. |
+| `auth_pepper_previous` | text | **Optional** — only during a rotation of `auth_pepper`. Passwords and client secrets not yet rewritten stop verifying. Never minted; `just vault-seed` keeps it when it is there. |
 | `opaque_session_key` | 32-byte hex | In-flight OPAQUE exchanges (120 s) are invalidated. Cheap to rotate — deliberately separate from the setup key for exactly this reason. |
 | `mfa_encryption_key` | 32-byte hex | Stored TOTP secrets become undecryptable. |
 | `federation_encryption_key` | 32-byte hex | Stored IdP client secrets become undecryptable. |
@@ -621,7 +622,7 @@ splits them rather than using one key for everything.
 |---|---|---|
 | `opaque_session_key` | Invalidates in-flight exchanges (≤120 s). | Write the new value, restart. Do it whenever you like. |
 | `jwt_private_key_pem` | All existing access tokens become invalid. | Write, restart, accept one wave of re-authentication. Consider doing it during a maintenance window. |
-| `auth_pepper` | **Invalidates every stored password hash.** | Effectively a password reset for everyone. Treat as an incident response measure, not maintenance, and read [Rotating `AXIAM__AUTH__PEPPER`](README.md#-rotating-axiam__auth__pepper) first: client secrets need `AXIAM__AUTH__PEPPER_PREVIOUS`. |
+| `auth_pepper` | None, with the old value kept in `auth_pepper_previous`; without it, **every stored password hash and client secret is invalidated.** | Follow [Rotating `AXIAM__AUTH__PEPPER`](README.md#-rotating-axiam__auth__pepper). Passwords are rewritten as their owners sign in, and password checks cost twice as much until `auth_pepper_previous` is removed. |
 | `opaque_setup_key` | **Every OPAQUE record in every tenant becomes unopenable.** | Same. There is no re-encryption path, because the server cannot decrypt what it never had. |
 | `mfa`/`federation`/`email`/`pki` keys | Existing ciphertext becomes undecryptable. | Requires re-encrypting the affected rows; no tooling ships for this today. |
 

@@ -415,8 +415,7 @@ async fn main() -> std::io::Result<()> {
     // Clamp cleanup interval to 60..=3600 seconds (T-04-35).
     config.cleanup_interval_secs = config.cleanup_interval_secs.clamp(60, 3600);
 
-    // Load auth pepper (REQ-14 AC-1). Text, not a key: it is concatenated with
-    // the password before Argon2id rather than used as one.
+    // Load auth pepper (REQ-14 AC-1). Free text, not a 256-bit key.
     // SECURITY: do NOT log the pepper value. Wrapped in `SecretString`
     // (SECHRD-12) so the value can never be accidentally `Debug`-printed.
     //
@@ -444,6 +443,14 @@ async fn main() -> std::io::Result<()> {
             tracing::info!("{}", pepper_unset_message());
         }
     }
+
+    // CA-02: the pepper a rotation leaves behind (or, on a rolling rotation,
+    // the one it is about to introduce).
+    config.auth.pepper_previous = axiam_auth::secrets::previous_pepper(
+        secret_provider.as_ref(),
+        config.auth.pepper_previous.take(),
+    )
+    .unwrap_or_else(|e| panic!("reading the previous pepper failed: {e}"));
 
     // OBS-1: install the process-wide client-secret hasher. Client secrets are
     // stored as a keyed HMAC-SHA256 tag under the pepper — there is no unkeyed
@@ -541,7 +548,7 @@ async fn main() -> std::io::Result<()> {
 
     // Q-11 / S-12: build the timing-equalisation dummy hash now, so the first
     // unknown-user refusal after a restart costs what every later one does.
-    axiam_auth::password::warm_up_equalisation();
+    axiam_auth::password::warm_up_equalisation(&config.auth.peppers());
 
     // Boot: mint a one-time bootstrap setup token if this database has never
     // been bootstrapped (SECHRD-04 / D-03b). No-op on every subsequent boot.

@@ -34,7 +34,6 @@ http-body = { workspace = true }
 http-body-util = { workspace = true }
 http = { workspace = true }
 bytes = { workspace = true }
-secrecy = { workspace = true }
 # SA-12 — the `auth.credentials_validated` audit row's metadata.
 serde_json = { workspace = true }
 axiam-db = { workspace = true }
@@ -66,6 +65,7 @@ client = []
 [dev-dependencies]
 axiam-test-support = { workspace = true }
 axiam-auth = { workspace = true }
+secrecy = { workspace = true }
 surrealdb = { workspace = true, features = ["kv-mem"] }
 tokio-stream = { version = "0.1", features = ["net"] }
 tokio = { workspace = true }

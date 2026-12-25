@@ -280,7 +280,8 @@ pub struct AuthConfig {
     /// shipped same-origin topology needs nothing. The `400` names this
     /// variable, so the failure says what to set.
     pub sso_spa_origins: Vec<String>,
-    /// Optional pepper prepended to passwords before Argon2id verification.
+    /// Optional password pepper: the `secret` input of Argon2id
+    /// ([`crate::password`]), and the key of client-secret hashes.
     /// Wrapped in `SecretString` so `Debug`/logging never leaks it by
     /// accident (SECHRD-12) — exposed only via `.expose_secret()` at the
     /// `&str` boundary where a pepper value is consumed.
@@ -300,9 +301,9 @@ pub struct AuthConfig {
     /// rotation drains itself. Unset it once the fleet has drained; nothing is
     /// ever *written* under this key.
     ///
-    /// It applies to client-secret hashing only, **not** to Argon2id password
-    /// peppering: passwords are verified with the current `pepper` alone, so
-    /// changing it invalidates every stored password hash.
+    /// Passwords (CA-02) are verified under both in the same way
+    /// ([`Self::peppers`]) and rewritten when their owner signs in. While it is
+    /// set, every password check costs a second Argon2id run.
     pub pepper_previous: Option<SecretString>,
     /// Minimum password length for policy enforcement.
     pub min_password_length: usize,
@@ -486,6 +487,12 @@ pub struct AuthConfig {
 }
 
 impl AuthConfig {
+    /// The peppers a password is hashed and verified with.
+    #[must_use]
+    pub fn peppers(&self) -> crate::password::Peppers {
+        crate::password::Peppers::new(self.pepper.clone(), self.pepper_previous.clone())
+    }
+
     /// Effective issuer for JWT `iss` claims and OIDC discovery.
     ///
     /// Returns `oauth2_issuer_url` when set, falling back to

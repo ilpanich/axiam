@@ -621,7 +621,12 @@ async fn a_reset_request_for_a_directory_account_is_answered_as_an_unknown_addre
     let h = harness().await;
     let reset = reset_service(&h);
     let directory = reset
-        .initiate_reset(h.tenant_id, "alice@example.com", 1, None)
+        .initiate_reset(
+            h.tenant_id,
+            "alice@example.com",
+            1,
+            &axiam_auth::password::Peppers::default(),
+        )
         .await
         .unwrap();
     assert!(
@@ -629,7 +634,12 @@ async fn a_reset_request_for_a_directory_account_is_answered_as_an_unknown_addre
         "no reset token for a directory account"
     );
     let unknown = reset
-        .initiate_reset(h.tenant_id, "nobody@example.com", 1, None)
+        .initiate_reset(
+            h.tenant_id,
+            "nobody@example.com",
+            1,
+            &axiam_auth::password::Peppers::default(),
+        )
         .await
         .unwrap();
     assert!(unknown.is_none());
@@ -644,7 +654,12 @@ async fn a_reset_request_for_a_directory_account_is_answered_as_an_unknown_addre
     );
 
     let local = reset
-        .initiate_reset(h.tenant_id, "bob@example.com", 1, None)
+        .initiate_reset(
+            h.tenant_id,
+            "bob@example.com",
+            1,
+            &axiam_auth::password::Peppers::default(),
+        )
         .await
         .unwrap();
     assert!(local.is_some(), "a local account still gets a reset token");
@@ -672,7 +687,12 @@ async fn a_reset_confirm_is_refused_for_a_directory_account() {
         .id;
     activate(&h.users, h.tenant_id, local).await;
     let (token, _, _) = reset
-        .initiate_reset(h.tenant_id, "carol@example.com", 1, None)
+        .initiate_reset(
+            h.tenant_id,
+            "carol@example.com",
+            1,
+            &axiam_auth::password::Peppers::default(),
+        )
         .await
         .unwrap()
         .expect("a local account gets a token");
@@ -684,7 +704,14 @@ async fn a_reset_confirm_is_refused_for_a_directory_account() {
 
     let policy = relaxed_policy();
     let outcome = reset
-        .confirm_reset(h.tenant_id, &token, &fresh_password(), &policy, None, None)
+        .confirm_reset(
+            h.tenant_id,
+            &token,
+            &fresh_password(),
+            &policy,
+            &axiam_auth::password::Peppers::default(),
+            None,
+        )
         .await;
     assert!(is_directory_refusal(&outcome), "the reset must be refused");
     assert_eq!(
@@ -694,7 +721,14 @@ async fn a_reset_confirm_is_refused_for_a_directory_account() {
     );
     // The token is spent: a retry is an invalid token, not a second chance.
     let retry = reset
-        .confirm_reset(h.tenant_id, &token, &fresh_password(), &policy, None, None)
+        .confirm_reset(
+            h.tenant_id,
+            &token,
+            &fresh_password(),
+            &policy,
+            &axiam_auth::password::Peppers::default(),
+            None,
+        )
         .await;
     assert!(matches!(retry, Err(AxiamError::Validation { .. })));
     assert!(!is_directory_refusal(&retry));

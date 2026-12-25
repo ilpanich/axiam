@@ -145,6 +145,78 @@ async fn password_with_pepper() {
     assert!(!verify_password("PepperedPass!", &user.password_hash, None).unwrap());
 }
 
+/// CA-02: the hash of the same password made anew. Only `password_hash` moves,
+/// only from the value that was verified, and only in the account's tenant.
+#[tokio::test]
+async fn upgrading_a_password_hash_changes_nothing_else() {
+    let (db, tenant_id) = setup().await;
+    let repo = SurrealUserRepository::new(db.clone());
+    let password = fixture_password();
+    let user = repo
+        .create(CreateUser {
+            tenant_id,
+            username: "dave".into(),
+            email: "dave@example.com".into(),
+            password: password.clone(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    // A row where every column the write must leave alone holds something.
+    db.query(
+        "UPDATE user SET credential_changed_at = d'2026-01-01T00:00:00Z', \
+         credential_version = 7, federation_provisioned_at = d'2026-01-02T00:00:00Z', \
+         failed_login_attempts = 3, last_failed_login_at = d'2026-01-03T00:00:00Z'; \
+         CREATE opaque_credential SET tenant_id = $tenant, user_id = $user, \
+         credential_identifier = '00', suite = 'ristretto255_sha512', ksf = 'argon2id', \
+         ksf_memory_kib = 19456, ksf_iterations = 2, ksf_parallelism = 1, record = '11'",
+    )
+    .bind(("tenant", tenant_id.to_string()))
+    .bind(("user", user.id.to_string()))
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+    let rest = || async {
+        let mut rows = db
+            .query(
+                "SELECT * OMIT password_hash, id FROM user; \
+                 SELECT * OMIT id FROM opaque_credential; \
+                 SELECT * OMIT id FROM password_history",
+            )
+            .await
+            .unwrap();
+        (0..3)
+            .map(|i| rows.take::<Vec<serde_json::Value>>(i).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let before = rest().await;
+    assert_eq!((before[0].len(), before[1].len()), (1, 1));
+
+    let upgraded = axiam_auth::password::hash_password(&password, Some("a-pepper")).unwrap();
+    let old = user.password_hash.as_str();
+    for (tenant, id, verified) in [
+        (uuid::Uuid::new_v4(), user.id, old),
+        (tenant_id, uuid::Uuid::new_v4(), old),
+        (tenant_id, user.id, "$argon2id$replaced-meanwhile"),
+    ] {
+        let written = repo.upgrade_password_hash(tenant, id, verified, &upgraded);
+        assert!(!written.await.unwrap());
+    }
+    let hash = || async {
+        repo.get_by_id(tenant_id, user.id)
+            .await
+            .unwrap()
+            .password_hash
+    };
+    assert_eq!(hash().await, old);
+
+    let written = repo.upgrade_password_hash(tenant_id, user.id, old, &upgraded);
+    assert!(written.await.unwrap());
+    assert_eq!(hash().await, upgraded);
+    assert_eq!(rest().await, before);
+}
+
 #[tokio::test]
 async fn get_user_by_username() {
     let (db, tenant_id) = setup().await;

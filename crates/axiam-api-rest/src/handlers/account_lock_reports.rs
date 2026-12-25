@@ -66,7 +66,6 @@ use axiam_core::repository::{
     UserRepository,
 };
 use chrono::Utc;
-use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use surrealdb::Connection;
@@ -551,8 +550,7 @@ async fn wipe_credentials<C: Connection + Clone>(
         match state.user_repo.get_by_id(tenant_id, user_id).await {
             Ok(account) if account.is_directory_account() => {}
             Ok(_) => {
-                let pepper = state.auth_config.pepper.as_ref().map(|p| p.expose_secret());
-                let written = match axiam_auth::password::hash_password(&generate_token(), pepper) {
+                let written = match state.auth_config.peppers().hash(&generate_token()) {
                     Ok(hash) => state
                         .user_repo
                         .update(
@@ -768,7 +766,7 @@ pub async fn unlock<C: Connection + Clone>(
         .into());
     }
 
-    let pepper = state.auth_config.pepper.as_ref().map(|p| p.expose_secret());
+    let peppers = state.auth_config.peppers();
     // The password goes in the same write: an account must never be Active
     // with a password the person who changed its address may know. A
     // directory account's password is its directory's, and the repository
@@ -785,7 +783,8 @@ pub async fn unlock<C: Connection + Clone>(
     };
     if !account.is_directory_account() {
         update.password_hash = Some(
-            axiam_auth::password::hash_password(&generate_token(), pepper)
+            peppers
+                .hash(&generate_token())
                 .map_err(|e| AxiamError::Crypto(e.to_string()))?,
         );
     }
@@ -863,7 +862,7 @@ pub async fn unlock<C: Connection + Clone>(
             tenant_id,
             &target,
             state.auth_config.password_reset_token_expiry_hours,
-            pepper,
+            &peppers,
         )
         .await
     {

@@ -1754,6 +1754,40 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
         .map_err(Into::into)
     }
 
+    async fn upgrade_password_hash(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        verified_hash: &str,
+        upgraded_hash: &str,
+    ) -> AxiamResult<bool> {
+        // `updated_at` stays: the account's owner sees it, and nothing they
+        // would recognise has changed.
+        crate::helpers::retry_on_write_conflict(|| async {
+            let written: Vec<String> = self
+                .db
+                .current()
+                .query(
+                    "UPDATE type::record('user', $id) SET password_hash = $upgraded \
+                     WHERE tenant_id = $tenant_id AND password_hash = $verified \
+                     RETURN VALUE tenant_id",
+                )
+                .bind(("id", user_id.to_string()))
+                .bind(("tenant_id", tenant_id.to_string()))
+                .bind(("verified", verified_hash.to_owned()))
+                .bind(("upgraded", upgraded_hash.to_owned()))
+                .await
+                .map_err(DbError::from)?
+                .check()
+                .map_err(|e| classify_write_error(e.to_string(), "user"))?
+                .take(0)
+                .map_err(DbError::from)?;
+            Ok::<_, DbError>(!written.is_empty())
+        })
+        .await
+        .map_err(Into::into)
+    }
+
     async fn create_directory_account(&self, input: CreateDirectoryAccount) -> AxiamResult<User> {
         if input.external_id.trim().is_empty() {
             return Err(

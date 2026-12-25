@@ -4446,7 +4446,12 @@ async fn sr11_1_a_sign_in_landing_during_a_reset_leaves_no_session() {
 
     let email = verified_email(&users, tenant_id, user_id).await;
     let (raw_token, _, _) = svc
-        .initiate_reset(tenant_id, &email, 1, None)
+        .initiate_reset(
+            tenant_id,
+            &email,
+            1,
+            &axiam_auth::password::Peppers::default(),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -4473,7 +4478,7 @@ async fn sr11_1_a_sign_in_landing_during_a_reset_leaves_no_session() {
         &raw_token,
         &other_password(),
         &policy,
-        None,
+        &axiam_auth::password::Peppers::default(),
         None,
     )
     .await
@@ -5047,7 +5052,12 @@ async fn sr16_1_a_reset_between_the_rotations_consume_and_create_leaves_no_sessi
     );
     let email = verified_email(&w.users, w.tenant_id, w.user_id).await;
     let (raw_reset, _, _) = reset
-        .initiate_reset(w.tenant_id, &email, 1, None)
+        .initiate_reset(
+            w.tenant_id,
+            &email,
+            1,
+            &axiam_auth::password::Peppers::default(),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -5060,7 +5070,7 @@ async fn sr16_1_a_reset_between_the_rotations_consume_and_create_leaves_no_sessi
                     &raw_reset,
                     &other_password(),
                     &sr16_policy(),
-                    None,
+                    &axiam_auth::password::Peppers::default(),
                     None,
                 )
                 .await
@@ -5115,7 +5125,12 @@ async fn qr17_1_a_rotation_committed_after_a_reset_and_its_revocations_does_not_
     );
     let email = verified_email(&w.users, w.tenant_id, w.user_id).await;
     let (raw_reset, _, _) = reset
-        .initiate_reset(w.tenant_id, &email, 1, None)
+        .initiate_reset(
+            w.tenant_id,
+            &email,
+            1,
+            &axiam_auth::password::Peppers::default(),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -5128,7 +5143,7 @@ async fn qr17_1_a_rotation_committed_after_a_reset_and_its_revocations_does_not_
                     &raw_reset,
                     &other_password(),
                     &sr16_policy(),
-                    None,
+                    &axiam_auth::password::Peppers::default(),
                     None,
                 )
                 .await

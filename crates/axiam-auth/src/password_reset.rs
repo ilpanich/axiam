@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::crypto_gate::acquire_hash_permit;
 use crate::error::AuthError;
-use crate::password::{self, hash_password, verify_password};
+use crate::password::{self, Peppers};
 use crate::policy::{PolicyCheckResult, evaluate_password};
 use crate::token;
 
@@ -127,7 +127,7 @@ where
     /// `initiate_reset` outcome (N24) — including the one that mints a token —
     /// so no outcome is distinguishable by the presence of the Argon2id cost.
     /// No hand-tuned fixed-duration sleep.
-    async fn dummy_hash_wait(&self, pepper: Option<&str>) {
+    async fn dummy_hash_wait(&self, peppers: &Peppers) {
         #[cfg(test)]
         self.dummy_verify_count
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -149,11 +149,10 @@ where
         )
         .await;
         if let Ok(Ok(_permit)) = acquired {
-            let pepper_owned = pepper.map(str::to_string);
-            let _ = tokio::task::spawn_blocking(move || {
-                password::equalising_dummy_verify(pepper_owned.as_deref())
-            })
-            .await;
+            let peppers = peppers.clone();
+            let _ =
+                tokio::task::spawn_blocking(move || password::equalising_dummy_verify(&peppers))
+                    .await;
         }
     }
 
@@ -167,15 +166,15 @@ where
     ///
     /// Returns `Err(RateLimited)` if the daily limit is exceeded.
     ///
-    /// `pepper` is threaded through so the T-24-91 dummy Argon2 verify, which
-    /// every outcome pays (N24), uses the same pepper as the real
+    /// `peppers` is threaded through so the T-24-91 dummy Argon2 verify, which
+    /// every outcome pays (N24), uses the same peppers as the real
     /// hashing/verification call sites.
     pub async fn initiate_reset(
         &self,
         tenant_id: Uuid,
         email: &str,
         expiry_hours: u32,
-        pepper: Option<&str>,
+        peppers: &Peppers,
     ) -> AxiamResult<Option<(String, Uuid, chrono::DateTime<chrono::Utc>)>> {
         // N24 / T-24-91: every outcome pays exactly one Argon2id verify, taken
         // here before the branches diverge. The dummy used to run only on the
@@ -185,7 +184,7 @@ where
         // them (unknown, federated, directory, unverified, and the one that
         // mints) makes the dominant cost identical; what remains is DB work
         // that is small beside an Argon2id verify.
-        self.dummy_hash_wait(pepper).await;
+        self.dummy_hash_wait(peppers).await;
 
         // Look up user — silently return None if not found.
         let user = match self.user_repo.get_by_email(tenant_id, email).await {
@@ -232,9 +231,8 @@ where
         // pointed the account at a mailbox it controls cannot turn that into a
         // new password. An account that never verified its address (created
         // `Active` by an administrator, say) verifies it first —
-        // `POST /auth/resend-verification` mails the link to the same address —
-        // or is reset by an administrator. Answered exactly as an unknown
-        // address is, dummy verify included.
+        // `POST /auth/resend-verification` mails the link to the same address.
+        // Answered exactly as an unknown address is, dummy verify included.
         if user.email_verified_at.is_none() {
             return Ok(None);
         }
@@ -290,7 +288,7 @@ where
         raw_token: &str,
         new_password: &str,
         policy: &PasswordPolicy,
-        pepper: Option<&str>,
+        peppers: &Peppers,
         http_client: Option<&reqwest::Client>,
     ) -> AxiamResult<Uuid> {
         self.confirm_reset_with_opaque(
@@ -298,7 +296,7 @@ where
             raw_token,
             new_password,
             policy,
-            pepper,
+            peppers,
             http_client,
             None,
         )
@@ -318,7 +316,7 @@ where
         raw_token: &str,
         new_password: &str,
         policy: &PasswordPolicy,
-        pepper: Option<&str>,
+        peppers: &Peppers,
         http_client: Option<&reqwest::Client>,
         opaque: Option<crate::opaque::OpaqueEnrolled>,
     ) -> AxiamResult<Uuid> {
@@ -328,7 +326,7 @@ where
                 raw_token,
                 new_password,
                 policy,
-                pepper,
+                peppers,
                 http_client,
                 opaque,
             )
@@ -350,7 +348,7 @@ where
         raw_token: &str,
         new_password: &str,
         policy: &PasswordPolicy,
-        pepper: Option<&str>,
+        peppers: &Peppers,
         http_client: Option<&reqwest::Client>,
         opaque: Option<crate::opaque::OpaqueEnrolled>,
     ) -> AxiamResult<ConfirmedReset> {
@@ -420,14 +418,14 @@ where
             .await?;
             let new_pw_owned = new_password.to_string();
             let current_hash_owned = user.password_hash.clone();
-            let pepper_owned = pepper.map(str::to_string);
-            let is_current_password = tokio::task::spawn_blocking(move || {
-                verify_password(&new_pw_owned, &current_hash_owned, pepper_owned.as_deref())
+            let peppers = peppers.clone();
+            let same = tokio::task::spawn_blocking(move || {
+                peppers.verify(&new_pw_owned, &current_hash_owned)
             })
             .await
             .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))?
             .map_err(|e| AxiamError::Crypto(e.to_string()))?;
-            if is_current_password {
+            if same.is_match() {
                 return Err(AuthError::PasswordReusedCurrent.into());
             }
         }
@@ -451,7 +449,7 @@ where
             .await?;
             evaluate_password(
                 new_password,
-                pepper,
+                peppers,
                 policy,
                 tenant_id,
                 user.id,
@@ -468,7 +466,7 @@ where
         }
 
         // Hash the new password.
-        let new_hash = hash_password(new_password, pepper)?;
+        let new_hash = peppers.hash(new_password)?;
 
         // Store the old password in history.
         self.history_repo
@@ -702,7 +700,10 @@ mod tests {
             5,
         );
 
-        let result = svc.initiate_reset(tid, &user.email, 1, None).await.unwrap();
+        let result = svc
+            .initiate_reset(tid, &user.email, 1, &Peppers::default())
+            .await
+            .unwrap();
 
         assert!(result.is_some());
         let (raw_token, user_id, expires_at) = result.unwrap();
@@ -735,7 +736,7 @@ mod tests {
         );
 
         let result = svc
-            .initiate_reset(tid, "nonexistent@example.com", 1, None)
+            .initiate_reset(tid, "nonexistent@example.com", 1, &Peppers::default())
             .await
             .unwrap();
 
@@ -779,7 +780,10 @@ mod tests {
             5,
         );
 
-        let result = svc.initiate_reset(tid, &user.email, 1, None).await.unwrap();
+        let result = svc
+            .initiate_reset(tid, &user.email, 1, &Peppers::default())
+            .await
+            .unwrap();
         assert!(result.is_none(), "no token for an unverified address");
         assert_eq!(
             token_repo.count_today(tid, user.id).await.unwrap(),
@@ -862,7 +866,10 @@ mod tests {
             5,
         );
 
-        let result = svc.initiate_reset(tid, &user.email, 1, None).await.unwrap();
+        let result = svc
+            .initiate_reset(tid, &user.email, 1, &Peppers::default())
+            .await
+            .unwrap();
 
         assert!(result.is_none());
     }
@@ -892,12 +899,17 @@ mod tests {
 
         // First 3 requests should succeed.
         for _ in 0..3 {
-            let result = svc.initiate_reset(tid, &user.email, 1, None).await.unwrap();
+            let result = svc
+                .initiate_reset(tid, &user.email, 1, &Peppers::default())
+                .await
+                .unwrap();
             assert!(result.is_some());
         }
 
         // 4th request should be rate limited.
-        let result = svc.initiate_reset(tid, &user.email, 1, None).await;
+        let result = svc
+            .initiate_reset(tid, &user.email, 1, &Peppers::default())
+            .await;
         assert!(
             matches!(result, Err(AxiamError::RateLimited)),
             "expected RateLimited, got: {result:?}"
@@ -929,14 +941,14 @@ mod tests {
 
         // Generate first token.
         let first = svc
-            .initiate_reset(tid, &user.email, 1, None)
+            .initiate_reset(tid, &user.email, 1, &Peppers::default())
             .await
             .unwrap()
             .unwrap();
 
         // Generate second token — should invalidate the first.
         let second = svc
-            .initiate_reset(tid, &user.email, 1, None)
+            .initiate_reset(tid, &user.email, 1, &Peppers::default())
             .await
             .unwrap()
             .unwrap();
@@ -1058,7 +1070,7 @@ mod tests {
         );
 
         let result = svc
-            .initiate_reset(tid, "whoever@example.com", 1, None)
+            .initiate_reset(tid, "whoever@example.com", 1, &Peppers::default())
             .await;
         assert!(
             matches!(result, Err(AxiamError::Database(_))),
@@ -1105,15 +1117,22 @@ mod tests {
         );
 
         let (raw_token, _uid, _exp) = svc
-            .initiate_reset(tid, &user.email, 1, None)
+            .initiate_reset(tid, &user.email, 1, &Peppers::default())
             .await
             .unwrap()
             .unwrap();
 
         let policy = relaxed_policy();
-        svc.confirm_reset(tid, &raw_token, "NewStr0ngPassword", &policy, None, None)
-            .await
-            .unwrap();
+        svc.confirm_reset(
+            tid,
+            &raw_token,
+            "NewStr0ngPassword",
+            &policy,
+            &Peppers::default(),
+            None,
+        )
+        .await
+        .unwrap();
 
         // Verify lockout was fully cleared.
         let updated = user_repo.get_by_id(tid, user.id).await.unwrap();
@@ -1179,7 +1198,9 @@ mod tests {
                 5,
             );
             for _ in 0..=MAX_RESETS_PER_DAY {
-                let answer = svc.initiate_reset(tid, &user.email, 1, None).await;
+                let answer = svc
+                    .initiate_reset(tid, &user.email, 1, &Peppers::default())
+                    .await;
                 assert!(matches!(answer, Ok(None)), "{status:?}: {answer:?}");
             }
             assert_eq!(
@@ -1224,7 +1245,7 @@ mod tests {
             5,
         );
         let (raw, _, _) = svc
-            .initiate_reset(tid, &user.email, 1, None)
+            .initiate_reset(tid, &user.email, 1, &Peppers::default())
             .await
             .unwrap()
             .expect("a link");
@@ -1233,7 +1254,7 @@ mod tests {
             &raw,
             "NewStr0ngPassword",
             &relaxed_policy(),
-            None,
+            &Peppers::default(),
             None,
         )
         .await
@@ -1309,7 +1330,7 @@ mod tests {
                 5,
             );
             let (raw, _, _) = svc
-                .initiate_reset(tid, &user.email, 1, None)
+                .initiate_reset(tid, &user.email, 1, &Peppers::default())
                 .await
                 .unwrap()
                 .unwrap();
@@ -1319,7 +1340,7 @@ mod tests {
                     &raw,
                     "NewStr0ngPassword",
                     &relaxed_policy(),
-                    None,
+                    &Peppers::default(),
                     None,
                 )
                 .await;
@@ -1381,7 +1402,7 @@ mod tests {
                     &raw_token,
                     "NewStr0ngPassword",
                     &relaxed_policy(),
-                    None,
+                    &Peppers::default(),
                     None,
                 )
                 .await;
@@ -1416,7 +1437,14 @@ mod tests {
         let policy = relaxed_policy();
 
         let result = svc
-            .confirm_reset(tid, "bogus-token", "NewStr0ngPassword", &policy, None, None)
+            .confirm_reset(
+                tid,
+                "bogus-token",
+                "NewStr0ngPassword",
+                &policy,
+                &Peppers::default(),
+                None,
+            )
             .await;
 
         assert!(result.is_err());
@@ -1502,7 +1530,7 @@ mod tests {
                 "whatever-raw-token",
                 "Nn1!SomeNewPass",
                 &policy,
-                None,
+                &Peppers::default(),
                 None,
             )
             .await;
@@ -1553,7 +1581,14 @@ mod tests {
         let policy = relaxed_policy();
 
         let result = svc
-            .confirm_reset(tid, &raw_token, "NewStr0ngPassword", &policy, None, None)
+            .confirm_reset(
+                tid,
+                &raw_token,
+                "NewStr0ngPassword",
+                &policy,
+                &Peppers::default(),
+                None,
+            )
             .await;
 
         assert!(result.is_err());
@@ -1583,14 +1618,14 @@ mod tests {
         );
 
         let (raw_token, _uid, _exp) = svc
-            .initiate_reset(tid, &user.email, 1, None)
+            .initiate_reset(tid, &user.email, 1, &Peppers::default())
             .await
             .unwrap()
             .unwrap();
 
         let policy = relaxed_policy();
         let result = svc
-            .confirm_reset(tid, &raw_token, "weak", &policy, None, None)
+            .confirm_reset(tid, &raw_token, "weak", &policy, &Peppers::default(), None)
             .await;
 
         assert!(
@@ -1635,14 +1670,21 @@ mod tests {
         );
 
         let (raw_token, _uid, _exp) = svc
-            .initiate_reset(tid, &user.email, 1, None)
+            .initiate_reset(tid, &user.email, 1, &Peppers::default())
             .await
             .unwrap()
             .unwrap();
 
         let policy = relaxed_policy();
         let result = svc
-            .confirm_reset(tid, &raw_token, "ReusedPassw0rd", &policy, None, None)
+            .confirm_reset(
+                tid,
+                &raw_token,
+                "ReusedPassw0rd",
+                &policy,
+                &Peppers::default(),
+                None,
+            )
             .await;
 
         assert!(
@@ -1690,7 +1732,7 @@ mod tests {
         );
 
         let (raw_token, _uid, _exp) = svc
-            .initiate_reset(tid, &user.email, 1, None)
+            .initiate_reset(tid, &user.email, 1, &Peppers::default())
             .await
             .unwrap()
             .unwrap();
@@ -1698,7 +1740,14 @@ mod tests {
         let policy = relaxed_policy();
         // `create_test_user` sets the current password to "OldPassw0rd!Strong".
         let result = svc
-            .confirm_reset(tid, &raw_token, "OldPassw0rd!Strong", &policy, None, None)
+            .confirm_reset(
+                tid,
+                &raw_token,
+                "OldPassw0rd!Strong",
+                &policy,
+                &Peppers::default(),
+                None,
+            )
             .await;
 
         assert!(
@@ -1712,7 +1761,7 @@ mod tests {
         // the rejection above wasn't a false-positive that also blocks
         // legitimate resets.
         let (raw_token2, _uid, _exp) = svc
-            .initiate_reset(tid, &user.email, 1, None)
+            .initiate_reset(tid, &user.email, 1, &Peppers::default())
             .await
             .unwrap()
             .unwrap();
@@ -1722,7 +1771,7 @@ mod tests {
                 &raw_token2,
                 "BrandNewStr0ngPassword",
                 &policy,
-                None,
+                &Peppers::default(),
                 None,
             )
             .await;
@@ -1771,7 +1820,7 @@ mod tests {
             5,
         );
         let (raw_token, _uid, _exp) = svc
-            .initiate_reset(tid, &user.email, 1, None)
+            .initiate_reset(tid, &user.email, 1, &Peppers::default())
             .await
             .unwrap()
             .unwrap();
@@ -1825,7 +1874,14 @@ mod tests {
         // and deriving it avoids a hard-coded credential in the password argument.
         let new_password = format!("Nn1!{}", uuid::Uuid::new_v4().simple());
         let result = svc
-            .confirm_reset(tid, &raw_token, &new_password, &policy, None, None)
+            .confirm_reset(
+                tid,
+                &raw_token,
+                &new_password,
+                &policy,
+                &Peppers::default(),
+                None,
+            )
             .await;
 
         assert!(result.is_err());
@@ -1893,7 +1949,10 @@ mod tests {
             ("verified", verified.email.as_str(), true),
         ] {
             let before = svc.dummy_verify_count.load(Ordering::SeqCst);
-            let out = svc.initiate_reset(tid, email, 1, None).await.unwrap();
+            let out = svc
+                .initiate_reset(tid, email, 1, &Peppers::default())
+                .await
+                .unwrap();
             assert_eq!(out.is_some(), expect_token, "{label}: outcome");
             per_branch.push((
                 label,
@@ -1960,7 +2019,10 @@ mod tests {
         for i in 0..N {
             let email = format!("nonexistent-{i}@example.com");
             let start = Instant::now();
-            let result = svc.initiate_reset(tid, &email, 1, None).await.unwrap();
+            let result = svc
+                .initiate_reset(tid, &email, 1, &Peppers::default())
+                .await
+                .unwrap();
             unknown_samples.push(start.elapsed());
             assert!(result.is_none());
         }
@@ -1981,7 +2043,10 @@ mod tests {
                 .unwrap();
             let user = mark_email_verified(&user_repo, tid, user.id).await;
             let start = Instant::now();
-            let result = svc.initiate_reset(tid, &user.email, 1, None).await.unwrap();
+            let result = svc
+                .initiate_reset(tid, &user.email, 1, &Peppers::default())
+                .await
+                .unwrap();
             valid_samples.push(start.elapsed());
             assert!(result.is_some());
         }
@@ -2076,7 +2141,7 @@ mod tests {
         for _ in 0..N {
             let start = Instant::now();
             let result = svc
-                .initiate_reset(tid, &fed_user.email, 1, None)
+                .initiate_reset(tid, &fed_user.email, 1, &Peppers::default())
                 .await
                 .unwrap();
             fed_samples.push(start.elapsed());
@@ -2149,7 +2214,7 @@ mod tests {
                 raw,
                 "Nn1!AfterTheDelete",
                 &relaxed_policy(),
-                None,
+                &Peppers::default(),
                 None,
             )
             .await;

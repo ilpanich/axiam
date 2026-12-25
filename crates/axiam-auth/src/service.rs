@@ -17,7 +17,6 @@ use axiam_core::repository::{
     UserRepository, WebauthnCredentialRepository,
 };
 use chrono::{DateTime, Duration, Utc};
-use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -27,6 +26,7 @@ use tokio::sync::Semaphore;
 use crate::config::AuthConfig;
 use crate::crypto_gate::acquire_hash_permit;
 use crate::error::AuthError;
+use crate::password::PasswordVerdict;
 use crate::token::AUD_USER;
 use crate::webauthn::WebauthnService;
 use crate::{password, token, totp};
@@ -649,40 +649,52 @@ impl<
 
         // 3. Verify password — CPU-bound Argon2id runs in spawn_blocking behind semaphore (CQ-B02).
         //    B1: bounded acquire — 503 backpressure on timeout instead of unbounded queueing.
-        let _permit = acquire_hash_permit(
+        let permit = acquire_hash_permit(
             &self.crypto_semaphore,
             std::time::Duration::from_secs(self.config.hash_acquire_timeout_secs),
         )
         .await?;
         let pw_owned = input.password.clone();
         let hash_owned = user.password_hash.clone();
-        let pepper_owned = self.config.pepper.clone();
-        let valid = tokio::task::spawn_blocking(move || {
-            password::verify_password(
-                &pw_owned,
-                &hash_owned,
-                pepper_owned.as_ref().map(|p| p.expose_secret()),
-            )
-        })
-        .await
-        .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))?
-        .map_err(|e| AxiamError::Crypto(e.to_string()))?;
+        let peppers = self.config.peppers();
+        let verdict = tokio::task::spawn_blocking(move || peppers.verify(&pw_owned, &hash_owned))
+            .await
+            .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))?
+            .map_err(|e| AxiamError::Crypto(e.to_string()))?;
 
-        if !valid {
+        if !verdict.is_match() {
             self.record_failed_login(input.tenant_id, &user, input.lockout_policy.as_ref())
                 .await?;
             return Err(AuthError::InvalidCredentials.into());
         }
 
-        self.complete_authenticated_login(
-            user,
-            input.tenant_id,
-            input.org_id,
-            input.ip_address,
-            input.user_agent,
-            input.mfa_policy,
-        )
-        .await
+        let (user_id, verified_hash) = (user.id, user.password_hash.clone());
+        let result = self
+            .complete_authenticated_login(
+                user,
+                input.tenant_id,
+                input.org_id,
+                input.ip_address,
+                input.user_agent,
+                input.mfa_policy,
+            )
+            .await?;
+        // CA-02: after everything that may refuse the sign-in, see
+        // `upgrade_after_sign_in`.
+        drop(permit);
+        if verdict == PasswordVerdict::MatchNeedsUpgrade {
+            password::upgrade_after_sign_in(
+                &self.user_repo,
+                &self.crypto_semaphore,
+                self.config.peppers(),
+                input.tenant_id,
+                user_id,
+                input.password,
+                &verified_hash,
+            )
+            .await;
+        }
+        Ok(result)
     }
 
     /// The answer to a login name that matches no local account.
@@ -746,11 +758,9 @@ impl<
     /// The dummy verify itself, under a permit the caller already holds; the
     /// permit is released when the verify finishes.
     async fn dummy_verify_holding(&self, permit: tokio::sync::SemaphorePermit<'_>) {
-        let pepper_owned = self.config.pepper.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            password::equalising_dummy_verify(pepper_owned.as_ref().map(|p| p.expose_secret()))
-        })
-        .await;
+        let peppers = self.config.peppers();
+        let _ =
+            tokio::task::spawn_blocking(move || password::equalising_dummy_verify(&peppers)).await;
         drop(permit);
     }
 
@@ -2294,19 +2304,13 @@ impl<
         .await?;
         let pw_owned = current_password.to_string();
         let hash_owned = user.password_hash.clone();
-        let pepper_owned = self.config.pepper.clone();
-        let valid = tokio::task::spawn_blocking(move || {
-            password::verify_password(
-                &pw_owned,
-                &hash_owned,
-                pepper_owned.as_ref().map(|p| p.expose_secret()),
-            )
-        })
-        .await
-        .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))?
-        .map_err(|e| AxiamError::Crypto(e.to_string()))?;
+        let peppers = self.config.peppers();
+        let verdict = tokio::task::spawn_blocking(move || peppers.verify(&pw_owned, &hash_owned))
+            .await
+            .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))?
+            .map_err(|e| AxiamError::Crypto(e.to_string()))?;
 
-        if !valid {
+        if !verdict.is_match() {
             self.record_failed_login(tenant_id, &user, lockout_policy)
                 .await?;
             return Err(AuthError::InvalidCredentials.into());
@@ -2328,25 +2332,20 @@ impl<
         //     matches the stored hash. Runs in spawn_blocking (CPU-bound Argon2).
         let new_pw_owned = new_password.to_string();
         let current_hash_owned = user.password_hash.clone();
-        let pepper_owned2 = self.config.pepper.clone();
-        let is_same = tokio::task::spawn_blocking(move || {
-            password::verify_password(
-                &new_pw_owned,
-                &current_hash_owned,
-                pepper_owned2.as_ref().map(|p| p.expose_secret()),
-            )
-        })
-        .await
-        .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))?
-        .map_err(|e| AxiamError::Crypto(e.to_string()))?;
-        if is_same {
+        let peppers = self.config.peppers();
+        let same =
+            tokio::task::spawn_blocking(move || peppers.verify(&new_pw_owned, &current_hash_owned))
+                .await
+                .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))?
+                .map_err(|e| AxiamError::Crypto(e.to_string()))?;
+        if same.is_match() {
             return Err(AuthError::PasswordReusedCurrent.into());
         }
 
         // 2. Evaluate new password against policy.
         let check = crate::policy::evaluate_password(
             new_password,
-            self.config.pepper.as_ref().map(|p| p.expose_secret()),
+            &self.config.peppers(),
             policy,
             tenant_id,
             user_id,
@@ -2362,10 +2361,7 @@ impl<
         }
 
         // 3. Hash new password.
-        let new_hash = password::hash_password(
-            new_password,
-            self.config.pepper.as_ref().map(|p| p.expose_secret()),
-        )?;
+        let new_hash = self.config.peppers().hash(new_password)?;
 
         // 4. Store old password in history before overwriting.
         history_repo
@@ -2461,26 +2457,34 @@ impl<
         .await?;
         let pw_owned = current_password.to_string();
         let hash_owned = user.password_hash.clone();
-        let pepper_owned = self.config.pepper.clone();
-        let valid = tokio::task::spawn_blocking(move || {
-            password::verify_password(
-                &pw_owned,
-                &hash_owned,
-                pepper_owned.as_ref().map(|p| p.expose_secret()),
-            )
-        })
-        .await
-        .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))?
-        .map_err(|e| AxiamError::Crypto(e.to_string()))?;
+        let peppers = self.config.peppers();
+        let verdict = tokio::task::spawn_blocking(move || peppers.verify(&pw_owned, &hash_owned))
+            .await
+            .map_err(|e| AxiamError::Internal(format!("spawn_blocking join error: {e}")))?
+            .map_err(|e| AxiamError::Crypto(e.to_string()))?;
         drop(permit);
 
-        if !valid {
+        if !verdict.is_match() {
             self.record_failed_login(tenant_id, &user, lockout_policy)
                 .await?;
             return Err(AuthError::InvalidCredentials.into());
         }
         if user.credential_changed_at.is_none() {
             self.user_repo.note_own_password(tenant_id, user_id).await?;
+        }
+        // Some accounts never verify a password elsewhere: they sign in with
+        // OPAQUE, a passkey or a provider.
+        if verdict == PasswordVerdict::MatchNeedsUpgrade {
+            password::upgrade_after_sign_in(
+                &self.user_repo,
+                &self.crypto_semaphore,
+                self.config.peppers(),
+                tenant_id,
+                user_id,
+                current_password.to_string(),
+                &user.password_hash,
+            )
+            .await;
         }
         Ok(())
     }

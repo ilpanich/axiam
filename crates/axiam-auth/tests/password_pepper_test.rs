@@ -1,0 +1,571 @@
+//! CA-02: the password pepper at the level of a sign-in — a rotation, the
+//! upgrade of the stored hash, and the cost of an attempt.
+
+use std::sync::Arc;
+
+use axiam_auth::config::AuthConfig;
+use axiam_auth::error::AuthError;
+use axiam_auth::password::{self, Peppers};
+use axiam_auth::password_reset::PasswordResetService;
+use axiam_auth::service::{AuthService, LoginInput, LoginResult};
+use axiam_core::error::{AxiamError, AxiamResult};
+use axiam_core::models::organization::CreateOrganization;
+use axiam_core::models::password_history::CreatePasswordHistoryEntry;
+use axiam_core::models::settings::PasswordPolicy;
+use axiam_core::models::tenant::{CreateTenant, TenantKind};
+use axiam_core::models::user::{CreateUser, UpdateUser, User, UserStatus};
+use axiam_core::repository::{
+    OrganizationRepository, PasswordHistoryRepository, TenantRepository, UserRepository,
+};
+use axiam_db::repository::{
+    SurrealFederationLinkRepository, SurrealOrganizationRepository,
+    SurrealPasswordHistoryRepository, SurrealPasswordResetTokenRepository,
+    SurrealRefreshTokenRepository, SurrealSessionRepository, SurrealTenantRepository,
+    SurrealUserRepository,
+};
+use chrono::Utc;
+use surrealdb::Surreal;
+use surrealdb::engine::local::{Db, Mem};
+use tokio::sync::{Mutex, Semaphore};
+use uuid::Uuid;
+
+const PASSWORD: &str = "Fixture-Passw0rd-1";
+const OLD: &str = "old-pepper-0123456789abcdef";
+const NEW: &str = "new-pepper-0123456789abcdef";
+const OTHER: &str = "other-pepper-0123456789abcd";
+
+/// Made by 1.7: OLD and NEW in front of PASSWORD.
+const LEGACY_OLD: &str = "$argon2id$v=19$m=19456,t=2,p=1$zLQBCY2KORE6Dx5IVi6bVg$1XPyLyxNsxjD/+f7grEGLI0VQSH2CYAnU6v/8guyJUo";
+const LEGACY_NEW: &str = "$argon2id$v=19$m=19456,t=2,p=1$asAkqJXrD6kBwWL1bithBg$PyoBxVzipB8+PrTbR+zbBgdZdOYdpAf6xWb/aQOEYP0";
+
+/// `argon2_runs` counts for the whole process: one test at a time.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::const_new(());
+
+type Service = AuthService<
+    SurrealUserRepository<Db>,
+    SurrealSessionRepository<Db>,
+    SurrealFederationLinkRepository<Db>,
+    SurrealRefreshTokenRepository<Db>,
+>;
+
+struct World {
+    db: Surreal<Db>,
+    users: SurrealUserRepository<Db>,
+    org: Uuid,
+    tenant: Uuid,
+    alice: Uuid,
+}
+
+impl World {
+    async fn new() -> Self {
+        let db = Surreal::new::<Mem>(()).await.unwrap();
+        db.use_ns("test").use_db("test").await.unwrap();
+        axiam_db::run_migrations(&db).await.unwrap();
+        let org = SurrealOrganizationRepository::new(db.clone())
+            .create(CreateOrganization {
+                name: "Org".into(),
+                slug: "org".into(),
+                metadata: None,
+            })
+            .await
+            .unwrap()
+            .id;
+        let tenant = SurrealTenantRepository::new(db.clone())
+            .create(CreateTenant {
+                organization_id: org,
+                kind: TenantKind::Standard,
+                name: "Tenant".into(),
+                slug: "tenant".into(),
+                metadata: None,
+            })
+            .await
+            .unwrap()
+            .id;
+        let users = SurrealUserRepository::new(db.clone());
+        let alice = users
+            .create(CreateUser {
+                tenant_id: tenant,
+                username: "alice".into(),
+                email: "alice@example.com".into(),
+                password: PASSWORD.into(),
+                metadata: None,
+            })
+            .await
+            .unwrap()
+            .id;
+        let world = Self {
+            db,
+            users,
+            org,
+            tenant,
+            alice,
+        };
+        world
+            .update(UpdateUser {
+                status: Some(UserStatus::Active),
+                email_verified_at: Some(Some(Utc::now())),
+                ..Default::default()
+            })
+            .await;
+        world
+    }
+
+    async fn update(&self, input: UpdateUser) {
+        self.users
+            .update(self.tenant, self.alice, input)
+            .await
+            .unwrap();
+    }
+
+    /// As an earlier version left it: no epoch, no version, nothing else.
+    async fn store(&self, hash: &str) {
+        self.db
+            .query("UPDATE user SET password_hash = $hash")
+            .bind(("hash", hash.to_owned()))
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+    }
+
+    async fn alice(&self) -> User {
+        self.users.get_by_id(self.tenant, self.alice).await.unwrap()
+    }
+
+    fn service(&self, config: AuthConfig) -> Service {
+        AuthService::new(
+            self.users.clone(),
+            SurrealSessionRepository::new(self.db.clone()),
+            SurrealFederationLinkRepository::new(self.db.clone()),
+            SurrealRefreshTokenRepository::new(self.db.clone()),
+            config,
+            Arc::new(Semaphore::new(1)),
+        )
+    }
+
+    async fn login(&self, svc: &Service, name: &str, password: &str) -> AxiamResult<LoginResult> {
+        svc.login(LoginInput {
+            tenant_id: self.tenant,
+            org_id: self.org,
+            username_or_email: name.into(),
+            password: password.into(),
+            ip_address: None,
+            user_agent: None,
+            mfa_policy: None,
+            lockout_policy: None,
+        })
+        .await
+    }
+
+    async fn count(&self, table: &str) -> usize {
+        let rows: Vec<String> = self
+            .db
+            .query(format!("SELECT VALUE tenant_id FROM {table}"))
+            .await
+            .unwrap()
+            .take(0)
+            .unwrap();
+        rows.len()
+    }
+}
+
+/// A server whose pepper is `current`, with `previous` beside it. Its keys are
+/// generated and its versions computed, so that only attempts are counted.
+fn config(current: Option<&str>, previous: Option<&str>) -> AuthConfig {
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+    let config = AuthConfig {
+        jwt_private_key_pem: key.serialize_pem(),
+        jwt_public_key_pem: key.public_key_pem(),
+        jwt_issuer: "axiam-test".into(),
+        pepper: current.map(Into::into),
+        pepper_previous: previous.map(Into::into),
+        max_failed_login_attempts: 1000,
+        ..AuthConfig::default()
+    };
+    password::warm_up_equalisation(&config.peppers());
+    config
+}
+
+fn assert_refused<T>(result: AxiamResult<T>, what: &str) {
+    match result {
+        Err(AxiamError::AuthenticationFailed { reason }) => {
+            assert_eq!(reason, "invalid credentials", "{what}")
+        }
+        Err(other) => panic!("{what}: {other:?}"),
+        Ok(_) => panic!("{what}: signed in"),
+    }
+}
+
+/// The defect: `AXIAM__AUTH__PEPPER_PREVIOUS` did not reach passwords, so a
+/// rotation locked everybody out.
+#[tokio::test]
+async fn a_sign_in_during_a_rotation_works_and_completes_it_for_the_account() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let w = World::new().await;
+    for stored in [
+        LEGACY_OLD.to_owned(),
+        password::hash_password(PASSWORD, Some(OLD)).unwrap(),
+    ] {
+        w.store(&stored).await;
+        let before = w.alice().await;
+        let history = w.count("password_history").await;
+        let sessions = w.count("session").await;
+
+        let rotating = w.service(config(Some(NEW), Some(OLD)));
+        w.login(&rotating, "alice", PASSWORD).await.unwrap();
+
+        let after = w.alice().await;
+        assert!(after.password_hash.starts_with("v2."), "{stored}");
+        assert_ne!(after.password_hash, before.password_hash);
+        assert_eq!(after.credential_changed_at, before.credential_changed_at);
+        assert_eq!(after.credential_version, before.credential_version);
+        assert_eq!(w.count("password_history").await, history);
+        assert_eq!(w.count("session").await, sessions + 1);
+
+        // Upgraded once, not at every sign-in.
+        w.login(&rotating, "alice", PASSWORD).await.unwrap();
+        assert_eq!(w.alice().await.password_hash, after.password_hash);
+
+        // The rotation is over for this account.
+        let done = w.service(config(Some(NEW), None));
+        w.login(&done, "alice", PASSWORD).await.unwrap();
+        assert_refused(w.login(&done, "alice", "wrong").await, "wrong password");
+    }
+}
+
+/// No rotation: the pepper moves from in front of the password into Argon2's
+/// secret at the first sign-in after the upgrade from 1.7.
+#[tokio::test]
+async fn a_hash_of_1_7_is_upgraded_at_the_next_sign_in() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let w = World::new().await;
+    w.store(LEGACY_NEW).await;
+    let svc = w.service(config(Some(NEW), None));
+    w.login(&svc, "alice@example.com", PASSWORD).await.unwrap();
+    assert!(w.alice().await.password_hash.starts_with("v2."));
+}
+
+/// Without a pepper nothing changes, the stored string included.
+#[tokio::test]
+async fn without_a_pepper_the_hash_stays_as_it_is() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let w = World::new().await;
+    let before = w.alice().await.password_hash;
+    assert!(before.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"));
+    let svc = w.service(config(None, None));
+    w.login(&svc, "alice", PASSWORD).await.unwrap();
+    assert_eq!(w.alice().await.password_hash, before);
+}
+
+/// Every refusal costs one run for each configured pepper: whatever form and
+/// pepper the account's hash has, whether the account exists, is locked, or
+/// presents the right password to a sign-in that is refused for its status.
+#[tokio::test]
+async fn an_attempt_costs_the_same_for_every_account() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let w = World::new().await;
+    let stored = [
+        ("1.7, old pepper", LEGACY_OLD.to_owned()),
+        ("1.7, new pepper", LEGACY_NEW.to_owned()),
+        (
+            "old pepper",
+            password::hash_password(PASSWORD, Some(OLD)).unwrap(),
+        ),
+        (
+            "new pepper",
+            password::hash_password(PASSWORD, Some(NEW)).unwrap(),
+        ),
+        (
+            "a pepper nobody has",
+            password::hash_password(PASSWORD, Some(OTHER)).unwrap(),
+        ),
+        (
+            "no pepper",
+            password::hash_password(PASSWORD, None).unwrap(),
+        ),
+        (
+            "below the floor",
+            LEGACY_NEW.replacen("$argon2id$", "$argon2i$", 1),
+        ),
+    ];
+    for (previous, runs) in [(None, 1), (Some(OLD), 2)] {
+        let svc = w.service(config(Some(NEW), previous));
+        let mut costs = Vec::new();
+
+        let start = password::argon2_runs();
+        assert_refused(w.login(&svc, "nobody", PASSWORD).await, "unknown name");
+        costs.push(("unknown name", password::argon2_runs() - start));
+
+        for (what, hash) in &stored {
+            w.store(hash).await;
+            let start = password::argon2_runs();
+            assert_refused(w.login(&svc, "alice", "wrong").await, what);
+            costs.push((what, password::argon2_runs() - start));
+
+            let start = password::argon2_runs();
+            let step_up = svc.verify_current_password(w.tenant, w.alice, "wrong", None);
+            assert_refused(step_up.await, what);
+            costs.push((what, password::argon2_runs() - start));
+        }
+
+        // The right password, due for an upgrade, on an account that may not
+        // sign in: neither the cost nor the row says that it was right.
+        w.store(LEGACY_NEW).await;
+        w.update(UpdateUser {
+            status: Some(UserStatus::Inactive),
+            ..Default::default()
+        })
+        .await;
+        let start = password::argon2_runs();
+        assert_refused(w.login(&svc, "alice", PASSWORD).await, "inactive");
+        costs.push(("inactive", password::argon2_runs() - start));
+        assert_eq!(w.alice().await.password_hash, LEGACY_NEW);
+
+        w.update(UpdateUser {
+            status: Some(UserStatus::Active),
+            locked_until: Some(Some(Utc::now() + chrono::Duration::minutes(5))),
+            ..Default::default()
+        })
+        .await;
+        let start = password::argon2_runs();
+        assert_refused(w.login(&svc, "alice", PASSWORD).await, "locked");
+        costs.push(("locked", password::argon2_runs() - start));
+        w.update(UpdateUser {
+            locked_until: Some(None),
+            ..Default::default()
+        })
+        .await;
+
+        let unequal: Vec<_> = costs.iter().filter(|(_, n)| *n != runs).collect();
+        assert!(unequal.is_empty(), "want {runs} for each: {unequal:?}");
+    }
+}
+
+type Reset = PasswordResetService<
+    SurrealUserRepository<Db>,
+    SurrealPasswordResetTokenRepository<Db>,
+    SurrealFederationLinkRepository<Db>,
+    SurrealPasswordHistoryRepository<Db>,
+    SurrealSessionRepository<Db>,
+    SurrealRefreshTokenRepository<Db>,
+>;
+
+fn reset_service(w: &World) -> Reset {
+    PasswordResetService::new(
+        w.users.clone(),
+        SurrealPasswordResetTokenRepository::new(w.db.clone()),
+        SurrealFederationLinkRepository::new(w.db.clone()),
+        SurrealPasswordHistoryRepository::new(w.db.clone()),
+        SurrealSessionRepository::new(w.db.clone()),
+        SurrealRefreshTokenRepository::new(w.db.clone()),
+        Arc::new(Semaphore::new(1)),
+        5,
+    )
+}
+
+/// Asking for a reset link costs the same for a known and an unknown address,
+/// and what an attempt to sign in costs.
+#[tokio::test]
+async fn a_reset_request_costs_the_same_for_every_address() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let w = World::new().await;
+    let reset = reset_service(&w);
+    for (previous, runs) in [(None, 1), (Some(OLD), 2)] {
+        let peppers = config(Some(NEW), previous).peppers();
+        for email in ["alice@example.com", "nobody@example.com"] {
+            let start = password::argon2_runs();
+            reset
+                .initiate_reset(w.tenant, email, 1, &peppers)
+                .await
+                .unwrap();
+            assert_eq!(password::argon2_runs() - start, runs, "{email}");
+        }
+    }
+}
+
+fn policy() -> PasswordPolicy {
+    PasswordPolicy {
+        min_length: 8,
+        require_uppercase: false,
+        require_lowercase: false,
+        require_digits: false,
+        require_symbols: false,
+        password_history_count: 5,
+        hibp_check_enabled: false,
+    }
+}
+
+/// Password change and reset, each with its "same as now" and history checks,
+/// recognise passwords stored under the previous pepper.
+#[tokio::test]
+async fn change_reset_and_history_know_the_previous_pepper() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let w = World::new().await;
+    w.store(LEGACY_OLD).await;
+    let history = SurrealPasswordHistoryRepository::new(w.db.clone());
+    for (n, hash) in [
+        password::hash_password("Earlier-Passw0rd-1", Some(OLD)).unwrap(),
+        password::hash_password("Earlier-Passw0rd-2", Some(NEW)).unwrap(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        history
+            .create(CreatePasswordHistoryEntry {
+                tenant_id: w.tenant,
+                user_id: w.alice,
+                password_hash: hash,
+            })
+            .await
+            .unwrap_or_else(|e| panic!("{n}: {e}"));
+    }
+    let config = config(Some(NEW), Some(OLD));
+    let peppers = config.peppers();
+    let svc = w.service(config);
+    let change = |new: &'static str| {
+        let (svc, history) = (&svc, &history);
+        let (tenant, alice) = (w.tenant, w.alice);
+        async move {
+            svc.change_password(
+                tenant,
+                alice,
+                Uuid::new_v4(),
+                PASSWORD,
+                new,
+                &policy(),
+                history,
+                None,
+            )
+            .await
+        }
+    };
+    let same = change(PASSWORD).await.unwrap_err().to_string();
+    let reused: AxiamError = AuthError::PasswordReusedCurrent.into();
+    assert_eq!(same, reused.to_string());
+    for earlier in ["Earlier-Passw0rd-1", "Earlier-Passw0rd-2"] {
+        assert!(
+            matches!(
+                change(earlier).await,
+                Err(AxiamError::PasswordPolicy { .. })
+            ),
+            "{earlier}"
+        );
+    }
+
+    let reset = reset_service(&w);
+    for (new, refused) in [
+        (PASSWORD, true),
+        ("Earlier-Passw0rd-1", true),
+        ("Another-Passw0rd-3", false),
+    ] {
+        let (token, ..) = reset
+            .initiate_reset(w.tenant, "alice@example.com", 1, &peppers)
+            .await
+            .unwrap()
+            .expect("a link");
+        let answer = reset
+            .confirm_reset(w.tenant, &token, new, &policy(), &peppers, None)
+            .await;
+        assert_eq!(answer.is_err(), refused, "{new}: {answer:?}");
+    }
+    let stored = w.alice().await.password_hash;
+    assert!(stored.starts_with("v2."));
+    assert!(password::verify_password("Another-Passw0rd-3", &stored, Some(NEW)).unwrap());
+}
+
+/// An account that signs in some other way still has its hash brought over
+/// when it proves its password for a step-up.
+#[tokio::test]
+async fn a_step_up_accepts_the_previous_pepper_and_upgrades() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let w = World::new().await;
+    w.store(LEGACY_OLD).await;
+    let svc = w.service(config(Some(NEW), Some(OLD)));
+    svc.verify_current_password(w.tenant, w.alice, PASSWORD, None)
+        .await
+        .unwrap();
+    let stored = w.alice().await.password_hash;
+    assert!(password::verify_password(PASSWORD, &stored, Some(NEW)).unwrap());
+}
+
+/// The upgrade is computed from a password that verified a moment ago. If the
+/// account got another one meanwhile, that one stays.
+#[tokio::test]
+async fn an_upgrade_never_restores_a_password_that_was_replaced() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let w = World::new().await;
+    let replacement = password::hash_password("Another-Passw0rd-3", Some(NEW)).unwrap();
+    w.store(&replacement).await;
+    password::upgrade_after_sign_in(
+        &w.users,
+        &Semaphore::new(1),
+        Peppers::new(Some(NEW.into()), Some(OLD.into())),
+        w.tenant,
+        w.alice,
+        PASSWORD.into(),
+        LEGACY_OLD,
+    )
+    .await;
+    assert_eq!(w.alice().await.password_hash, replacement);
+}
+
+/// While servers with both settings run together, each accepts what the other
+/// wrote: the rolling rotation of the deployment guide.
+#[tokio::test]
+async fn servers_on_either_side_of_a_rolling_rotation_accept_each_other() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let w = World::new().await;
+    w.store(LEGACY_OLD).await;
+    let announced = w.service(config(Some(OLD), Some(NEW)));
+    let rotated = w.service(config(Some(NEW), Some(OLD)));
+    for svc in [&announced, &rotated, &announced, &rotated] {
+        w.login(svc, "alice", PASSWORD).await.unwrap();
+    }
+}
+
+/// The previous pepper removed too early, or never set: the answer of a wrong
+/// password, and the row is untouched.
+#[tokio::test]
+async fn a_hash_of_a_pepper_that_is_gone_is_a_wrong_password() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let w = World::new().await;
+    let svc = w.service(config(Some(NEW), None));
+    for stored in [
+        LEGACY_OLD.to_owned(),
+        password::hash_password(PASSWORD, Some(OLD)).unwrap(),
+        password::hash_password(PASSWORD, None).unwrap(),
+    ] {
+        w.store(&stored).await;
+        assert_refused(w.login(&svc, "alice", PASSWORD).await, &stored);
+        assert_eq!(w.alice().await.password_hash, stored);
+    }
+}
+
+/// The query with which the deployment guide counts what a rotation has left.
+#[tokio::test]
+async fn the_query_of_the_deployment_guide_counts_hashes_by_pepper_version() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let guide = include_str!("../../../docs/deployment/README.md");
+    let start = guide
+        .find("SELECT string::split(password_hash")
+        .expect("the guide has the query");
+    let query = &guide[start..start + guide[start..].find(';').unwrap()];
+
+    let w = World::new().await;
+    let count = || async {
+        let rows: Vec<serde_json::Value> = w.db.query(query).await.unwrap().take(0).unwrap();
+        rows
+    };
+    w.store(LEGACY_OLD).await;
+    assert_eq!(
+        count().await,
+        [serde_json::json!({ "version": "", "accounts": 1 })]
+    );
+    let hash = password::hash_password(PASSWORD, Some(NEW)).unwrap();
+    w.store(&hash).await;
+    let version = hash.split('$').next().unwrap();
+    assert_eq!(
+        count().await,
+        [serde_json::json!({ "version": version, "accounts": 1 })]
+    );
+}

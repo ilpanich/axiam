@@ -363,7 +363,7 @@ export const OPERATE_PAGES: DocPage[] = [
           [
             "auth_pepper",
             "text",
-            "Every stored password hash is invalidated if it *changes*; a leak makes offline attack on stolen hashes cheaper.",
+            "Every stored password hash and client secret stops verifying if it is replaced without `auth_pepper_previous`; a leak makes offline attack on stolen hashes cheaper.",
           ],
           [
             "opaque_session_key",

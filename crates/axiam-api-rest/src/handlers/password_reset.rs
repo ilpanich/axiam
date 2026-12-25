@@ -8,7 +8,6 @@ use axiam_core::error::AxiamError;
 use axiam_core::models::mail::{MailType, OutboundMailMessage};
 use axiam_core::repository::{OrganizationRepository, TenantRepository};
 use chrono::Utc;
-use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use surrealdb::Connection;
 use uuid::Uuid;
@@ -200,12 +199,16 @@ pub async fn request_reset<C: Connection + Clone>(
     // QUAL-07: PasswordResetService is now a hoisted AppState singleton
     // (was constructed per-request here).
     let expiry_hours = state.auth_config.password_reset_token_expiry_hours;
-    let pepper = state.auth_config.pepper.as_ref().map(|p| p.expose_secret());
 
     match state
         .mail
         .password_reset_service
-        .initiate_reset(tenant_id, &req.email, expiry_hours, pepper)
+        .initiate_reset(
+            tenant_id,
+            &req.email,
+            expiry_hours,
+            &state.auth_config.peppers(),
+        )
         .await
     {
         Ok(Some((raw_token, user_id, expires_at))) => {
@@ -400,7 +403,7 @@ pub async fn confirm_reset<C: Connection + Clone>(
                 &req.token,
                 &req.new_password,
                 &settings.password,
-                state.auth_config.pepper.as_ref().map(|p| p.expose_secret()),
+                &state.auth_config.peppers(),
                 Some(&state.http_client),
                 // SA-06 / N7 (SR4-2): written by the same transaction as the hash.
                 enrolled,

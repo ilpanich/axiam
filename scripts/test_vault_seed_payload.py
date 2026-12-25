@@ -42,6 +42,16 @@ class PreservesExistingSecrets(unittest.TestCase):
         self.assertEqual(out["auth_pepper"], "keep-me")
         self.assertNotIn("auth_pepper", minted)
 
+    def test_the_previous_pepper_survives_and_is_never_minted(self):
+        # The KV write replaces the whole secret: a re-seed in the middle of a
+        # rotation would lock out everyone not rewritten yet.
+        existing = {"auth_pepper": "new", "auth_pepper_previous": "old"}
+        out, minted = build(existing, {}, keygen=lambda: ("p", "u"))
+        self.assertEqual(out["auth_pepper_previous"], "old")
+        self.assertNotIn("auth_pepper_previous", minted)
+        fresh, _ = build({}, {}, keygen=lambda: ("p", "u"))
+        self.assertNotIn("auth_pepper_previous", fresh)
+
     def test_seeding_twice_is_a_no_op(self):
         first, _ = build({}, {}, keygen=lambda: ("p", "u"))
         second, minted = build(first, {}, keygen=lambda: ("p", "u"))

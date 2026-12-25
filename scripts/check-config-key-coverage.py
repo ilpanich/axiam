@@ -170,7 +170,6 @@ EXEMPT: dict[str, str] = {
     # operator to turn this on — so it is a setting a deployment reaches for,
     # not one it never needs. It is on the configuration page now, with its
     # default and the cache that pays for it, and the exemption is gone.
-    "AXIAM__AUTH__PEPPER_PREVIOUS": "second pepper accepted during a rotation window",
     "AXIAM__AUTH__COOKIE_SECURE": (
         "development-only override; a production deployment is on TLS and wants "
         "the default"

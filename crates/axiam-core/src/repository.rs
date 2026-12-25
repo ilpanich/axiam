@@ -834,6 +834,26 @@ pub trait UserRepository: Send + Sync {
         async { Ok(()) }
     }
 
+    /// Replace the stored hash of a password that has just verified by a
+    /// newer hash of the **same** password (CA-02), only while the account
+    /// still stores `verified_hash`. `false` when it does not: somebody set
+    /// another password meanwhile, and that one stays.
+    ///
+    /// The password did not change, so nothing else does: not the credential
+    /// epoch or version (which would end the sessions, as
+    /// [`update`](Self::update) does), nor the OPAQUE record, the password
+    /// history, the failure counters or the mark of an account without a
+    /// password of its own. The default implementation upgrades nothing.
+    fn upgrade_password_hash(
+        &self,
+        _tenant_id: Uuid,
+        _user_id: Uuid,
+        _verified_hash: &str,
+        _upgraded_hash: &str,
+    ) -> impl Future<Output = AxiamResult<bool>> + Send {
+        async { Ok(false) }
+    }
+
     /// Create a directory account in **one write** (G-3, T23.3.3): `Active`,
     /// the marker set, and `password_hash` an Argon2id hash of 32 random bytes
     /// nobody holds — the row never exists in any other state, so just-in-time

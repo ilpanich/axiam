@@ -1,12 +1,55 @@
-//! Password verification and hashing using Argon2id.
+//! Password hashing and verification with Argon2id, and the server pepper.
+//!
+//! # Stored formats
+//!
+//! | Written by | Stored string | Argon2 input |
+//! |---|---|---|
+//! | 1.8 and later, with a pepper | `v2.<pepper version>$argon2id$v=19$…` | the password; the pepper is Argon2's `secret` |
+//! | up to 1.7, with a pepper | `$argon2id$v=19$…` | pepper and password concatenated |
+//! | any version, without a pepper | `$argon2id$v=19$…` | the password |
+//!
+//! The first form is only written with a pepper, so a deployment without one
+//! stores what it always did. Every form keeps verifying, and
+//! [`upgrade_after_sign_in`] rewrites what is not in the current form.
+//!
+//! The pepper version is for people and for counting what a rotation has left
+//! to do: verification tries every configured pepper whatever the tag says, so
+//! a wrong tag can neither refuse a right password nor accept a wrong one.
 
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use argon2::{Argon2, PasswordHasher, PasswordVerifier};
+use axiam_core::repository::UserRepository;
+use secrecy::{ExposeSecret, SecretString};
+use sha2::{Digest, Sha256};
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::error::AuthError;
+
+/// What a stored hash whose pepper is Argon2's `secret` input starts with,
+/// before the pepper version.
+const TAG_PREFIX: &str = "v2.";
+
+/// The least a stored hash may ask for. Every version of AXIAM wrote exactly
+/// these costs; a weaker hash was not written by AXIAM and is refused. Raising
+/// [`production_params`] must not raise this: old hashes have to verify once
+/// more to be upgraded.
+const FLOOR_M_COST: u32 = 19456;
+const FLOOR_T_COST: u32 = 2;
+const FLOOR_OUTPUT_LEN: usize = 32;
+
+/// Argon2id runs of this process, for the tests that hold the cost of an
+/// attempt equal for every account.
+static ARGON2_RUNS: AtomicU64 = AtomicU64::new(0);
+
+/// See [`ARGON2_RUNS`].
+#[doc(hidden)]
+pub fn argon2_runs() -> u64 {
+    ARGON2_RUNS.load(Ordering::SeqCst)
+}
 
 /// Argon2id hash used for timing equalization on user-not-found /
 /// unknown-account branches (SEC-026). Generated once per process by
@@ -15,8 +58,9 @@ use crate::error::AuthError;
 /// (SA-07 / C3). Shared by `AuthService` and `PasswordResetService`.
 ///
 /// The plaintext is irrelevant: the verify's result is always discarded, and
-/// its cost depends only on the Argon2 parameters encoded in the hash. Use
-/// [`equalising_dummy_verify`] rather than calling `verify_password` on it.
+/// its cost depends only on the Argon2 parameters encoded in the hash and on
+/// how many peppers are configured. Use [`equalising_dummy_verify`] rather
+/// than verifying against it.
 ///
 /// Initialisation cannot fail for the static, valid parameters and a random
 /// UUID input (`Params::new(19456, 2, 1)` is in range; hashing a short
@@ -25,11 +69,12 @@ use crate::error::AuthError;
 /// [`warm_up_equalisation`] pre-empts at server start; it never takes request
 /// input.
 ///
-/// The dummy is hashed with `pepper: None` while the equalising verify uses the
-/// configured pepper (Q-12). That does not change the cost: the pepper is only
-/// a prefix of the Argon2 input, and Argon2's cost is fixed by the parameters
-/// (`m`, `t`, `p`) encoded in the hash, not by the input length. The verify
-/// simply fails, as intended, and its result is discarded.
+/// The dummy is hashed without a pepper while the equalising verify uses the
+/// configured ones (Q-12). That does not change the cost: Argon2's cost is
+/// fixed by the parameters (`m`, `t`, `p`) encoded in the hash, not by the
+/// length of its input or secret, and [`Peppers::verify`] runs once for each
+/// configured pepper in every stored form. The verify simply fails, as
+/// intended, and its result is discarded.
 fn dummy_hash() -> &'static str {
     dummy_hash_cell().get_or_init(|| {
         hash_password(&Uuid::new_v4().simple().to_string(), None)
@@ -42,13 +87,17 @@ fn dummy_hash_cell() -> &'static OnceLock<String> {
     &HASH
 }
 
-/// Force the timing-equalisation dummy hash and probe to be built now (Q-11 /
-/// S-12). Without this, the first unknown-user / locked-account /
-/// `ValidateCredentials` refusal after a process start pays an extra hash, a
-/// one-shot timing oracle per restart. Call once at server start.
-pub fn warm_up_equalisation() {
+/// Force the timing-equalisation dummy hash and probe, and the versions of the
+/// configured peppers, to be computed now (Q-11 / S-12). Without this, the
+/// first unknown-user / locked-account / `ValidateCredentials` refusal after a
+/// process start pays an extra hash, a one-shot timing oracle per restart.
+/// Call once at server start.
+pub fn warm_up_equalisation(peppers: &Peppers) {
     let _ = dummy_hash();
     let _ = dummy_probe();
+    for pepper in peppers.configured().into_iter().flatten() {
+        let _ = pepper_tag(pepper);
+    }
 }
 
 /// Whether the dummy hash has been built (test probe for the warm-up).
@@ -64,18 +113,19 @@ fn dummy_probe() -> &'static str {
     PROBE.get_or_init(|| Uuid::new_v4().simple().to_string())
 }
 
-/// One full Argon2id verify against [`dummy_hash`], result discarded.
+/// One full verify against [`dummy_hash`], result discarded.
 ///
 /// Called on branches that would otherwise skip the hash (unknown user,
 /// unknown address, an account serving a lockout, every refusal of gRPC
-/// `ValidateCredentials`), so they cost what the real branch costs. The cost
+/// `ValidateCredentials`), so they cost what the real branch costs: one
+/// Argon2id run, two while a previous pepper is configured. The cost
 /// is fixed by the parameters baked into the dummy hash, not by the probe, so the
 /// probe is a runtime value rather than a literal. This is CPU-bound and
 /// blocking: callers run it under `spawn_blocking` and a crypto permit — the
 /// same permit, acquired the same way, as the verify it stands in for, or the
 /// `503` it answers under saturation becomes the oracle (T-469).
-pub fn equalising_dummy_verify(pepper: Option<&str>) {
-    let _ = verify_password(dummy_probe(), dummy_hash(), pepper);
+pub fn equalising_dummy_verify(peppers: &Peppers) {
+    let _ = peppers.verify(dummy_probe(), dummy_hash());
 }
 
 /// The single source of the Argon2id cost parameters for every hash AXIAM
@@ -87,71 +137,296 @@ fn production_params() -> Result<argon2::Params, AuthError> {
         .map_err(|e| AuthError::Crypto(format!("argon2 params: {e}")))
 }
 
-/// Hash a password with Argon2id using OWASP-recommended parameters.
-///
-/// If `pepper` is provided it is prepended to the password before
-/// hashing. A fresh 16-byte salt is drawn from the OS RNG for each call
-/// by `PasswordHasher::hash_password` itself.
-pub fn hash_password(password: &str, pepper: Option<&str>) -> Result<String, AuthError> {
-    let params = production_params()?;
-    let argon2 = Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
-
-    let peppered: Zeroizing<String>;
-    let input: &[u8] = match pepper {
-        Some(p) => {
-            peppered = Zeroizing::new(format!("{p}{password}"));
-            peppered.as_bytes()
-        }
-        None => password.as_bytes(),
-    };
-
-    // `peppered` is zeroized on drop at end of scope — including on the
-    // `?`-propagated error path below (Drop runs during unwind/early-return).
-    let hash = argon2
-        .hash_password(input)
-        .map_err(|e| AuthError::Crypto(format!("hash error: {e}")))?;
-
-    Ok(hash.to_string())
+fn argon2id(secret: Option<&str>, params: argon2::Params) -> Result<Argon2<'_>, AuthError> {
+    Argon2::new_with_secret(
+        secret.unwrap_or_default().as_bytes(),
+        argon2::Algorithm::Argon2id,
+        argon2::Version::V0x13,
+        params,
+    )
+    .map_err(|e| AuthError::Crypto(format!("argon2 setup: {e}")))
 }
 
-/// Verify a plaintext password against an Argon2id PHC-format hash.
+/// The tag of a hash whose secret is `pepper`: [`TAG_PREFIX`] and the pepper
+/// version, eight hex digits computed from the pepper, so that nobody has to
+/// number the peppers and a rotation cannot forget to.
 ///
-/// If `pepper` is provided it is prepended to the password before
-/// verification — this must match the pepper used during hashing.
+/// The version is stored beside the hashes and lets a reader of the database
+/// test guesses of the pepper. It is therefore itself an Argon2id output, at
+/// twice the cost of a password hash: a guess is never cheaper to test than
+/// against a hash whose password the reader knows, their own for instance. A
+/// pepper from a random generator is out of reach either way.
 ///
-/// Returns `Ok(true)` on match, `Ok(false)` on mismatch, or
-/// `Err(AuthError::Crypto)` if the stored hash is malformed.
-pub fn verify_password(
-    password: &str,
-    hash: &str,
-    pepper: Option<&str>,
-) -> Result<bool, AuthError> {
-    let peppered: Zeroizing<String>;
-    let input: &[u8] = match pepper {
-        Some(p) => {
-            peppered = Zeroizing::new(format!("{p}{password}"));
-            peppered.as_bytes()
+/// Computed once per pepper and process. Changing anything here changes every
+/// version and rewrites every hash at its owner's next sign-in.
+fn pepper_tag(pepper: &str) -> Result<String, AuthError> {
+    static TAGS: Mutex<Vec<([u8; 32], String)>> = Mutex::new(Vec::new());
+
+    let key: [u8; 32] = Sha256::digest(pepper.as_bytes()).into();
+    let mut tags = TAGS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, tag)) = tags.iter().find(|(known, _)| *known == key) {
+        return Ok(tag.clone());
+    }
+    let params = argon2::Params::new(19456, 4, 1, None)
+        .map_err(|e| AuthError::Crypto(format!("argon2 params: {e}")))?;
+    let mut version = [0u8; 4];
+    argon2id(None, params)?
+        .hash_password_into(
+            pepper.as_bytes(),
+            b"axiam password pepper version",
+            &mut version,
+        )
+        .map_err(|e| AuthError::Crypto(format!("pepper version: {e}")))?;
+    let tag = format!("{TAG_PREFIX}{}", hex::encode(version));
+    tags.push((key, tag.clone()));
+    Ok(tag)
+}
+
+/// Hash a password with Argon2id using OWASP-recommended parameters.
+///
+/// `pepper`, when there is one, is Argon2's `secret` input, and the result
+/// names its version (see the module documentation). An empty pepper is no
+/// pepper. A fresh 16-byte salt is drawn from the OS RNG for each call by
+/// `PasswordHasher::hash_password` itself.
+pub fn hash_password(password: &str, pepper: Option<&str>) -> Result<String, AuthError> {
+    let pepper = pepper.filter(|p| !p.is_empty());
+    ARGON2_RUNS.fetch_add(1, Ordering::SeqCst);
+    let hash = argon2id(pepper, production_params()?)?
+        .hash_password(password.as_bytes())
+        .map_err(|e| AuthError::Crypto(format!("hash error: {e}")))?;
+    match pepper {
+        Some(p) => Ok(format!("{}{hash}", pepper_tag(p)?)),
+        None => Ok(hash.to_string()),
+    }
+}
+
+/// What [`Peppers::verify`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasswordVerdict {
+    /// Not the password of this hash.
+    Mismatch,
+    /// The password, and the hash is what [`hash_password`] writes today.
+    Match,
+    /// The password, but the hash has another pepper, form or cost than
+    /// [`hash_password`] writes today: see [`upgrade_after_sign_in`].
+    MatchNeedsUpgrade,
+}
+
+impl PasswordVerdict {
+    /// Whether the password verified.
+    #[must_use]
+    pub fn is_match(self) -> bool {
+        self != Self::Mismatch
+    }
+}
+
+/// The pepper passwords are hashed with, and during a rotation the other one
+/// they may still be stored under
+/// ([`AuthConfig::peppers`](crate::config::AuthConfig::peppers)).
+///
+/// `Debug` redacts both.
+#[derive(Debug, Clone, Default)]
+pub struct Peppers {
+    current: Option<SecretString>,
+    previous: Option<SecretString>,
+}
+
+impl Peppers {
+    /// An empty value is no pepper.
+    #[must_use]
+    pub fn new(current: Option<SecretString>, previous: Option<SecretString>) -> Self {
+        let set = |p: &SecretString| !p.expose_secret().is_empty();
+        Self {
+            current: current.filter(set),
+            previous: previous.filter(set),
         }
-        None => password.as_bytes(),
-    };
+    }
 
-    // `peppered` is zeroized on drop at end of scope — including on every
-    // `?`-propagated error path below (Drop runs during unwind/early-return).
-    let parsed_hash = argon2::PasswordHash::new(hash)
-        .map_err(|e| AuthError::Crypto(format!("invalid hash format: {e}")))?;
+    /// What one verify tries: the current pepper, which may be "none", and the
+    /// previous one if there is one.
+    fn configured(&self) -> Vec<Option<&str>> {
+        let current = self.current.as_ref().map(|p| p.expose_secret());
+        let previous = self.previous.as_ref().map(|p| p.expose_secret());
+        std::iter::once(current).chain(previous.map(Some)).collect()
+    }
 
-    let argon2 = Argon2::default();
-    match argon2.verify_password(input, &parsed_hash) {
+    /// [`hash_password`] with the current pepper.
+    pub fn hash(&self, password: &str) -> Result<String, AuthError> {
+        hash_password(password, self.current.as_ref().map(|p| p.expose_secret()))
+    }
+
+    /// Verify a plaintext password against a stored hash in any form AXIAM
+    /// has written.
+    ///
+    /// Costs one Argon2id run for each configured pepper, whatever the hash
+    /// looks like and whichever pepper matches: stopping early, or trusting
+    /// the tag, would let the response time tell an account that has not been
+    /// upgraded from one that has, and either from an unknown name.
+    ///
+    /// A hash weaker than the floor is a mismatch, at the same cost. `Err` is
+    /// for a stored value that is no Argon2 hash at all.
+    pub fn verify(&self, password: &str, stored: &str) -> Result<PasswordVerdict, AuthError> {
+        let (tag, phc) = split_tag(stored);
+        let mut hash = argon2::PasswordHash::new(phc)
+            .map_err(|e| AuthError::Crypto(format!("invalid hash format: {e}")))?;
+        let acceptable = meets_floor(&hash);
+        if !acceptable {
+            tracing::warn!("a stored password hash is weaker than the policy floor: refused");
+            hash = argon2::PasswordHash::new(dummy_hash())
+                .map_err(|e| AuthError::Crypto(format!("invalid hash format: {e}")))?;
+        }
+
+        let mut verified_by = None;
+        let mut known_version = tag.is_none();
+        let mut current_tag = None;
+        for (slot, pepper) in self.configured().into_iter().enumerate() {
+            let slot_tag = pepper.map(pepper_tag).transpose()?;
+            known_version |= slot_tag.as_deref() == tag;
+            if argon2_verify(password, pepper, tag.is_some(), &hash)? && acceptable {
+                verified_by.get_or_insert(slot);
+            }
+            if slot == 0 {
+                current_tag = slot_tag;
+            }
+        }
+        if !known_version {
+            tracing::warn!(
+                pepper_version = tag,
+                "a stored password hash names a pepper version that is neither the current nor \
+                 the previous pepper of this server: its password cannot verify"
+            );
+        }
+
+        Ok(match verified_by {
+            None => PasswordVerdict::Mismatch,
+            Some(0) if current_tag.as_deref() == tag && has_production_params(&hash)? => {
+                PasswordVerdict::Match
+            }
+            Some(_) => PasswordVerdict::MatchNeedsUpgrade,
+        })
+    }
+}
+
+/// The tag of a stored hash, if it has one, and the PHC string after it.
+fn split_tag(stored: &str) -> (Option<&str>, &str) {
+    match stored.find('$') {
+        Some(end) if stored.starts_with(TAG_PREFIX) => (Some(&stored[..end]), &stored[end..]),
+        _ => (None, stored),
+    }
+}
+
+/// One Argon2id run of `password` against `hash`, at the cost `hash` names.
+/// `secret_input` says how the pepper goes in: as Argon2's secret, or in front
+/// of the password as up to 1.7.
+fn argon2_verify(
+    password: &str,
+    pepper: Option<&str>,
+    secret_input: bool,
+    hash: &argon2::PasswordHash,
+) -> Result<bool, AuthError> {
+    let concatenated = Zeroizing::new(match pepper {
+        Some(p) if !secret_input => format!("{p}{password}"),
+        _ => password.to_owned(),
+    });
+    let secret = pepper.filter(|_| secret_input);
+
+    ARGON2_RUNS.fetch_add(1, Ordering::SeqCst);
+    // The costs, salt and version come from `hash`, not from this instance.
+    match argon2id(secret, production_params()?)?.verify_password(concatenated.as_bytes(), hash) {
         Ok(()) => Ok(true),
         Err(argon2::password_hash::Error::PasswordInvalid) => Ok(false),
         Err(e) => Err(AuthError::Crypto(format!("verify error: {e}"))),
     }
 }
 
+/// Whether a stored hash is at least as strong as the weakest AXIAM has ever
+/// written: Argon2id (not `i` or `d`) version 0x13, the floor's costs, a full
+/// digest.
+fn meets_floor(hash: &argon2::PasswordHash) -> bool {
+    hash.algorithm.as_str() == argon2::Algorithm::Argon2id.as_str()
+        && hash.version == Some(argon2::Version::V0x13.into())
+        && hash.hash.is_some_and(|h| h.len() >= FLOOR_OUTPUT_LEN)
+        && argon2::Params::try_from(hash)
+            .is_ok_and(|p| p.m_cost() >= FLOOR_M_COST && p.t_cost() >= FLOOR_T_COST)
+}
+
+fn has_production_params(hash: &argon2::PasswordHash) -> Result<bool, AuthError> {
+    let want = production_params()?;
+    Ok(argon2::Params::try_from(hash).is_ok_and(|got| {
+        (got.m_cost(), got.t_cost(), got.p_cost()) == (want.m_cost(), want.t_cost(), want.p_cost())
+    }))
+}
+
+/// Whether `password` is the one `hash` was made from, under one pepper.
+///
+/// For tests and tools. Code that answers a request uses [`Peppers::verify`]
+/// on the configured peppers, or it refuses right passwords during a rotation.
+pub fn verify_password(
+    password: &str,
+    hash: &str,
+    pepper: Option<&str>,
+) -> Result<bool, AuthError> {
+    Peppers::new(pepper.map(SecretString::from), None)
+        .verify(password, hash)
+        .map(PasswordVerdict::is_match)
+}
+
+/// Rewrite the hash of a password that has just been accepted
+/// ([`PasswordVerdict::MatchNeedsUpgrade`]) as [`hash_password`] writes it
+/// today, so that a pepper rotation or a change of cost completes as people
+/// sign in.
+///
+/// `verified_hash` is the stored value the password verified against. The write
+/// happens only while the account still has it
+/// ([`UserRepository::upgrade_password_hash`]): a password set meanwhile wins.
+///
+/// Call it only once the answer is a success. The extra run on a refusal would
+/// tell the right password of an account that may not sign in from a wrong one.
+///
+/// Never fails and never waits for a hash permit: the sign-in has succeeded
+/// and the old hash still works, so what is missed here is done at the next one.
+pub async fn upgrade_after_sign_in<U: UserRepository>(
+    users: &U,
+    crypto_semaphore: &Semaphore,
+    peppers: Peppers,
+    tenant_id: Uuid,
+    user_id: Uuid,
+    password: String,
+    verified_hash: &str,
+) {
+    let Ok(permit) = crypto_semaphore.try_acquire() else {
+        return;
+    };
+    let hashed = tokio::task::spawn_blocking(move || peppers.hash(&password)).await;
+    drop(permit);
+    let upgraded = match hashed {
+        Ok(Ok(hash)) => hash,
+        Ok(Err(error)) => {
+            tracing::warn!(%tenant_id, %user_id, %error, "password hash upgrade failed");
+            return;
+        }
+        Err(error) => {
+            tracing::warn!(%tenant_id, %user_id, %error, "password hash upgrade failed");
+            return;
+        }
+    };
+    match users
+        .upgrade_password_hash(tenant_id, user_id, verified_hash, &upgraded)
+        .await
+    {
+        Ok(true) => tracing::debug!(%tenant_id, %user_id, "password hash upgraded"),
+        Ok(false) => {
+            tracing::debug!(%tenant_id, %user_id, "password hash not upgraded: it has changed")
+        }
+        Err(error) => {
+            tracing::warn!(%tenant_id, %user_id, %error, "password hash upgrade failed")
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use argon2::PasswordHasher;
 
     /// Q-11 / S-12: the warm-up builds the dummy hash up front, so no request
     /// pays for it. (The cell is process-global, so this asserts the
@@ -159,43 +434,235 @@ mod tests {
     /// not existing.)
     #[test]
     fn warm_up_equalisation_initialises_the_dummy_hash() {
-        warm_up_equalisation();
+        warm_up_equalisation(&Peppers::default());
         assert!(dummy_hash_initialised());
         assert!(dummy_hash().starts_with("$argon2id$"));
     }
 
-    /// Helper: hash a password with optional pepper using Argon2id.
-    fn hash_password(password: &str, pepper: Option<&str>) -> String {
-        let peppered: String;
-        let input = match pepper {
-            Some(p) => {
-                peppered = format!("{p}{password}");
-                peppered.as_bytes()
-            }
-            None => password.as_bytes(),
+    const FIXTURE: &str = "Fixture-Passw0rd-1";
+    const OLD: &str = "old-pepper-0123456789abcdef";
+    const NEW: &str = "new-pepper-0123456789abcdef";
+
+    /// Written by `hash_password` as it was in every release up to 1.7:
+    /// without a pepper, and with OLD and NEW in front of the password.
+    const LEGACY_PLAIN: &str = "$argon2id$v=19$m=19456,t=2,p=1$W7hxZnd2ofz5KfZpG9DgSw$KCF65Pi+vtgABU4p4hRCDqZrwvbc5eziGb+hPdT1eT0";
+    const LEGACY_OLD: &str = "$argon2id$v=19$m=19456,t=2,p=1$zLQBCY2KORE6Dx5IVi6bVg$1XPyLyxNsxjD/+f7grEGLI0VQSH2CYAnU6v/8guyJUo";
+    const LEGACY_NEW: &str = "$argon2id$v=19$m=19456,t=2,p=1$asAkqJXrD6kBwWL1bithBg$PyoBxVzipB8+PrTbR+zbBgdZdOYdpAf6xWb/aQOEYP0";
+
+    fn peppers(current: Option<&str>, previous: Option<&str>) -> Peppers {
+        Peppers::new(
+            current.map(SecretString::from),
+            previous.map(SecretString::from),
+        )
+    }
+
+    fn verdict(p: &Peppers, stored: &str) -> PasswordVerdict {
+        assert_eq!(
+            p.verify("not the password", stored).unwrap(),
+            PasswordVerdict::Mismatch
+        );
+        p.verify(FIXTURE, stored).unwrap()
+    }
+
+    /// CA-02: every hash a released version wrote still verifies, and the
+    /// peppered ones are due for an upgrade.
+    #[test]
+    fn hashes_of_released_versions_keep_verifying() {
+        use PasswordVerdict::{Match, MatchNeedsUpgrade, Mismatch};
+        let none = peppers(None, None);
+        assert_eq!(verdict(&none, LEGACY_PLAIN), Match, "no pepper, as ever");
+        assert_eq!(verdict(&none, LEGACY_OLD), Mismatch);
+
+        let old = peppers(Some(OLD), None);
+        assert_eq!(verdict(&old, LEGACY_OLD), MatchNeedsUpgrade);
+        assert_eq!(verdict(&old, LEGACY_NEW), Mismatch);
+        assert_eq!(verdict(&old, LEGACY_PLAIN), Mismatch, "a pepper just added");
+
+        let rotating = peppers(Some(NEW), Some(OLD));
+        assert_eq!(verdict(&rotating, LEGACY_OLD), MatchNeedsUpgrade);
+        assert_eq!(verdict(&rotating, LEGACY_NEW), MatchNeedsUpgrade);
+        assert_eq!(verdict(&rotating, LEGACY_PLAIN), Mismatch);
+    }
+
+    /// The new form is pinned: a change here makes stored hashes unreadable.
+    /// The string also verifies with the reference C implementation.
+    #[test]
+    fn the_tagged_format_is_stable() {
+        const TAGGED_NEW: &str = "v2.3c0f36f3$argon2id$v=19$m=19456,t=2,p=1$Q6hOO8HNHrzygmpNb88FyQ$SN1YjH8oMghMoX+XYVdiD8FkUYpt/cOGex/Oh2h49gI";
+        assert_eq!(
+            verdict(&peppers(Some(NEW), None), TAGGED_NEW),
+            PasswordVerdict::Match
+        );
+        let written = hash_password(FIXTURE, Some(NEW)).unwrap();
+        let (tag, phc) = split_tag(&written);
+        assert_eq!(tag, split_tag(TAGGED_NEW).0, "{written}");
+        assert!(phc.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"));
+        // What makes an older server say "error" and not "wrong password",
+        // which would count towards a lockout.
+        assert!(argon2::PasswordHash::new(&written).is_err());
+    }
+
+    /// The pepper is the secret input and not a prefix of the password.
+    #[test]
+    fn a_new_hash_does_not_concatenate() {
+        let written = hash_password(FIXTURE, Some(NEW)).unwrap();
+        let (_, phc) = split_tag(&written);
+        assert!(!verify_password(FIXTURE, phc, Some(NEW)).unwrap());
+        assert!(!verify_password(FIXTURE, phc, None).unwrap());
+        assert!(!verify_password(&format!("{NEW}{FIXTURE}"), phc, None).unwrap());
+    }
+
+    #[test]
+    fn a_rotation_verifies_under_both_peppers_and_upgrades_to_the_current() {
+        use PasswordVerdict::{Match, MatchNeedsUpgrade, Mismatch};
+        let by_old = hash_password(FIXTURE, Some(OLD)).unwrap();
+        let by_new = hash_password(FIXTURE, Some(NEW)).unwrap();
+        assert_ne!(split_tag(&by_old).0, split_tag(&by_new).0);
+
+        let rotating = peppers(Some(NEW), Some(OLD));
+        assert_eq!(verdict(&rotating, &by_old), MatchNeedsUpgrade);
+        assert_eq!(verdict(&rotating, &by_new), Match);
+        assert_eq!(
+            verdict(&rotating, &rotating.hash(FIXTURE).unwrap()),
+            Match,
+            "an upgraded hash is current"
+        );
+        assert_eq!(verdict(&peppers(Some(NEW), None), &by_old), Mismatch);
+        // A replica that has not been given the new pepper as current yet.
+        assert_eq!(
+            verdict(&peppers(Some(OLD), Some(NEW)), &by_new),
+            MatchNeedsUpgrade
+        );
+    }
+
+    /// A pepper that is taken away: the hashes made with it verify while it is
+    /// the previous one, and go back to the form without a pepper.
+    #[test]
+    fn a_removed_pepper_can_be_the_previous_one() {
+        let by_old = hash_password(FIXTURE, Some(OLD)).unwrap();
+        let removing = peppers(None, Some(OLD));
+        assert_eq!(
+            verdict(&removing, &by_old),
+            PasswordVerdict::MatchNeedsUpgrade
+        );
+        assert!(
+            removing
+                .hash(FIXTURE)
+                .unwrap()
+                .starts_with("$argon2id$v=19$")
+        );
+        assert_eq!(
+            verdict(&peppers(None, None), &by_old),
+            PasswordVerdict::Mismatch
+        );
+    }
+
+    #[test]
+    fn an_empty_pepper_is_no_pepper() {
+        assert!(
+            hash_password(FIXTURE, Some(""))
+                .unwrap()
+                .starts_with("$argon2id$")
+        );
+        let empty = peppers(Some(""), Some(""));
+        assert_eq!(empty.configured(), [None]);
+        assert_eq!(verdict(&empty, LEGACY_PLAIN), PasswordVerdict::Match);
+    }
+
+    /// The tag informs; it neither admits nor refuses.
+    #[test]
+    fn a_wrong_pepper_version_does_not_decide_the_password() {
+        let written = hash_password(FIXTURE, Some(NEW)).unwrap();
+        let renamed = format!("v2.00000000{}", split_tag(&written).1);
+        assert_eq!(
+            verdict(&peppers(Some(NEW), None), &renamed),
+            PasswordVerdict::MatchNeedsUpgrade
+        );
+        assert_eq!(
+            verdict(&peppers(Some(OLD), None), &renamed),
+            PasswordVerdict::Mismatch
+        );
+    }
+
+    /// Right password, wrong strength: refused. The costs one step above the
+    /// floor are accepted and brought to the current ones.
+    #[test]
+    fn hashes_below_the_floor_are_refused_and_other_costs_upgraded() {
+        use argon2::{Algorithm, Params, Version};
+        let make = |algorithm, version, m, t, len| {
+            Argon2::new(algorithm, version, Params::new(m, t, 1, len).unwrap())
+                .hash_password(FIXTURE.as_bytes())
+                .unwrap()
+                .to_string()
         };
-        let argon2 = Argon2::default();
-        argon2
-            .hash_password(input)
-            .expect("hashing failed")
-            .to_string()
+        let none = peppers(None, None);
+        for (what, weak) in [
+            (
+                "argon2i",
+                make(Algorithm::Argon2i, Version::V0x13, 19456, 2, None),
+            ),
+            (
+                "argon2d",
+                make(Algorithm::Argon2d, Version::V0x13, 19456, 2, None),
+            ),
+            (
+                "version 1.0",
+                make(Algorithm::Argon2id, Version::V0x10, 19456, 2, None),
+            ),
+            (
+                "memory",
+                make(Algorithm::Argon2id, Version::V0x13, 19455, 2, None),
+            ),
+            (
+                "time",
+                make(Algorithm::Argon2id, Version::V0x13, 19456, 1, None),
+            ),
+            (
+                "digest",
+                make(Algorithm::Argon2id, Version::V0x13, 19456, 2, Some(16)),
+            ),
+        ] {
+            assert!(
+                Argon2::default()
+                    .verify_password(
+                        FIXTURE.as_bytes(),
+                        &argon2::PasswordHash::new(&weak).unwrap()
+                    )
+                    .is_ok(),
+                "{what}: the fixture is right"
+            );
+            assert_eq!(verdict(&none, &weak), PasswordVerdict::Mismatch, "{what}");
+        }
+        let stronger = make(Algorithm::Argon2id, Version::V0x13, 19456, 3, None);
+        assert_eq!(
+            verdict(&none, &stronger),
+            PasswordVerdict::MatchNeedsUpgrade
+        );
+    }
+
+    #[test]
+    fn neither_debug_nor_errors_show_a_pepper() {
+        let p = peppers(Some(NEW), Some(OLD));
+        let shown = format!("{p:?} {:?}", p.verify(FIXTURE, "not-a-hash").unwrap_err());
+        assert!(!shown.contains("pepper-0123456789"), "{shown}");
+        assert!(!hash_password(FIXTURE, Some(NEW)).unwrap().contains(NEW));
     }
 
     #[test]
     fn correct_password_matches() {
-        let hash = hash_password("hunter2", None);
+        let hash = hash_password("hunter2", None).unwrap();
         assert!(verify_password("hunter2", &hash, None).unwrap());
     }
 
     #[test]
     fn wrong_password_does_not_match() {
-        let hash = hash_password("hunter2", None);
+        let hash = hash_password("hunter2", None).unwrap();
         assert!(!verify_password("wrong", &hash, None).unwrap());
     }
 
     #[test]
     fn pepper_is_applied() {
-        let hash = hash_password("hunter2", Some("pepper!"));
+        let hash = hash_password("hunter2", Some("pepper!")).unwrap();
         assert!(verify_password("hunter2", &hash, Some("pepper!")).unwrap());
         // Without pepper should fail.
         assert!(!verify_password("hunter2", &hash, None).unwrap());
@@ -218,8 +685,8 @@ mod tests {
         // Completes and returns; no panic on either pepper shape. The result
         // is discarded by design, so there is nothing else to assert, and a
         // wall-clock bound would only make this flaky.
-        equalising_dummy_verify(None);
-        equalising_dummy_verify(Some(&Uuid::new_v4().to_string()));
+        equalising_dummy_verify(&Peppers::default());
+        equalising_dummy_verify(&peppers(Some(&Uuid::new_v4().to_string()), None));
     }
 
     #[test]
@@ -240,7 +707,7 @@ mod tests {
         assert_eq!(got.p_cost(), want.p_cost(), "parallelism");
         // `production_params()` leaves the output length unset (default 32);
         // the PHC string records it, so compare against a real hash instead.
-        let real = super::hash_password("anything", None).expect("real hash");
+        let real = hash_password("anything", None).expect("real hash");
         let real = argon2::PasswordHash::new(&real).expect("a valid PHC string");
         assert_eq!(
             parsed.hash.map(|h| h.len()),

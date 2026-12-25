@@ -131,12 +131,17 @@ pub const ALL_KEYS: &[&str] = &[
     SAML_PAIRWISE_KEY,
 ];
 
-/// The password pepper, prepended before Argon2id hashing.
+/// The password pepper, Argon2id's `secret` input.
 ///
-/// Text rather than 32 bytes, and deliberately so: it is concatenated with the
-/// password, not used as a key. **Changing it invalidates every stored password
-/// hash.**
+/// Text rather than 32 bytes, and deliberately so: hashes made up to 1.7 have
+/// it in front of the password. **Changing it without
+/// [`AUTH_PEPPER_PREVIOUS`] invalidates every stored password hash.**
 pub const AUTH_PEPPER: &str = "auth_pepper";
+
+/// The other pepper that passwords and client secrets still verify under
+/// during a rotation of [`AUTH_PEPPER`] (CA-02). Optional, and absent outside
+/// a rotation.
+pub const AUTH_PEPPER_PREVIOUS: &str = "auth_pepper_previous";
 
 /// The Ed25519 private key AXIAM signs tokens with, PEM-encoded.
 ///
@@ -174,6 +179,7 @@ pub const AMQP_URL: &str = "amqp_url";
 /// Every text secret this port defines, for providers that preload.
 pub const ALL_SECRETS: &[&str] = &[
     AUTH_PEPPER,
+    AUTH_PEPPER_PREVIOUS,
     JWT_PRIVATE_KEY_PEM,
     JWT_PUBLIC_KEY_PEM,
     DB_USERNAME,
@@ -236,11 +242,10 @@ pub trait SecretProvider: Send + Sync {
     /// Fetch the text secret registered under `name`.
     ///
     /// Separate from [`Self::get_key`] because not every secret is 32 bytes:
-    /// the password pepper is concatenated with a password rather than used as
-    /// a key, and the token signing key is a PEM document. Forcing them through
-    /// a `[u8; 32]` would mean hex-encoding a PEM, which is the kind of
-    /// indirection that gets an operator's key rejected for a reason no error
-    /// message explains.
+    /// the password pepper is free text, and the token signing key is a PEM
+    /// document. Forcing them through a `[u8; 32]` would mean hex-encoding a
+    /// PEM, which is the kind of indirection that gets an operator's key
+    /// rejected for a reason no error message explains.
     ///
     /// The value is returned in a [`Zeroizing`] wrapper so a caller that drops
     /// it does not leave it in a freed heap page. That is a small control, not
@@ -301,7 +306,12 @@ mod credential_tests {
             );
         }
         // And the originals are still there — this list grew, it did not move.
-        for name in [AUTH_PEPPER, JWT_PRIVATE_KEY_PEM, JWT_PUBLIC_KEY_PEM] {
+        for name in [
+            AUTH_PEPPER,
+            AUTH_PEPPER_PREVIOUS,
+            JWT_PRIVATE_KEY_PEM,
+            JWT_PUBLIC_KEY_PEM,
+        ] {
             assert!(ALL_SECRETS.contains(&name));
         }
     }

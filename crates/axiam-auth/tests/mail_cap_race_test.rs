@@ -233,7 +233,13 @@ async fn reset_requests_sent_together_never_exceed_the_cap_and_leave_one_live_li
         for _ in 0..N {
             let (svc, tenant_id, email) = (svc.clone(), w.tenant_id, email.clone());
             racers.push(tokio::spawn(async move {
-                svc.initiate_reset(tenant_id, &email, 1, None).await
+                svc.initiate_reset(
+                    tenant_id,
+                    &email,
+                    1,
+                    &axiam_auth::password::Peppers::default(),
+                )
+                .await
             }));
         }
         let (mut minted, mut refused) = (0, 0);

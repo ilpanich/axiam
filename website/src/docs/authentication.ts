@@ -22,7 +22,7 @@ export const AUTHENTICATION_PAGES: DocPage[] = [
       { type: "h", id: "passwords", text: "Password storage" },
       {
         type: "p",
-        text: "Passwords are hashed with **Argon2id** using OWASP-recommended parameters, with a server-side pepper mixed in before hashing. AXIAM never stores or logs a plaintext credential, and every SDK wraps secrets in a redacting type so they cannot leak into a log line, a debug print or an error message.",
+        text: "Passwords are hashed with **Argon2id** using OWASP-recommended parameters, with a server-side pepper as Argon2's secret input. A hash made with another pepper or other parameters is brought up to date the next time its owner signs in. AXIAM never stores or logs a plaintext credential, and every SDK wraps secrets in a redacting type so they cannot leak into a log line, a debug print or an error message.",
       },
       {
         type: "p",

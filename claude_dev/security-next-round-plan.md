@@ -118,6 +118,9 @@ applied. These replace every "ask maintainer" mark in sections 4 and 5.
 | S2-R6 | **Removing a role that is not held on that scope answers 404** (2026-12-24). SDK manifests treat a 404 on removal as already removed. Contract 1.75 |
 | S2 re-check | 2026-12-25: fix now the consent page for self-registered clients (#1055), the skipped consent question (#1056) and the SAML first sign-in with a taken name or address (#1057) |
 | SCIM-1000 | 2026-12-25: SCIM group `PUT` and "remove all members" must remove every member that should go, not only the first 1,000; with H-145 in S3 |
+| H-131 (design) | 2026-12-25: SDKs keep accepting deliveries that carry only `v1`; a strict switch, off by default, demands `v2` |
+| H-134 (design) | 2026-12-25: the step-up is a fresh sign-in at a linked provider; a provider that cannot prove freshness is refused and the user is told to set a password first |
+| H-152 (design) | 2026-12-25: `token.pre_issue` also fires on console sign-in, refresh and device sign-in; a refresh does not ask `login.post_auth` |
 | Older SDK defects, second list | **Fix this round** (2026-12-24): C++ exceptions leaving libcurl callbacks, C++ reactor nonce and Rust DPoP `jti` kept one second too short, C++ UMA ticket minted when AXIAM is unreachable, C# refresh guard reusing a settled result (contract §9 rule 6(d)), C# policy provider lost when `AddControllers()` or `AddAuthorization()` comes first (keep an application's own provider) |
 | Older C# defects | **Fix this round** (2026-12-24): the policy check takes its user only from an identity AXIAM verified, a policy registered by the application wins, refresh works after the access cookie expired, passkey setup no longer mixes two sessions, and six small ones from the C# review |
 | Older SDK defects, standing approval | (2026-12-24) Older defects found by this round's SDK reviews are fixed without asking, if the fix is contained and tested. Still ask before removing or renaming anything in a public API, changing the wire format, or needing more of users than an upgrade note. Every such fix is listed in the reports |
@@ -389,7 +392,7 @@ into section 4; everything else is **ask maintainer** (one decision each, per GA
 | New mail kinds have no tenant template override | H-141 | **ask maintainer** |
 | SB-10: optional-mode double charge, refund race | H-148 | **ask maintainer** |
 | SB-08: wrong step-up password counts toward lockout | H-146 (ACCEPT) | **ask maintainer** (triage rec ACCEPT, self-DoS needs a session) |
-| ExchangeOrigin IP is the backend's | H-149 (ACCEPT, documented) | **ask maintainer** to confirm ACCEPT |
+| ExchangeOrigin IP is the backend's | H-149 | decided in section 2.1: add the field |
 | SB-11(b) directory matching rule | H-150 | owner-side (owner runs directory searches); item `blocked: directory matching rule` |
 | O-2 dumpbin check | H-151 | **DONE** (`release-opaque.yml:419-441`); the log lists it as a gap only because the triage missed it |
 | Pre-existing (O-7b wrap-up): SCIM `active:true` reactivation of a locked account | none | fixed by O-7c `c0c41f6` (no work) |

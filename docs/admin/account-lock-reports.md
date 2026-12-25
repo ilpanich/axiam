@@ -119,7 +119,9 @@ to any address other than these two. The unlock:
   report says `lock_incomplete`, and ends any session the account still has;
 - puts the account on the chosen address, marked verified;
 - replaces the account's password with an unusable one;
-- sets the account `Active` and clears its failed-login counters;
+- sets the account `Active` and clears its failed-login counters (a directory
+  account whose entry is disabled or gone becomes `Inactive`: reactivate it once
+  its directory has it again);
 - marks the report **resolved**, recording you, your note and the outcome:
   this is the **last** step, so an unlock that fails part-way leaves the report
   open and you can simply retry;

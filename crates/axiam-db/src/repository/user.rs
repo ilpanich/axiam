@@ -946,6 +946,10 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
             );
             let clears_unlocked =
                 format!("locked_until = IF {NO_OWN_PASSWORD} THEN NONE ELSE locked_until END");
+            let spends_withdrawal = format!(
+                "directory_withdrawn_at = IF $status IN {SHUT_OUT_STATUSES} \
+                 THEN directory_withdrawn_at ELSE NONE END"
+            );
             let deactivates_unless_locked =
                 input.hold_while_locked && input.status == Some(UserStatus::Inactive);
             let mut sets: Vec<&str> = Vec::new();
@@ -966,6 +970,9 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 } else {
                     "status = $status"
                 });
+            }
+            if input.status.as_ref().is_some_and(|s| !s.shuts_out()) {
+                sets.push(&spends_withdrawal);
             }
             if input.metadata.is_some() {
                 sets.push("metadata = $metadata");
@@ -1156,8 +1163,22 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                     // under is refused while it has an open account-lock
                     // report, decided on the report rows this transaction reads.
                     q.push_str(&format!(
-                        "IF $status NOT IN {SHUT_OUT_STATUSES} AND {HAS_OPEN_LOCK_REPORT} \
-                             {{ THROW '{OPEN_LOCK_REPORT}'; }}; "
+                        "IF $requested_status NOT IN {SHUT_OUT_STATUSES} \
+                             AND {HAS_OPEN_LOCK_REPORT} {{ THROW '{OPEN_LOCK_REPORT}'; }}; "
+                    ));
+                    slot += 1;
+                }
+                if writes_status {
+                    // N4 (S2 review): lifting the lock of an account its
+                    // directory has disabled or lost meanwhile leaves it as
+                    // the directory sync would have made it.
+                    q.push_str(&format!(
+                        "LET $status = IF $requested_status NOT IN {SHUT_OUT_STATUSES} \
+                             AND {IS_LOCKED} \
+                             AND (SELECT VALUE directory_withdrawn_at \
+                                  FROM type::record('user', $id) \
+                                  WHERE tenant_id = $tenant_id)[0] != NONE \
+                             THEN 'Inactive' ELSE $requested_status END; "
                     ));
                     slot += 1;
                 }
@@ -1279,7 +1300,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                     .bind(("opaque_record", record.record));
             }
             if let Some(ref status) = input.status {
-                builder = builder.bind(("status", status_to_string(status).to_string()));
+                builder = builder.bind(("requested_status", status_to_string(status).to_string()));
             }
             if let Some(metadata) = input.metadata {
                 builder = builder.bind(("metadata", metadata));
@@ -1794,7 +1815,8 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
         // already `Inactive`, was tombstoned (marker cleared) or anonymised
         // meanwhile matches nothing, so the job can never overwrite a state an
         // administrator or an erasure chose, and never writes any status but
-        // `Inactive`. SR3-1: a write that lands on an account with a pending
+        // `Inactive`. A lock stays (N4): the withdrawal is recorded beside it,
+        // once, for `update` to honour when the lock is lifted. SR3-1: a write that lands on an account with a pending
         // erasure request records itself as the request's `prior_status`, in
         // the same transaction, so the request's cancel does not undo it.
         let id_str = user_id.to_string();
@@ -1805,12 +1827,15 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 .query(format!(
                     "BEGIN TRANSACTION; \
                      LET $changed = (UPDATE type::record('user', $id) SET \
-                         status = $status, updated_at = time::now() \
+                         status = IF status = 'Locked' THEN status ELSE $status END, \
+                         directory_withdrawn_at = time::now(), \
+                         updated_at = time::now() \
                      WHERE tenant_id = $tenant_id \
                        AND directory_external_id != NONE \
-                       AND status IN ['Active', 'PendingVerification', 'Locked'] \
+                       AND (status IN ['Active', 'PendingVerification'] \
+                            OR (status = 'Locked' AND directory_withdrawn_at = NONE)) \
                      RETURN AFTER); \
-                     IF array::len($changed) > 0 {{ {PENDING_ERASURE_RECORDS_STATUS} }}; \
+                     IF $changed[0].status = $status {{ {PENDING_ERASURE_RECORDS_STATUS} }}; \
                      $changed; \
                      COMMIT TRANSACTION"
                 ))
@@ -1834,6 +1859,53 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
             }
             None => Ok(None),
         }
+    }
+
+    async fn restore_directory_account(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<()> {
+        let _forget = RecordCaches::user_write(self.record_caches.as_deref(), tenant_id, user_id);
+        let (id, tenant) = (user_id.to_string(), tenant_id.to_string());
+        crate::helpers::retry_on_write_conflict(|| async {
+            self.db
+                .current()
+                .query(
+                    "UPDATE type::record('user', $id) SET \
+                     directory_withdrawn_at = NONE, updated_at = time::now() \
+                     WHERE tenant_id = $tenant_id AND directory_external_id != NONE \
+                       AND directory_withdrawn_at != NONE RETURN NONE",
+                )
+                .bind(("id", id.clone()))
+                .bind(("tenant_id", tenant.clone()))
+                .await
+                .map_err(DbError::from)?
+                .check()
+                .map_err(|e| classify_write_error(e.to_string(), "user"))
+                .map(|_| ())
+        })
+        .await
+        .map_err(Into::into)
+    }
+
+    async fn list_withdrawn_locked_accounts(&self, tenant_id: Uuid) -> AxiamResult<Vec<Uuid>> {
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "SELECT VALUE meta::id(id) FROM user \
+                 WHERE tenant_id = $tenant_id AND directory_external_id != NONE \
+                   AND status = 'Locked' AND directory_withdrawn_at != NONE",
+            )
+            .bind(("tenant_id", tenant_id.to_string()))
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(DbError::from)?;
+        let rows: Vec<String> = result.take(0).map_err(DbError::from)?;
+        rows.iter()
+            .map(|id| {
+                Uuid::parse_str(id)
+                    .map_err(|e| DbError::Migration(format!("invalid user UUID: {e}")).into())
+            })
+            .collect()
     }
 
     async fn users_with_federation_links(

@@ -928,11 +928,15 @@ pub trait UserRepository: Send + Sync {
 
     /// Set a directory account `Inactive` — the sync job's soft-delete (D-31) —
     /// **as one compare-and-set**: the write applies only while the row still
-    /// carries a directory marker and is `Active`, `PendingVerification` or
-    /// `Locked`. `Some(user)` is the account after the change; `None` means it
-    /// did not apply (the account is already `Inactive`, was deleted or
-    /// anonymised meanwhile, or lost its marker), which is never an error and
-    /// never overwrites a state an administrator chose.
+    /// carries a directory marker and is `Active` or `PendingVerification`, or
+    /// is `Locked` and not withdrawn yet. A `Locked` account keeps its status,
+    /// which only an administrator changes, and is recorded as withdrawn
+    /// instead: lifting the lock then makes it `Inactive`
+    /// ([`restore_directory_account`](Self::restore_directory_account) takes
+    /// that back). `Some(user)` is the account after the change; `None` means it
+    /// did not apply (the account is already `Inactive` or withdrawn, was
+    /// deleted or anonymised meanwhile, or lost its marker), which is never an
+    /// error and never overwrites a state an administrator chose.
     ///
     /// This is the only status the directory path can write: there is no
     /// directory-driven way to `Deleted`, and none to re-enable.
@@ -943,6 +947,38 @@ pub trait UserRepository: Send + Sync {
         _tenant_id: Uuid,
         _user_id: Uuid,
     ) -> impl Future<Output = AxiamResult<Option<User>>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "this user repository does not support directory accounts".into(),
+            ))
+        }
+    }
+
+    /// The directory has the account again, enabled: forget that it was
+    /// withdrawn, so that lifting a lock makes it usable. No status changes.
+    ///
+    /// The default implementation refuses.
+    fn restore_directory_account(
+        &self,
+        _tenant_id: Uuid,
+        _user_id: Uuid,
+    ) -> impl Future<Output = AxiamResult<()>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "this user repository does not support directory accounts".into(),
+            ))
+        }
+    }
+
+    /// The tenant's `Locked` accounts the directory has already withdrawn: the
+    /// sync job has nothing left to do for them, and does not count them as
+    /// deactivations to come.
+    ///
+    /// The default implementation refuses.
+    fn list_withdrawn_locked_accounts(
+        &self,
+        _tenant_id: Uuid,
+    ) -> impl Future<Output = AxiamResult<Vec<Uuid>>> + Send {
         async {
             Err(AxiamError::Internal(
                 "this user repository does not support directory accounts".into(),
@@ -988,8 +1024,7 @@ pub trait UserRepository: Send + Sync {
 
     /// How many of the tenant's directory accounts are **live** — carry a
     /// directory marker and are `Active`, `PendingVerification` or `Locked`,
-    /// i.e. the ones `deactivate_directory_account` would still deactivate and
-    /// that a deleted or disabled directory leaves with sessions and passkeys
+    /// i.e. the ones that a deleted or disabled directory leaves with sessions and passkeys
     /// that keep working (G-3, T23.3.8). One count, no rows hydrated: the audit
     /// row of a configuration delete or disable records it (CONTRACT §30.3
     /// rule 5).

@@ -370,30 +370,78 @@ async fn deactivating_sets_inactive_and_only_inactive() {
     );
 }
 
+/// S2 review N4: a pending account becomes `Inactive`; a locked one keeps the
+/// lock and is handled once.
 #[tokio::test]
-async fn deactivating_takes_pending_and_locked_accounts_too() {
+async fn deactivating_takes_pending_accounts_and_keeps_a_lock() {
     let db = setup().await;
     let repo = SurrealUserRepository::new(db);
     let tenant = Uuid::new_v4();
-    for status in [UserStatus::PendingVerification, UserStatus::Locked] {
+    for (status, after) in [
+        (UserStatus::PendingVerification, UserStatus::Inactive),
+        (UserStatus::Locked, UserStatus::Locked),
+    ] {
         let id = directory(&repo, tenant, &format!("u-{}", Uuid::new_v4().simple())).await;
-        repo.update(
-            tenant,
-            id,
-            UpdateUser {
-                status: Some(status),
-                ..UpdateUser::default()
-            },
-        )
-        .await
-        .unwrap();
+        set_status(&repo, tenant, id, status).await;
+        let user = repo
+            .deactivate_directory_account(tenant, id)
+            .await
+            .unwrap()
+            .expect("applies");
+        assert_eq!(user.status, after);
         assert!(
             repo.deactivate_directory_account(tenant, id)
                 .await
                 .unwrap()
-                .is_some()
+                .is_none(),
+            "{after:?}: once"
         );
     }
+}
+
+/// While the directory disables the account, no write that lifts the lock
+/// makes it usable, whichever usable status it asks for.
+#[tokio::test]
+async fn lifting_the_lock_of_a_withdrawn_account_leaves_it_inactive() {
+    let db = setup().await;
+    let repo = SurrealUserRepository::new(db);
+    let tenant = Uuid::new_v4();
+    for asked in [UserStatus::Active, UserStatus::PendingVerification] {
+        let id = directory(&repo, tenant, &format!("u-{}", Uuid::new_v4().simple())).await;
+        set_status(&repo, tenant, id, UserStatus::Locked).await;
+        repo.deactivate_directory_account(tenant, id).await.unwrap();
+        assert_eq!(
+            set_status(&repo, tenant, id, asked.clone()).await,
+            UserStatus::Inactive
+        );
+        // From `Inactive` the administrator decides, as after any deactivation,
+        // and the directory's withdrawal is spent.
+        assert_eq!(
+            set_status(&repo, tenant, id, UserStatus::Active).await,
+            UserStatus::Active
+        );
+        set_status(&repo, tenant, id, UserStatus::Locked).await;
+        assert_eq!(set_status(&repo, tenant, id, asked.clone()).await, asked);
+    }
+}
+
+async fn set_status(
+    repo: &SurrealUserRepository<Db>,
+    tenant: Uuid,
+    id: Uuid,
+    status: UserStatus,
+) -> UserStatus {
+    repo.update(
+        tenant,
+        id,
+        UpdateUser {
+            status: Some(status),
+            ..UpdateUser::default()
+        },
+    )
+    .await
+    .unwrap()
+    .status
 }
 
 #[tokio::test]

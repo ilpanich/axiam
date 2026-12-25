@@ -752,21 +752,110 @@ async fn a_deactivation_is_reported_to_the_ssf_port_once() {
     assert_eq!(h.ssf.disabled.lock().unwrap().len(), 1);
 }
 
-/// A pending-verification and a locked directory account are deactivated too:
-/// the directory's word is about the person, whatever AXIAM thought of the
-/// account's state.
+/// The directory's word is about the person, whatever AXIAM thought of the
+/// account's state: a pending account is deactivated. A locked one keeps the
+/// lock, which only an administrator lifts (S2 review N4), and loses its
+/// sessions and what the directory gave it all the same. Once, not at each run.
 #[tokio::test]
-async fn pending_and_locked_accounts_are_deactivated_when_their_entry_vanishes() {
-    let h = build(Setup::open_ldap(vec![])).await;
+async fn a_pending_account_is_deactivated_and_a_locked_one_stays_locked() {
+    let mut setup = Setup::open_ldap(vec![]);
+    setup.mapped = true;
+    let h = build(setup).await;
     let pending = h.account("pending", ALICE_UUID).await;
     let locked = h.account("locked", BOB_UUID).await;
+    h.groups
+        .add_directory_member(h.tenant_id, locked, h.staff)
+        .await
+        .unwrap();
     h.set_status(pending, UserStatus::PendingVerification).await;
     h.set_status(locked, UserStatus::Locked).await;
+    let (session, _) = h.live_session(locked).await;
+    let refresh = h.live_refresh_token(locked).await;
 
     let report = h.run_one().await;
     assert_eq!(report.deactivated_vanished, 2);
     assert_eq!(h.status(pending).await, UserStatus::Inactive);
-    assert_eq!(h.status(locked).await, UserStatus::Inactive);
+    assert_eq!(h.status(locked).await, UserStatus::Locked);
+    assert!(h.sessions.get_by_id(h.tenant_id, session).await.is_err());
+    assert!(
+        h.refresh
+            .get_by_token_hash(h.tenant_id, &refresh)
+            .await
+            .is_err()
+    );
+    assert!(h.group_ids(locked).await.is_empty());
+    let rows = h.rows_for(AUDIT_ACCOUNT_DEACTIVATED, locked).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].metadata["status"], "Locked");
+    let told: Vec<Uuid> = h
+        .ssf
+        .disabled
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, user, _)| *user)
+        .collect();
+    assert_eq!(told, [pending], "the lock was there before");
+
+    h.age_full().await;
+    assert_eq!(h.run_one().await.changed(), 0);
+    assert_eq!(h.rows(AUDIT_ACCOUNT_DEACTIVATED).await.len(), 2);
+}
+
+/// The unlock of an account its directory has disabled does not make it
+/// usable: it becomes what the sync would have made it. Setting it `Active`
+/// after that is the administrator's explicit choice, as for any other.
+#[tokio::test]
+async fn an_unlock_while_the_directory_disables_the_entry_leaves_the_account_inactive() {
+    let disabled = || alice().with_values("pwdAccountLockedTime", &["000001010000Z"]);
+    let h = build(Setup::open_ldap(vec![disabled(), bob()])).await;
+    let alice_id = h.account("alice", ALICE_UUID).await;
+    h.set_status(alice_id, UserStatus::Locked).await;
+    assert_eq!(h.run_one().await.deactivated_disabled, 1);
+    assert_eq!(h.status(alice_id).await, UserStatus::Locked);
+
+    h.set_status(alice_id, UserStatus::Active).await;
+    assert_eq!(h.status(alice_id).await, UserStatus::Inactive);
+    assert!(account_may_act(&h.user(alice_id).await).is_err());
+
+    h.set_status(alice_id, UserStatus::Active).await;
+    assert_eq!(h.status(alice_id).await, UserStatus::Active);
+}
+
+/// The entry is enabled again: the account stays locked, and the unlock then
+/// makes it usable.
+#[tokio::test]
+async fn an_unlock_after_the_entry_returned_makes_the_account_active() {
+    let h = build(Setup::open_ldap(vec![bob()])).await;
+    let alice_id = h.account("alice", ALICE_UUID).await;
+    h.set_status(alice_id, UserStatus::Locked).await;
+    h.run_one().await;
+
+    h.server.set_entries(vec![alice(), bob()]);
+    h.age_full().await;
+    h.run_one().await;
+    assert_eq!(h.status(alice_id).await, UserStatus::Locked);
+    h.set_status(alice_id, UserStatus::Active).await;
+    assert_eq!(h.status(alice_id).await, UserStatus::Active);
+}
+
+/// Locked accounts whose entries are long gone are not deactivations waiting to
+/// happen: they do not trip the valve at every run.
+#[tokio::test]
+async fn locked_accounts_already_handled_do_not_count_for_the_valve() {
+    let h = build(Setup::open_ldap(vec![bob()])).await;
+    h.account("bob", BOB_UUID).await;
+    for i in 0..6 {
+        let marker = format!("00000000-0000-4000-8000-0000000005{i:02}");
+        let id = h.account(&format!("gone{i}"), &marker).await;
+        h.set_status(id, UserStatus::Locked).await;
+        h.users
+            .deactivate_directory_account(h.tenant_id, id)
+            .await
+            .unwrap()
+            .expect("handled");
+    }
+    assert_eq!(h.run_one().await.changed(), 0);
 }
 
 // ---------------------------------------------------------------------------

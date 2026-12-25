@@ -807,7 +807,9 @@ pub async fn delete<C: Connection + Clone>(
 /// `POST /api/v1/users/{user_id}/unlock`
 ///
 /// Resets a locked user account: clears `locked_until`, resets
-/// `failed_login_attempts` to 0, and sets status back to `Active`.
+/// `failed_login_attempts` to 0, and sets status back to `Active`. A locked
+/// directory account that its directory has disabled or no longer has becomes
+/// `Inactive` instead; the response carries the status.
 ///
 /// Refused (`409`) while the account has an open account-lock report (O-7b,
 /// D-a): that lock is lifted only by the report's own unlock.
@@ -820,7 +822,7 @@ pub async fn delete<C: Connection + Clone>(
     tag = "users",
     params(("user_id" = Uuid, Path, description = "User ID")),
     responses(
-        (status = 200, description = "User unlocked", body = UserResponse),
+        (status = 200, description = "User unlocked. `status` is `Active`, or `Inactive` for a locked directory account that its directory has disabled or no longer has", body = UserResponse),
         (status = 404, description = "User not found"),
         (status = 409, description = "`conflict`: the account has an open account-lock report (resolve it with `POST /api/v1/account-lock-reports/{id}/unlock`), or the account was deleted or anonymized and cannot be reactivated"),
     ),

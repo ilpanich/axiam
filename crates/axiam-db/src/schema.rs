@@ -698,6 +698,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "oauth2_login_hop",
         sql: SCHEMA_V133,
     },
+    Migration {
+        version: 134,
+        name: "directory_withdrawn_at",
+        sql: SCHEMA_V134,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -6448,9 +6453,28 @@ DEFINE FIELD IF NOT EXISTS custody_lease_expires_at ON TABLE ca_certificate
     TYPE option<datetime>;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v134 — the directory has withdrawn a locked account (S2 review N4)
+// -----------------------------------------------------------------------
+//
+// Additive DDL only: one optional field, nothing backfilled. The directory
+// sync leaves an administrator's `Locked` as it is and records here that the
+// directory disabled the account or no longer has it, so lifting the lock
+// makes the account `Inactive` instead of usable. An account the sync made
+// `Inactive` before this version has no value and needs none.
+const SCHEMA_V134: &str = "\
+DEFINE FIELD IF NOT EXISTS directory_withdrawn_at ON TABLE user TYPE option<datetime>;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// S2 review N4 — v134 adds one optional field and touches nothing else.
+    #[test]
+    fn v134_is_additive() {
+        assert!(is_additive(SCHEMA_V134));
+    }
 
     /// H-009 — v133 adds one table and optional fields, and touches nothing else.
     #[test]
@@ -8964,8 +8988,9 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&133),
-            "v133 is the newest migration (H-009: the `oauth2_login_hop` table, additive); \
+            Some(&134),
+            "v134 is the newest migration (S2 review N4: the optional \
+             `user.directory_withdrawn_at`, additive); v133 was (H-009: the `oauth2_login_hop` table, additive); \
              v132 was (H-137: it writes `user.federation_provisioned_at` \
              on accounts older than v128, no other column); \
              v131 was (RS-1: it writes `has_role.scope_key` on the edges \

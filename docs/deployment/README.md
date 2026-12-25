@@ -880,6 +880,12 @@ read-only against the directory and **cannot grant anything**.
   re-enables them. The row, its directory marker and its
   audit trail stay: sync never hard-deletes and never marks an account
   `Deleted`. Erasure under GDPR remains an explicit administrator action.
+- **A lock stays a lock.** An account that is `Locked` loses its sessions,
+  tokens and directory memberships in the same way but keeps the status, which
+  only an administrator lifts (`"status": "Locked"` in the
+  `directory.account_deactivated` row). While its entry is disabled or gone, the
+  unlock leaves the account `Inactive` rather than `Active`. If the entry is
+  back and enabled by the next run, the unlock makes it `Active` as usual.
 - **What happens to linked identities.** An `Inactive` account cannot sign in
   through a linked provider either, but a **disabled** account keeps its links,
   so re-enabling it restores them. When a full run finds that the entry of an

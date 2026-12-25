@@ -362,6 +362,17 @@ pub const USER_COLUMNS: &[UserColumn] = &[
                the account rather than the subject (like \
                `credential_changed_at`).",
     },
+    UserColumn {
+        name: "directory_withdrawn_at",
+        erasure: Some(Erasure::ToNone),
+        export: None,
+        note: "S2 review N4 (schema v134): when the directory sync found the \
+               account's entry disabled or gone, written only by the server. \
+               Lifting an administrator's lock then makes the account \
+               `Inactive`. Both erasure paths clear it. Not exported: like \
+               `directory_external_id` it belongs to the directory link, and \
+               the account's status says the same.",
+    },
 ];
 
 /// The `SET` clause fragment both erasure statements share, derived from
@@ -487,7 +498,8 @@ mod tests {
              phone_number_verified_at = NONE, \
              address = NONE, \
              directory_external_id = NONE, \
-             federation_provisioned_at = NONE"
+             federation_provisioned_at = NONE, \
+             directory_withdrawn_at = NONE"
         );
     }
 

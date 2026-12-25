@@ -29,6 +29,11 @@
 //!   decision cache is flushed), and `account_may_act` then refuses it on every
 //!   path — passkeys and the OP cookie included, which closes T-303's residual.
 //!   The row, its marker and its audit trail stay.
+//! * A **`Locked`** account loses the same, but stays `Locked`: only an
+//!   administrator lifts a lock (S2 review N4). That its directory withdrew it
+//!   is recorded on the row, once, and lifting the lock then makes it
+//!   `Inactive`; the job takes the record back when the entry is present and
+//!   enabled again.
 //! * An account that is present and enabled is refreshed: its username, email
 //!   and display name follow the entry (through the same cleaners just-in-time
 //!   provisioning applies; a change that would collide with another account is
@@ -233,9 +238,10 @@ pub struct TenantReport {
     pub fell_back_to_full: bool,
     /// Accounts the run evaluated against a directory answer.
     pub accounts_examined: usize,
-    /// Accounts set `Inactive` because their entry vanished.
+    /// Accounts set `Inactive` because their entry vanished, and `Locked` ones
+    /// whose sessions and memberships ended for it.
     pub deactivated_vanished: usize,
-    /// Accounts set `Inactive` because the directory disabled them.
+    /// The same, because the directory disabled them.
     pub deactivated_disabled: usize,
     /// `Inactive` accounts reported for the first time as present and enabled.
     pub reappeared_reported: usize,
@@ -363,7 +369,8 @@ enum Decision {
     /// It was `Inactive` before this run and its entry is gone: delete its
     /// federation links (H-135). The status is not touched.
     DeleteLinks,
-    /// Set it `Inactive`.
+    /// Take its sessions and directory memberships and set it `Inactive`, or
+    /// leave it `Locked`.
     Deactivate(Reason),
     /// It is `Inactive` and its entry is present and enabled: say so, once.
     Reappeared,
@@ -711,13 +718,22 @@ where
         let plan = self.read_everything(session).await?;
         report.accounts_examined = plan.items.len();
 
-        // The valve: counted over the decisions, before any is applied.
+        // The valve: counted over the decisions, before any is applied. A
+        // locked account an earlier run has dealt with is none of them.
+        let withdrawn: HashSet<Uuid> = self
+            .users
+            .list_withdrawn_locked_accounts(tenant_id)
+            .await
+            .map_err(store)?
+            .into_iter()
+            .collect();
+        let deactivates = |user: &User, verdict: &Verdict| {
+            matches!(decide(&user.status, verdict), Decision::Deactivate(_))
+        };
         let would_deactivate = plan
             .items
             .iter()
-            .filter(|(user, verdict)| {
-                matches!(decide(&user.status, verdict), Decision::Deactivate(_))
-            })
+            .filter(|(user, verdict)| deactivates(user, verdict) && !withdrawn.contains(&user.id))
             .count();
         if valve_trips(would_deactivate, plan.directory_accounts, &self.limits) {
             if state.last_result != Some(DirectorySyncResult::SafetyValve) {
@@ -813,6 +829,9 @@ where
                     Some(have) => later_watermark(&have, change),
                     None => change.clone(),
                 });
+            }
+            if withdrawn.contains(&user.id) && deactivates(user, verdict) {
+                continue;
             }
             self.apply(
                 session,
@@ -1121,6 +1140,11 @@ where
             Decision::Reappeared => {
                 reports.current.insert(user.id);
                 if !reports.known.contains(&user.id) {
+                    if self.restore(tenant_id, user.id).await.is_err() {
+                        reports.current.remove(&user.id);
+                        report.accounts_skipped += 1;
+                        return;
+                    }
                     reports.known.insert(user.id);
                     report.reappeared_reported += 1;
                     self.record(
@@ -1152,6 +1176,12 @@ where
             }
             Decision::Refresh(entry) => {
                 reports.current.remove(&user.id);
+                if user.status == UserStatus::Locked
+                    && self.restore(tenant_id, user.id).await.is_err()
+                {
+                    report.accounts_skipped += 1;
+                    return;
+                }
                 if self
                     .refresh(session, user, &entry, run, report)
                     .await
@@ -1163,10 +1193,27 @@ where
         }
     }
 
+    /// Take back that the directory had withdrawn the account.
+    async fn restore(&self, tenant_id: Uuid, user_id: Uuid) -> Result<(), ()> {
+        self.users
+            .restore_directory_account(tenant_id, user_id)
+            .await
+            .map_err(|error| {
+                tracing::warn!(
+                    target: "axiam::directory",
+                    %tenant_id,
+                    %user_id,
+                    %error,
+                    "the return of a directory entry could not be recorded; the account is \
+                     skipped"
+                );
+            })
+    }
+
     /// Revoke, remove memberships, flip the status, revoke again. `Ok(true)`
-    /// when this call made the account `Inactive`; `Ok(false)` when another
-    /// did; `Err` when a step before the status failed and the account was left
-    /// `Active` for the next run.
+    /// when this call made the account `Inactive`, or recorded the withdrawal
+    /// of a `Locked` one; `Ok(false)` when another did; `Err` when a step before
+    /// the status failed and the account was left `Active` for the next run.
     ///
     /// The first revocation is what the next run can retry: one that cannot
     /// revoke leaves the account `Active`. The second ends what was issued
@@ -1246,7 +1293,7 @@ where
             .deactivate_directory_account(tenant_id, user.id)
             .await
         {
-            Ok(Some(_)) => {
+            Ok(Some(after)) => {
                 // A sign-in that commits its session after this is refused by
                 // its own re-read of the status, so nothing is left behind.
                 let sessions = self
@@ -1270,7 +1317,10 @@ where
                          the deactivation"
                     );
                 }
-                if let Some(sink) = &self.ssf_sink {
+                // A locked account was refused already; nothing was disabled.
+                if after.status == UserStatus::Inactive
+                    && let Some(sink) = &self.ssf_sink
+                {
                     sink.account_disabled(tenant_id, user).await;
                 }
                 self.record(
@@ -1281,6 +1331,7 @@ where
                     serde_json::json!({
                         "run": run.as_str(),
                         "reason": reason.as_str(),
+                        "status": after.status,
                         "sessions_and_refresh_tokens_revoked": unrevoked.is_none(),
                         "directory_memberships_removed": removed,
                         "directory_external_id": user.directory_external_id,

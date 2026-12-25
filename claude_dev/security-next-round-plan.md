@@ -775,3 +775,23 @@ Five tests that pinned the old SCIM and federation behaviour were rewritten.
 corrected). Two tests of `vault_pki_test` can hang in the mock server's teardown, with or without these fixes; S2g repairs the harness.
 **Residual.** SCIM accounts created without a password before the upgrade, and old federated accounts that v132 cannot recognise,
 stay lockable by guesses. Equal timing rests on equal writes and was not measured.
+
+### EXECUTED batch S2g (2026-12-25)
+
+| Commit | What | Issue |
+|---|---|---|
+| `54462a9` | The fake Vault of three PKI test files is dropped on its own thread; the hang came from tokio's cooperative budget | #1053 |
+| `1d12ebc` | One custody migration per CA at a time (10-minute lease); two at once could lose the signing key | #1051 |
+| `22a4357`, `93b154c` | "Unassign" label on the group page; the dialogs say what an unassign and an `inherit` change do | #1052 |
+| `45b8f16` | S2-R6: 404 when no role assignment was removed, and no audit row for it | #1050 |
+| `bb6b077` | A login-hop record carries a digest of its authorization request | #1046 |
+| `337c79e` | At most ten login-hop cookies | #1049 |
+| `9a09d77` | S2-R3: a pushed request that sends a signed-in user away finishes, under a new single-use `request_uri` bound to tenant, client and browser | #1048 |
+| `b267ebe` | An accepted re-authentication is dated no earlier than the start of that sign-in | #1047 |
+
+**Schema.** v133 changed in place (unreleased, additive): `oauth2_login_hop.request_digest`,
+`pushed_auth_request.browser_binding_hash`, `ca_certificate.custody_lease_holder` and `custody_lease_expires_at`.
+**Tests.** All workspace lib tests, about 35 integration binaries, workspace clippy, fmt, layering; frontend 2643 tests, coverage not
+lower. Tests that pinned the 204 or the free custody migration were rewritten; none skipped.
+**Residual.** A user who is not signed in still has 60 s under PAR. `sdks/openapi.json` waits for the contract bump.
+**Not verified.** A real Vault, two server processes, these flows in a browser.

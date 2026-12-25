@@ -120,6 +120,9 @@ applied. These replace every "ask maintainer" mark in sections 4 and 5.
 | SCIM-1000 | 2026-12-25: SCIM group `PUT` and "remove all members" must remove every member that should go, not only the first 1,000; with H-145 in S3 |
 | CONSENT-IP | 2026-12-25: erasure removes IP address and user agent from the consent rows that stay as proof |
 | SESSION-SWEEP | 2026-12-25: fix now, the cleanup job deletes expired sessions in batches (older defect, outside the original plan) |
+| H-148 (final) | 2026-12-25: the double count stays and is documented; the server cannot tell a repeated typo from a second guess, and every server-only fix gives a free guess. The refund defect found on the way is fixed (#1071) |
+| OPAQUE-LEN | 2026-12-25: fix now, the start answer has one length for every account (older defect) |
+| SCIM-SEARCH | 2026-12-25: fix now, `externalId` searches cover the whole tenant (older defect) |
 | H-131 (design) | 2026-12-25: SDKs keep accepting deliveries that carry only `v1`; a strict switch, off by default, demands `v2` |
 | H-134 (design) | 2026-12-25: the step-up is a fresh sign-in at a linked provider; a provider that cannot prove freshness is refused and the user is told to set a password first |
 | H-134 (first password) | 2026-12-25: an account linked only to plain OAuth2 providers, with a verified address, may set a first password by reset mail; any OIDC or SAML link still excludes it |
@@ -851,3 +854,17 @@ writes #1054 had missed: SCIM group `PUT` and "remove all members", deleting a s
 that pinned "a failed export blocks" was rewritten.
 **Residual.** Participation rows of accounts erased earlier are not backfilled; audit lines replayed earlier are not repaired; an admin
 delete leaves the address in the audit rows until audit retention.
+
+### EXECUTED batch S3b (2026-12-25)
+
+| Item | Commit | What | Issue |
+|---|---|---|---|
+| SCIM-1000 | `e84d2f4` | Group `PUT` and "remove all" remove every member that should go, 500 per statement; a failure half way is an error | #1069 |
+| H-145 | `557e905` | 256 KiB and 1,000 operations, user `PATCH` too; at most 1,000 members per request over all operations, checked before any write | #1068 |
+| H-085 | `dcdd735` | A changed SCIM address is unverified and gets the verification mail | #1067 |
+| H-003 | `b87beb1` | Wrong current passwords count toward the lockout; a locked account gets 401 even for the right one | #1070 |
+| H-148 | `4b6da2c` | A refund applies only while its own charge is the account's last failure | #1071 |
+
+**Schema.** Unchanged. **Tests.** 21 added; two that pinned 64 KiB and 100 operations rewritten; the attacks on a shared charge are pinned.
+**Residual.** `PUT` and `POST` with more than 1,000 members are refused (use `PATCH`); group answers list the first 1,000 members; a SCIM
+address change sends no notice to the old address.

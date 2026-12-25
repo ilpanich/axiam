@@ -813,6 +813,9 @@ async fn refuse_reactivation_with_open_report<C: Connection + Clone>(
 /// follow-up): only an administrator unlocks an account, and who it belongs to
 /// is settled by a person. `active: false` ends the account's sessions and
 /// leaves it locked.
+///
+/// A changed e-mail address is written unverified and is sent the verification
+/// mail (H-085); so is one a `PATCH` changes.
 pub async fn replace<C: Connection + Clone>(
     http_req: HttpRequest,
     user: ScimPrincipal,
@@ -863,6 +866,7 @@ pub async fn replace<C: Connection + Clone>(
     } else {
         UserStatus::Inactive
     };
+    let email_changed = email != current.email;
 
     let updated = state
         .user_repo
@@ -872,6 +876,7 @@ pub async fn replace<C: Connection + Clone>(
             UpdateUser {
                 username: Some(req.user_name.clone()),
                 email: Some(email),
+                email_verified_at: email_changed.then_some(None),
                 status: Some(status.clone()),
                 metadata: Some(metadata),
                 // W7 — `PUT` replaces the resource (RFC 7644 §3.5.1), so an
@@ -919,11 +924,28 @@ pub async fn replace<C: Connection + Clone>(
             json!({ "id": updated.id, "username": updated.username }),
         )
         .await;
+    if email_changed {
+        send_verification_mail(&state, &updated).await;
+    }
     if let Some(e) = failed {
         return Err(e.into());
     }
 
     Ok(HttpResponse::Ok().json(ScimUser::from_user(&updated, &http_req)))
+}
+
+/// H-085: a changed address was written unverified, whoever vouches for it to
+/// the identity provider, so it is sent the link that verifies it, as after an
+/// address change through `PUT /api/v1/users/{id}` (O-7b). Best effort, as
+/// there: the write is committed, and the link can be asked for again.
+async fn send_verification_mail<C: Connection + Clone>(state: &AppState<C>, user: &User) {
+    axiam_api_rest::handlers::email_verification::enqueue_verification_email(
+        state,
+        user.tenant_id,
+        user.id,
+        &user.email,
+    )
+    .await;
 }
 
 /// Revoke every live credential a user holds (SEC-098).
@@ -1132,9 +1154,14 @@ pub async fn patch<C: Connection + Clone>(
         None => None,
     };
 
+    let email_changed = delta
+        .email
+        .as_ref()
+        .is_some_and(|email| *email != current.email);
     let update = UpdateUser {
         username: delta.username.clone(),
         email: delta.email.clone(),
+        email_verified_at: email_changed.then_some(None),
         status: delta.active.map(|a| {
             if a {
                 UserStatus::Active
@@ -1210,6 +1237,9 @@ pub async fn patch<C: Connection + Clone>(
                 json!({ "id": u.id, "username": u.username }),
             )
             .await;
+        if email_changed {
+            send_verification_mail(&state, &u).await;
+        }
         if let Some(e) = failed {
             return Err(e.into());
         }

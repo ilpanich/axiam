@@ -40,10 +40,10 @@ pub struct ResendVerificationRequest {
 
 /// Mint a verification token for `user_id` and enqueue the activation email.
 ///
-/// Two callers, and they must produce the same email: `POST /api/v1/users`
-/// (an administrator creating an account, which is the account's *first*
-/// activation link) and `POST /api/v1/auth/resend-verification` (the user
-/// asking for another). Before this existed only the second one sent anything,
+/// Its callers must produce the same email: `POST /api/v1/users` (an
+/// administrator creating an account, which is the account's *first* activation
+/// link), `POST /api/v1/auth/resend-verification` (the user asking for
+/// another), and an address change, through `PUT /api/v1/users/{id}` or SCIM. Before this existed only the second one sent anything,
 /// so an administrator created a user, the user was written as
 /// `PendingVerification`, and nobody was ever told — the account simply could
 /// not be activated unless someone knew to call the resend endpoint by hand.
@@ -57,7 +57,7 @@ pub struct ResendVerificationRequest {
 /// The `action_url` is a relative frontend route carrying the raw token and the
 /// tenant id, matching the `VerifyEmailPage` route (`/auth/verify-email?token=…
 /// &tenant_id=…`) and the shape `gdpr.rs` uses for its cancel link.
-pub(crate) async fn enqueue_verification_email<C: Connection + Clone>(
+pub async fn enqueue_verification_email<C: Connection + Clone>(
     state: &AppState<C>,
     tenant_id: Uuid,
     user_id: Uuid,

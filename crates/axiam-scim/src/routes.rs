@@ -60,8 +60,8 @@ pub fn scim_routes_with_rate_limits<C: Connection + Clone>(
     let scim_per_min = rate_limit_cfg.scim_per_min;
     cfg.service(
         web::scope("/scim/v2")
-            // N25: the same 64 KiB JSON bound every `/api/v1` scope sets;
-            // without it the scope inherited actix's 2 MiB default. A refusal
+            // N25: without its own JSON bound the scope inherited actix's
+            // 2 MiB default. A refusal
             // is a SCIM-shaped 413, not actix's plain-text one.
             .app_data(scim_json_config())
             .wrap(AuthzMiddleware)
@@ -110,9 +110,11 @@ pub fn scim_routes_with_rate_limits<C: Connection + Clone>(
     );
 }
 
-/// Largest JSON body any `/scim/v2` route accepts (N25). Matches the
-/// `/api/v1` scopes' limit (CQ-B21).
-pub const SCIM_MAX_BODY_BYTES: usize = 65_536;
+/// Largest JSON body any `/scim/v2` route accepts (N25): 256 KiB, four times
+/// the `/api/v1` scopes' limit (H-145), because Okta pushes 1,000 members in
+/// one request and with their display names those exceed 64 KiB. What a request
+/// may cost is bounded by [`crate::patch::MAX_MEMBER_ACTIONS`], not by this.
+pub const SCIM_MAX_BODY_BYTES: usize = 262_144;
 
 fn scim_json_config() -> web::JsonConfig {
     web::JsonConfig::default()

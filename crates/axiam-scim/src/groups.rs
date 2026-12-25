@@ -34,7 +34,9 @@ use axiam_api_rest::state::AppState;
 
 use crate::auth::{ScimPrincipal, require_scim_provision};
 use crate::error::ScimError;
-use crate::patch::{GroupPatchDelta, MemberAction, PatchRequest, parse_group_patch};
+use crate::patch::{
+    GroupPatchDelta, MAX_MEMBER_ACTIONS, MemberAction, PatchRequest, parse_group_patch,
+};
 use crate::schema::GROUP_SCHEMA;
 use crate::scim_metadata;
 use crate::users::{
@@ -153,6 +155,18 @@ async fn flush_member(authz: &AuthzData, tenant_id: Uuid, member: Uuid) -> Resul
         .as_ref()
         .invalidate_subject(tenant_id, member)
         .await?;
+    Ok(())
+}
+
+/// H-145: a create and a full replace make one repository call per member, as a
+/// PATCH does, and are held to the same cap, before anything is written.
+fn refuse_too_many_members(req: &ScimGroupWrite) -> Result<(), ScimError> {
+    if req.members.len() > MAX_MEMBER_ACTIONS {
+        return Err(ScimError::too_many(format!(
+            "a group may be written with at most {MAX_MEMBER_ACTIONS} members in one \
+             request; add the others with PATCH"
+        )));
+    }
     Ok(())
 }
 
@@ -283,6 +297,7 @@ pub async fn create<C: Connection + Clone>(
 ) -> Result<HttpResponse, ScimError> {
     require_scim_provision(&user, authz.get_ref().as_ref()).await?;
     let req = body.into_inner();
+    refuse_too_many_members(&req)?;
 
     let created = state
         .group_repo
@@ -332,6 +347,7 @@ pub async fn replace<C: Connection + Clone>(
     require_scim_provision(&user, authz.get_ref().as_ref()).await?;
     let id = path.into_inner();
     let req = body.into_inner();
+    refuse_too_many_members(&req)?;
     let current = state.group_repo.get_by_id(user.tenant_id(), id).await?;
 
     let mut metadata = current.metadata.clone();

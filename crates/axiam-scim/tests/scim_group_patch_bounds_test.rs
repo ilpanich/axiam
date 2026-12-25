@@ -3,9 +3,11 @@
 //! `/scim/v2` registered no `JsonConfig`, so it accepted actix's 2 MiB default
 //! body, and `parse_group_patch` turned every `members` value entry into one
 //! sequential repository call (a DELETE plus a cache invalidation each) with no
-//! cap and no deduplication. These tests pin the bounds: a 64 KiB body limit
-//! (413 in the RFC 7644 §3.12 envelope), a cap on operations and on member
-//! actions per PATCH (400 `tooMany`), and deduplication of repeated member ids.
+//! cap and no deduplication. These tests pin the bounds: a 256 KiB body limit
+//! (413 in the RFC 7644 §3.12 envelope), a cap on operations and on the members
+//! of one whole request (400 `tooMany`), and deduplication of repeated member
+//! ids. H-145 raised the body limit and the operation cap to what Okta sends;
+//! the member cap stayed.
 //!
 //! SCIM-1000 — a `PUT` and "remove all members" remove every member that should
 //! go, whatever the size of the group.
@@ -287,14 +289,14 @@ fn remove_members(n: usize) -> Value {
     })
 }
 
-/// N25 validation: a body larger than 64 KiB is refused with 413 in the SCIM
+/// N25 / H-145: a body larger than 256 KiB is refused with 413 in the SCIM
 /// error envelope, before any handler work.
 #[actix_rt::test]
-async fn a_body_over_64_kib_is_refused_with_413() {
+async fn a_body_over_256_kib_is_refused_with_413() {
     let w = setup_tenant().await;
     let group = empty_group(&w).await;
-    // ~2,000 distinct ids, about 100 KiB.
-    let (status, body) = patch(&w, group, remove_members(2000)).await;
+    // ~6,000 distinct ids, about 290 KiB.
+    let (status, body) = patch(&w, group, remove_members(6000)).await;
     assert_eq!(status, 413, "body: {body}");
     assert_eq!(body["status"], "413");
     // RFC 7644 §3.12 defines no `scimType` for 413, so none is sent.
@@ -326,24 +328,116 @@ fn patch_ops(ops: Vec<Value>) -> Value {
     })
 }
 
+fn rename_ops(n: usize) -> Value {
+    patch_ops(
+        (0..n)
+            .map(|i| json!({ "op": "replace", "path": "displayName", "value": format!("n{i}") }))
+            .collect(),
+    )
+}
+
 #[actix_rt::test]
 async fn more_operations_than_the_cap_is_400_too_many() {
     let w = setup_tenant().await;
     let group = empty_group(&w).await;
-    let ops: Vec<Value> = (0..101)
-        .map(|i| json!({ "op": "replace", "path": "displayName", "value": format!("n{i}") }))
-        .collect();
-    let (status, body) = patch(
-        &w,
-        group,
-        json!({
-            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
-            "Operations": ops
-        }),
-    )
-    .await;
+    let (status, body) = patch(&w, group, rename_ops(1001)).await;
     assert_eq!(status, 400, "body: {body}");
     assert_eq!(body["scimType"], "tooMany");
+
+    let (status, body) = patch(&w, group, rename_ops(1000)).await;
+    assert_eq!(status, 200, "body: {body}");
+    assert_eq!(body["displayName"], "n999");
+}
+
+/// H-145: the operation cap of a user `PATCH` is the same one.
+#[actix_rt::test]
+async fn a_user_patch_has_the_same_operation_cap() {
+    let w = setup_tenant().await;
+    let user = user_with_role(&w, "viewer").await;
+    for (n, expected) in [(1001, 400), (1000, 200)] {
+        let ops = (0..n)
+            .map(|_| json!({ "op": "replace", "path": "externalId", "value": "x" }))
+            .collect();
+        let (status, body) = send(
+            &w,
+            test::TestRequest::patch()
+                .uri(&format!("/scim/v2/Users/{user}"))
+                .set_json(patch_ops(ops)),
+        )
+        .await;
+        assert_eq!(status, expected, "{n} operations: {body}");
+    }
+}
+
+/// H-145: what one Okta push of 1,000 members with display names weighs.
+#[actix_rt::test]
+async fn a_thousand_members_with_display_names_fit() {
+    let w = setup_tenant().await;
+    let group = empty_group(&w).await;
+    let values: Vec<Value> = (0..1000)
+        .map(|i| {
+            json!({
+                "value": Uuid::new_v4(),
+                "display": format!("a.person.with.a.long.name.{i}@subsidiary.example.com")
+            })
+        })
+        .collect();
+    let body = patch_ops(vec![
+        json!({ "op": "remove", "path": "members", "value": values }),
+    ]);
+    assert!(body.to_string().len() > 65_536);
+    let (status, body) = patch(&w, group, body).await;
+    assert_eq!(status, 200, "body: {body}");
+}
+
+/// H-145: the 1,000 members are those of the whole request. Spread over many
+/// operations, each well below the cap, they are refused all the same and
+/// nothing is applied.
+#[actix_rt::test]
+async fn the_member_cap_is_over_all_operations_of_a_request() {
+    let w = setup_tenant().await;
+    let group = empty_group(&w).await;
+    let member = seed_members(&w, group, 1).await[0];
+    let mut ops =
+        vec![json!({ "op": "remove", "path": "members", "value": [{ "value": member }] })];
+    ops.extend((0..100).map(|_| {
+        let values: Vec<Value> = (0..10)
+            .map(|_| json!({ "value": Uuid::new_v4() }))
+            .collect();
+        json!({ "op": "add", "path": "members", "value": values })
+    }));
+    let (status, body) = patch(&w, group, patch_ops(ops)).await;
+    assert_eq!(status, 400, "body: {body}");
+    assert_eq!(body["scimType"], "tooMany");
+    assert_eq!(member_count(&w, group).await, 1, "nothing was applied");
+}
+
+/// H-145: a create and a full replace name members too, one repository call
+/// each, so the raised body limit must not raise what they may cost.
+#[actix_rt::test]
+async fn a_create_or_replace_has_the_same_member_cap() {
+    let w = setup_tenant().await;
+    let group = empty_group(&w).await;
+    seed_members(&w, group, 1).await;
+    let members: Vec<Value> = (0..1001)
+        .map(|_| json!({ "value": Uuid::new_v4() }))
+        .collect();
+    let body = json!({ "displayName": "too-many", "members": members });
+    for req in [
+        test::TestRequest::post().uri("/scim/v2/Groups"),
+        test::TestRequest::put().uri(&format!("/scim/v2/Groups/{group}")),
+    ] {
+        let (status, answer) = send(&w, req.set_json(&body)).await;
+        assert_eq!(status, 400, "body: {answer}");
+        assert_eq!(answer["scimType"], "tooMany");
+    }
+    assert_eq!(member_count(&w, group).await, 1, "nothing was applied");
+    let mut named =
+        w.db.query("SELECT VALUE name FROM group WHERE name = 'too-many'")
+            .await
+            .unwrap();
+    let named: Vec<String> = named.take(0).unwrap();
+    assert!(named.is_empty(), "no group was created or renamed");
 }
 
 /// A batch at the limits still works.

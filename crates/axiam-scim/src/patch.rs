@@ -108,6 +108,7 @@ const USER_PATCHABLE_PATHS: &[&str] = &[
 ];
 
 pub fn parse_user_patch(body: &PatchRequest) -> Result<UserPatchDelta, ScimError> {
+    check_operation_count(body)?;
     let mut delta = UserPatchDelta::default();
     for raw_op in &body.operations {
         let op = parse_op(&raw_op.op)?;
@@ -355,12 +356,25 @@ pub struct GroupPatchDelta {
     pub member_actions: Vec<MemberAction>,
 }
 
-/// Most `Operations` entries one PATCH may carry (N25).
-pub const MAX_PATCH_OPERATIONS: usize = 100;
-/// Most member actions (one per `members` value entry, plus one per bare
-/// remove or replace) one Group PATCH may carry, counted before deduplication
-/// (N25). Each surviving action is sequential repository work.
+/// Most `Operations` entries one PATCH may carry (N25; raised from 100 by
+/// H-145). Operations alone cost only parsing: the database work of a group
+/// PATCH is bounded by [`MAX_MEMBER_ACTIONS`], over all of them together.
+pub const MAX_PATCH_OPERATIONS: usize = 1000;
+/// Most members one request may name (N25): the `members` of a create or a full
+/// replace, or the member actions of a Group PATCH over **all** its operations
+/// (one per `members` value entry, plus one per bare remove or replace),
+/// counted before deduplication. Each surviving action is sequential
+/// repository work, so this is what one request may cost.
 pub const MAX_MEMBER_ACTIONS: usize = 1000;
+
+fn check_operation_count(body: &PatchRequest) -> Result<(), ScimError> {
+    if body.operations.len() > MAX_PATCH_OPERATIONS {
+        return Err(ScimError::too_many(format!(
+            "a PATCH may carry at most {MAX_PATCH_OPERATIONS} operations"
+        )));
+    }
+    Ok(())
+}
 
 /// Collapse member actions to the net effect, in a stable order: the last
 /// action on a member id wins, and a `RemoveAll` makes every earlier action
@@ -392,11 +406,7 @@ fn dedupe_member_actions(actions: Vec<MemberAction>) -> Vec<MemberAction> {
 const GROUP_PATCHABLE_PATHS: &[&str] = &["displayname", "externalid", "members"];
 
 pub fn parse_group_patch(body: &PatchRequest) -> Result<GroupPatchDelta, ScimError> {
-    if body.operations.len() > MAX_PATCH_OPERATIONS {
-        return Err(ScimError::too_many(format!(
-            "a PATCH may carry at most {MAX_PATCH_OPERATIONS} operations"
-        )));
-    }
+    check_operation_count(body)?;
     let mut delta = GroupPatchDelta::default();
     for raw_op in &body.operations {
         if delta.member_actions.len() > MAX_MEMBER_ACTIONS {
@@ -559,6 +569,57 @@ mod tests {
         assert_eq!(
             parse_group_patch(&many_members).unwrap_err().scim_type,
             Some("tooMany")
+        );
+    }
+
+    /// H-145: whatever the operations of an accepted request are, no more than
+    /// the member cap reaches the database, and "remove all" at most once.
+    #[test]
+    fn the_work_of_a_group_patch_is_bounded_over_all_its_operations() {
+        // The dearest mix: every operation clears the group and adds a member.
+        let per_op = |ops: usize| PatchRequest {
+            operations: (0..ops)
+                .map(|_| {
+                    op(
+                        "replace",
+                        Some("members"),
+                        Some(json!([{ "value": Uuid::new_v4() }])),
+                    )
+                })
+                .collect(),
+        };
+        assert_eq!(
+            parse_group_patch(&per_op(MAX_MEMBER_ACTIONS / 2 + 1))
+                .unwrap_err()
+                .scim_type,
+            Some("tooMany")
+        );
+        let delta = parse_group_patch(&per_op(MAX_MEMBER_ACTIONS / 2)).unwrap();
+        assert_eq!(delta.member_actions.len(), 2);
+
+        let clears = PatchRequest {
+            operations: (0..MAX_PATCH_OPERATIONS)
+                .map(|_| op("remove", Some("members"), None))
+                .collect(),
+        };
+        assert_eq!(
+            parse_group_patch(&clears).unwrap().member_actions,
+            vec![MemberAction::RemoveAll]
+        );
+        let adds = PatchRequest {
+            operations: (0..MAX_PATCH_OPERATIONS)
+                .map(|_| {
+                    op(
+                        "add",
+                        Some("members"),
+                        Some(json!([{ "value": Uuid::new_v4() }])),
+                    )
+                })
+                .collect(),
+        };
+        assert_eq!(
+            parse_group_patch(&adds).unwrap().member_actions.len(),
+            MAX_MEMBER_ACTIONS
         );
     }
 

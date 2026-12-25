@@ -2824,3 +2824,58 @@ async fn h009_a_record_does_not_serve_a_changed_request() {
     }
     code_of(&come_back(&app, &fresh, &leg).await);
 }
+
+/// S2 review B, L4: a browser keeps at most ten binding cookies, however often
+/// it is sent to the endpoint, on the anonymous leg and on the signed-in one.
+#[actix_rt::test]
+async fn l4_binding_cookies_do_not_pile_up() {
+    let w = HopWorld::new().await;
+    let app = test_app!(w.db, w.auth);
+    let (client_id, _) = create_client(&app, &w.admin(), honour_client()).await;
+    let query = format!(
+        "{}&tenant_id={}&prompt=login",
+        base_query(&client_id),
+        w.tenant_id
+    );
+    let old = w.session(3600).await;
+    for anonymous in [true, false] {
+        let mut jar: Vec<(String, String)> = vec![("unrelated".into(), "kept".into())];
+        for n in 0..14 {
+            let header = jar
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            let resp = if anonymous {
+                anonymous_authorize(&app, &query, Some(&header)).await
+            } else {
+                let leg = ReturnLeg {
+                    query: query.clone(),
+                    cookie: Some(header),
+                };
+                come_back(&app, &old, &leg).await
+            };
+            for cookie in resp.response().cookies_0_18() {
+                assert!(cookie.name().starts_with("axiam_login_hop_"));
+                jar.retain(|(k, _)| k != cookie.name());
+                if !cookie.value().is_empty() {
+                    jar.push((cookie.name().into(), cookie.value().into()));
+                }
+            }
+            assert_eq!(jar.len(), 1 + (n + 1).min(10), "anonymous: {anonymous}");
+            assert_eq!(jar[0].0, "unrelated");
+        }
+        // The newest is the one that was kept.
+        let newest = jar.pop().unwrap();
+        let mut result =
+            w.db.query(
+                "SELECT VALUE handle_hash FROM \
+                 (SELECT handle_hash, created_at FROM oauth2_login_hop \
+                  ORDER BY created_at DESC LIMIT 1)",
+            )
+            .await
+            .unwrap();
+        let hashes: Vec<String> = result.take(0).unwrap();
+        assert!(newest.0.ends_with(&hashes[0][..16]), "{}", newest.0);
+    }
+}

@@ -47,10 +47,14 @@ impl NewHop {
         &self.handle
     }
 
-    /// Store the first leg, and return the cookie that binds it to the browser.
+    /// Store the first leg, and return the cookies that bind it to the
+    /// browser, preceded by the removal of the ones it holds too many of.
+    /// `authorize_path` is the path the request arrived at and will come back
+    /// to; the cookies are sent nowhere else. `query` is the client's own.
     pub(crate) async fn store<C: Connection + Clone>(
         self,
         state: &AppState<C>,
+        req: &HttpRequest,
         first: SentAway<'_>,
     ) -> AxiamResult<Vec<Cookie<'static>>> {
         let handle_hash = sha256_hex(&self.handle);
@@ -70,12 +74,14 @@ impl NewHop {
                 expires_at: created_at + Duration::seconds(LOGIN_HOP_TTL_SECS),
             })
             .await?;
-        Ok(vec![binding_cookie(
+        let mut cookies = surplus_binding_cookies(req, first.authorize_path);
+        cookies.push(binding_cookie(
             &handle_hash,
             binding,
             first.authorize_path,
             LOGIN_HOP_TTL_SECS,
-        )])
+        ));
+        Ok(cookies)
     }
 }
 
@@ -91,6 +97,33 @@ pub(crate) struct SentAway<'a> {
     pub(crate) query: &'a str,
     /// See [`NewLoginHop::reauthenticate`].
     pub(crate) reauthenticate: bool,
+}
+
+/// The most binding cookies one browser keeps, a new one included: more
+/// sign-ins than a person has open at a time, and few enough that a page that
+/// sends the browser here again and again cannot fill its `Cookie` header.
+const MAX_BINDING_COOKIES: usize = 10;
+
+/// The removal of the oldest binding cookies in `req` that a further one would
+/// make too many. A browser sends the ones of one path oldest first (RFC 6265
+/// §5.4).
+fn surplus_binding_cookies(req: &HttpRequest, authorize_path: &str) -> Vec<Cookie<'static>> {
+    let Ok(cookies) = req.cookies_0_18() else {
+        return Vec::new();
+    };
+    let held: Vec<&str> = cookies
+        .iter()
+        .map(Cookie::name)
+        .filter(|name| {
+            name.strip_prefix(BINDING_COOKIE_PREFIX)
+                .is_some_and(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        })
+        .collect();
+    let surplus = (held.len() + 1).saturating_sub(MAX_BINDING_COOKIES);
+    held[..surplus]
+        .iter()
+        .map(|name| removal((*name).to_owned(), authorize_path))
+        .collect()
 }
 
 /// A live record that belongs to this request.

@@ -1199,6 +1199,7 @@ async fn resolve_authorize_principal<C: Connection + Clone>(
         Some(hop) => match hop
             .store(
                 state,
+                http_req,
                 SentAway {
                     tenant_id,
                     client_id: &q.client_id,
@@ -2414,6 +2415,7 @@ pub async fn authorize<C: Connection + Clone>(
                 match hop
                     .store(
                         &state,
+                        &http_req,
                         SentAway {
                             tenant_id: user.tenant_id,
                             client_id: &authorized_client_id,

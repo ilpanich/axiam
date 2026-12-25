@@ -369,7 +369,9 @@ is the one it was written for, with every parameter unchanged, and the session
 authenticated **after** it was written. For `prompt=consent` and
 `prompt=select_account` from a browser that held no session, any sign-in counts,
 also one through a provider that authenticated the user earlier. Anything else is
-answered `login_required` at the relying party. Two tabs have a record each.
+answered `login_required` at the relying party. Two tabs have a record each. A
+browser keeps at most ten of these cookies; an eleventh removes the oldest, and
+the sign-in that one belonged to is answered `login_required`.
 
 What a user can run into: `login_required` after a sign-in page was left open for
 more than ten minutes, after the cookie was blocked or deleted, when a

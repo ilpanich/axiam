@@ -116,6 +116,8 @@ applied. These replace every "ask maintainer" mark in sections 4 and 5.
 | S2-R4 | **A certificate CN starting with `system:` is refused by default** (2026-12-24), with an operator setting to allow it |
 | S2-R5 | **PUT on a service account refuses the statuses Deleted and Anonymized with 400** (2026-12-24), as for users |
 | S2-R6 | **Removing a role that is not held on that scope answers 404** (2026-12-24). SDK manifests treat a 404 on removal as already removed. Contract 1.75 |
+| S2 re-check | 2026-12-25: fix now the consent page for self-registered clients (#1055), the skipped consent question (#1056) and the SAML first sign-in with a taken name or address (#1057) |
+| SCIM-1000 | 2026-12-25: SCIM group `PUT` and "remove all members" must remove every member that should go, not only the first 1,000; with H-145 in S3 |
 | Older SDK defects, second list | **Fix this round** (2026-12-24): C++ exceptions leaving libcurl callbacks, C++ reactor nonce and Rust DPoP `jti` kept one second too short, C++ UMA ticket minted when AXIAM is unreachable, C# refresh guard reusing a settled result (contract §9 rule 6(d)), C# policy provider lost when `AddControllers()` or `AddAuthorization()` comes first (keep an application's own provider) |
 | Older C# defects | **Fix this round** (2026-12-24): the policy check takes its user only from an identity AXIAM verified, a policy registered by the application wins, refresh works after the access cookie expired, passkey setup no longer mixes two sessions, and six small ones from the C# review |
 | Older SDK defects, standing approval | (2026-12-24) Older defects found by this round's SDK reviews are fixed without asking, if the fix is contained and tested. Still ask before removing or renaming anything in a public API, changing the wire format, or needing more of users than an upgrade note. Every such fix is listed in the reports |
@@ -816,3 +818,8 @@ the maintainer approved the three older ones, N5, N6 and A-O4, on 2026-12-25.
 **Not anticipated.** The build without SAML was broken by S2e (`login_hop_record.rs` imported from a SAML-only module); found here.
 **Residual.** The consent page can show a self-registered client's id only, since a name needs a server change. Not tried with a real
 LDAP server, two replicas or in a browser.
+
+**Follow-up.** `7bce5e2` builds the login hop without the `saml` feature again (#1060). `01854e3` flushes cached decisions on the revoking
+writes #1054 had missed: SCIM group `PUT` and "remove all members", deleting a service account or a network segment, UMA resource set
+`PUT` and `DELETE`, and a user delete that fails half way (#1061). Those deletes can now answer 503 while the broadcast is not confirmed.
+**Residual.** Every SCIM group `PUT` flushes the tenant's decision cache; directory sync and erasure only log a failed broadcast.

@@ -8,17 +8,17 @@ use axiam_api_rest::health::JobHealthReporter;
 use axiam_auth::AuthService;
 use axiam_auth::config::AuthConfig;
 use axiam_core::models::email_verification::CreateEmailVerificationToken;
+use axiam_core::models::gdpr::CreateConsent;
 use axiam_core::models::gdpr::CreateExportJob;
-use axiam_core::models::gdpr::{CreateConsent, CreateErasureProof};
 use axiam_core::models::oauth2_client::{CreateRefreshToken, CreateSessionClient};
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::password_reset::CreatePasswordResetToken;
 use axiam_core::models::session::CreateSession;
 use axiam_core::models::tenant::CreateTenant;
 use axiam_core::repository::{
-    ConsentRepository, EmailVerificationTokenRepository, ErasureProofRepository,
-    ExportJobRepository, OrganizationRepository, PasswordResetTokenRepository,
-    RefreshTokenRepository, SessionClientRepository, SessionRepository, TenantRepository,
+    ConsentRepository, EmailVerificationTokenRepository, ExportJobRepository,
+    OrganizationRepository, PasswordResetTokenRepository, RefreshTokenRepository,
+    SessionClientRepository, SessionRepository, TenantRepository,
 };
 use axiam_db::run_migrations;
 use axiam_server::cleanup::{CleanupTask, SweptClientGrants};
@@ -323,23 +323,13 @@ async fn a_tick_clears_a_left_over_delete_mark_and_keeps_a_running_one() {
     );
 }
 
+/// CONSENT-IP: the rows of an account that is a tombstone or gone lose the two
+/// values, whoever removed the account and whether or not a proof was written.
 #[tokio::test]
-async fn a_tick_clears_address_and_user_agent_from_consents_of_erased_accounts() {
+async fn a_tick_clears_address_and_user_agent_from_consents_of_removed_accounts() {
     let (db, tenant_id) = setup().await;
     let consents = axiam_db::SurrealConsentRepository::new(db.clone());
-    // Erased before the upgrade: a proof exists, the consent still has both.
-    let erased = Uuid::new_v4();
-    let living = Uuid::new_v4();
     let other_tenant = Uuid::new_v4();
-    axiam_db::SurrealErasureProofRepository::new(db.clone())
-        .create(CreateErasureProof {
-            tenant_id,
-            user_id: erased,
-            pseudonym: "pseudonym".into(),
-            erased_at: Utc::now(),
-        })
-        .await
-        .unwrap();
     // The other tenant must exist, or the tick purges it.
     run(
         &db,
@@ -349,15 +339,36 @@ async fn a_tick_clears_address_and_user_agent_from_consents_of_erased_accounts()
         ),
     )
     .await;
-    for (tenant, user_id) in [
-        (tenant_id, erased),
-        (tenant_id, living),
-        (other_tenant, erased),
+    let mut cases = Vec::new();
+    for (status, stays) in [
+        ("Active", true),
+        ("Inactive", true),
+        ("Locked", true),
+        ("PendingVerification", true),
+        ("Deleted", false),
+        ("Anonymized", false),
     ] {
+        let id = Uuid::new_v4();
+        run(
+            &db,
+            &format!(
+                "CREATE type::record('user', '{id}') SET tenant_id = '{tenant_id}', \
+                 username = '{id}', email = '{id}', password_hash = 'x', status = '{status}'"
+            ),
+        )
+        .await;
+        cases.push((status, tenant_id, id, stays));
+        if status == "Active" {
+            // The same id elsewhere names nobody.
+            cases.push(("of another tenant", other_tenant, id, false));
+        }
+    }
+    cases.push(("gone", tenant_id, Uuid::new_v4(), false));
+    for (_, tenant_id, user_id, _) in &cases {
         consents
             .create(CreateConsent {
-                tenant_id: tenant,
-                user_id,
+                tenant_id: *tenant_id,
+                user_id: *user_id,
                 consent_type: "terms_of_service".into(),
                 version: "v3".into(),
                 ip_address: Some("192.0.2.7".into()),
@@ -369,17 +380,79 @@ async fn a_tick_clears_address_and_user_agent_from_consents_of_erased_accounts()
 
     one_tick(&db).await;
 
-    for (tenant, user_id, stays) in [
-        (tenant_id, erased, false),
-        (tenant_id, living, true),
-        (other_tenant, erased, true),
-    ] {
-        let rows = consents.list_by_user(tenant, user_id).await.unwrap();
-        assert_eq!(rows.len(), 1, "the consent itself is kept");
+    for (case, tenant_id, user_id, stays) in cases {
+        let rows = consents.list_by_user(tenant_id, user_id).await.unwrap();
+        assert_eq!(rows.len(), 1, "{case}: the consent itself is kept");
         assert_eq!(rows[0].version, "v3");
-        assert_eq!(rows[0].ip_address.is_some(), stays, "{user_id} in {tenant}");
-        assert_eq!(rows[0].user_agent.is_some(), stays);
+        assert_eq!(rows[0].ip_address.is_some(), stays, "{case}");
+        assert_eq!(rows[0].user_agent.is_some(), stays, "{case}");
     }
+}
+
+/// CONSENT-IP: a pass goes over the whole table in pages, rows that stay do not
+/// hold it up, and it then rests for a day.
+#[tokio::test]
+async fn a_consent_pass_reads_every_page_and_then_rests() {
+    use axiam_server::cleanup::{
+        ConsentSweepCursor, ERASED_CONSENT_BATCH, ERASED_CONSENT_PAUSE, clear_consent_client_data,
+    };
+    let (db, tenant_id) = setup().await;
+    let consents = axiam_db::SurrealConsentRepository::new(db.clone());
+    let empty = consents
+        .clear_removed_accounts_client_data(Uuid::nil(), 1)
+        .await
+        .unwrap();
+    assert_eq!((empty.cleared, empty.next), (0, None));
+    let living = Uuid::new_v4();
+    run(
+        &db,
+        &format!(
+            "CREATE type::record('user', '{living}') SET tenant_id = '{tenant_id}', \
+             username = 'l', email = 'l', password_hash = 'x', status = 'Active'"
+        ),
+    )
+    .await;
+    let consent = |user_id: Uuid, version: String| CreateConsent {
+        tenant_id,
+        user_id,
+        consent_type: "terms_of_service".into(),
+        version,
+        ip_address: Some("192.0.2.7".into()),
+        user_agent: None,
+    };
+    for n in 0..=ERASED_CONSENT_BATCH {
+        consents
+            .create(consent(living, format!("v{n}")))
+            .await
+            .unwrap();
+    }
+    consents
+        .create(consent(Uuid::new_v4(), "v1".into()))
+        .await
+        .unwrap();
+
+    let (_stop, stopped) = watch::channel(false);
+    let mut cursor = ConsentSweepCursor::default();
+    let now = Utc::now();
+    let mut pass = async |at| {
+        clear_consent_client_data(&consents, at, &mut cursor, &stopped)
+            .await
+            .unwrap()
+    };
+    assert_eq!(pass(now).await, 1);
+    consents
+        .create(consent(Uuid::new_v4(), "v1".into()))
+        .await
+        .unwrap();
+    assert_eq!(pass(now).await, 0, "it rests");
+    assert_eq!(pass(now + ERASED_CONSENT_PAUSE).await, 1);
+    let left = values(
+        &db,
+        "SELECT VALUE user_id FROM consent WHERE ip_address != NONE",
+    )
+    .await;
+    assert_eq!(left.len(), ERASED_CONSENT_BATCH as usize + 1);
+    assert!(left.iter().all(|id| *id == living.to_string()));
 }
 
 struct Sessions {

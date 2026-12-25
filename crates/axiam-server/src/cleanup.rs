@@ -217,6 +217,8 @@ pub struct CleanupTask<C: Connection> {
     email_change_notice_repo: Option<Arc<axiam_db::SurrealAccountLockReportRepository<C>>>,
     /// H-139: stale organization delete marks. `None` clears none.
     organization_repo: Option<Arc<axiam_db::SurrealOrganizationRepository<C>>>,
+    /// CONSENT-IP: where the last run stopped.
+    consent_sweep_cursor: std::sync::Mutex<ConsentSweepCursor>,
     /// SESSION-SWEEP: where the last run stopped.
     session_sweep_cursor: std::sync::Mutex<SessionSweepCursor>,
     /// H-143: the two mailed-token tables. `None` sweeps neither.
@@ -682,11 +684,64 @@ pub async fn sweep_sessions<C: Connection>(
     Ok(removed)
 }
 
-/// Rows one batch of the `erased_consent_client_data` job clears (CONSENT-IP).
+/// Consent rows one page of the `erased_consent_client_data` job reads
+/// (CONSENT-IP).
 pub const ERASED_CONSENT_BATCH: u32 = 500;
 
-/// Batches one run of the `erased_consent_client_data` job may take.
-pub const ERASED_CONSENT_MAX_BATCHES: u32 = 20;
+/// Pages one run of the `erased_consent_client_data` job may read; the next one
+/// goes on where it stopped.
+pub const ERASED_CONSENT_MAX_BATCHES: u32 = 50;
+
+/// How long the `erased_consent_client_data` job rests once it has read the
+/// whole table. Erasure and deletion clear their own rows, so after one pass
+/// there is nothing left but what a replica still on an older version removes
+/// during the upgrade.
+pub const ERASED_CONSENT_PAUSE: chrono::TimeDelta = chrono::TimeDelta::hours(24);
+
+/// Where the `erased_consent_client_data` job stopped, and when it starts over.
+#[derive(Debug, Default, Clone)]
+pub struct ConsentSweepCursor {
+    after: Uuid,
+    resting_until: Option<chrono::DateTime<Utc>>,
+}
+
+/// CONSENT-IP: clear the address and user agent from the consent rows of
+/// accounts that are tombstones or gone, up to [`ERASED_CONSENT_MAX_BATCHES`]
+/// pages, and report the rows cleared. While it rests it reads nothing.
+///
+/// # Errors
+///
+/// The repository's error from the page that failed; the next run starts again
+/// at that page.
+pub async fn clear_consent_client_data<C: Connection>(
+    repo: &SurrealConsentRepository<C>,
+    now: chrono::DateTime<Utc>,
+    cursor: &mut ConsentSweepCursor,
+    shutdown: &watch::Receiver<bool>,
+) -> Result<u64, AxiamError> {
+    if cursor.resting_until.is_some_and(|until| now < until) {
+        return Ok(0);
+    }
+    let mut cleared = 0_u64;
+    for _ in 0..ERASED_CONSENT_MAX_BATCHES {
+        if *shutdown.borrow() {
+            break;
+        }
+        let page = repo
+            .clear_removed_accounts_client_data(cursor.after, ERASED_CONSENT_BATCH)
+            .await?;
+        cleared += page.cleared;
+        let Some(next) = page.next else {
+            *cursor = ConsentSweepCursor {
+                after: Uuid::nil(),
+                resting_until: Some(now + ERASED_CONSENT_PAUSE),
+            };
+            break;
+        };
+        cursor.after = next;
+    }
+    Ok(cleared)
+}
 
 /// Rows one batch of the `certificate_retention` sweep deletes (R101W1-05).
 pub const CERTIFICATE_RETENTION_BATCH: u32 = 500;
@@ -3467,6 +3522,7 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             mail_token_repos: None,
             organization_repo: None,
             vault_revocations: None,
+            consent_sweep_cursor: Default::default(),
             session_sweep_cursor: Default::default(),
             last_orphan_scan: None,
             step_for_tests: None,
@@ -3865,7 +3921,7 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
         if self.stop_requested() {
             return;
         }
-        // CONSENT-IP: accounts erased before erasure cleared these.
+        // CONSENT-IP: accounts removed before their removal cleared these.
         Self::record(
             &self.job_health,
             "erased_consent_client_data",
@@ -4292,24 +4348,19 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
         repo.cleanup_expired().await
     }
 
-    /// Clear the address and user agent from the consent rows of erased
-    /// accounts, a batch at a time.
+    /// [`clear_consent_client_data`], from where the last run stopped.
     async fn clear_erased_consent_client_data(&self) -> Result<u64, AxiamError> {
-        let mut cleared = 0_u64;
-        for _ in 0..ERASED_CONSENT_MAX_BATCHES {
-            if self.stop_requested() {
-                break;
-            }
-            let batch = self
-                .consent_repo
-                .clear_erased_client_data(ERASED_CONSENT_BATCH)
-                .await?;
-            cleared += batch;
-            if batch < u64::from(ERASED_CONSENT_BATCH) {
-                break;
-            }
-        }
-        Ok(cleared)
+        let held = |e: std::sync::PoisonError<_>| e.into_inner();
+        let mut cursor = self
+            .consent_sweep_cursor
+            .lock()
+            .unwrap_or_else(held)
+            .clone();
+        let cleared =
+            clear_consent_client_data(&self.consent_repo, Utc::now(), &mut cursor, &self.shutdown)
+                .await;
+        *self.consent_sweep_cursor.lock().unwrap_or_else(held) = cursor;
+        cleared
     }
 
     /// [`sweep_sessions`], from where the last run stopped.

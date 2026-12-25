@@ -521,10 +521,11 @@ column is missing from it.
 its version, when, and the account id (by then a pseudonymous tombstone) stay;
 the IP address and user agent of that moment are removed, in the same
 transaction as the rest of the erasure, so no erasure proof is written when
-that fails. For accounts erased under Art. 17 before this was so, the cleanup
-task's `erased_consent_client_data` job clears them in batches, finding them by
-their `erasure_proof` record. An account an administrator deleted before then
-has no such record and keeps the two values.
+that fails. For accounts removed before this was so, whether erased under
+Art. 17 or deleted by an administrator, the cleanup task's
+`erased_consent_client_data` job clears them: it goes over the consent table once
+after each start and then once a day, at most 25,000 rows a run, and clears the
+rows whose account is a tombstone or no longer exists.
 
 The cleanup task's `session_sweep` job deletes expired sessions and the
 participation records that are no longer needed, in bounded batches.

@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::handle::DbHandle;
+use crate::repository::user::TOMBSTONE_STATUSES;
 
 // ---------------------------------------------------------------------------
 // Row structs
@@ -82,33 +83,78 @@ impl<C: Connection> SurrealConsentRepository<C> {
         Self { db }
     }
 
-    /// CONSENT-IP: remove the IP address and user agent from at most `limit`
-    /// consent rows whose account has an erasure proof, and return how many
-    /// rows that was. Erasure clears them itself; this is for the accounts
-    /// erased before it did. A cleared row no longer matches, so repeated calls
-    /// drain the backlog.
-    pub async fn clear_erased_client_data(&self, limit: u32) -> AxiamResult<u64> {
-        let mut result = self
-            .db
-            .current()
-            .query(
-                "LET $doomed = (SELECT VALUE id FROM consent \
-                     WHERE (ip_address != NONE OR user_agent != NONE) \
-                       AND array::len((SELECT VALUE id FROM erasure_proof \
-                             WHERE tenant_id = $parent.tenant_id \
-                               AND user_id = $parent.user_id LIMIT 1)) > 0 \
-                     LIMIT $limit); \
-                 UPDATE $doomed SET ip_address = NONE, user_agent = NONE; \
-                 RETURN array::len($doomed)",
-            )
-            .bind(("limit", limit))
-            .await
-            .map_err(DbError::from)?
-            .check()
-            .map_err(|e| DbError::Migration(e.to_string()))?;
-        let cleared: Option<u64> = result.take(2).map_err(DbError::from)?;
-        Ok(cleared.unwrap_or(0))
+    /// CONSENT-IP: read the `limit` consent rows after `after` (nil for the
+    /// start) and remove the IP address and user agent from those whose account
+    /// is a tombstone or no longer exists. Erasure and deletion clear them
+    /// themselves; this is for the accounts removed before they did.
+    ///
+    /// A read of a key range, so a page costs the same wherever it lies, plus
+    /// one read by id of the account for each row that still has either value.
+    /// An account counts only in the row's own tenant.
+    pub async fn clear_removed_accounts_client_data(
+        &self,
+        after: Uuid,
+        limit: u32,
+    ) -> AxiamResult<ConsentSweepPage> {
+        let query = format!(
+            "LET $page = (SELECT id, tenant_id, user_id, \
+                 (ip_address != NONE OR user_agent != NONE) AS held \
+                 FROM consent:⟨{after}⟩>.. LIMIT $limit); \
+             LET $doomed = array::filter($page, |$row| {{ \
+                 IF !$row.held {{ RETURN false }}; \
+                 LET $user = (SELECT tenant_id, status \
+                     FROM ONLY type::record('user', $row.user_id)); \
+                 RETURN $user IS NONE OR $user.tenant_id != $row.tenant_id \
+                     OR $user.status IN {TOMBSTONE_STATUSES}; \
+             }}); \
+             UPDATE $doomed.id SET ip_address = NONE, user_agent = NONE RETURN NONE; \
+             RETURN {{ cleared: array::len($doomed), scanned: array::len($page), \
+                       last: array::last($page.map(|$row| meta::id($row.id))) }}"
+        );
+        let page: Option<SweptPage> = crate::helpers::retry_on_write_conflict(|| async {
+            let mut result = self
+                .db
+                .current()
+                .query(&query)
+                .bind(("limit", limit))
+                .await
+                .map_err(DbError::from)?
+                .check()
+                .map_err(DbError::from)?;
+            result.take(3).map_err(DbError::from)
+        })
+        .await?;
+        let page =
+            page.ok_or_else(|| DbError::Migration("consent sweep returned nothing".into()))?;
+        let next = page
+            .last
+            .filter(|_| page.scanned >= u64::from(limit))
+            .map(|key| Uuid::parse_str(&key))
+            .transpose()
+            .map_err(|e| DbError::Migration(format!("invalid UUID: {e}")))?;
+        Ok(ConsentSweepPage {
+            cleared: page.cleared,
+            next,
+        })
     }
+}
+
+/// What one page of [`SurrealConsentRepository::clear_removed_accounts_client_data`]
+/// did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsentSweepPage {
+    /// Rows cleared.
+    pub cleared: u64,
+    /// The last row read, where the next page starts; `None` at the end.
+    pub next: Option<Uuid>,
+}
+
+#[derive(Debug, SurrealValue)]
+struct SweptPage {
+    cleared: u64,
+    scanned: u64,
+    #[surreal(default)]
+    last: Option<String>,
 }
 
 impl<C: Connection> ConsentRepository for SurrealConsentRepository<C> {

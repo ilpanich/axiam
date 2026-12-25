@@ -199,3 +199,19 @@ async fn external_id_searches_are_index_satisfied() {
         }
     }
 }
+
+/// CONSENT-IP: a page of `clear_removed_accounts_client_data` reads a range of
+/// record keys and stops at its limit; it neither filters nor sorts the table.
+#[tokio::test]
+async fn a_consent_sweep_page_reads_only_its_key_range() {
+    let db = fresh_db().await;
+    let mut res = db
+        .query(format!(
+            "SELECT id FROM consent:⟨{}⟩>.. LIMIT 500 EXPLAIN",
+            uuid::Uuid::nil()
+        ))
+        .await
+        .unwrap();
+    let plan: Vec<Json> = res.take(0).unwrap();
+    assert_eq!(operators(&plan), ["SelectProject", "Limit", "RecordIdScan"]);
+}

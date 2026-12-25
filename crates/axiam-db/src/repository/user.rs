@@ -295,7 +295,7 @@ const TOMBSTONE_WRITE_REASON: &str =
 const OPEN_LOCK_REPORT: &str = "axiam:open_lock_report";
 
 /// The statuses of a tombstone, as SurrealQL.
-const TOMBSTONE_STATUSES: &str = "['Deleted', 'Anonymized']";
+pub(crate) const TOMBSTONE_STATUSES: &str = "['Deleted', 'Anonymized']";
 
 /// The statuses of [`UserStatus::shuts_out`], as the store spells them.
 pub(crate) const SHUT_OUT_STATUSES: &str = "['Locked', 'Inactive', 'Deleted', 'Anonymized']";

@@ -444,7 +444,7 @@ pub const STORES_OUTSIDE_USER_ROW: &[StoreOutsideUserRow] = &[
         at_erasure: AtErasure::Scrubbed,
         note: "the row stays as the Art. 7(1) record that consent was given; Art. 17 \
                erasure and an administrator's deletion clear the address and user agent, \
-               and the `erased_consent_client_data` job clears them for accounts erased \
+               and the `erased_consent_client_data` job clears them for accounts removed \
                before they did",
     },
     StoreOutsideUserRow {

@@ -118,6 +118,8 @@ applied. These replace every "ask maintainer" mark in sections 4 and 5.
 | S2-R6 | **Removing a role that is not held on that scope answers 404** (2026-12-24). SDK manifests treat a 404 on removal as already removed. Contract 1.75 |
 | S2 re-check | 2026-12-25: fix now the consent page for self-registered clients (#1055), the skipped consent question (#1056) and the SAML first sign-in with a taken name or address (#1057) |
 | SCIM-1000 | 2026-12-25: SCIM group `PUT` and "remove all members" must remove every member that should go, not only the first 1,000; with H-145 in S3 |
+| CONSENT-IP | 2026-12-25: erasure removes IP address and user agent from the consent rows that stay as proof |
+| SESSION-SWEEP | 2026-12-25: fix now, the cleanup job deletes expired sessions in batches (older defect, outside the original plan) |
 | H-131 (design) | 2026-12-25: SDKs keep accepting deliveries that carry only `v1`; a strict switch, off by default, demands `v2` |
 | H-134 (design) | 2026-12-25: the step-up is a fresh sign-in at a linked provider; a provider that cannot prove freshness is refused and the user is told to set a password first |
 | H-134 (first password) | 2026-12-25: an account linked only to plain OAuth2 providers, with a verified address, may set a first password by reset mail; any OIDC or SAML link still excludes it |
@@ -832,3 +834,20 @@ writes #1054 had missed: SCIM group `PUT` and "remove all members", deleting a s
 > directory, pki, scim, api-grpc (feature `client`), api-rest and server, about 6,450 tests, 0 failed; clippy `--all-targets` and fmt
 > clean. oauth2 (249) and core (23) ran on `93b154c`; oauth2 has not changed since, core has had its lib tests run after its change.
 > The browser suite ran on `fcc97d4`, before S2f to S2h; it runs again at the end of S5.
+
+### EXECUTED batch S3a (2026-12-25)
+
+| Item | Commit | What | Issue |
+|---|---|---|---|
+| H-072 | `cde814d` | Only a queued export, or a ready one whose link is still valid, blocks a new one; finished jobs are swept; erasure deletes the account's exports | #1062 |
+| H-074 | `df04f22` | Session participations are erased; stores holding addresses outside the user row are declared and gated by a test | #1065 |
+| H-143 | `16a237e` | Dead reset and e-mail verification tokens are swept | #1063 |
+| H-147 | `13b7281` | Already done by `ae45d67` (#972) except the directory deactivation, now closed | #972 |
+| H-071 | - | Already done: the erasure stops before the proof when the links cannot be deleted; no test injects that failure | - |
+| H-073 | `558ccb4` | The documented replay of the audit dead-letter file filters rows of erased users | #1064 |
+| H-139 | `8638d4f` | A running organization delete renews its mark every 5 minutes; a mark older than one hour is cleared | #1066 |
+
+**Schema.** Unchanged. **Tests.** Lib tests of four crates, all db and server binaries, directory, scim and 16 api-rest binaries; one test
+that pinned "a failed export blocks" was rewritten.
+**Residual.** Participation rows of accounts erased earlier are not backfilled; audit lines replayed earlier are not repaired; an admin
+delete leaves the address in the audit rows until audit retention.

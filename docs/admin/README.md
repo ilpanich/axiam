@@ -678,6 +678,15 @@ tenant runs under `optional`:
   the higher number as well;
 - move to `required` once every user has a record, and set the threshold back.
 
+### After a change of `opaque_ksf`
+
+`login/start` answers every account and every unknown name alike, with one
+exception. A record made before the tenant changed `opaque_ksf` keeps naming the
+parameters it was made with, because its owner cannot sign in without them, while
+all other answers name the current ones. Until that user sets a password again,
+the answer shows that the account exists. After such a change, ask users to set
+their password again.
+
 ## Rows ingested over AMQP are marked
 
 Audit events reach the log two ways: the server writes its own rows, and

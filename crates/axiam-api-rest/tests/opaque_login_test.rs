@@ -605,6 +605,156 @@ async fn an_unknown_identity_is_indistinguishable_from_a_known_one() {
     );
 }
 
+/// A complete `login/start` answer: status, headers, body size and body.
+struct StartAnswer {
+    status: u16,
+    headers: Vec<(String, String)>,
+    size: usize,
+    body: serde_json::Value,
+}
+
+/// OPAQUE-LEN: the whole answer is the same for every account and for none,
+/// but for the random bytes of `ke2` and `opaque_session`, whose lengths are.
+#[actix_web::test]
+async fn opaque_len_every_start_answer_is_the_same_but_for_its_random_bytes() {
+    let (db, org_id, tenant_id, user_id, app) = enrolled_app!("opaquelen");
+    let users = SurrealUserRepository::new(db.clone());
+    for name in ["bob", "dora"] {
+        let id = users
+            .create(CreateUser {
+                tenant_id,
+                username: name.into(),
+                email: format!("{name}@example.com"),
+                password: password().into(),
+                metadata: None,
+            })
+            .await
+            .unwrap()
+            .id;
+        db.query("UPDATE type::record('user', $id) SET status = 'Active'")
+            .bind(("id", id.to_string()))
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        if name == "dora" {
+            users
+                .mark_directory_account(tenant_id, id, "entry-1")
+                .await
+                .unwrap();
+        }
+    }
+    // A second tenant, with a long slug.
+    let other_slug = format!("t{}", "x".repeat(60));
+    SurrealTenantRepository::new(db.clone())
+        .create(CreateTenant {
+            organization_id: org_id,
+            kind: TenantKind::Standard,
+            name: "n".repeat(200),
+            slug: other_slug.clone(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+
+    let state_of = |sql: &'static str| {
+        let db = db.clone();
+        async move {
+            db.query(format!("UPDATE type::record('user', $id) SET {sql}"))
+                .bind(("id", user_id.to_string()))
+                .await
+                .unwrap()
+                .check()
+                .unwrap();
+        }
+    };
+    const FRESH: &str = "failed_login_attempts = 0, locked_until = NONE, credential_version = 1";
+    let long = "l".repeat(5_000);
+    let own = serde_json::json!({ "org_id": org_id, "tenant_id": tenant_id });
+    let by_slug = serde_json::json!({ "org_id": org_id, "tenant_slug": "opaquelen-tenant" });
+    let other = serde_json::json!({ "org_id": org_id, "tenant_slug": other_slug });
+    let cases = [
+        ("a record", FRESH, USERNAME, &own),
+        ("a record, by email", FRESH, "alice@example.com", &own),
+        ("a record, tenant by slug", FRESH, USERNAME, &by_slug),
+        (
+            "a record, large counters",
+            "failed_login_attempts = 4000000000, locked_until = NONE, \
+             credential_version = 9000000000000000000",
+            USERNAME,
+            &own,
+        ),
+        (
+            "locked",
+            "failed_login_attempts = 9, locked_until = time::now() + 1h",
+            USERNAME,
+            &own,
+        ),
+        (
+            "inactive",
+            "status = 'Inactive', failed_login_attempts = 0, locked_until = NONE",
+            USERNAME,
+            &own,
+        ),
+        ("no record", FRESH, "bob", &own),
+        ("no record, by email", FRESH, "bob@example.com", &own),
+        ("a directory account", FRESH, "dora", &own),
+        ("unknown", FRESH, "nobody-at-all", &own),
+        ("unknown, one letter", FRESH, "x", &own),
+        ("unknown, 5,000 letters", FRESH, long.as_str(), &own),
+        ("another tenant", FRESH, USERNAME, &other),
+    ];
+
+    let mut answers = Vec::new();
+    for (n, (case, sql, identity, workspace)) in cases.into_iter().enumerate() {
+        state_of(sql).await;
+        let (_, ke1) = ClientLoginState::start(wrong_password()).unwrap();
+        let mut body = workspace.clone();
+        body["username_or_email"] = identity.into();
+        body["ke1"] = ke1.into();
+        let resp = test::call_service(
+            &app,
+            test::TestRequest::post()
+                .peer_addr(peer(700 + n as u32))
+                .uri("/api/v1/auth/opaque/login/start")
+                .set_json(body)
+                .to_request(),
+        )
+        .await;
+        let status = resp.status().as_u16();
+        let mut headers: Vec<(String, String)> = resp
+            .headers()
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_str().unwrap().to_owned()))
+            .collect();
+        headers.sort();
+        let bytes = test::read_body(resp).await;
+        let mut body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        for random in ["ke2", "opaque_session"] {
+            let len = body[random].as_str().unwrap().len();
+            body[random] = len.into();
+        }
+        answers.push((
+            case,
+            StartAnswer {
+                status,
+                headers,
+                size: bytes.len(),
+                body,
+            },
+        ));
+    }
+
+    let (_, reference) = &answers[0];
+    assert_eq!(reference.status, 200);
+    for (case, answer) in &answers {
+        assert_eq!(answer.status, reference.status, "{case}");
+        assert_eq!(answer.body, reference.body, "{case}");
+        assert_eq!(answer.size, reference.size, "{case}");
+        assert_eq!(answer.headers, reference.headers, "{case}");
+    }
+}
+
 #[actix_web::test]
 async fn a_probe_for_an_unknown_identity_is_stable_across_attempts() {
     // An unstable decoy announces non-existence as loudly as a 404 would: two

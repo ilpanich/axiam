@@ -142,6 +142,14 @@ use crate::error::AuthError;
 
 type HmacSha256 = Hmac<Sha256>;
 
+/// The sealed state of an exchange is padded to a multiple of this many bytes,
+/// and every state fits in one (OPAQUE-LEN): it holds ids, numbers and times,
+/// never a name, an address or a slug, so nothing a caller or a tenant chooses
+/// makes it longer. A state that did not fit would take a second block: it
+/// would still work, and would show. `every_sealed_login_has_the_same_length`
+/// fails before that can happen.
+const SEALED_SESSION_BLOCK: usize = 768;
+
 /// How long an `opaque_session` stays openable. Long enough for a client to
 /// run Argon2id on a slow phone, short enough that an abandoned exchange is
 /// not a standing replay target.
@@ -650,6 +658,10 @@ impl OpaqueServer {
     /// learns immediately that the account does not exist, which is precisely
     /// the leak this branch exists to close.
     ///
+    /// One thing cannot be disguised: a record enrolled before the tenant's KSF
+    /// policy changed keeps naming the parameters it was made with, because its
+    /// owner cannot sign in without them, while a decoy names the current ones.
+    ///
     /// `identity` is lowercased before derivation so that `Alice` and `alice`
     /// are one decoy rather than two, matching how the user lookup that failed
     /// treats them.
@@ -847,9 +859,15 @@ impl OpaqueServer {
 
     /// Seal exchange state and re-encode URL-safe, so the token survives being
     /// put in a header, a query string, or a JSON body without escaping.
+    ///
+    /// Padded first (OPAQUE-LEN): AES-GCM keeps the length of what it seals, and
+    /// a login state that names a user and a charge is longer than a decoy's.
+    /// The padding is JSON whitespace, which every build's parser skips.
     fn seal_session<T: Serialize>(&self, sealed: &T) -> Result<String, AuthError> {
-        let plaintext =
+        let mut plaintext =
             serde_json::to_vec(sealed).map_err(|e| AuthError::Crypto(format!("seal: {e}")))?;
+        let padded = plaintext.len().next_multiple_of(SEALED_SESSION_BLOCK);
+        plaintext.resize(padded, b' ');
         let standard_b64 = aes256gcm_encrypt(&self.keys.session_key, &plaintext)?;
         let raw = base64::engine::general_purpose::STANDARD
             .decode(&standard_b64)
@@ -1560,6 +1578,64 @@ mod tests {
             srv.register_finish(&started.opaque_session, &"00".repeat(192))
                 .is_err()
         );
+    }
+
+    /// OPAQUE-LEN: the least and the most a login state can hold seal to the
+    /// same length. Both are written out in full, so a field added to
+    /// [`SealedLogin`] has to be added here, with its least and its most.
+    #[test]
+    fn every_sealed_login_has_the_same_length() {
+        let srv = server();
+        let late = DateTime::parse_from_rfc3339("9999-12-31T23:59:59.123456789Z")
+            .unwrap()
+            .to_utc();
+        let ke2_state = {
+            let tenant = Uuid::new_v4();
+            let setup = srv
+                .create_server_setup(tenant, OpaqueSuite::Ristretto255Sha512)
+                .unwrap();
+            let start = ClientLogin::<FastClient>::start(&mut OsRng, password("x")).unwrap();
+            let ke1 = hex::encode(start.message.serialize());
+            let ksf = OpaqueKsfParams::defaults_for(OpaqueKsf::Argon2id);
+            let started = srv
+                .login_start_decoy(&setup, ksf, "x", tenant, Uuid::new_v4(), &ke1)
+                .unwrap();
+            srv.open_session::<SealedLogin>(&started.opaque_session, KIND_LOGIN)
+                .unwrap()
+                .ke2_state
+        };
+        let least = SealedLogin {
+            v: SEALED_VERSION,
+            kind: KIND_LOGIN.to_string(),
+            tenant_id: Uuid::new_v4(),
+            org_id: Uuid::new_v4(),
+            user_id: None,
+            ke2_state: ke2_state.clone(),
+            issued_at: None,
+            credential_version: None,
+            charged_failures: None,
+            charged_at: None,
+            expires_at: DateTime::from_timestamp(4_000_000_000, 0).unwrap(),
+        };
+        let most = SealedLogin {
+            v: u8::MAX,
+            kind: KIND_LOGIN.to_string(),
+            tenant_id: Uuid::new_v4(),
+            org_id: Uuid::new_v4(),
+            user_id: Some(Uuid::new_v4()),
+            ke2_state,
+            issued_at: Some(late),
+            credential_version: Some(i64::MIN),
+            charged_failures: Some(u32::MAX),
+            charged_at: Some(late),
+            expires_at: late,
+        };
+        assert!(serde_json::to_vec(&most).unwrap().len() <= SEALED_SESSION_BLOCK);
+        let sealed = srv.seal_session(&least).unwrap();
+        assert_eq!(sealed.len(), srv.seal_session(&most).unwrap().len());
+        // The padding is not part of the state.
+        let opened: SealedLogin = srv.open_session(&sealed, KIND_LOGIN).unwrap();
+        assert_eq!(opened.ke2_state, least.ke2_state);
     }
 
     #[test]

@@ -2,8 +2,9 @@
  * The OpenID Connect consent screen (W7, `claude_dev/basic-op-gap-plan.md` §4.8).
  *
  * `/oauth2/authorize` sends a **signed-in** browser here when a relying party
- * asks for `address` or `phone` and no consent record covers that client and
- * that scope set. The page asks one question, records the answer through
+ * asks for `address` or `phone`, or registered itself with AXIAM, and no consent
+ * record covers that client and that scope set. The page asks one question
+ * (which one: `@/lib/consentRequest`), records the answer through
  * `POST /api/v1/account/consents/oidc-scopes`, and navigates back to the
  * authorization request either way.
  *
@@ -33,13 +34,14 @@
  *
  * No client registered before W7 can reach this page: `address` and `phone`
  * were unregistrable, so no authorization request could name them. A
- * deployment that never turns the tenant switch on never renders it.
+ * deployment that turns on neither the tenant switch nor client
+ * self-registration never renders it.
  */
 
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router";
 
-import { resolveLocale, sanitizeDisplay, useMessages } from "@/i18n";
+import { format, resolveLocale, sanitizeDisplay, useMessages } from "@/i18n";
 import {
   type ConsentRequest,
   parseConsentRequest,
@@ -75,8 +77,8 @@ export function ConsentPage() {
     };
   }, [locale]);
 
-  // Nothing to decide: no usable `return_to`, no client, or no sensitive scope
-  // in the request. Say so rather than render a form with no subject.
+  // Nothing to decide: no usable `return_to`, or no client in the request. Say
+  // so rather than render a form with no subject.
   if (!returnTo || !request) {
     return (
       <main className="mx-auto max-w-md p-8" data-display={displayMode}>
@@ -95,7 +97,7 @@ export function ConsentPage() {
     setSaving(true);
     setFailed(false);
     try {
-      await gdprService.grantScopeConsent(request.clientId, [...request.scopes]);
+      await gdprService.grantScopeConsent(request.clientId, request.scopes);
       resume();
     } catch {
       // Deliberately not resumed on failure. Returning to the authorization
@@ -106,32 +108,63 @@ export function ConsentPage() {
     }
   };
 
+  const scopeLabels: Record<string, string> = {
+    address: m.consentAddress,
+    phone: m.consentPhone,
+    openid: m.consentScopeOpenid,
+    profile: m.consentScopeProfile,
+    email: m.consentScopeEmail,
+    roles: m.consentScopeRoles,
+  };
+  const label = (scope: string) =>
+    Object.hasOwn(scopeLabels, scope)
+      ? scopeLabels[scope]
+      : format(m.consentScopeOther, { scope });
+  const forClient = request.kind === "client";
+
   return (
     <main className="mx-auto max-w-md p-8" data-display={displayMode}>
-      <h1 className="text-xl font-semibold">{m.consentHeading}</h1>
+      <h1 className="text-xl font-semibold">
+        {forClient ? m.consentClientHeading : m.consentHeading}
+      </h1>
 
       {/*
-        The client id reaches the DOM through React value binding, never
-        `dangerouslySetInnerHTML` and never an attribute built by
+        The client id and the scopes reach the DOM through React value binding,
+        never `dangerouslySetInnerHTML` and never an attribute built by
         concatenation — the same rule `login_hint` follows on the sign-in
-        page, and for the same reason: it is a registered identifier, but it
-        is one an operator chose and this page does not get to assume it is
-        tame.
+        page, and for the same reason: this page does not get to assume a
+        registered identifier is tame. A client that registered itself chose
+        its own, possibly a URL, so it stands apart from the page's words
+        (`bdi`: its text direction stays its own) and is never a link. The
+        server tells this page no name for it.
       */}
-      <p className="mt-4">
-        {m.consentIntro.replace("{client}", request.clientId)}
-      </p>
+      {forClient ? (
+        <>
+          <p className="mt-4">{m.consentClientIntro}</p>
+          <p className="mt-4 break-all font-mono text-sm">
+            <bdi>{request.clientId}</bdi>
+          </p>
+          <p className="mt-4 text-sm font-medium">{m.consentClientUnverified}</p>
+          <p className="mt-4">
+            {request.scopes.length > 0
+              ? m.consentClientScopes
+              : m.consentClientNoScopes}
+          </p>
+        </>
+      ) : (
+        <p className="mt-4">
+          {format(m.consentIntro, { client: request.clientId })}
+        </p>
+      )}
 
-      <ul className="mt-4 list-disc pl-6">
+      <ul className="mt-4 list-disc pl-6 break-words">
         {request.scopes.map((scope) => (
-          <li key={scope}>
-            {scope === "phone" ? m.consentPhone : m.consentAddress}
-          </li>
+          <li key={scope}>{label(scope)}</li>
         ))}
       </ul>
 
       <p className="mt-4 text-sm text-muted-foreground">
-        {m.consentWithdrawNote}
+        {forClient ? m.consentClientWithdrawNote : m.consentWithdrawNote}
       </p>
 
       {failed && (

@@ -135,6 +135,22 @@ const en = {
     "{client} is asking to see some of your details. Nothing is shared unless you allow it.",
   consentPhone: "Your telephone number",
   consentAddress: "Your postal address",
+  // A client that registered itself (DCR, or a client metadata URL).
+  consentClientHeading: "Allow this application to act for you?",
+  consentClientIntro:
+    "An application asks for access to your account. It gets access only if you allow it. It calls itself:",
+  consentClientUnverified:
+    "This application registered itself. Your administrator has not verified it.",
+  consentClientScopes: "It asks for:",
+  consentClientNoScopes:
+    "It asks for no specific permission, only to act for you.",
+  consentClientWithdrawNote:
+    "You can withdraw this later. The application then has to ask you again.",
+  consentScopeOpenid: "To recognise you and sign you in",
+  consentScopeProfile: "Your name and username",
+  consentScopeEmail: "Your email address",
+  consentScopeRoles: "The roles you hold here",
+  consentScopeOther: "The permission “{scope}”",
   consentWithdrawNote:
     "You can withdraw this at any time from Privacy & Data, and it takes effect immediately.",
   consentAllowAction: "Allow",
@@ -227,6 +243,20 @@ const it: Bundle = {
     "{client} chiede di vedere alcuni dei tuoi dati. Nulla viene condiviso se non lo consenti.",
   consentPhone: "Il tuo numero di telefono",
   consentAddress: "Il tuo indirizzo postale",
+  consentClientHeading: "Consentire a questa applicazione di agire per te?",
+  consentClientIntro:
+    "Un'applicazione chiede di accedere al tuo account. Ottiene l'accesso solo se lo consenti. Si identifica così:",
+  consentClientUnverified:
+    "Questa applicazione si è registrata da sola. Il tuo amministratore non l'ha verificata.",
+  consentClientScopes: "Chiede:",
+  consentClientNoScopes: "Non chiede permessi specifici, solo di agire per te.",
+  consentClientWithdrawNote:
+    "Puoi revocare il consenso in seguito. L'applicazione dovrà allora chiedertelo di nuovo.",
+  consentScopeOpenid: "Di riconoscerti e farti accedere",
+  consentScopeProfile: "Il tuo nome e il tuo nome utente",
+  consentScopeEmail: "Il tuo indirizzo email",
+  consentScopeRoles: "I ruoli che hai qui",
+  consentScopeOther: "Il permesso “{scope}”",
   consentWithdrawNote:
     "Puoi revocare il consenso in qualsiasi momento da Privacy e dati, con effetto immediato.",
   consentAllowAction: "Consenti",
@@ -317,6 +347,21 @@ const fr: Bundle = {
     "{client} demande à consulter certaines de vos informations. Rien n'est partagé sans votre autorisation.",
   consentPhone: "Votre numéro de téléphone",
   consentAddress: "Votre adresse postale",
+  consentClientHeading: "Autoriser cette application à agir pour vous ?",
+  consentClientIntro:
+    "Une application demande l'accès à votre compte. Elle ne l'obtient que si vous l'autorisez. Elle s'identifie ainsi :",
+  consentClientUnverified:
+    "Cette application s'est enregistrée elle-même. Votre administrateur ne l'a pas vérifiée.",
+  consentClientScopes: "Elle demande :",
+  consentClientNoScopes:
+    "Elle ne demande aucune autorisation particulière, seulement d'agir pour vous.",
+  consentClientWithdrawNote:
+    "Vous pouvez retirer cette autorisation plus tard. L'application devra alors vous la redemander.",
+  consentScopeOpenid: "À vous reconnaître et à vous connecter",
+  consentScopeProfile: "Votre nom et votre nom d'utilisateur",
+  consentScopeEmail: "Votre adresse e-mail",
+  consentScopeRoles: "Les rôles que vous avez ici",
+  consentScopeOther: "L'autorisation « {scope} »",
   consentWithdrawNote:
     "Vous pouvez retirer cette autorisation à tout moment depuis Confidentialité et données ; elle prend effet immédiatement.",
   consentAllowAction: "Autoriser",
@@ -410,6 +455,21 @@ const de: Bundle = {
     "{client} möchte einige Ihrer Daten einsehen. Ohne Ihre Zustimmung wird nichts weitergegeben.",
   consentPhone: "Ihre Telefonnummer",
   consentAddress: "Ihre Postanschrift",
+  consentClientHeading: "Darf diese Anwendung für Sie handeln?",
+  consentClientIntro:
+    "Eine Anwendung möchte auf Ihr Konto zugreifen. Ohne Ihre Zustimmung erhält sie keinen Zugriff. Sie nennt sich:",
+  consentClientUnverified:
+    "Diese Anwendung hat sich selbst registriert. Ihr Administrator hat sie nicht geprüft.",
+  consentClientScopes: "Sie fordert an:",
+  consentClientNoScopes:
+    "Sie fordert keine bestimmte Berechtigung an, nur für Sie zu handeln.",
+  consentClientWithdrawNote:
+    "Sie können die Zustimmung später widerrufen. Die Anwendung muss Sie dann erneut fragen.",
+  consentScopeOpenid: "Sie zu erkennen und anzumelden",
+  consentScopeProfile: "Ihren Namen und Benutzernamen",
+  consentScopeEmail: "Ihre E-Mail-Adresse",
+  consentScopeRoles: "Ihre Rollen in diesem System",
+  consentScopeOther: "Die Berechtigung „{scope}“",
   consentWithdrawNote:
     "Sie können diese Zustimmung jederzeit unter Datenschutz und Daten widerrufen; sie wirkt sofort.",
   consentAllowAction: "Zulassen",
@@ -499,6 +559,21 @@ const es: Bundle = {
     "{client} solicita ver algunos de tus datos. No se comparte nada si no lo autorizas.",
   consentPhone: "Tu número de teléfono",
   consentAddress: "Tu dirección postal",
+  consentClientHeading: "¿Permitir que esta aplicación actúe por ti?",
+  consentClientIntro:
+    "Una aplicación solicita acceso a tu cuenta. Solo lo obtiene si lo autorizas. Se identifica así:",
+  consentClientUnverified:
+    "Esta aplicación se registró a sí misma. Tu administrador no la ha verificado.",
+  consentClientScopes: "Solicita:",
+  consentClientNoScopes:
+    "No solicita ningún permiso concreto, solo actuar por ti.",
+  consentClientWithdrawNote:
+    "Puedes retirar esta autorización más adelante. La aplicación tendrá que volver a pedírtela.",
+  consentScopeOpenid: "Reconocerte e iniciar tu sesión",
+  consentScopeProfile: "Tu nombre y tu nombre de usuario",
+  consentScopeEmail: "Tu dirección de correo electrónico",
+  consentScopeRoles: "Los roles que tienes aquí",
+  consentScopeOther: "El permiso «{scope}»",
   consentWithdrawNote:
     "Puedes retirar esta autorización en cualquier momento desde Privacidad y datos, con efecto inmediato.",
   consentAllowAction: "Permitir",

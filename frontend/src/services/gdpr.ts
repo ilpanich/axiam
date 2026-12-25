@@ -70,7 +70,8 @@ export const gdprService = {
 
   /**
    * `POST /api/v1/account/consents/oidc-scopes` — record consent to release
-   * `address` / `phone` to one relying party.
+   * `address` / `phone` to one relying party, or, for a client that registered
+   * itself, to let it act for the user with the whole scope set it asked for.
    *
    * Idempotent server-side, so a double-submitted consent screen consents
    * once.

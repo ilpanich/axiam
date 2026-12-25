@@ -166,6 +166,97 @@ describe("answering", () => {
   });
 });
 
+/**
+ * N5 (S2 review). A client that registered itself (DCR, or a client metadata
+ * URL) needs the user's consent whatever it asks for. The page used to say
+ * there was nothing to decide, so no such client could finish a sign-in.
+ */
+describe("a client that registered itself", () => {
+  const consentFor = (clientId: string, scope: string, locale = "en") => {
+    const returnTo = `/oauth2/authorize?response_type=code&client_id=${encodeURIComponent(clientId)}&scope=${encodeURIComponent(scope)}`;
+    renderConsent(
+      `?ui_locale=${locale}&return_to=${encodeURIComponent(returnTo)}`,
+    );
+    return returnTo;
+  };
+
+  it.each(LOCALES)(
+    "names the client, every scope and who vouches for it, in %s",
+    (locale: Locale) => {
+      consentFor("https://app.example/client.json", "openid profile email roles mcp:read", locale);
+      const m = MESSAGES[locale];
+      expect(
+        screen.getByRole("heading", { name: m.consentClientHeading }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("https://app.example/client.json"),
+      ).toBeInTheDocument();
+      expect(screen.getByText(m.consentClientUnverified)).toBeInTheDocument();
+      expect(
+        screen.getAllByRole("listitem").map((li) => li.textContent),
+      ).toEqual([
+        m.consentScopeOpenid,
+        m.consentScopeProfile,
+        m.consentScopeEmail,
+        m.consentScopeRoles,
+        m.consentScopeOther.replace("{scope}", "mcp:read"),
+      ]);
+    },
+  );
+
+  /** The whole set, because the server names its record by it. */
+  it("records the whole scope set and resumes", async () => {
+    apiMock.post.mockResolvedValueOnce({ data: {} });
+    const returnTo = consentFor("oa_mcp", "openid profile mcp:read");
+
+    await userEvent.click(
+      screen.getByRole("button", { name: MESSAGES.en.consentAllowAction }),
+    );
+
+    await waitFor(() => expect(assigned).toEqual([returnTo]));
+    expect(apiMock.post).toHaveBeenCalledWith(
+      "/api/v1/account/consents/oidc-scopes",
+      { client_id: "oa_mcp", scopes: ["openid", "profile", "mcp:read"] },
+    );
+  });
+
+  it("declining records nothing and returns to the request", async () => {
+    const returnTo = consentFor("oa_mcp", "openid");
+    await userEvent.click(
+      screen.getByRole("button", { name: MESSAGES.en.consentDenyAction }),
+    );
+    expect(apiMock.post).not.toHaveBeenCalled();
+    expect(assigned).toEqual([returnTo]);
+  });
+
+  it("says so when the client asks for no scope", () => {
+    consentFor("oa_mcp", "");
+    expect(
+      screen.getByText(MESSAGES.en.consentClientNoScopes),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: MESSAGES.en.consentAllowAction }),
+    ).toBeInTheDocument();
+  });
+
+  /**
+   * The client chose its identifier and its scopes. They are text: no link, no
+   * markup, no replacement pattern, and no way to run into the page's words.
+   */
+  it("treats the client id and the scopes as text", () => {
+    const hostile = "https://app.example/<b>$&{scope}</b>";
+    consentFor(hostile, "openid <img/>$&");
+    expect(screen.getByText(hostile).tagName).toBe("BDI");
+    expect(
+      screen.getByText(
+        MESSAGES.en.consentScopeOther.replace("{scope}", () => "<img/>$&"),
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.queryByRole("img")).toBeNull();
+  });
+});
+
 describe("nothing to decide", () => {
   /**
    * An off-origin `return_to` never becomes a consent question. Otherwise the
@@ -179,8 +270,8 @@ describe("nothing to decide", () => {
       `?return_to=${encodeURIComponent("https://evil.example/oauth2/authorize?client_id=x&scope=phone")}`,
     ],
     [
-      "a request asking for nothing sensitive",
-      `?return_to=${encodeURIComponent("/oauth2/authorize?client_id=oa_shop&scope=openid")}`,
+      "a request naming no client",
+      `?return_to=${encodeURIComponent("/oauth2/authorize?scope=openid")}`,
     ],
   ])("says so for %s", (_name, query) => {
     renderConsent(query);

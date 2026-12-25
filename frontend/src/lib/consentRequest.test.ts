@@ -12,6 +12,7 @@ describe("parseConsentRequest", () => {
       ),
     );
     expect(parsed).toEqual({
+      kind: "release",
       clientId: "oa_shop",
       scopes: ["address", "phone"],
     });
@@ -39,15 +40,37 @@ describe("parseConsentRequest", () => {
   });
 
   /**
-   * The three "nothing to decide" cases, which the page answers identically.
+   * The "nothing to decide" cases, which the page answers identically.
    * A form with no subject is worse than a sentence saying there is none.
    */
   it("returns null when there is nothing to decide", () => {
-    expect(
-      parseConsentRequest(authorize("client_id=oa_shop&scope=openid+profile")),
-    ).toBeNull();
     expect(parseConsentRequest(authorize("scope=address"))).toBeNull();
+    expect(parseConsentRequest(authorize("scope=openid"))).toBeNull();
     expect(parseConsentRequest(null)).toBeNull();
+  });
+
+  /**
+   * Without a sensitive scope the server sends the browser here for one reason:
+   * the client registered itself. The question is then about the client, and
+   * the whole scope set names the record (`external_consent::version`), so all
+   * of it is kept, each scope once.
+   */
+  it("asks about the client, with every scope, when none is sensitive", () => {
+    expect(
+      parseConsentRequest(
+        authorize("client_id=oa_shop&scope=profile+openid++profile+mcp%3Aread"),
+      ),
+    ).toEqual({
+      kind: "client",
+      clientId: "oa_shop",
+      scopes: ["profile", "openid", "mcp:read"],
+    });
+    // The server asks about a client that wants no scope at all, too.
+    expect(parseConsentRequest(authorize("client_id=oa_shop"))).toEqual({
+      kind: "client",
+      clientId: "oa_shop",
+      scopes: [],
+    });
   });
 
   /**
@@ -79,8 +102,8 @@ describe("parseConsentRequest", () => {
     expect(
       parseConsentRequest(
         authorize("client_id=oa_shop&scope=openid+phonebook%3Aread"),
-      ),
-    ).toBeNull();
+      )?.kind,
+    ).toBe("client");
   });
 
   /** Duplicates collapse, so the consented version has one name. */

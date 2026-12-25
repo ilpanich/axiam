@@ -494,6 +494,12 @@ the client asked for. Nobody at your deployment decided this application should
 exist; the only person who can decide whether it may act as somebody is that
 somebody.
 
+The page shows the `client_id` as the application sent it, says that the
+application registered itself and that no administrator has verified it, and
+lists every scope the request asks for: `openid`, `profile`, `email` and `roles`
+in words, any other by its name. **Allow** records the whole set; **Not now**
+records nothing, and the application receives `access_denied`.
+
 The grant is recorded through the existing OIDC-scope consent records, so the
 end user withdraws it from the account page exactly as they withdraw any other:
 

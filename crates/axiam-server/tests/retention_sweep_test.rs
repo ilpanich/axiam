@@ -107,6 +107,9 @@ fn task(db: &Surreal<Db>, health: JobHealth, stop: watch::Receiver<bool>) -> Cle
             db.clone(),
         )),
     )
+    .with_organization_marks(Arc::new(axiam_db::SurrealOrganizationRepository::new(
+        db.clone(),
+    )))
 }
 
 /// Run the task's first tick to its end and stop it. The tick is over when its
@@ -276,4 +279,40 @@ async fn a_tick_removes_expired_mail_tokens_and_keeps_live_ones() {
             "{table}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_tick_clears_a_left_over_delete_mark_and_keeps_a_running_one() {
+    let (db, _) = setup().await;
+    let orgs = axiam_db::SurrealOrganizationRepository::new(db.clone());
+    for (slug, age) in [("crashed", "2h"), ("running", "1m")] {
+        let org = orgs
+            .create(CreateOrganization {
+                name: slug.into(),
+                slug: slug.into(),
+                metadata: None,
+            })
+            .await
+            .unwrap();
+        run(
+            &db,
+            &format!(
+                "UPDATE type::record('organization', '{}') \
+                 SET deleting_at = time::now() - {age}",
+                org.id
+            ),
+        )
+        .await;
+    }
+
+    one_tick(&db).await;
+
+    assert_eq!(
+        values(
+            &db,
+            "SELECT VALUE slug FROM organization WHERE deleting_at != NONE"
+        )
+        .await,
+        ["running"]
+    );
 }

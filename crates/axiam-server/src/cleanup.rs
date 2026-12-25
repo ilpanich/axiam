@@ -215,6 +215,8 @@ pub struct CleanupTask<C: Connection> {
     /// [`axiam_core::models::account_lock_report::EMAIL_CHANGE_NOTICE_RETENTION_DAYS`].
     /// `None` runs no sweep.
     email_change_notice_repo: Option<Arc<axiam_db::SurrealAccountLockReportRepository<C>>>,
+    /// H-139: stale organization delete marks. `None` clears none.
+    organization_repo: Option<Arc<axiam_db::SurrealOrganizationRepository<C>>>,
     /// H-143: the two mailed-token tables. `None` sweeps neither.
     mail_token_repos: Option<MailTokenRepos<C>>,
     /// T-470: forwards to Vault the revocations of `vault_pki` leaves it does
@@ -3386,6 +3388,7 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             rate_limit_bucket_repo: None,
             email_change_notice_repo: None,
             mail_token_repos: None,
+            organization_repo: None,
             vault_revocations: None,
             last_orphan_scan: None,
             step_for_tests: None,
@@ -3407,6 +3410,20 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
         verification: Arc<axiam_db::SurrealEmailVerificationTokenRepository<C>>,
     ) -> Self {
         self.mail_token_repos = Some((reset, verification));
+        self
+    }
+
+    /// Clear the organization delete marks a crashed delete left behind
+    /// (H-139), as the `organization_delete_mark` job: see
+    /// [`axiam_db::repository::DELETE_MARK_STALE_AFTER`].
+    ///
+    /// A builder step for the reason [`Self::with_ssf`] is one.
+    #[must_use]
+    pub fn with_organization_marks(
+        mut self,
+        repo: Arc<axiam_db::SurrealOrganizationRepository<C>>,
+    ) -> Self {
+        self.organization_repo = Some(repo);
         self
     }
 
@@ -3714,6 +3731,22 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             self.sweep_pending_exports().await,
             tracing::Level::INFO,
         );
+
+        if self.stop_requested() {
+            return;
+        }
+        // H-139: organization delete marks nothing is stamping any more. INFO:
+        // clearing one says a delete was cut in the middle.
+        if let Some(organizations) = &self.organization_repo {
+            Self::record(
+                &self.job_health,
+                "organization_delete_mark",
+                organizations
+                    .clear_stale_delete_marks(axiam_db::repository::DELETE_MARK_STALE_AFTER)
+                    .await,
+                tracing::Level::INFO,
+            );
+        }
 
         if self.stop_requested() {
             return;

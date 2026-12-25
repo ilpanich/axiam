@@ -3309,6 +3309,10 @@ where
     .with_email_change_notices(Arc::new(axiam_db::SurrealAccountLockReportRepository::new(
         db_handle.clone(),
     )))
+    // H-139: organization delete marks left by a crashed delete.
+    .with_organization_marks(Arc::new(axiam_db::SurrealOrganizationRepository::new(
+        db_handle.clone(),
+    )))
     // H-143: used and expired password-reset and verification tokens.
     .with_mail_tokens(
         Arc::new(SurrealPasswordResetTokenRepository::new(db_handle.clone())),

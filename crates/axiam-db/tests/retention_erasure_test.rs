@@ -1,6 +1,6 @@
 //! Retention and erasure: what stops blocking a new export request (H-072) and
 //! what an erasure takes with the account (H-072, H-074), and what a directory
-//! deactivation takes (H-147). Each deletion is also tested for what
+//! deactivation takes (H-147), and when a delete mark is stale (H-139). Each deletion is also tested for what
 //! it must leave alone.
 
 use axiam_core::models::gdpr::CreateExportJob;
@@ -244,4 +244,66 @@ async fn a_directory_deactivation_drops_the_reset_token() {
 
     assert!(tokens.consume(tenant_id, "gone").await.is_err());
     tokens.consume(tenant_id, "stays").await.unwrap();
+}
+
+async fn mark_age(db: &Surreal<Db>, org: Uuid, age: &str) {
+    db.query(format!(
+        "UPDATE type::record('organization', $id) SET deleting_at = time::now() - {age}"
+    ))
+    .bind(("id", org.to_string()))
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+}
+
+async fn marked(db: &Surreal<Db>, org: Uuid) -> bool {
+    let mut response = db
+        .query("SELECT VALUE deleting_at != NONE FROM type::record('organization', $id)")
+        .bind(("id", org.to_string()))
+        .await
+        .unwrap();
+    let rows: Vec<bool> = response.take(0).unwrap();
+    rows[0]
+}
+
+#[tokio::test]
+async fn a_delete_mark_is_cleared_only_when_no_delete_has_stamped_it_lately() {
+    let (db, _) = setup().await;
+    let orgs = SurrealOrganizationRepository::new(db.clone());
+    let mut ids = Vec::new();
+    for slug in ["stale", "fresh", "retried", "beating", "unmarked"] {
+        let org = orgs
+            .create(CreateOrganization {
+                name: slug.into(),
+                slug: slug.into(),
+                metadata: None,
+            })
+            .await
+            .unwrap();
+        ids.push(org.id);
+    }
+    let [stale, fresh, retried, beating, unmarked] = ids[..] else {
+        unreachable!()
+    };
+    for id in [stale, retried, beating] {
+        mark_age(&db, id, "2h").await;
+    }
+    mark_age(&db, fresh, "1m").await;
+    // A retried delete and a running one stamp the mark again.
+    orgs.begin_delete(retried).await.unwrap();
+    orgs.keep_delete_mark(beating).await.unwrap();
+    orgs.keep_delete_mark(unmarked).await.unwrap();
+    assert!(!marked(&db, unmarked).await, "keeping marks nothing");
+
+    let cleared = orgs
+        .clear_stale_delete_marks(std::time::Duration::from_secs(3600))
+        .await
+        .unwrap();
+
+    assert_eq!(cleared, 1);
+    assert!(!marked(&db, stale).await);
+    for id in [fresh, retried, beating] {
+        assert!(marked(&db, id).await, "{id}");
+    }
 }

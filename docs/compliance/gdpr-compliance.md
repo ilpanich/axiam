@@ -487,6 +487,19 @@ and `tenant_test.rs::an_audit_row_written_after_the_export_survives_the_purge`;
 and, for the certificate retention,
 `crl_test.rs::a_deleted_tenants_certificates_stay_on_the_crl_until_they_expire`.
 
+### Known limit: tenants removed without a deletion record
+
+Pseudonymisation covers every tenant of the person's organization. A tenant the
+purge has removed is found through its `tenants.deleted` or `tenants.purged`
+record in the system log. **A tenant removed with no such record** (an orphan of
+a deletion made before deletion records existed, or rows deleted by hand) **cannot be found**: audit
+rows naming the person there are not pseudonymised, and stay until audit
+retention removes them.
+
+A crashed organization delete leaves its mark, which refuses new tenants; the
+cleanup task's `organization_delete_mark` job clears a mark no running delete has
+stamped for an hour.
+
 ### Personal data outside the user record
 
 The `user` table's columns are declared in `axiam_core::personal_data::USER_COLUMNS`.

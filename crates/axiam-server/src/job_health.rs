@@ -68,6 +68,8 @@ pub const SWEEP_JOBS: &[&str] = &[
     "external_token_exchange_replay",
     "gdpr_purge",
     "gdpr_export",
+    // H-139: delete marks left by a crashed organization delete.
+    "organization_delete_mark",
     // H-143: used and expired mailed tokens.
     "password_reset_token",
     "email_verification_token",

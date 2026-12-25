@@ -315,7 +315,22 @@ pub async fn delete<C: Connection + Clone>(
     // (tenant signing CAs included), compared after the delete.
     let anchors_before =
         crate::handlers::ca_certificates::organization_anchor_ids(state.get_ref(), org_id).await;
-    let ended = match end_organization(state.get_ref(), org_id).await {
+    // H-139: a mark nothing stamps for an hour is taken for a crashed delete's,
+    // so a long one stamps it while it runs.
+    let ending = while_beating(
+        axiam_db::repository::DELETE_MARK_REFRESH_EVERY,
+        end_organization(state.get_ref(), org_id),
+        || async {
+            if let Err(error) = state.org_repo.keep_delete_mark(org_id).await {
+                tracing::warn!(
+                    organization_id = %org_id,
+                    %error,
+                    "could not refresh the delete mark"
+                );
+            }
+        },
+    );
+    let ended = match ending.await {
         Ok(ended) => ended,
         Err(error) => {
             if let Err(clear) = state.org_repo.abort_delete(org_id).await {
@@ -381,6 +396,22 @@ pub async fn delete<C: Connection + Clone>(
     }
 
     Ok(HttpResponse::NoContent().finish())
+}
+
+/// Run `work` to its end, calling `beat` every `every` while it runs.
+async fn while_beating<T, B: Future<Output = ()>>(
+    every: std::time::Duration,
+    work: impl Future<Output = T>,
+    mut beat: impl FnMut() -> B,
+) -> T {
+    let mut work = std::pin::pin!(work);
+    let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+    loop {
+        tokio::select! {
+            out = &mut work => return out,
+            _ = ticks.tick() => beat().await,
+        }
+    }
 }
 
 /// What [`end_organization`] revoked, for the scope's deletion record.
@@ -529,4 +560,27 @@ async fn revoke_organization_cas<C: Connection + Clone>(
         active = next;
     }
     Ok(done)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::Duration;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_long_delete_keeps_beating_and_returns_its_result() {
+        let beats = AtomicU32::new(0);
+        let out = super::while_beating(
+            Duration::from_secs(300),
+            async {
+                tokio::time::sleep(Duration::from_secs(1000)).await;
+                7
+            },
+            || async {
+                beats.fetch_add(1, Ordering::Relaxed);
+            },
+        )
+        .await;
+        assert_eq!((out, beats.load(Ordering::Relaxed)), (7, 3));
+    }
 }

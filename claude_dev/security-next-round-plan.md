@@ -126,6 +126,7 @@ applied. These replace every "ask maintainer" mark in sections 4 and 5.
 | H-131 (design) | 2026-12-25: SDKs keep accepting deliveries that carry only `v1`; a strict switch, off by default, demands `v2` |
 | H-134 (design) | 2026-12-25: the step-up is a fresh sign-in at a linked provider; a provider that cannot prove freshness is refused and the user is told to set a password first |
 | H-134 (first password) | 2026-12-25: an account linked only to plain OAuth2 providers, with a verified address, may set a first password by reset mail; any OIDC or SAML link still excludes it |
+| CA-02 (rollback) | 2026-12-25: 1.7 can neither verify nor reset a password stored in the new form, so a setting, off by default, keeps writing the 1.7 form until the operator switches it over; described in the upgrade note |
 | LINK-AT-SIGN-IN | 2026-12-25 (maintainer proposal): a first browser sign-in at a provider whose email already belongs to an account no longer ends at the `409`. The person is asked to sign in to that account (password, plus its second factor when it has one) and the provider is linked to it in the same flow. Never linked by email alone. Planned in S5, after S5c, contract 1.75 |
 | LINK-AT-SIGN-IN (SAML, Apple) | 2026-12-25: for this one case their return answers with a redirect to the sign-in page (`error=account_exists` and the offer) instead of the `409` JSON; upgrade note |
 | LINK-AT-SIGN-IN (proof) | 2026-12-25: any complete local sign-in to the account made after the offer counts, a passkey included |

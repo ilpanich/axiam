@@ -168,3 +168,35 @@ async fn concurrent_consumes_yield_exactly_one_winner() {
         assert_eq!(winners, 1, "exactly one consume may win (round {round})");
     }
 }
+
+/// S2-R3 — a pending record moves to the request it is asked to serve next,
+/// from the one it was written for, and only within its tenant.
+#[tokio::test]
+async fn a_record_is_rebound_from_its_own_request_only() {
+    let repo = SurrealLoginHopRepository::new(setup().await);
+    let (tenant, handle, next) = (Uuid::new_v4(), digest(), digest());
+    let input = hop(tenant, &handle, 600);
+    let from = input.request_digest.clone();
+    repo.create(input).await.unwrap();
+
+    let other = Uuid::new_v4();
+    assert!(!repo.rebind(other, &handle, &from, &next).await.unwrap());
+    assert!(
+        !repo
+            .rebind(tenant, &handle, &digest(), &next)
+            .await
+            .unwrap()
+    );
+    assert!(repo.rebind(tenant, &handle, &from, &next).await.unwrap());
+    assert!(!repo.rebind(tenant, &handle, &from, &next).await.unwrap());
+    let got = repo.get_pending(tenant, &handle).await.unwrap().unwrap();
+    assert!(got.request_digest == next);
+
+    assert!(repo.consume(tenant, &handle).await.unwrap());
+    assert!(!repo.rebind(tenant, &handle, &next, &from).await.unwrap());
+    let dead = digest();
+    let expired = hop(tenant, &dead, -1);
+    let from = expired.request_digest.clone();
+    repo.create(expired).await.unwrap();
+    assert!(!repo.rebind(tenant, &dead, &from, &next).await.unwrap());
+}

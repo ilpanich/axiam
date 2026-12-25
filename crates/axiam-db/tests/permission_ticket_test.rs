@@ -517,6 +517,7 @@ mod single_use_serialisation {
             request_uri_hash: "par-hash".into(),
             params: PushedAuthParams::default(),
             expires_at: Utc::now() + Duration::seconds(60),
+            resumed: None,
         })
         .await
         .unwrap();
@@ -573,6 +574,7 @@ mod single_use_serialisation {
             request_uri_hash: "peek-hash".into(),
             params: PushedAuthParams::default(),
             expires_at: Utc::now() + Duration::seconds(60),
+            resumed: None,
         })
         .await
         .unwrap();
@@ -640,6 +642,7 @@ mod single_use_serialisation {
             request_uri_hash: "expired-hash".into(),
             params: PushedAuthParams::default(),
             expires_at: Utc::now() - Duration::seconds(1),
+            resumed: None,
         })
         .await
         .unwrap();

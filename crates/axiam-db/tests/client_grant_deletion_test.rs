@@ -57,6 +57,7 @@ fn pushed(tenant_id: Uuid, client_id: &str, hash: &str) -> CreatePushedAuthReque
         request_uri_hash: hash.into(),
         params: PushedAuthParams::default(),
         expires_at: Utc::now() + Duration::seconds(60),
+        resumed: None,
     }
 }
 

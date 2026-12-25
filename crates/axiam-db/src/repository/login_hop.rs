@@ -117,6 +117,33 @@ impl<C: Connection> LoginHopRepository for SurrealLoginHopRepository<C> {
         Ok(rows.into_iter().next().map(Into::into))
     }
 
+    async fn rebind(
+        &self,
+        tenant_id: Uuid,
+        handle_hash: &str,
+        from: &str,
+        to: &str,
+    ) -> AxiamResult<bool> {
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "UPDATE oauth2_login_hop SET request_digest = $to \
+                 WHERE tenant_id = $tenant_id AND handle_hash = $hash \
+                 AND request_digest = $from \
+                 AND status = 'pending' AND expires_at > time::now() \
+                 RETURN VALUE request_digest",
+            )
+            .bind(("tenant_id", tenant_id.to_string()))
+            .bind(("hash", handle_hash.to_string()))
+            .bind(("from", from.to_string()))
+            .bind(("to", to.to_string()))
+            .await
+            .map_err(DbError::from)?;
+        let rows: Vec<String> = result.take(0).map_err(DbError::from)?;
+        Ok(!rows.is_empty())
+    }
+
     async fn consume(&self, tenant_id: Uuid, handle_hash: &str) -> AxiamResult<bool> {
         // Layer 1: the guarded transition inside an explicit transaction.
         let nonce = new_id().to_string();

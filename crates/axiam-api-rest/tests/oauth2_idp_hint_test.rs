@@ -1045,6 +1045,7 @@ async fn push_handle(f: &Fixture, client_id: &str, hint: Option<&str>) -> String
                 ..Default::default()
             },
             expires_at: chrono::Utc::now() + chrono::Duration::seconds(60),
+            resumed: None,
         })
         .await
         .expect("the pushed request must store");

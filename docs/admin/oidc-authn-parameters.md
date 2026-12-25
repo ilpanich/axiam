@@ -206,6 +206,8 @@ renders the consent screen and no relying party has to change.
 lives 60 seconds (RFC 9126 §2.2). A relying party that uses PAR *and* needs its
 end users to sign in at AXIAM will see `invalid_request_uri` whenever a user
 takes longer than a minute to type a password; the recovery is to push again.
+A user who is signed in already and is asked to sign in again or to consent has
+[ten minutes](browser-login-hop.md#the-par-window-bounds-the-hop).
 A `prompt=none` inside a pushed request cannot be read before the hop is built,
 so an anonymous browser is sent to sign in first and the request is then
 refused rather than converted into a code — no token is ever issued behind an

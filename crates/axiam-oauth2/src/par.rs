@@ -31,11 +31,13 @@
 //!    whatever check reads the other copy.
 
 use axiam_core::error::AxiamError;
-use axiam_core::models::oauth2_client::{ClientProfile, CreatePushedAuthRequest, PushedAuthParams};
+use axiam_core::models::oauth2_client::{
+    ClientProfile, CreatePushedAuthRequest, PushedAuthParams, ResumedPush,
+};
 use axiam_core::repository::{OAuth2ClientRepository, PushedAuthRequestRepository};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use rand::RngExt;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -53,6 +55,12 @@ pub const REQUEST_URI_PREFIX: &str = "urn:ietf:params:oauth:request_uri:";
 /// or worse, and a tunable that only trends longer is a tunable that only
 /// widens a replay window.
 pub const REQUEST_URI_LIFETIME_SECS: i64 = 60;
+
+/// How long after the client's push a request that AXIAM stored again
+/// ([`ParService::resume`]) stays usable, however often that happened: the time
+/// to type a password or read a consent page, and less than the 600 seconds
+/// FAPI 2.0 §5.3.2.2 sets as the limit for a `request_uri`.
+pub const RESUMED_REQUEST_LIFETIME_SECS: i64 = 599;
 
 /// The longest `state` or `nonce` a **fapi2** client may push.
 ///
@@ -296,6 +304,7 @@ where
                     .map(str::to_owned),
                 },
                 expires_at,
+                resumed: None,
             })
             .await
             .map_err(|e| OAuth2Error::ServerError(e.to_string()))?;
@@ -311,12 +320,17 @@ where
     /// The returned parameters are the ones the client pushed; the caller must
     /// use them *instead of* anything on the authorize query string, never
     /// merged with it.
+    ///
+    /// `browser` holds the SHA-256 (hex) of each binding cookie the browser
+    /// presented. A request stored again for one browser ([`Self::resume`]) is
+    /// gone for every other, and is not spent by it.
     pub async fn consume(
         &self,
         tenant_id: Uuid,
         client_id: &str,
         request_uri: &str,
-    ) -> Result<PushedAuthParams, OAuth2Error> {
+        browser: &[String],
+    ) -> Result<ConsumedRequest, OAuth2Error> {
         if !request_uri.starts_with(REQUEST_URI_PREFIX) {
             return Err(OAuth2Error::InvalidRequest(
                 "request_uri is not a pushed authorization request URI".into(),
@@ -335,11 +349,13 @@ where
             .find_unconsumed(tenant_id, &request_uri_hash)
             .await
             .map_err(|e| OAuth2Error::ServerError(e.to_string()))?
-            && candidate.client_id != client_id
         {
-            return Err(OAuth2Error::InvalidRequest(
-                "request_uri was not issued to this client".into(),
-            ));
+            if candidate.client_id != client_id {
+                return Err(OAuth2Error::InvalidRequest(
+                    "request_uri was not issued to this client".into(),
+                ));
+            }
+            check_browser(candidate.browser_binding_hash.as_deref(), browser)?;
         }
 
         let stored = self
@@ -364,7 +380,48 @@ where
             ));
         }
 
-        Ok(stored.params)
+        check_browser(stored.browser_binding_hash.as_deref(), browser)?;
+
+        Ok(ConsumedRequest {
+            params: stored.params,
+            pushed_at: stored.created_at,
+            browser_binding_hash: stored.browser_binding_hash,
+        })
+    }
+
+    /// Store a consumed request again under a new `request_uri`, for a browser
+    /// that is sent to the sign-in or consent page and back.
+    ///
+    /// The one the client pushed stays spent, so what a relying party or an
+    /// onlooker saw is never usable twice. The new one goes only into the
+    /// `return_to` of that browser, works once, needs the binding cookie whose
+    /// hash is `browser_binding_hash`, and expires
+    /// [`RESUMED_REQUEST_LIFETIME_SECS`] after the client's push. The parameters
+    /// are the ones validated at the push; the authorization endpoint checks
+    /// them against the client's registration again when they come back.
+    pub async fn resume(
+        &self,
+        tenant_id: Uuid,
+        client_id: &str,
+        request: ConsumedRequest,
+        browser_binding_hash: String,
+    ) -> Result<String, OAuth2Error> {
+        let request_uri = generate_request_uri();
+        self.par_repo
+            .create(CreatePushedAuthRequest {
+                tenant_id,
+                client_id: client_id.to_owned(),
+                request_uri_hash: hash_request_uri(&request_uri),
+                params: request.params,
+                expires_at: request.pushed_at + Duration::seconds(RESUMED_REQUEST_LIFETIME_SECS),
+                resumed: Some(ResumedPush {
+                    pushed_at: request.pushed_at,
+                    browser_binding_hash,
+                }),
+            })
+            .await
+            .map_err(|e| OAuth2Error::ServerError(e.to_string()))?;
+        Ok(request_uri)
     }
 
     /// Ask whether a `request_uri` is still spendable, **without** spending it.
@@ -427,6 +484,7 @@ where
         tenant_id: Uuid,
         client_id: &str,
         request_uri: &str,
+        browser: &[String],
     ) -> Result<PeekedRequest, OAuth2Error> {
         if !request_uri.starts_with(REQUEST_URI_PREFIX) {
             return Err(OAuth2Error::InvalidRequest(
@@ -451,6 +509,8 @@ where
             ));
         }
 
+        check_browser(stored.browser_binding_hash.as_deref(), browser)?;
+
         // #835 (D-N28) — two bools, through the honour lane's own parse, so
         // the marker reads `prompt`/`max_age` exactly as `crate::honour` will
         // when the request is consumed. The values themselves stay here.
@@ -467,6 +527,29 @@ where
             interaction: asked.asks_for_interaction(),
         })
     }
+}
+
+/// Whether the browser that presented the binding cookies `browser` may use a
+/// request bound to `bound`. Answered as a request that does not exist.
+fn check_browser(bound: Option<&str>, browser: &[String]) -> Result<(), OAuth2Error> {
+    match bound {
+        Some(hash) if !browser.iter().any(|held| held == hash) => {
+            Err(OAuth2Error::InvalidRequest(REQUEST_URI_GONE.into()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// A pushed request that has just been spent: the authorization request itself,
+/// and what [`ParService::resume`] needs to store it again.
+#[derive(Debug, Clone)]
+pub struct ConsumedRequest {
+    /// The parameters the client pushed.
+    pub params: PushedAuthParams,
+    /// When it pushed them.
+    pub pushed_at: DateTime<Utc>,
+    /// The browser the spent `request_uri` was bound to, if any.
+    pub browser_binding_hash: Option<String>,
 }
 
 /// What [`ParService::peek`] hands back about a still-spendable pushed request:
@@ -500,7 +583,7 @@ pub struct PeekedRequest {
 ///
 /// A constant because two places need to agree on it: [`ParService::consume`]
 /// produces it, and the authorization endpoint recognises it to tell a
-/// **login-hop return leg** whose 60-second window closed (W3, plan §4.0 and
+/// **login-hop return leg** whose window closed (W3, plan §4.0 and
 /// F10) apart from a client that sent nonsense. See [`is_request_uri_gone`].
 pub const REQUEST_URI_GONE: &str = "request_uri is unknown, expired, or used";
 
@@ -717,6 +800,7 @@ mod tests {
                         consumed: false,
                         expires_at: Utc::now() + Duration::seconds(60),
                         created_at: Utc::now(),
+                        browser_binding_hash: None,
                     }),
                     ..Default::default()
                 }
@@ -782,7 +866,7 @@ mod tests {
         let uri = generate_request_uri();
 
         let err = svc
-            .consume(tenant, "client-b", &uri)
+            .consume(tenant, "client-b", &uri, &[])
             .await
             .expect_err("another client's handle must be refused");
         assert!(
@@ -795,9 +879,38 @@ mod tests {
             "the handle must not be spent by a client it was not issued to"
         );
         assert!(
-            svc.consume(tenant, "client-a", &uri).await.is_ok(),
+            svc.consume(tenant, "client-a", &uri, &[]).await.is_ok(),
             "the owning client can still redeem its handle"
         );
+    }
+
+    /// S2-R3 — a request stored again for one browser is gone for every other,
+    /// on both paths, and another browser does not spend it.
+    #[tokio::test]
+    async fn a_resumed_request_serves_its_own_browser_only() {
+        let tenant = Uuid::now_v7();
+        let mut repo = OneRow::live(tenant, "client-a");
+        repo.spendable = true;
+        if let Some(row) = repo.row.as_mut() {
+            row.browser_binding_hash = Some("mine".into());
+        }
+        let svc = service(repo);
+        let uri = generate_request_uri();
+        for browser in [vec![], vec!["other".to_owned()]] {
+            let peeked = svc.peek(tenant, "client-a", &uri, &browser).await;
+            assert!(is_request_uri_gone(&peeked.expect_err("not this browser")));
+            let spent = svc.consume(tenant, "client-a", &uri, &browser).await;
+            assert!(is_request_uri_gone(&spent.expect_err("not this browser")));
+        }
+        assert_eq!(svc.par_repo.consumes.load(Ordering::SeqCst), 0);
+
+        let browser = ["other".to_owned(), "mine".to_owned()];
+        assert!(svc.peek(tenant, "client-a", &uri, &browser).await.is_ok());
+        let consumed = svc
+            .consume(tenant, "client-a", &uri, &browser)
+            .await
+            .expect("the browser it was stored for");
+        assert_eq!(consumed.browser_binding_hash.as_deref(), Some("mine"));
     }
 
     /// A live handle is spendable, and **stays** spendable.
@@ -815,7 +928,7 @@ mod tests {
         let svc = service(OneRow::live(tenant, "client-a"));
         let uri = generate_request_uri();
 
-        assert!(svc.peek(tenant, "client-a", &uri).await.is_ok());
+        assert!(svc.peek(tenant, "client-a", &uri, &[]).await.is_ok());
         assert_eq!(
             svc.par_repo.consumes.load(Ordering::SeqCst),
             0,
@@ -838,7 +951,7 @@ mod tests {
         }
         let svc = service(repo);
         let peeked = svc
-            .peek(tenant, "client-a", &generate_request_uri())
+            .peek(tenant, "client-a", &generate_request_uri(), &[])
             .await
             .expect("a live handle");
         assert_eq!(
@@ -852,7 +965,7 @@ mod tests {
         assert_eq!(svc.par_repo.consumes.load(Ordering::SeqCst), 0);
 
         let plain = service(OneRow::live(tenant, "client-a"))
-            .peek(tenant, "client-a", &generate_request_uri())
+            .peek(tenant, "client-a", &generate_request_uri(), &[])
             .await
             .expect("a live handle");
         assert_eq!(plain, PeekedRequest::default());
@@ -883,7 +996,7 @@ mod tests {
             }
             let svc = service(repo);
             let peeked = svc
-                .peek(tenant, "client-a", &generate_request_uri())
+                .peek(tenant, "client-a", &generate_request_uri(), &[])
                 .await
                 .expect("a live handle");
             assert_eq!(
@@ -907,7 +1020,7 @@ mod tests {
         let tenant = Uuid::now_v7();
         let svc = service(OneRow::gone());
         let err = svc
-            .peek(tenant, "client-a", &generate_request_uri())
+            .peek(tenant, "client-a", &generate_request_uri(), &[])
             .await
             .expect_err("a handle that matched nothing must be refused");
         assert!(
@@ -925,7 +1038,7 @@ mod tests {
         let tenant = Uuid::now_v7();
         let svc = service(OneRow::live(tenant, "client-a"));
         let err = svc
-            .peek(tenant, "client-b", &generate_request_uri())
+            .peek(tenant, "client-b", &generate_request_uri(), &[])
             .await
             .expect_err("a handle issued to another client must be refused");
         assert!(
@@ -948,7 +1061,12 @@ mod tests {
         let tenant = Uuid::now_v7();
         let svc = service(OneRow::live(tenant, "client-a"));
         let err = svc
-            .peek(tenant, "client-a", "https://attacker.example/request.jwt")
+            .peek(
+                tenant,
+                "client-a",
+                "https://attacker.example/request.jwt",
+                &[],
+            )
             .await
             .expect_err("a non-PAR request_uri is not a handle");
         assert!(

@@ -1248,6 +1248,7 @@ async fn a_swept_cimd_clients_grants_do_not_come_back_when_it_rematerialises() {
             request_uri_hash: "par-before-sweep".into(),
             params: PushedAuthParams::default(),
             expires_at: Utc::now() + chrono::Duration::seconds(60),
+            resumed: None,
         })
         .await
         .expect("pushed request");

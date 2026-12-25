@@ -272,8 +272,8 @@ the binding constraint, not the redirect check.
 ## The PAR window bounds the hop
 
 A pushed authorization request's `request_uri` lives **60 seconds** (RFC 9126
-§2.2). A user who takes longer than that to type a password comes back to a
-handle that no longer exists.
+§2.2). A user who is not signed in and takes longer than that to type a password
+comes back to a handle that no longer exists.
 
 That is not worked around, because RFC 9126 §2.2 intends it. It is reported so
 the relying party can act:
@@ -282,8 +282,9 @@ the relying party can act:
 {
   "error": "invalid_request_uri",
   "error_description": "the pushed authorization request expired while signing in
-                        (a request_uri lives 60 seconds); push it again and
-                        restart the authorization request"
+                        or giving consent (a request_uri lives 60 seconds, and
+                        ten minutes for a user who was signed in already); push
+                        it again and restart the authorization request"
 }
 ```
 
@@ -292,8 +293,16 @@ The relying party pushes again and restarts. Two operational consequences:
 - A `require_par` client whose users routinely take longer than a minute to
   sign in will see this. Either the relying party retries on
   `invalid_request_uri` (the correct fix), or that client does not use PAR.
-- An **already signed-in** user never sees it: the cookie resolves on the first
-  leg and there is no hop to outlive the window.
+- An **already signed-in** user has ten minutes instead. When the request still
+  needs them (a fresh sign-in, a second factor, or consent), its `request_uri` is
+  spent by the time the browser leaves. AXIAM then stores the same parameters
+  under a new `request_uri` and puts that one into the `return_to`. It is bound
+  to the tenant, the client and that browser (by an `axiam_login_hop_…` cookie,
+  see below), works once, and expires 599 seconds after the client's push, below
+  the 600 seconds FAPI 2.0 allows. The `request_uri` the client pushed stays
+  spent. If AXIAM cannot store it, the relying party gets `server_error` and the
+  user sees no sign-in page. For the consent page, the `return_to` also carries
+  the pushed `scope`.
 
 ### A handle that is already dead never reaches the sign-in page
 

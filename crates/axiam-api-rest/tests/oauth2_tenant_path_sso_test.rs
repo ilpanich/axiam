@@ -978,6 +978,7 @@ async fn push_handle(
                 ..Default::default()
             },
             expires_at: chrono::Utc::now() + chrono::Duration::seconds(60),
+            resumed: None,
         })
         .await
         .expect("the pushed request must store");
@@ -2283,4 +2284,57 @@ async fn h009_a_prompt_login_hop_on_the_tenant_path_needs_the_sign_in() {
         query_param(&location(&replayed), "error").as_deref(),
         Some("login_required")
     );
+}
+
+/// S2-R3 on the tenant path: a pushed `prompt=login` with a live OP session.
+/// The replacement `request_uri` and its cookie stay on the tenant's endpoint,
+/// and the sign-in the page performs gets the code.
+#[actix_rt::test]
+async fn s2r3_a_pushed_prompt_login_on_the_tenant_path_is_finished_by_the_sign_in() {
+    let (db, org_id, tenant_id, user_id) = setup_db().await;
+    let auth = test_auth_config();
+    let app = test_app!(db, auth);
+    let jwt = admin_jwt(&auth, user_id, tenant_id, org_id);
+    let (client_id, secret) = create_client(&app, &jwt, honour_client()).await;
+    let secret = secret.expect("a confidential client");
+    let before = sign_in(&app, org_id, tenant_id).await;
+
+    let req = test::TestRequest::post()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri(&format!("/oauth2/par?tenant_id={tenant_id}"))
+        .insert_header(("Content-Type", "application/x-www-form-urlencoded"))
+        .set_payload(format!(
+            "{}&client_secret={secret}&prompt=login",
+            tenant_query(&client_id)
+        ))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status().as_u16(), 201);
+    let pushed: serde_json::Value = test::read_body_json(resp).await;
+    let uri = pushed["request_uri"].as_str().unwrap();
+
+    let first = tenant_authorize(
+        &app,
+        tenant_id,
+        &format!("client_id={client_id}&request_uri={uri}"),
+        Some(&op(&before)),
+    )
+    .await;
+    let loc = location(&first);
+    assert!(is_login_hop(&loc), "{loc}");
+    let binding = first
+        .response()
+        .cookies_0_18()
+        .find(|c| c.name().starts_with("axiam_login_hop_"))
+        .expect("the binding cookie")
+        .into_owned();
+    assert_eq!(binding.path(), Some(tenant_path(tenant_id).as_str()));
+    let return_to = query_param(&format!("https://spa.example.test{loc}"), "return_to").unwrap();
+    let (path, query) = return_to.split_once('?').unwrap();
+    assert_eq!(path, tenant_path(tenant_id));
+
+    let after = sign_in(&app, org_id, tenant_id).await;
+    let cookies = format!("{}; {}={}", op(&after), binding.name(), binding.value());
+    let back = tenant_authorize(&app, tenant_id, query, Some(&cookies)).await;
+    assert!(is_code_for_rp(&location(&back)), "{}", location(&back));
 }

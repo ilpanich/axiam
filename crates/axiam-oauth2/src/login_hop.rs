@@ -377,6 +377,27 @@ pub fn request_digest(query: &str) -> String {
     hex::encode(Sha256::digest(client_sent.finish().as_bytes()))
 }
 
+/// The query of a pushed authorization request that is sent away and comes back
+/// under another `request_uri`, because the client's own is spent. Everything
+/// else stays as the client sent it.
+///
+/// `scope` is the pushed one, for the consent page, which reads what it asks
+/// about from the `return_to`; the authorization endpoint ignores it beside a
+/// `request_uri`.
+#[must_use]
+pub fn resume_query(query: &str, request_uri: &str, scope: Option<&str>) -> String {
+    let mut resumed = url::form_urlencoded::Serializer::new(String::new());
+    resumed.extend_pairs(
+        url::form_urlencoded::parse(query.as_bytes())
+            .filter(|(name, _)| name != "request_uri" && !(name == "scope" && scope.is_some())),
+    );
+    resumed.append_pair("request_uri", request_uri);
+    if let Some(scope) = scope {
+        resumed.append_pair("scope", scope);
+    }
+    resumed.finish()
+}
+
 /// The marker a **consent** hop carries (W7).
 ///
 /// A second marker rather than a reuse of [`LOGIN_HOP_MARKER`], and the reason
@@ -810,6 +831,19 @@ pub fn is_return_leg(marker: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_resumed_query_replaces_the_request_uri_and_the_scope_only() {
+        let query = "client_id=a&request_uri=urn%3Aold&scope=x&tenant_id=t&axiam_login_hop=h";
+        assert_eq!(
+            resume_query(query, "urn:new", None),
+            "client_id=a&scope=x&tenant_id=t&axiam_login_hop=h&request_uri=urn%3Anew"
+        );
+        assert_eq!(
+            resume_query(query, "urn:new", Some("openid email")),
+            "client_id=a&tenant_id=t&axiam_login_hop=h&request_uri=urn%3Anew&scope=openid+email"
+        );
+    }
 
     #[test]
     fn the_request_digest_reads_the_request_and_nothing_else() {

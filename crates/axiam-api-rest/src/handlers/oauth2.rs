@@ -41,7 +41,7 @@ use axiam_db::{SurrealAuditLogRepository, SurrealTenantRepository};
 use crate::extractors::auth::{AuthenticatedUser, MaybeAuthenticatedUser};
 use crate::extractors::cert_auth::VerifiedClientCert;
 use crate::extractors::client_info::{client_ip, peer_ip};
-use crate::login_hop_record::{NewHop, SentAway};
+use crate::login_hop_record::{NewHop, SentAway, browser_bindings, clear_binding, resume_pushed};
 use crate::state::AppState;
 
 /// Cap for the caller-supplied `client_id` recorded in a failed-client-auth
@@ -745,9 +745,10 @@ async fn resolve_authorize_principal<C: Connection + Clone>(
             Some(uri) => state
                 .oauth2
                 .par_service
-                .consume(tenant_id, &q.client_id, uri)
+                .consume(tenant_id, &q.client_id, uri, &browser_bindings(http_req))
                 .await
-                .ok(),
+                .ok()
+                .map(|pushed| pushed.params),
             None => None,
         };
         let (redirect_uri, echo_state) = match pushed.as_ref() {
@@ -1059,7 +1060,12 @@ async fn resolve_authorize_principal<C: Connection + Clone>(
         && let Err(refusal) = state
             .oauth2
             .par_service
-            .peek(tenant_id, &q.client_id, request_uri)
+            .peek(
+                tenant_id,
+                &q.client_id,
+                request_uri,
+                &browser_bindings(http_req),
+            )
             .await
             // G-B — what `peek` hands back: the pushed provider hint, and
             // (#835) whether the pushed request demands a fresh
@@ -1850,18 +1856,27 @@ pub async fn authorize<C: Connection + Clone>(
         Some(_) => None,
         None => q.request_uri,
     };
+    // S2-R3 — the pushed request this one spent, to be stored again if the
+    // browser has to be sent to the sign-in or consent page.
+    let mut spent_push = None;
     let req = match request_uri {
         Some(request_uri) => {
             let params = match state
                 .oauth2
                 .par_service
-                .consume(user.tenant_id, &q.client_id, &request_uri)
+                .consume(
+                    user.tenant_id,
+                    &q.client_id,
+                    &request_uri,
+                    &browser_bindings(&http_req),
+                )
                 .await
             {
-                Ok(params) => params,
-                // W3 (plan §4.0, F10). A pushed request lives 60 seconds. A
-                // user who took longer than that to type a password comes back
-                // here to a handle that no longer exists — and telling them
+                Ok(consumed) => spent_push.insert(consumed).params.clone(),
+                // W3 (plan §4.0, F10). A pushed request lives 60 seconds, and
+                // one stored again for the way back ten minutes. A user who
+                // took longer than that to type a password comes back here to a
+                // handle that no longer exists — and telling them
                 // `invalid_request: request_uri is unknown, expired, or used`
                 // describes a client bug that did not happen. On a return leg,
                 // and only there, the recoverable code is used instead: the
@@ -1869,18 +1884,20 @@ pub async fn authorize<C: Connection + Clone>(
                 // §2.2's own design rather than a workaround for it.
                 //
                 // Narrow on purpose. Only the "gone" refusal is remapped, only
-                // when the marker says this request came back from the login
-                // page, so an ordinary authorization request with a dead handle
+                // when a marker says this request came back from the login or
+                // consent page, so an ordinary authorization request with a dead handle
                 // gets exactly the answer it got before this wave.
                 Err(e)
-                    if axiam_oauth2::login_hop::is_return_leg(q.login_hop.as_deref())
+                    if (axiam_oauth2::login_hop::is_return_leg(q.login_hop.as_deref())
+                        || q.consent_hop.is_some())
                         && axiam_oauth2::par::is_request_uri_gone(&e) =>
                 {
                     return authorize_error_response(
                         &http_req,
                         &OAuth2Error::InvalidRequestUri(
                             "the pushed authorization request expired while signing in \
-                         (a request_uri lives 60 seconds); push it again and restart \
+                         or giving consent (a request_uri lives 60 seconds, and ten minutes \
+                         for a user who was signed in already); push it again and restart \
                          the authorization request"
                                 .into(),
                         ),
@@ -2257,14 +2274,14 @@ pub async fn authorize<C: Connection + Clone>(
     // disclosed: of two return legs with one record the loser's code never
     // leaves the server. A consent hop in between issues no code, so the record
     // is still there for the leg that follows it.
-    let spent_hop = hop.filter(|_| {
+    let spent_hop = hop.as_ref().filter(|_| {
         asks_for_interaction
             && matches!(
                 authorized,
                 Ok(axiam_oauth2::authorize::AuthorizeOutcome::Code(_))
             )
     });
-    if let Some(hop) = &spent_hop {
+    if let Some(hop) = spent_hop {
         match hop.consume(&state, user.tenant_id).await {
             Ok(true) => {}
             Ok(false) => {
@@ -2334,13 +2351,50 @@ pub async fn authorize<C: Connection + Clone>(
             // T23.1.8: the query as the client sent it — see `client_query_of`.
             let client_query = client_query_of(&http_req);
             // H-009 — recorded exactly as on the anonymous first leg.
-            let hop = (asks_for_interaction && interaction.reason.requires_reauthentication())
+            let new_hop = (asks_for_interaction && interaction.reason.requires_reauthentication())
                 .then(NewHop::mint);
+            // S2-R3 — a pushed request is spent by now. The browser leaves with
+            // a new `request_uri` for the same request, which only it can use.
+            let (client_query, binding) = match spent_push {
+                None => (client_query, Vec::new()),
+                Some(spent) => {
+                    let scope = (!interaction.reason.requires_reauthentication())
+                        .then(|| spent.params.scope.clone())
+                        .flatten();
+                    match resume_pushed(
+                        &state,
+                        &http_req,
+                        &SentAway {
+                            tenant_id: user.tenant_id,
+                            client_id: &authorized_client_id,
+                            authorize_path: &authorize_path,
+                            query: &client_query,
+                            reauthenticate: true,
+                        },
+                        spent,
+                        scope.as_deref(),
+                        new_hop.as_ref(),
+                        hop.as_ref(),
+                    )
+                    .await
+                    {
+                        Ok(resumed) => (resumed.query, resumed.cookies),
+                        Err(e) => {
+                            return build_error_redirect(
+                                &resolved_redirect_uri,
+                                &e,
+                                resolved_state.as_deref(),
+                                &issuer_config(&http_req, &state),
+                            );
+                        }
+                    }
+                }
+            };
             let built = if interaction.reason.requires_reauthentication() {
                 axiam_oauth2::login_hop::build_bound_return_to_at(
                     &authorize_path,
                     &client_query,
-                    hop.as_ref().map_or("1", NewHop::handle),
+                    new_hop.as_ref().map_or("1", NewHop::handle),
                 )
             } else {
                 axiam_oauth2::login_hop::build_consent_return_to_at(&authorize_path, &client_query)
@@ -2409,7 +2463,10 @@ pub async fn authorize<C: Connection + Clone>(
                 .append_header((actix_web::http::header::LOCATION, location))
                 .append_header((actix_web::http::header::CACHE_CONTROL, "no-store"))
                 .append_header(("Referrer-Policy", "no-referrer"));
-            if let Some(hop) = hop {
+            for cookie in binding {
+                builder.cookie_0_18(cookie);
+            }
+            if let Some(hop) = new_hop {
                 // This session is not trusted for the request, so only a later
                 // authentication will do.
                 match hop
@@ -2500,7 +2557,15 @@ pub async fn authorize<C: Connection + Clone>(
                     append_issuer(&mut url, &issuer_config(&http_req, &state));
                     let mut builder = HttpResponse::Found();
                     builder.append_header(("Location", url.to_string()));
-                    if let Some(hop) = &spent_hop {
+                    if let Some(bound) = spent_push
+                        .as_ref()
+                        .and_then(|pushed| pushed.browser_binding_hash.as_deref())
+                    {
+                        for cookie in clear_binding(&http_req, bound, &authorize_path) {
+                            builder.cookie_0_18(cookie);
+                        }
+                    }
+                    if let Some(hop) = spent_hop {
                         builder.cookie_0_18(hop.clear_cookie(&authorize_path));
                     }
                     builder.finish()

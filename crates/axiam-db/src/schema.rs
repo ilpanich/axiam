@@ -6415,6 +6415,10 @@ UPDATE user SET federation_provisioned_at = created_at
 // `axiam_core::models::login_hop`. Digests only. Rows go with their tenant
 // (`SurrealTenantRepository::delete`) and are swept when expired.
 //
+// **`pushed_auth_request.browser_binding_hash`**: the one browser a request
+// stored again for the way back from the sign-in or consent page may come from.
+// Absent on a request as its client pushed it.
+//
 // **`ca_certificate.custody_lease_*`**: which migration is moving the CA's key
 // to another custodian, and until when it may. Absent when none is.
 const SCHEMA_V133: &str = "\
@@ -6437,6 +6441,8 @@ DEFINE INDEX IF NOT EXISTS idx_oauth2_login_hop_handle ON TABLE oauth2_login_hop
     COLUMNS handle_hash UNIQUE;
 DEFINE INDEX IF NOT EXISTS idx_oauth2_login_hop_expires ON TABLE oauth2_login_hop
     COLUMNS expires_at;
+DEFINE FIELD IF NOT EXISTS browser_binding_hash ON TABLE pushed_auth_request
+    TYPE option<string>;
 DEFINE FIELD IF NOT EXISTS custody_lease_holder ON TABLE ca_certificate TYPE option<string>;
 DEFINE FIELD IF NOT EXISTS custody_lease_expires_at ON TABLE ca_certificate
     TYPE option<datetime>;

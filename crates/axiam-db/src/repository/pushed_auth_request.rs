@@ -56,7 +56,7 @@ use crate::helpers::is_transaction_conflict;
 /// `record_id`; a bare `*` yields SurrealDB's `Thing`, which does not
 /// deserialize into a `String`.
 const SELECT_FIELDS: &str = "meta::id(id) AS record_id, tenant_id, client_id, \
-     request_uri_hash, params, consumed, expires_at, created_at";
+     request_uri_hash, params, consumed, expires_at, created_at, browser_binding_hash";
 
 #[derive(Debug, SurrealValue)]
 struct PushedAuthRequestRow {
@@ -68,6 +68,8 @@ struct PushedAuthRequestRow {
     consumed: bool,
     expires_at: DateTime<Utc>,
     created_at: DateTime<Utc>,
+    /// Schema v133.
+    browser_binding_hash: Option<String>,
 }
 
 /// The stored parameter object.
@@ -195,6 +197,7 @@ impl PushedAuthRequestRow {
             consumed: self.consumed,
             expires_at: self.expires_at,
             created_at: self.created_at,
+            browser_binding_hash: self.browser_binding_hash,
         })
     }
 }
@@ -215,6 +218,10 @@ impl<C: Connection> PushedAuthRequestRepository for SurrealPushedAuthRequestRepo
     async fn create(&self, input: CreatePushedAuthRequest) -> AxiamResult<PushedAuthRequest> {
         let id = new_id();
         let params: PushedAuthParamsRow = input.params.into();
+        let (pushed_at, browser_binding_hash) = match input.resumed {
+            Some(resumed) => (Some(resumed.pushed_at), Some(resumed.browser_binding_hash)),
+            None => (None, None),
+        };
 
         let mut result = self
             .db
@@ -226,6 +233,8 @@ impl<C: Connection> PushedAuthRequestRepository for SurrealPushedAuthRequestRepo
                      request_uri_hash = $hash, \
                      params = $params, \
                      consumed = false, \
+                     created_at = $pushed_at ?? time::now(), \
+                     browser_binding_hash = $browser_binding_hash, \
                      expires_at = $expires_at); \
                  SELECT {SELECT_FIELDS} FROM $created"
             ))
@@ -234,6 +243,8 @@ impl<C: Connection> PushedAuthRequestRepository for SurrealPushedAuthRequestRepo
             .bind(("client_id", input.client_id))
             .bind(("hash", input.request_uri_hash))
             .bind(("params", params))
+            .bind(("pushed_at", pushed_at))
+            .bind(("browser_binding_hash", browser_binding_hash))
             .bind(("expires_at", input.expires_at))
             .await
             .map_err(DbError::from)?;

@@ -193,14 +193,15 @@ pub enum OAuth2Error {
     /// (W3, plan §4.0 and F10).
     ///
     /// A PAR `request_uri` lives 60 seconds (RFC 9126 §2.2, and `par.rs`'s own
-    /// constant). A user who takes longer than that to type a password comes
+    /// constant), and one stored again for the way back ten minutes. A user who takes longer than that to type a password comes
     /// back to an authorization endpoint that has nothing to consume — and
     /// telling them `invalid_request: request_uri is unknown, expired, or used`
     /// describes a client bug that did not happen. This code says the recoverable
     /// thing instead, which is what OIDC Core defines it for: the relying party
     /// pushes again and restarts.
     ///
-    /// Raised **only** on a request carrying `axiam_login_hop`; an ordinary
+    /// Raised **only** on a request carrying `axiam_login_hop` or
+    /// `axiam_consent_hop`; an ordinary
     /// authorization request with a dead `request_uri` gets the same
     /// `invalid_request` it has always got, because changing that would change
     /// behaviour for a client registered today.

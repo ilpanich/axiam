@@ -5704,6 +5704,17 @@ pub trait LoginHopRepository: Send + Sync {
         handle_hash: &str,
     ) -> impl Future<Output = AxiamResult<Option<crate::models::login_hop::LoginHop>>> + Send;
 
+    /// Let the pending, unexpired record that was written for the request `from`
+    /// serve the request `to` instead: the same one under a new `request_uri`.
+    /// `false` when no such record matched.
+    fn rebind(
+        &self,
+        tenant_id: Uuid,
+        handle_hash: &str,
+        from: &str,
+        to: &str,
+    ) -> impl Future<Output = AxiamResult<bool>> + Send;
+
     /// Consume the record with this handle digest: `true` for exactly one
     /// caller, `false` for every other (consumed, expired, unknown, or lost the
     /// race). The X6 two-layer arbiter.

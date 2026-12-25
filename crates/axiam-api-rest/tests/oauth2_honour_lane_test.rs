@@ -2825,6 +2825,238 @@ async fn h009_a_record_does_not_serve_a_changed_request() {
     code_of(&come_back(&app, &fresh, &leg).await);
 }
 
+// ---------------------------------------------------------------------------
+// S2-R3 — a pushed request that demands an interaction, with a live session
+// ---------------------------------------------------------------------------
+
+/// The `request_uri` a query carries, decoded.
+fn request_uri_of(query: &str) -> String {
+    query_param(&format!("https://op.example.test/?{query}"), "request_uri").expect("a request_uri")
+}
+
+/// The whole answer of a refused `request_uri`, wherever it was delivered.
+async fn refusal_text(resp: actix_web::dev::ServiceResponse) -> String {
+    let location = resp
+        .headers()
+        .get("Location")
+        .map(|l| l.to_str().unwrap().to_owned())
+        .unwrap_or_default();
+    let body = String::from_utf8_lossy(&test::read_body(resp).await).into_owned();
+    assert!(!location.contains("code="), "{location}");
+    format!("{location} {body}")
+}
+
+/// Every demand a live session cannot answer is finished by the sign-in that
+/// follows it. The client's `request_uri` is spent by the first leg, the one
+/// that replaced it by the second.
+#[actix_rt::test]
+async fn s2r3_a_pushed_demand_with_a_live_session_is_finished_by_the_sign_in() {
+    let w = HopWorld::new().await;
+    let app = test_app!(w.db, w.auth);
+    let (client_id, secret) = create_client(&app, &w.admin(), honour_client()).await;
+    for demand in [
+        "&prompt=login",
+        "&max_age=0",
+        "&prompt=consent",
+        "&prompt=select_account",
+        "&max_age=600",
+    ] {
+        let old = w.session(3600).await;
+        let uri = push_request(&app, w.tenant_id, &client_id, &secret, demand).await;
+        let first = format!("client_id={client_id}&request_uri={uri}");
+        let leg = return_leg_of(&authorize(&app, &old, &first).await);
+        assert_ne!(
+            request_uri_of(&leg.query),
+            request_uri_of(&first),
+            "{demand}: the spent request_uri must not be what the browser returns with"
+        );
+        assert!(leg.cookie.is_some(), "{demand}: bound to the browser");
+
+        // Coming back without having signed in finishes nothing.
+        let again = push_request(&app, w.tenant_id, &client_id, &secret, demand).await;
+        let skipped = return_leg_of(
+            &authorize(
+                &app,
+                &old,
+                &format!("client_id={client_id}&request_uri={again}"),
+            )
+            .await,
+        );
+        assert_login_required(&come_back(&app, &old, &skipped).await, demand);
+
+        let fresh = w.session(0).await;
+        code_of(&come_back(&app, &fresh, &leg).await);
+
+        let spent = refusal_text(authorize(&app, &fresh, &first).await).await;
+        assert!(spent.contains("request_uri"), "{demand}: {spent}");
+        let replayed = refusal_text(come_back(&app, &fresh, &leg).await).await;
+        assert!(replayed.contains("request_uri"), "{demand}: {replayed}");
+    }
+}
+
+/// The replacement belongs to the browser, the client and the tenant of the
+/// first leg. A stranger who holds it neither uses nor spends it.
+#[actix_rt::test]
+async fn s2r3_the_replacement_serves_one_browser_and_one_client() {
+    let w = HopWorld::new().await;
+    let app = test_app!(w.db, w.auth);
+    let (client_id, secret) = create_client(&app, &w.admin(), honour_client()).await;
+    let (other_client, _) = create_client(&app, &w.admin(), honour_client()).await;
+    let fresh_of = async || w.session(0).await;
+    // `max_age` leaves no login-hop record: the replacement alone carries the
+    // binding there.
+    for demand in ["&prompt=login", "&max_age=600"] {
+        let old = w.session(3600).await;
+        let uri = push_request(&app, w.tenant_id, &client_id, &secret, demand).await;
+        let leg = return_leg_of(
+            &authorize(
+                &app,
+                &old,
+                &format!("client_id={client_id}&request_uri={uri}"),
+            )
+            .await,
+        );
+        let cookie = leg.cookie.clone().expect("a binding cookie");
+        let name = cookie.split_once('=').unwrap().0;
+        let fresh = fresh_of().await;
+        for (case, query, cookie) in [
+            ("no cookie", leg.query.clone(), None),
+            (
+                "another browser's cookie",
+                leg.query.clone(),
+                Some(format!("{name}=foreign")),
+            ),
+            (
+                "another client",
+                leg.query.replace(&client_id, &other_client),
+                Some(cookie.clone()),
+            ),
+        ] {
+            let answer =
+                refusal_text(come_back(&app, &fresh, &ReturnLeg { query, cookie }).await).await;
+            assert!(answer.contains("request_uri"), "{demand}, {case}: {answer}");
+        }
+        code_of(&come_back(&app, &fresh, &leg).await);
+    }
+}
+
+/// Two tabs: two pushed requests, two replacements, one sign-in for both.
+#[actix_rt::test]
+async fn s2r3_two_tabs_each_finish_their_own_pushed_request() {
+    let w = HopWorld::new().await;
+    let app = test_app!(w.db, w.auth);
+    let (client_id, secret) = create_client(&app, &w.admin(), honour_client()).await;
+    let old = w.session(3600).await;
+    let mut legs = Vec::new();
+    for _ in 0..2 {
+        let uri = push_request(&app, w.tenant_id, &client_id, &secret, "&prompt=login").await;
+        let query = format!("client_id={client_id}&request_uri={uri}");
+        legs.push(return_leg_of(&authorize(&app, &old, &query).await));
+    }
+    let jar = legs
+        .iter()
+        .map(|leg| leg.cookie.clone().unwrap())
+        .collect::<Vec<_>>()
+        .join("; ");
+    let fresh = w.session(0).await;
+    // One tab's record with the other tab's request.
+    let handle =
+        |q: &str| query_param(&format!("https://op.test/?{q}"), "axiam_login_hop").unwrap();
+    let (one, two) = (handle(&legs[0].query), handle(&legs[1].query));
+    let crossed = ReturnLeg {
+        query: legs[0].query.replace(&one, &two),
+        cookie: Some(jar.clone()),
+    };
+    assert_login_required(&come_back(&app, &fresh, &crossed).await, "crossed tabs");
+    code_of(
+        &come_back(
+            &app,
+            &fresh,
+            &ReturnLeg {
+                query: legs[1].query.clone(),
+                cookie: Some(jar),
+            },
+        )
+        .await,
+    );
+}
+
+/// The replacement outlives the 60 seconds of the pushed one, stays below the
+/// 600 seconds of FAPI 2.0 §5.3.2.2 counted from the push, and is refused once
+/// it has expired or its client is gone or changed.
+#[actix_rt::test]
+async fn s2r3_the_replacement_is_bounded_and_dies_with_its_client() {
+    let w = HopWorld::new().await;
+    let app = test_app!(w.db, w.auth);
+    let (client_id, secret) = create_client(&app, &w.admin(), honour_client()).await;
+    let old = w.session(3600).await;
+    let first_leg = async || {
+        let uri = push_request(&app, w.tenant_id, &client_id, &secret, "&prompt=login").await;
+        let query = format!("client_id={client_id}&request_uri={uri}");
+        return_leg_of(&authorize(&app, &old, &query).await)
+    };
+    let run = async |statement: &str| {
+        w.db.query(statement.to_owned())
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+    };
+
+    let leg = first_leg().await;
+    let mut result =
+        w.db.query(
+            "SELECT VALUE duration::secs(expires_at - created_at) \
+             FROM pushed_auth_request WHERE consumed = false",
+        )
+        .await
+        .unwrap();
+    let lifetimes: Vec<i64> = result.take(0).unwrap();
+    assert_eq!(lifetimes.len(), 1);
+    assert!((300..600).contains(&lifetimes[0]), "{lifetimes:?}");
+
+    let fresh = w.session(0).await;
+    run("UPDATE pushed_auth_request SET expires_at = time::now() - 1s WHERE consumed = false")
+        .await;
+    let expired = refusal_text(come_back(&app, &fresh, &leg).await).await;
+    assert!(expired.contains("invalid_request_uri"), "{expired}");
+
+    // The registration changed while the browser was at the sign-in page.
+    let leg = first_leg().await;
+    let fresh = w.session(0).await;
+    run("UPDATE oauth2_client SET redirect_uris = ['https://moved.example.test/cb']").await;
+    let moved = refusal_text(come_back(&app, &fresh, &leg).await).await;
+    assert!(moved.contains("redirect_uri"), "{moved}");
+}
+
+/// When the replacement cannot be stored, the relying party is told; the
+/// browser is not sent to a sign-in that could not be finished.
+#[actix_rt::test]
+async fn s2r3_a_replacement_that_cannot_be_stored_is_a_server_error() {
+    let w = HopWorld::new().await;
+    let app = test_app!(w.db, w.auth);
+    let (client_id, secret) = create_client(&app, &w.admin(), honour_client()).await;
+    let old = w.session(3600).await;
+    for table in ["pushed_auth_request", "oauth2_login_hop"] {
+        let uri = push_request(&app, w.tenant_id, &client_id, &secret, "&prompt=login").await;
+        w.db.query(format!(
+            "DEFINE EVENT refuse ON TABLE {table} WHEN $event = 'CREATE' THEN {{ THROW 'full' }}"
+        ))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+        let query = format!("client_id={client_id}&request_uri={uri}");
+        let resp = authorize(&app, &old, &query).await;
+        assert_eq!(error_of(&resp), "server_error", "{table}");
+        w.db.query(format!("REMOVE EVENT refuse ON TABLE {table}"))
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+    }
+}
+
 /// S2 review B, L4: a browser keeps at most ten binding cookies, however often
 /// it is sent to the endpoint, on the anonymous leg and on the signed-in one.
 #[actix_rt::test]

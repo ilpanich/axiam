@@ -895,3 +895,22 @@ and auth tests, 19 db, 15 api-rest and 6 server binaries). The consent test was 
 **Residual.** After a change of `opaque_ksf`, a record made before it still names the old parameters and so shows that the account exists,
 until that user sets a password again (documented). Equal reads are not exactly equal time. The index build was not timed on a real
 SurrealDB server. `externalId` has no length limit of its own.
+
+### EXECUTED batch S3c (2026-12-25)
+
+| Item | Commit | What | Issue |
+|---|---|---|---|
+| CA-02 | `45be80c` | The pepper is Argon2's `secret` input; stored form `v2.<pepper version>$argon2id$...`; the previous pepper is tried by every password check; hashes are upgraded after a successful check by compare-and-set; weaker hashes than the floor are refused; `auth_pepper_previous` in every secret provider | #1076 |
+
+**Schema.** Unchanged. **Tests.** Main run 3,722 passed, 0 failed, plus core 586 and the Vault scripts. Seen failing first: a sign-in with the
+old pepper configured as previous. Two mutations failed the intended tests. Rewritten tests changed signatures and fixtures only.
+**Not anticipated.** 1.7 cannot read any hash 1.8 writes under a pepper, new ones included, and answers such a sign-in with 500. The Vault
+seeder would have dropped the previous pepper during a rotation; fixed.
+**Residual.** The tag shows which hashes share a pepper; password-history entries are never rewritten; a pepper rotated after a leak does not
+protect hashes already copied. No real 1.7 replica was run beside this version.
+
+### REVIEW of S3a, S3b, S3d, S3e (2026-12-25, diff `3261652..439fc6d`)
+
+No high finding. Medium M1: every session sweep page scans the whole table. Low L1 to L6: a test that cannot fail for its reason, a missing
+lock recheck in the step-up (older), a gap in the audit replay recipe, a narrow race of the participant sweep with a refresh, `externalId`
+as an unbounded index key, a stale read in the SCIM address change. Fixed in batch S3f, except the `externalId` length, which is measured first.

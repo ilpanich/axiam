@@ -99,12 +99,10 @@ impl<C: Connection> SurrealExportJobRepository<C> {
         Self { db }
     }
 
-    /// Return true if the user already has a queued, ready-but-undownloaded,
-    /// or failed export job.  Used by the GDPR handler to prevent duplicate
-    /// concurrent export requests (CQ-B39/SECHRD-06/D-03d).
-    ///
-    /// `downloaded` is intentionally excluded: a user who already downloaded
-    /// their export may request a new one.
+    /// Whether the user has a **live** export job, which refuses a second
+    /// request (CQ-B39/SECHRD-06/D-03d): one still queued, or a ready one
+    /// whose download link has not expired. A failed, expired or downloaded
+    /// job blocks nothing (H-072) — the person asks again.
     pub async fn has_pending_for_user(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<bool> {
         let mut result = self
             .db
@@ -112,7 +110,8 @@ impl<C: Connection> SurrealExportJobRepository<C> {
             .query(
                 "SELECT count() AS total FROM export_job \
                  WHERE tenant_id = $tenant_id AND user_id = $user_id \
-                 AND status IN ['queued', 'ready', 'failed'] \
+                 AND (status = 'queued' OR (status = 'ready' \
+                     AND (expires_at = NONE OR expires_at > time::now()))) \
                  GROUP ALL",
             )
             .bind(("tenant_id", tenant_id.to_string()))
@@ -125,6 +124,30 @@ impl<C: Connection> SurrealExportJobRepository<C> {
         let rows: Vec<CountRow> = result.take(0).map_err(DbError::from)?;
         let count = rows.into_iter().next().map(|r| r.total).unwrap_or(0);
         Ok(count > 0)
+    }
+
+    /// Delete the jobs that are over (H-072): a failed, expired or downloaded
+    /// one, and a ready one whose link has expired — with the encrypted export
+    /// it still holds. A queued job and a ready one with a live link are never
+    /// touched. Returns the number deleted.
+    pub async fn delete_finished(&self) -> AxiamResult<u64> {
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "SELECT count() AS total FROM (DELETE export_job \
+                 WHERE status IN ['failed', 'expired', 'downloaded'] \
+                    OR (status = 'ready' AND expires_at != NONE \
+                        AND expires_at <= time::now()) \
+                 RETURN BEFORE) GROUP ALL",
+            )
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(|e| DbError::Migration(e.to_string()))?;
+
+        let rows: Vec<CountRow> = result.take(0).map_err(DbError::from)?;
+        Ok(rows.first().map(|r| r.total).unwrap_or(0))
     }
 }
 
@@ -386,7 +409,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn export_job_dedup_blocks_ready_and_failed() {
+    async fn export_job_dedup_blocks_queued_and_ready_only() {
         let db = setup_db().await;
         let repo = SurrealExportJobRepository::new(db);
         let tenant_id = Uuid::new_v4();
@@ -432,7 +455,7 @@ mod tests {
             "ready-but-undownloaded job must block a duplicate request"
         );
 
-        // failed
+        // failed — must NOT block (H-072)
         let user_failed = Uuid::new_v4();
         let job_failed = repo
             .create(CreateExportJob {
@@ -443,10 +466,11 @@ mod tests {
             .unwrap();
         repo.mark_failed(job_failed.id).await.unwrap();
         assert!(
-            repo.has_pending_for_user(tenant_id, user_failed)
+            !repo
+                .has_pending_for_user(tenant_id, user_failed)
                 .await
                 .unwrap(),
-            "failed job must block a duplicate request"
+            "a failed job must not block a new request"
         );
 
         // downloaded — must NOT block

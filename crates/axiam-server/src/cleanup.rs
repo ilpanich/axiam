@@ -3693,6 +3693,19 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
         if self.stop_requested() {
             return;
         }
+        // H-072: export jobs that are over, with the encrypted export a ready
+        // one still holds. Its own job: it needs no key, and runs where the
+        // export sweep above is skipped for want of one.
+        Self::record(
+            &self.job_health,
+            "gdpr_export_retention",
+            self.export_job_repo.delete_finished().await,
+            tracing::Level::DEBUG,
+        );
+
+        if self.stop_requested() {
+            return;
+        }
         // Audit retention sweep (T-119).
         // INFO because this is the one sweep that destroys records
         // nothing else can reconstruct: that it ran, and how much it

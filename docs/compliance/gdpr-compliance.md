@@ -134,6 +134,16 @@ Phase 25 and is **not re-derived for them here** (amended 2026-10-23, R112-13,
 sections that introduced each). **No user-owned table was missing from the
 export blob at Phase 25.**
 
+### Export jobs: what blocks a new request, and when a job is deleted
+
+A second export request is refused (`409`) only while a job is **live**: still
+queued, or ready with a download link that has not expired. A failed, expired or
+downloaded job blocks nothing, so the person can ask again. The cleanup task's
+`gdpr_export_retention` job (on `GET /health/jobs`) deletes every job that is
+over, with the encrypted export a ready one holds; an expired link then answers
+`404`. Erasing or deleting an account deletes all of its export jobs in the same
+transaction as the change to the account.
+
 ### Encryption at rest and the optional PGP layer
 
 The export blob is encrypted with **AES-256-GCM** before being stored

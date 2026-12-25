@@ -68,6 +68,8 @@ pub const SWEEP_JOBS: &[&str] = &[
     "external_token_exchange_replay",
     "gdpr_purge",
     "gdpr_export",
+    // H-072: export jobs that are over (failed, downloaded or expired).
+    "gdpr_export_retention",
     "audit_retention",
     // P23W4-06 (#535): the dynamic-registration sweeps. DCR and CIMD are tenant
     // settings, not a process switch, so the sweeps run on every start (each

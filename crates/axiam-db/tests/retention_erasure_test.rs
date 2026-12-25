@@ -1,0 +1,194 @@
+//! Retention and erasure: what stops blocking a new export request (H-072) and
+//! what an erasure takes with the account. Each deletion is also tested for what
+//! it must leave alone.
+
+use axiam_core::models::gdpr::CreateExportJob;
+use axiam_core::models::organization::CreateOrganization;
+use axiam_core::models::tenant::CreateTenant;
+use axiam_core::models::user::{CreateUser, User};
+use axiam_core::repository::{
+    ExportJobRepository, OrganizationRepository, TenantRepository, UserRepository,
+};
+use axiam_db::repository::{
+    SurrealExportJobRepository, SurrealOrganizationRepository, SurrealTenantRepository,
+    SurrealUserRepository,
+};
+use axiam_test_support::test_password;
+use chrono::{Duration, Utc};
+use surrealdb::Surreal;
+use surrealdb::engine::local::{Db, Mem};
+use uuid::Uuid;
+
+async fn setup() -> (Surreal<Db>, Uuid) {
+    let db = Surreal::new::<Mem>(()).await.unwrap();
+    db.use_ns("test").use_db("test").await.unwrap();
+    axiam_db::run_migrations(&db).await.unwrap();
+    let org = SurrealOrganizationRepository::new(db.clone())
+        .create(CreateOrganization {
+            name: "Org".into(),
+            slug: "org".into(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    let tenant = SurrealTenantRepository::new(db.clone())
+        .create(CreateTenant {
+            organization_id: org.id,
+            name: "Tenant".into(),
+            slug: "tenant".into(),
+            metadata: None,
+            kind: Default::default(),
+        })
+        .await
+        .unwrap();
+    (db, tenant.id)
+}
+
+async fn user(db: &Surreal<Db>, tenant_id: Uuid, name: &str) -> User {
+    SurrealUserRepository::new(db.clone())
+        .create(CreateUser {
+            tenant_id,
+            username: name.into(),
+            email: format!("{name}@example.com"),
+            password: test_password(),
+            metadata: None,
+        })
+        .await
+        .unwrap()
+}
+
+/// An export job in the named state; `expires_in` applies to a ready one.
+async fn export_job(
+    db: &Surreal<Db>,
+    tenant_id: Uuid,
+    user_id: Uuid,
+    status: &str,
+    expires_in: Duration,
+) -> Uuid {
+    let repo = SurrealExportJobRepository::new(db.clone());
+    let job = repo
+        .create(CreateExportJob { tenant_id, user_id })
+        .await
+        .unwrap();
+    if status != "queued" {
+        repo.set_ready(
+            job.id,
+            format!("hash-{}", job.id),
+            Some("blob".into()),
+            None,
+            Some("nonce".into()),
+            Utc::now() + expires_in,
+        )
+        .await
+        .unwrap();
+    }
+    match status {
+        "queued" | "ready" => {}
+        "failed" => repo.mark_failed(job.id).await.unwrap(),
+        "downloaded" => repo.mark_downloaded(job.id).await.unwrap(),
+        other => {
+            db.query("UPDATE type::record('export_job', $id) SET status = $status")
+                .bind(("id", job.id.to_string()))
+                .bind(("status", other.to_string()))
+                .await
+                .unwrap()
+                .check()
+                .unwrap();
+        }
+    }
+    job.id
+}
+
+async fn count(db: &Surreal<Db>, table: &str, tenant_id: Uuid, user_id: Uuid) -> usize {
+    let mut response = db
+        .query(format!(
+            "SELECT VALUE user_id FROM {table} \
+             WHERE tenant_id = $tenant_id AND user_id = $user_id"
+        ))
+        .bind(("tenant_id", tenant_id.to_string()))
+        .bind(("user_id", user_id.to_string()))
+        .await
+        .unwrap();
+    let rows: Vec<String> = response.take(0).unwrap();
+    rows.len()
+}
+
+#[tokio::test]
+async fn only_a_live_export_job_blocks_a_new_request() {
+    let (db, tenant_id) = setup().await;
+    let repo = SurrealExportJobRepository::new(db.clone());
+    let hour = Duration::hours(1);
+    for (status, expires_in, blocks) in [
+        ("queued", hour, true),
+        ("ready", hour, true),
+        ("ready", -hour, false),
+        ("failed", hour, false),
+        ("expired", hour, false),
+        ("downloaded", hour, false),
+    ] {
+        let user_id = Uuid::new_v4();
+        export_job(&db, tenant_id, user_id, status, expires_in).await;
+        assert_eq!(
+            repo.has_pending_for_user(tenant_id, user_id).await.unwrap(),
+            blocks,
+            "{status}, expires in {expires_in}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_erasure_takes_the_export_jobs_and_no_one_elses() {
+    let (db, tenant_id) = setup().await;
+    let users = SurrealUserRepository::new(db.clone());
+    let jobs = SurrealExportJobRepository::new(db.clone());
+    let other_tenant = Uuid::new_v4();
+
+    let erased = user(&db, tenant_id, "erased").await;
+    let deleted = user(&db, tenant_id, "deleted").await;
+    let kept = user(&db, tenant_id, "kept").await;
+    let owners = [
+        (tenant_id, erased.id),
+        (tenant_id, deleted.id),
+        (tenant_id, kept.id),
+        // The same user id in another tenant is another person's rows.
+        (other_tenant, erased.id),
+    ];
+    let mut queued = Vec::new();
+    for (tenant, id) in owners {
+        export_job(&db, tenant, id, "ready", Duration::hours(1)).await;
+        queued.push(export_job(&db, tenant, id, "queued", Duration::hours(1)).await);
+    }
+
+    users
+        .anonymize_user(tenant_id, erased.id, "hash", "pseudonym")
+        .await
+        .unwrap();
+    users.delete(tenant_id, deleted.id).await.unwrap();
+
+    for (tenant, id, left) in [
+        (tenant_id, erased.id, false),
+        (tenant_id, deleted.id, false),
+        (tenant_id, kept.id, true),
+        (other_tenant, erased.id, true),
+    ] {
+        assert_eq!(
+            count(&db, "export_job", tenant, id).await,
+            if left { 2 } else { 0 },
+            "export jobs of {id} in {tenant}"
+        );
+    }
+
+    // An export sweep that had already read the erased user's queued job
+    // finishes it after the purge: nothing comes back.
+    jobs.set_ready(
+        queued[0],
+        "late".into(),
+        Some("blob".into()),
+        None,
+        Some("nonce".into()),
+        Utc::now() + Duration::hours(1),
+    )
+    .await
+    .unwrap();
+    assert_eq!(count(&db, "export_job", tenant_id, erased.id).await, 0);
+}

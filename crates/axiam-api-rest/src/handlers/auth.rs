@@ -1804,7 +1804,9 @@ pub async fn reset_mfa<C: Connection + Clone>(
 /// current session is preserved (D-14, D-15).
 ///
 /// Returns 204 on success, 401 on wrong current password, 422 on policy
-/// violation, 503 when the password-hash gate is saturated.
+/// violation, 503 when the password-hash gate is saturated. A wrong current
+/// password counts toward the account's lockout like a failed sign-in, and
+/// while the account is locked out the right one is answered 401 too (H-003).
 #[utoipa::path(
     post,
     path = "/api/v1/auth/password/change",
@@ -1812,7 +1814,7 @@ pub async fn reset_mfa<C: Connection + Clone>(
     request_body = ChangePasswordRequest,
     responses(
         (status = 204, description = "Password changed; other sessions revoked"),
-        (status = 401, description = "Wrong current password or unauthenticated"),
+        (status = 401, description = "Wrong current password, which counts toward the account's lockout like a failed sign-in; any current password while that lockout runs; or unauthenticated"),
         (status = 403, description = "`authorization_denied`: a console sign-in is required; this token was minted for an OAuth2 client"),
         (status = 422, description = "New password violates policy"),
         (status = 429, description = "`rate_limit_exceeded`: the per-address limiter; honour `Retry-After`"),
@@ -1891,6 +1893,7 @@ pub async fn change_password<C: Connection + Clone>(
                 &state.password_history_repo,
                 Some(&state.http_client),
                 enrolled,
+                Some(&settings.lockout),
             )
             .await?;
 

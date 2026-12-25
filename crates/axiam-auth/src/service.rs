@@ -2231,6 +2231,7 @@ impl<
                 history_repo,
                 http_client,
                 opaque,
+                None,
             )
             .await?
         {
@@ -2247,6 +2248,11 @@ impl<
     /// means it was, and the caller must still report the credential change
     /// before answering the error.
     ///
+    /// H-003: a wrong `current_password` counts as a failed sign-in under
+    /// `lockout_policy` (the deployment default when `None`), and while the
+    /// account is locked out the password is not checked and the answer is the
+    /// same refusal, both as in [`Self::verify_current_password`].
+    ///
     /// [`PasswordResetService::confirm_reset_reporting_revocation`]:
     ///     crate::password_reset::PasswordResetService::confirm_reset_reporting_revocation
     #[allow(clippy::too_many_arguments)]
@@ -2261,6 +2267,7 @@ impl<
         history_repo: &H,
         http_client: Option<&reqwest::Client>,
         opaque: Option<crate::opaque::OpaqueEnrolled>,
+        lockout_policy: Option<&LockoutPolicy>,
     ) -> AxiamResult<Option<AxiamError>> {
         let user = self.user_repo.get_by_id(tenant_id, user_id).await?;
 
@@ -2270,6 +2277,11 @@ impl<
         //    discloses nothing — and never by verifying the unusable local hash.
         if user.is_directory_account() {
             return Err(AuthError::DirectoryAccountPassword.into());
+        }
+
+        if crate::lockout::is_locked_out(&user) {
+            self.equalising_dummy_verify().await?;
+            return Err(AuthError::InvalidCredentials.into());
         }
 
         // 1. Verify current password — CPU-bound, run in spawn_blocking behind semaphore (CQ-B02).
@@ -2295,7 +2307,21 @@ impl<
         .map_err(|e| AxiamError::Crypto(e.to_string()))?;
 
         if !valid {
+            self.record_failed_login(tenant_id, &user, lockout_policy)
+                .await?;
             return Err(AuthError::InvalidCredentials.into());
+        }
+        // Guesses sent together were all read before the first of them locked
+        // the account; the right one among them is refused like the rest.
+        if !self
+            .user_repo
+            .admit_unless_locked(tenant_id, user_id, false)
+            .await?
+        {
+            return Err(AuthError::InvalidCredentials.into());
+        }
+        if user.credential_changed_at.is_none() {
+            self.user_repo.note_own_password(tenant_id, user_id).await?;
         }
 
         // 1b. SEC-028: Block reset to current password — reject if new password
@@ -2397,8 +2423,7 @@ impl<
     /// refused exactly as a password change refuses it, because its password
     /// belongs to its directory.
     ///
-    /// Two differences from the password change, both because these endpoints
-    /// do not sit behind its per-route rate limit:
+    /// As there (H-003):
     ///
     /// * a wrong password counts as a failed sign-in attempt under the
     ///   tenant's lockout policy (`lockout_policy`; the deployment default when

@@ -1,19 +1,21 @@
 //! Retention and erasure: what stops blocking a new export request (H-072) and
-//! what an erasure takes with the account (H-072, H-074). Each deletion is also tested for what
+//! what an erasure takes with the account (H-072, H-074), and what a directory
+//! deactivation takes (H-147). Each deletion is also tested for what
 //! it must leave alone.
 
 use axiam_core::models::gdpr::CreateExportJob;
 use axiam_core::models::oauth2_client::CreateSessionClient;
 use axiam_core::models::organization::CreateOrganization;
+use axiam_core::models::password_reset::CreatePasswordResetToken;
 use axiam_core::models::tenant::CreateTenant;
 use axiam_core::models::user::{CreateUser, User};
 use axiam_core::repository::{
-    ExportJobRepository, OrganizationRepository, SessionClientRepository, TenantRepository,
-    UserRepository,
+    ExportJobRepository, OrganizationRepository, PasswordResetTokenRepository,
+    SessionClientRepository, TenantRepository, UserRepository,
 };
 use axiam_db::repository::{
-    SurrealExportJobRepository, SurrealOrganizationRepository, SurrealSessionClientRepository,
-    SurrealTenantRepository, SurrealUserRepository,
+    SurrealExportJobRepository, SurrealOrganizationRepository, SurrealPasswordResetTokenRepository,
+    SurrealSessionClientRepository, SurrealTenantRepository, SurrealUserRepository,
 };
 use axiam_test_support::test_password;
 use chrono::{Duration, Utc};
@@ -208,4 +210,38 @@ async fn an_erasure_takes_the_export_jobs_and_session_participations_and_no_one_
     .await
     .unwrap();
     assert_eq!(count(&db, "export_job", tenant_id, erased.id).await, 0);
+}
+
+#[tokio::test]
+async fn a_directory_deactivation_drops_the_reset_token() {
+    let (db, tenant_id) = setup().await;
+    let users = SurrealUserRepository::new(db.clone());
+    let tokens = SurrealPasswordResetTokenRepository::new(db.clone());
+
+    let gone = user(&db, tenant_id, "gone").await;
+    let stays = user(&db, tenant_id, "stays").await;
+    for (account, hash) in [(&gone, "gone"), (&stays, "stays")] {
+        users
+            .mark_directory_account(tenant_id, account.id, hash)
+            .await
+            .unwrap();
+        tokens
+            .create(CreatePasswordResetToken {
+                tenant_id,
+                user_id: account.id,
+                token_hash: hash.into(),
+                expires_at: Utc::now() + Duration::hours(1),
+            })
+            .await
+            .unwrap();
+    }
+
+    users
+        .deactivate_directory_account(tenant_id, gone.id)
+        .await
+        .unwrap()
+        .expect("deactivated");
+
+    assert!(tokens.consume(tenant_id, "gone").await.is_err());
+    tokens.consume(tenant_id, "stays").await.unwrap();
 }

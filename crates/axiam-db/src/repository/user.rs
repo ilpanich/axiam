@@ -1825,6 +1825,8 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
         // once, for `update` to honour when the lock is lifted. SR3-1: a write that lands on an account with a pending
         // erasure request records itself as the request's `prior_status`, in
         // the same transaction, so the request's cancel does not undo it.
+        // H-147: and its pending password-reset link goes with it, as with
+        // every other write of a status that shuts the account out.
         let id_str = user_id.to_string();
         let rows: Vec<UserRow> = crate::helpers::retry_on_write_conflict(|| async {
             let mut result = self
@@ -1842,6 +1844,10 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                             OR (status = 'Locked' AND directory_withdrawn_at = NONE)) \
                      RETURN AFTER); \
                      IF $changed[0].status = $status {{ {PENDING_ERASURE_RECORDS_STATUS} }}; \
+                     IF $changed[0] != NONE {{ \
+                         DELETE password_reset_token WHERE tenant_id = $tenant_id \
+                             AND user_id = $id AND consumed_at IS NONE; \
+                     }}; \
                      $changed; \
                      COMMIT TRANSACTION"
                 ))
@@ -1852,8 +1858,8 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 .map_err(DbError::from)?
                 .check()
                 .map_err(|e| classify_write_error(e.to_string(), "user"))?;
-            // Slots: BEGIN=0, LET=1, IF=2, $changed=3, COMMIT=4.
-            let rows: Vec<UserRow> = result.take(3).map_err(DbError::from)?;
+            // Slots: BEGIN=0, LET=1, IF=2, IF=3, $changed=4, COMMIT=5.
+            let rows: Vec<UserRow> = result.take(4).map_err(DbError::from)?;
             Ok::<_, DbError>(rows)
         })
         .await?;

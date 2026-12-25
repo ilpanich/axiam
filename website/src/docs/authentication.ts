@@ -44,7 +44,7 @@ export const AUTHENTICATION_PAGES: DocPage[] = [
       },
       {
         type: "p",
-        text: "Those numbers come from the **organization's effective settings** — the organization baseline as tightened by the tenant — and not from the deployment's process-wide defaults. Every credential-checking path resolves the same policy before accruing a failure: the REST login handler, OPAQUE's login-finish, and the gRPC `ValidateCredentials` service. An account therefore cannot lock after a different number of failures depending on which transport an attacker chose. If the settings cannot be resolved at all, the deployment default applies as a fail-safe floor — a settings outage must not become an open brute-force window.",
+        text: "Those numbers come from the **organization's effective settings** — the organization baseline as tightened by the tenant — and not from the deployment's process-wide defaults. Every credential-checking path resolves the same policy before accruing a failure: the REST login handler, OPAQUE's login-start, and the gRPC `ValidateCredentials` service. An account therefore cannot lock after a different number of failures depending on which transport an attacker chose. If the settings cannot be resolved at all, the deployment default applies as a fail-safe floor — a settings outage must not become an open brute-force window.",
       },
       {
         type: "p",
@@ -330,6 +330,10 @@ await client.confirmPasswordReset({
       {
         type: "warn",
         text: "**Under** `optional`**, a failed OPAQUE exchange means \"try the password path\", not \"wrong password\".** An account with no registration record is the *ordinary* case during a migration, and the server deliberately makes that indistinguishable from a wrong password — it must, or the exchange becomes an enrolment oracle. So `login/start` returns a `mode` field carrying the tenant's `opaque_mode`, and a client that sees a failed `KE2` under `optional` is required to retry over `POST /api/v1/auth/login` rather than treating the exchange as final. Without that retry, enabling `optional` is indistinguishable from enabling `required` with nobody enrolled — which is to say it locks out every user of the tenant.",
+      },
+      {
+        type: "p",
+        text: "**The retry has a price: under** `optional`**, one mistyped password counts as two failed attempts** for a user who has a record — once for the exchange, once for the password sign-in. The server cannot see that both carried the same password, so counting one would hand an attacker a free guess. If users lock themselves out too often, raise `max_failed_login_attempts`; see [Lockout while OPAQUE is optional](https://github.com/ilpanich/axiam/blob/main/docs/admin/README.md#lockout-while-opaque-is-optional).",
       },
       {
         type: "note",

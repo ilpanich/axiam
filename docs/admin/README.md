@@ -653,6 +653,31 @@ assignment specifically, not every assignment of that role.
 In the admin UI: **Roles → (a role) → Assignments → Service accounts**, and
 **Groups → (a group) → Service Accounts**.
 
+## Lockout while OPAQUE is optional
+
+Under `opaque_mode: optional`, **one mistyped password counts as two failed
+attempts** for a user who has an OPAQUE record. The browser first runs the
+OPAQUE exchange, which counts as one attempt until the right password takes it
+back. When that fails it tries password sign-in, because a user without a record
+gets the same answer, and the server counts the wrong password there as well. A
+right password costs nothing. A user without a record is charged once per typo,
+and so is everyone under `required` or `disabled`, where there is only one way
+to sign in.
+
+This is deliberate. OPAQUE hides the password from the server, so the server
+cannot tell the same typo sent twice from two different guesses. Counting both
+as one would give an attacker a second guess for every attempt.
+
+So with `max_failed_login_attempts` at 5, a user with a record is locked out by
+the third typo in a row, not by the fifth. If that is too strict while the
+tenant runs under `optional`:
+
+- raise `max_failed_login_attempts`, up to double the number of typos you want
+  to allow. A tenant can only tighten what its organization sets, so raise it on
+  the organization first. Someone who guesses over password sign-in alone gets
+  the higher number as well;
+- move to `required` once every user has a record, and set the threshold back.
+
 ## Rows ingested over AMQP are marked
 
 Audit events reach the log two ways: the server writes its own rows, and

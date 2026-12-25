@@ -1110,7 +1110,8 @@ unchanged), and upgrade integrations to the SDK releases that implement it.
 - **SB-10 (N5).** With OPAQUE `optional` or `required`, each `login/start`
   against a real record counts as a failed attempt until a valid KE3 refunds
   it, and a locked account gets a decoy record. Under `optional`, the
-  browser's fallback to password login charges a typo twice.
+  browser's fallback to password login charges a typo twice; see
+  [the admin guide](../admin/README.md#lockout-while-opaque-is-optional).
 - **SB-11 (N23).** On the directory just-in-time path, a case or edge-space
   spelling of a locked account's name is refused before any directory bind, and
   a refused variant spelling of an unlocked account counts toward that

@@ -600,7 +600,7 @@ export const OPERATE_PAGES: DocPage[] = [
       },
       {
         type: "p",
-        text: "These four are read by the code that actually locks accounts, resolved as the organization's effective settings — the organization baseline as tightened by the tenant — on every credential-checking path: REST login, OPAQUE login-finish and the gRPC `ValidateCredentials` service. An account therefore cannot lock after a different number of failures depending on which transport was used. Where the settings cannot be resolved at all, the deployment default applies as a fail-safe floor, because a settings outage must not become an open brute-force window.",
+        text: "These four are read by the code that actually locks accounts, resolved as the organization's effective settings — the organization baseline as tightened by the tenant — on every credential-checking path: REST login, OPAQUE login-start and the gRPC `ValidateCredentials` service. An account therefore cannot lock after a different number of failures depending on which transport was used. Where the settings cannot be resolved at all, the deployment default applies as a fail-safe floor, because a settings outage must not become an open brute-force window.",
       },
       {
         type: "note",

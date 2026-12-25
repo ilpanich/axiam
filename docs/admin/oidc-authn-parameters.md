@@ -425,7 +425,14 @@ provider **by itself**, for OIDC, OAuth2, SAML and Apple providers alike:
   Where the provider states when it authenticated the person (OIDC `auth_time`,
   SAML `AuthnInstant`), the callback **refuses** an instant earlier than the
   start of the sign-in by more than the 60-second clock-skew allowance: the
-  provider answered from a session it already held. Where it states nothing
+  provider answered from a session it already held. An instant within the
+  allowance is accepted and recorded as the start of the sign-in, not as
+  stated: recorded earlier, it would predate the authorization request, which
+  would then never be satisfied. A session, and the `auth_time` of its ID
+  tokens, can therefore look **up to 60 seconds younger** than the
+  authentication the provider stated, and a `max_age` can be met by one that is
+  up to 60 seconds older than it allows. An ordinary sign-in is dated as the
+  provider states it. Where it states nothing
   (every plain-OAuth2 provider, an OIDC provider that omits `auth_time`) the
   sign-in is accepted on the strength of the request alone and logged at
   `info`; the `honour` lane then judges the session that results, exactly as

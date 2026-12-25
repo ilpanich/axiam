@@ -458,3 +458,10 @@ second per-client switch — see
 [Standard-lane OIDC parameters](oidc-authn-parameters.md). The hop is the
 mechanism a `prompt=login`, an unmet `max_age` and an authentication step-up
 all ride: one `return_to`, one loop guard, one sign-in page.
+
+After a re-authentication at a provider, `auth_time` can be up to 60 seconds
+later than the instant the provider stated, and `max_age` is judged by that
+later value: AXIAM allows 60 seconds between the two clocks and dates such a
+sign-in no earlier than its start, because one dated earlier would never satisfy
+the request that asked for it. See
+[Standard-lane OIDC parameters](oidc-authn-parameters.md).

@@ -871,3 +871,27 @@ delete leaves the address in the audit rows until audit retention.
 **Schema.** Unchanged. **Tests.** 21 added; two that pinned 64 KiB and 100 operations rewritten; the attacks on a shared charge are pinned.
 **Residual.** `PUT` and `POST` with more than 1,000 members are refused (use `PATCH`); group answers list the first 1,000 members; a SCIM
 address change sends no notice to the old address.
+
+### EXECUTED batch S3d (2026-12-25)
+
+| Item | Commit | What | Issue |
+|---|---|---|---|
+| CONSENT-IP | `2cca6bf` | Erasure clears the IP address and user agent of the consent rows it keeps; the cleanup job does it for earlier erasures | #1072 |
+| SESSION-SWEEP | `8c4e466` | The cleanup job deletes expired sessions in bounded batches | #1073 |
+
+**Tests.** Lib tests of core, db and server, 8 db and 4 server binaries, clippy, fmt and layering pass.
+
+### EXECUTED batch S3e (2026-12-25)
+
+| Item | Commit | What | Issue |
+|---|---|---|---|
+| H-148 | `f43d8c5` | Documentation: a typo counts twice while OPAQUE is optional, with the advice on the threshold; two website pages corrected | #1071 |
+| OPAQUE-LEN | `894c24e` | Every OPAQUE start answer has the same size and costs the same three reads | #1074 |
+| SCIM-SEARCH | `65975c2` | `externalId eq` searches the whole tenant in the database, through an index | #1075 |
+| CONSENT-IP, rest | `bbae24a` | The job also covers accounts deleted by an administrator or no longer present; one full pass, then 24 hours of rest | #1072 |
+
+**Schema.** v135, additive: one index each on `user` and `group`. **Tests.** 3,208 passed, 0 failed (lib tests of seven crates, all scim
+and auth tests, 19 db, 15 api-rest and 6 server binaries). The consent test was rewritten, because its living accounts had no user row.
+**Residual.** After a change of `opaque_ksf`, a record made before it still names the old parameters and so shows that the account exists,
+until that user sets a password again (documented). Equal reads are not exactly equal time. The index build was not timed on a real
+SurrealDB server. `externalId` has no length limit of its own.

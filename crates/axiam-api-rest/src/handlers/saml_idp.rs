@@ -102,11 +102,11 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{Duration, Utc};
 use futures::StreamExt;
 use rand::Rng;
-use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use surrealdb::Connection;
 use uuid::Uuid;
 
+use crate::browser_handle::{is_handle, random_token, sha256_hex};
 use crate::extractors::client_info::peer_ip;
 use crate::state::AppState;
 
@@ -120,9 +120,6 @@ pub const MAX_POST_BODY_BYTES: usize = 192 * 1024;
 /// sixteen hex digits of the handle's digest, so concurrent sign-ons in one
 /// browser (two tabs, two SPs) each keep their own binding.
 pub const BINDING_COOKIE_PREFIX: &str = "axiam_saml_req_";
-
-/// The opaque handle's length: 32 CSPRNG bytes, base64url without padding.
-const HANDLE_LEN: usize = 43;
 
 // ---------------------------------------------------------------------------
 // D-20
@@ -333,24 +330,6 @@ pub(crate) fn post_form_page(
 // ---------------------------------------------------------------------------
 // Handles and the browser binding
 // ---------------------------------------------------------------------------
-
-pub(crate) fn random_token() -> String {
-    let mut bytes = [0u8; 32];
-    rand::rng().fill_bytes(&mut bytes);
-    URL_SAFE_NO_PAD.encode(bytes)
-}
-
-pub(crate) fn sha256_hex(value: &str) -> String {
-    hex::encode(Sha256::digest(value.as_bytes()))
-}
-
-/// A well-formed handle: exactly what [`random_token`] mints.
-pub(crate) fn is_handle(value: &str) -> bool {
-    value.len() == HANDLE_LEN
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
 
 fn binding_cookie_name(handle_hash: &str) -> String {
     format!("{BINDING_COOKIE_PREFIX}{}", &handle_hash[..16])
@@ -1451,15 +1430,5 @@ mod tests {
         );
         assert_eq!(directives.len(), 5, "no other directive widens the page");
         assert!(!csp.contains('*') && !csp.contains("unsafe-"));
-    }
-
-    #[test]
-    fn a_handle_is_exactly_what_is_minted() {
-        let minted = random_token();
-        assert!(is_handle(&minted));
-        assert!(!is_handle(&format!("{minted}a")));
-        assert!(!is_handle(&minted.replacen(|_: char| true, "+", 1)));
-        assert!(!is_handle(""));
-        assert_ne!(random_token(), random_token());
     }
 }

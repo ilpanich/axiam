@@ -4,6 +4,7 @@
 pub mod audit_organization;
 pub mod authz;
 pub mod backchannel_logout;
+mod browser_handle;
 pub mod ciba_list_limiter;
 pub mod cimd;
 pub mod client_managed_by_cache;

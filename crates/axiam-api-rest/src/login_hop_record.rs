@@ -8,7 +8,8 @@
 //! [`find`] reads that record for the browser, tenant, client and request it
 //! was written for, and `axiam_oauth2::honour` compares the session's
 //! authentication with it. The pattern is the SAML IdP's
-//! (`crate::handlers::saml_idp`), and the primitives are the same ones.
+//! (`crate::handlers::saml_idp`), and the primitives are the same ones
+//! (`crate::browser_handle`).
 
 use actix_web::HttpRequest;
 use actix_web::cookie_0_18::{Cookie, SameSite};
@@ -24,7 +25,7 @@ use subtle::ConstantTimeEq;
 use surrealdb::Connection;
 use uuid::Uuid;
 
-use crate::handlers::saml_idp::{is_handle, random_token, sha256_hex};
+use crate::browser_handle::{is_handle, random_token, sha256_hex};
 use crate::state::AppState;
 
 /// The browser-binding cookie's name prefix. The full name is the prefix and

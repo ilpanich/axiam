@@ -237,6 +237,11 @@ struct SealedLogin {
     /// `login/finish` as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     charged_failures: Option<u32>,
+    /// When that charge was recorded, which tells it from a later failure that
+    /// brought the count back to the same number (H-148). `None` in a blob
+    /// sealed by a build that predates the field: its charge is not refunded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    charged_at: Option<DateTime<Utc>>,
     expires_at: DateTime<Utc>,
 }
 
@@ -317,6 +322,16 @@ pub enum OpaqueRejection {
     },
 }
 
+/// The failed attempt `login/start` charged an exchange with (N5, SB-10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoginStartCharge {
+    /// The account's failed-attempt count after the charge.
+    pub failures: u32,
+    /// The account's `last_failed_login_at` after the charge. `None` only for
+    /// an exchange sealed before it was carried; it cannot be refunded.
+    pub at: Option<DateTime<Utc>>,
+}
+
 /// Outcome of a successful `login/finish`.
 #[derive(Debug, Clone)]
 pub struct OpaqueVerified {
@@ -334,11 +349,11 @@ pub struct OpaqueVerified {
     /// SR3-1); the caller refuses the exchange when the user's version
     /// differs. `None` for an exchange sealed before the field existed.
     pub credential_version: Option<i64>,
-    /// The failed-attempt count `login/start` left after charging this
-    /// exchange (N5, SB-10). The caller refunds the charge, since a valid
-    /// `KE3` shows the exchange was no wrong guess. `None` for an exchange
-    /// sealed before metering at `login/start` existed.
-    pub charged_failures: Option<u32>,
+    /// What `login/start` charged this exchange with (N5, SB-10). The caller
+    /// refunds the charge, since a valid `KE3` shows the exchange was no wrong
+    /// guess. `None` for an exchange sealed before metering at `login/start`
+    /// existed.
+    pub charge: Option<LoginStartCharge>,
 }
 
 // ---------------------------------------------------------------------------
@@ -548,11 +563,11 @@ impl OpaqueServer {
 
     /// First message of a login, for a user who *has* a record.
     ///
-    /// `charged_failures` is the account's failed-attempt count after the
-    /// caller charged this exchange as one attempt (N5, SB-10): `login/start`
-    /// is where an OPAQUE guess is decided, so it is where lockout meters. It
-    /// is sealed into the exchange so that `login/finish` can refund the
-    /// charge on a valid `KE3` and not charge a bad one twice.
+    /// `charge` is the account's failed-attempt state after the caller charged
+    /// this exchange as one attempt (N5, SB-10): `login/start` is where an
+    /// OPAQUE guess is decided, so it is where lockout meters. It is sealed
+    /// into the exchange so that `login/finish` can refund the charge on a
+    /// valid `KE3` and not charge a bad one twice.
     pub fn login_start(
         &self,
         server_setup: &OpaqueServerSetup,
@@ -560,7 +575,7 @@ impl OpaqueServer {
         org_id: Uuid,
         ke1_hex: &str,
         credential_version: i64,
-        charged_failures: Option<u32>,
+        charge: Option<LoginStartCharge>,
     ) -> Result<OpaqueLoginStartResponse, AuthError> {
         let record_bytes = decode_stored_hex(&credential.record, "OPAQUE record")?;
         let record = ServerRegistration::<Ristretto255Sha512>::deserialize(&record_bytes)
@@ -578,7 +593,7 @@ impl OpaqueServer {
             Some(credential.user_id),
             ke1_hex,
             Some(credential_version),
-            charged_failures,
+            charge,
         )
     }
 
@@ -715,7 +730,10 @@ impl OpaqueServer {
             user_id,
             issued_at: sealed.issued_at(),
             credential_version: sealed.credential_version,
-            charged_failures: sealed.charged_failures,
+            charge: sealed.charged_failures.map(|failures| LoginStartCharge {
+                failures,
+                at: sealed.charged_at,
+            }),
         })
     }
 
@@ -733,7 +751,7 @@ impl OpaqueServer {
         user_id: Option<Uuid>,
         ke1_hex: &str,
         credential_version: Option<i64>,
-        charged_failures: Option<u32>,
+        charge: Option<LoginStartCharge>,
     ) -> Result<OpaqueLoginStartResponse, AuthError> {
         require_supported_suite(server_setup.suite)?;
         let setup = self.open_setup(server_setup)?;
@@ -763,7 +781,8 @@ impl OpaqueServer {
             ke2_state: hex::encode(started.state.serialize()),
             issued_at: Some(issued_at),
             credential_version,
-            charged_failures,
+            charged_failures: charge.map(|c| c.failures),
+            charged_at: charge.and_then(|c| c.at),
             expires_at: issued_at + Duration::seconds(SESSION_LIFETIME_SECS),
         };
 
@@ -1308,7 +1327,17 @@ mod tests {
             .login_start_withheld(&setup, &cred, Uuid::new_v4(), &ke1)
             .unwrap();
         let real_shape = srv
-            .login_start(&setup, &cred, Uuid::new_v4(), &ke1, 0, Some(1))
+            .login_start(
+                &setup,
+                &cred,
+                Uuid::new_v4(),
+                &ke1,
+                0,
+                Some(LoginStartCharge {
+                    failures: 1,
+                    at: None,
+                }),
+            )
             .unwrap();
         assert_eq!(withheld.ke2.len(), real_shape.ke2.len());
         assert_eq!(withheld.ksf, real_shape.ksf);
@@ -1344,7 +1373,11 @@ mod tests {
         let cred = enrol(&srv, &setup, user, password("correct"));
         let mut rng = OsRng;
 
-        // Right password: verified, carrying the count to refund.
+        // Right password: verified, carrying the charge to refund.
+        let charge = LoginStartCharge {
+            failures: 4,
+            at: Some(Utc::now()),
+        };
         let start = ClientLogin::<FastClient>::start(&mut rng, password("correct")).unwrap();
         let started = srv
             .login_start(
@@ -1353,12 +1386,12 @@ mod tests {
                 Uuid::new_v4(),
                 &hex::encode(start.message.serialize()),
                 0,
-                Some(4),
+                Some(charge),
             )
             .unwrap();
         let (opened, verdict) = client_and_finish(&srv, start, &started, password("correct"));
         assert!(opened);
-        assert_eq!(verdict.unwrap().charged_failures, Some(4));
+        assert_eq!(verdict.unwrap().charge, Some(charge));
 
         // Wrong password: attributed, and marked as already charged.
         let start = ClientLogin::<FastClient>::start(&mut rng, password("wrong")).unwrap();
@@ -1369,7 +1402,10 @@ mod tests {
                 Uuid::new_v4(),
                 &hex::encode(start.message.serialize()),
                 0,
-                Some(5),
+                Some(LoginStartCharge {
+                    failures: 5,
+                    at: Some(Utc::now()),
+                }),
             )
             .unwrap();
         let (opened, verdict) = client_and_finish(&srv, start, &started, password("wrong"));
@@ -1603,6 +1639,7 @@ mod tests {
             issued_at: None,
             credential_version: None,
             charged_failures: None,
+            charged_at: None,
             expires_at: Utc::now() - Duration::seconds(1),
         };
         let token = srv.seal_session(&sealed).unwrap();
@@ -1625,6 +1662,7 @@ mod tests {
             issued_at: None,
             credential_version: None,
             charged_failures: None,
+            charged_at: None,
             expires_at: Utc::now() + Duration::seconds(60),
         };
         let token = srv.seal_session(&sealed).unwrap();

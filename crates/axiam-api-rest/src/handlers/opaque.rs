@@ -351,15 +351,20 @@ pub async fn opaque_login_finish<C: Connection + Clone>(
     // would lock the account against its own right password, and every
     // sign-in after a lockout expired would re-lock it the same way.
     //
-    // The refund applies only while the counter still reads what this
-    // exchange's charge left (see `UserRepository::refund_failed_login`):
-    // a failure recorded since is somebody else's guess, and its lock stands.
+    // The refund applies only while that charge is still the last failure
+    // recorded (see `UserRepository::refund_failed_login`): one recorded since
+    // is another guess, and its lock stands. So an exchange sent again takes
+    // nothing back a second time (H-148).
     // The account's MFA (SA-43) is untouched: the counter returns to what it
     // was before the exchange, it is not cleared.
-    if let Some(charged) = verified.charged_failures {
+    if let Some(axiam_auth::opaque::LoginStartCharge {
+        failures: charged,
+        at: Some(charged_at),
+    }) = verified.charge
+    {
         match state
             .user_repo
-            .refund_failed_login(verified.tenant_id, user.id, charged)
+            .refund_failed_login(verified.tenant_id, user.id, charged, charged_at)
             .await
         {
             Ok(true) => {
@@ -628,7 +633,7 @@ async fn lookup_user<C: Connection + Clone>(
 /// Charge one OPAQUE `login/start` against a real record as a failed login
 /// attempt, and decide whether the real record may be served (N5, SB-10).
 ///
-/// Returns the account's failed-attempt count after the charge — sealed into
+/// Returns the account's failed-attempt state after the charge — sealed into
 /// the exchange so `login/finish` can refund it — or `None` when the record
 /// must be withheld and a fake one served instead
 /// ([`axiam_auth::OpaqueServer::login_start_withheld`]).
@@ -655,7 +660,9 @@ async fn lookup_user<C: Connection + Clone>(
 /// because it cannot tell a decoy from a wrong password) is charged once for
 /// the exchange and once for the password attempt, so a typo costs that user
 /// two attempts. Any cheaper accounting would let one charge cover two
-/// independent guesses.
+/// independent guesses: `KE1` is blinded, so the server cannot see whether the
+/// password that follows is the one the exchange was made for (H-148). Only a
+/// client that reveals its blind with the password could show it.
 ///
 /// # The decision
 ///
@@ -698,7 +705,7 @@ async fn charge_login_start<U: UserRepository>(
     tenant_id: Uuid,
     user: Option<&axiam_core::models::user::User>,
     policy: &axiam_core::models::settings::LockoutPolicy,
-) -> Option<u32> {
+) -> Option<axiam_auth::opaque::LoginStartCharge> {
     let Some(user) = user.filter(|u| !axiam_auth::lockout::is_locked_out(u)) else {
         // Unknown or locked: the same two calls, against no row.
         let nobody = Uuid::new_v4();
@@ -746,7 +753,10 @@ async fn charge_login_start<U: UserRepository>(
     if axiam_auth::lockout::is_locked_out(&after) && !only_this_charge {
         return None;
     }
-    Some(after.failed_login_attempts)
+    Some(axiam_auth::opaque::LoginStartCharge {
+        failures: after.failed_login_attempts,
+        at: after.last_failed_login_at,
+    })
 }
 
 #[cfg(test)]

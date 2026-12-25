@@ -209,18 +209,19 @@ async fn refund_failed_login_takes_back_only_its_own_charge() {
     let locked = repo.get_by_id(tenant_id, user.id).await.unwrap();
     assert_eq!(locked.failed_login_attempts, 3);
     assert!(locked.locked_until.is_some());
+    let charged_at = locked.last_failed_login_at.unwrap();
 
     // A refund for a count the account no longer reads (a failure landed
     // after that charge) changes nothing.
     assert!(
         !repo
-            .refund_failed_login(tenant_id, user.id, 2)
+            .refund_failed_login(tenant_id, user.id, 2, charged_at)
             .await
             .unwrap()
     );
     assert!(
         !repo
-            .refund_failed_login(tenant_id, user.id, 0)
+            .refund_failed_login(tenant_id, user.id, 0, charged_at)
             .await
             .unwrap()
     );
@@ -234,7 +235,7 @@ async fn refund_failed_login_takes_back_only_its_own_charge() {
     // The refund for the charge that set the lock takes back one attempt and
     // the lock with it.
     assert!(
-        repo.refund_failed_login(tenant_id, user.id, 3)
+        repo.refund_failed_login(tenant_id, user.id, 3, charged_at)
             .await
             .unwrap()
     );
@@ -245,7 +246,7 @@ async fn refund_failed_login_takes_back_only_its_own_charge() {
     // ...once.
     assert!(
         !repo
-            .refund_failed_login(tenant_id, user.id, 3)
+            .refund_failed_login(tenant_id, user.id, 3, charged_at)
             .await
             .unwrap()
     );
@@ -256,6 +257,21 @@ async fn refund_failed_login_takes_back_only_its_own_charge() {
             .failed_login_attempts,
         2
     );
+
+    // H-148: ...not even when a later failure brings the counter back to the
+    // number the charge left. That failure, and its lock, are not the charge.
+    repo.increment_failed_logins(tenant_id, user.id, threshold, 30, 2.0, 3600)
+        .await
+        .unwrap();
+    assert!(
+        !repo
+            .refund_failed_login(tenant_id, user.id, 3, charged_at)
+            .await
+            .unwrap()
+    );
+    let later = repo.get_by_id(tenant_id, user.id).await.unwrap();
+    assert_eq!(later.failed_login_attempts, 3);
+    assert!(later.locked_until.is_some());
 }
 
 // ---------------------------------------------------------------------------

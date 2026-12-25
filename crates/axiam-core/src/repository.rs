@@ -529,12 +529,15 @@ pub trait UserRepository: Send + Sync {
     /// call cancels its charge, so a right password costs nothing, exactly as
     /// on `/auth/login`.
     ///
-    /// The refund applies only while the counter still reads `charged` — no
-    /// failure, reset or other refund has landed since — and then sets it to
-    /// `charged − 1` and lifts the lock. Under that condition a lock in force
-    /// can only be the one this exchange's own charge set: `login/start`
-    /// serves a real record only to an account that was not locked before it
-    /// charged. Returns whether the refund applied.
+    /// The refund applies only while the failure `login/start` recorded is still
+    /// the last one: the counter reads `charged` and `last_failed_login_at` is
+    /// `charged_at`. It then sets the counter to `charged − 1` and lifts the
+    /// lock. The count alone does not show it (H-148): after a refund or a
+    /// reset, later failures bring the counter back to the same number, and an
+    /// exchange sent again would take one of those back. Under both conditions
+    /// a lock in force can only be the one this exchange's own charge set:
+    /// `login/start` serves a real record only to an account that was not locked
+    /// before it charged. Returns whether the refund applied.
     ///
     /// The default implementation reads and then writes — not atomic, which is
     /// acceptable only for test doubles; the SurrealDB repository overrides it
@@ -544,13 +547,16 @@ pub trait UserRepository: Send + Sync {
         tenant_id: Uuid,
         user_id: Uuid,
         charged: u32,
+        charged_at: DateTime<Utc>,
     ) -> impl Future<Output = AxiamResult<bool>> + Send {
         async move {
             if charged == 0 {
                 return Ok(false);
             }
             let user = self.get_by_id(tenant_id, user_id).await?;
-            if user.failed_login_attempts != charged {
+            if user.failed_login_attempts != charged
+                || user.last_failed_login_at != Some(charged_at)
+            {
                 return Ok(false);
             }
             self.update(

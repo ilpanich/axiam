@@ -2272,15 +2272,18 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
         tenant_id: Uuid,
         user_id: Uuid,
         charged: u32,
+        charged_at: DateTime<Utc>,
     ) -> AxiamResult<bool> {
         if charged == 0 {
             return Ok(false);
         }
         let _forget = RecordCaches::user_write(self.record_caches.as_deref(), tenant_id, user_id);
         // N5 (SB-10): the counter is compared inside the write. It must still
-        // read the value this exchange's own `login/start` charge produced:
-        // any failure, reset or refund since then moved it, and the refund is
-        // then not this exchange's to take. The UPDATE writes the user row,
+        // read the value this exchange's own `login/start` charge produced,
+        // and the last failure must still be that charge (H-148): every failure
+        // stamps `last_failed_login_at` anew, while the number alone comes back
+        // after a refund or a reset. Otherwise the refund is not this
+        // exchange's to take. The UPDATE writes the user row,
         // the row `increment_failed_logins` writes, so a failure landing
         // concurrently conflicts with it and the loser is retried on a fresh
         // snapshot (`retry_on_write_conflict`), where the count no longer
@@ -2291,7 +2294,8 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                  locked_until = NONE, \
                  updated_at = time::now() \
               WHERE tenant_id = $tenant_id \
-                AND failed_login_attempts = $charged)";
+                AND failed_login_attempts = $charged \
+                AND last_failed_login_at = $charged_at)";
         let (id, tenant) = (user_id.to_string(), tenant_id.to_string());
         let rows = crate::helpers::retry_on_write_conflict(|| async {
             let result = self
@@ -2301,6 +2305,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 .bind(("id", id.clone()))
                 .bind(("tenant_id", tenant.clone()))
                 .bind(("charged", charged))
+                .bind(("charged_at", charged_at))
                 .bind(("restored", charged - 1))
                 .await
                 .map_err(DbError::from)?;

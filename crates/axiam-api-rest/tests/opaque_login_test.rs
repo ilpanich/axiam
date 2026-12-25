@@ -1865,6 +1865,174 @@ async fn n5_a_burst_at_the_threshold_gets_at_most_one_real_record() {
 }
 
 // -----------------------------------------------------------------------
+// H-148: what an exchange may take back, and what a password attempt after it
+// costs
+// -----------------------------------------------------------------------
+
+async fn set_mfa_and_failures(db: &Surreal<TestDb>, tenant_id: Uuid, user_id: Uuid, failed: u32) {
+    SurrealUserRepository::new(db.clone())
+        .update(
+            tenant_id,
+            user_id,
+            UpdateUser {
+                mfa_enabled: Some(true),
+                failed_login_attempts: Some(failed),
+                locked_until: Some(None),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+}
+
+/// One failed attempt from somewhere else: a wrong second factor, or somebody
+/// guessing on another path.
+async fn fail_elsewhere(db: &Surreal<TestDb>, tenant_id: Uuid, user_id: Uuid) {
+    SurrealUserRepository::new(db.clone())
+        .increment_failed_logins(tenant_id, user_id, 3, 300, 2.0, 3600)
+        .await
+        .unwrap();
+}
+
+/// H-148: a finished exchange takes its own charge back once. Sent again after
+/// a wrong second factor, it used to take that failure back too and lift the
+/// lock it had set, so whoever knew the password could guess the second factor
+/// without ever being locked out.
+#[actix_web::test]
+async fn h148_a_repeated_finish_takes_back_no_later_failure() {
+    let (db, org_id, tenant_id, user_id, app) = enrolled_app!("h148-replay");
+    set_lockout_threshold(&db, org_id, 3).await;
+    set_mfa_and_failures(&db, tenant_id, user_id, 2).await;
+
+    let held = start_and_hold(&app, org_id, tenant_id, new_password()).await;
+    assert_eq!(finish_held(&app, &held).await.0, 202, "the MFA challenge");
+    assert_eq!(
+        load_user(&db, tenant_id, user_id)
+            .await
+            .failed_login_attempts,
+        2
+    );
+
+    fail_elsewhere(&db, tenant_id, user_id).await;
+    assert_eq!(finish_held(&app, &held).await.0, 401);
+    let user = load_user(&db, tenant_id, user_id).await;
+    assert_eq!(user.failed_login_attempts, 3, "the later failure stands");
+    assert!(axiam_auth::lockout::is_locked_out(&user), "and so its lock");
+}
+
+/// H-148: the counter reads what the charge left, but the charge is no longer
+/// in it: it was cleared, and the failure that stands there is another one.
+#[actix_web::test]
+async fn h148_a_charge_that_was_cleared_takes_back_nothing() {
+    let (db, org_id, tenant_id, user_id, app) = enrolled_app!("h148-cleared");
+    set_lockout_threshold(&db, org_id, 3).await;
+    set_mfa_and_failures(&db, tenant_id, user_id, 0).await;
+
+    let held = start_and_hold(&app, org_id, tenant_id, new_password()).await;
+    set_mfa_and_failures(&db, tenant_id, user_id, 0).await;
+    fail_elsewhere(&db, tenant_id, user_id).await;
+
+    assert_eq!(finish_held(&app, &held).await.0, 202);
+    assert_eq!(
+        load_user(&db, tenant_id, user_id)
+            .await
+            .failed_login_attempts,
+        1,
+        "the failure since the reset is not this exchange's"
+    );
+}
+
+/// `POST /auth/login` as `identity` with a wrong password.
+async fn wrong_password_login(
+    app: &impl actix_web::dev::Service<
+        actix_http::Request,
+        Response = actix_web::dev::ServiceResponse,
+        Error = actix_web::Error,
+    >,
+    org_id: Uuid,
+    tenant_id: Uuid,
+    identity: &str,
+    password: &str,
+    from: SocketAddr,
+) {
+    let req = test::TestRequest::post()
+        .peer_addr(from)
+        .uri("/api/v1/auth/login")
+        .set_json(serde_json::json!({
+            "org_id": org_id,
+            "tenant_id": tenant_id,
+            "username_or_email": identity,
+            "password": password,
+        }))
+        .to_request();
+    assert_eq!(test::call_service(app, req).await.status().as_u16(), 401);
+}
+
+/// H-148: an exchange and a password sent after it are two guesses, and cost
+/// two. The server cannot see whether they were the same password (KE1 is
+/// blinded), so if the exchange excused the password attempt, every charge
+/// would buy a second, different guess. It costs a person who mistyped two
+/// attempts as well; only the client can prove that the two are one.
+#[actix_web::test]
+async fn h148_an_exchange_does_not_pay_for_a_password_attempt() {
+    let (db, org_id, tenant_id, user_id, app) = enrolled_app!("h148-pair");
+    set_lockout_threshold(&db, org_id, 4).await;
+    for pair in 0..2u32 {
+        let first = format!("{}-{pair}", wrong_password());
+        let second = format!("{}-{pair}", reset_password());
+        let (_, opened) =
+            guess_at_start(&app, org_id, tenant_id, USERNAME, &first, peer(pair)).await;
+        assert!(!opened);
+        let from = peer(50 + pair);
+        wrong_password_login(&app, org_id, tenant_id, USERNAME, &second, from).await;
+        assert_eq!(
+            load_user(&db, tenant_id, user_id)
+                .await
+                .failed_login_attempts,
+            2 * (pair + 1),
+            "four different guesses are four attempts"
+        );
+    }
+    assert!(axiam_auth::lockout::is_locked_out(
+        &load_user(&db, tenant_id, user_id).await
+    ));
+}
+
+/// H-148: the same under parallel requests, and one account's exchange does
+/// not pay for another's attempt.
+#[actix_web::test]
+async fn h148_parallel_attempts_and_other_accounts_all_count() {
+    let (db, org_id, tenant_id, user_id, app) = enrolled_app!("h148-parallel");
+    set_lockout_threshold(&db, org_id, 50).await;
+    let other = SurrealUserRepository::new(db.clone())
+        .create(CreateUser {
+            tenant_id,
+            username: "bob".into(),
+            email: "bob@example.com".into(),
+            password: new_password().into(),
+            metadata: None,
+        })
+        .await
+        .unwrap()
+        .id;
+
+    let (app, db) = (&app, &db);
+    let starts = (0..2).map(|n| async move {
+        guess_at_start(app, org_id, tenant_id, USERNAME, wrong_password(), peer(n)).await;
+    });
+    futures::future::join_all(starts).await;
+    let logins = (0..6u32).map(|n| async move {
+        let name = if n % 2 == 0 { USERNAME } else { "bob" };
+        wrong_password_login(app, org_id, tenant_id, name, wrong_password(), peer(60 + n)).await;
+    });
+    futures::future::join_all(logins).await;
+
+    let failures = async |id| load_user(db, tenant_id, id).await.failed_login_attempts;
+    assert_eq!(failures(user_id).await, 5, "two exchanges, three passwords");
+    assert_eq!(failures(other).await, 3);
+}
+
+// -----------------------------------------------------------------------
 // N12 (SB-14): an administrator's delete retires the OPAQUE record, and the
 // tombstone cannot be written back to life
 // -----------------------------------------------------------------------

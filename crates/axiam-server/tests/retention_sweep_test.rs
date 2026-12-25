@@ -1,5 +1,5 @@
 //! One tick of the real [`CleanupTask`] over expired and stale rows (H-072,
-//! CONSENT-IP): what it removes, and what it must leave.
+//! CONSENT-IP, SESSION-SWEEP): what it removes, and what it must leave.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,12 +10,15 @@ use axiam_auth::config::AuthConfig;
 use axiam_core::models::email_verification::CreateEmailVerificationToken;
 use axiam_core::models::gdpr::CreateExportJob;
 use axiam_core::models::gdpr::{CreateConsent, CreateErasureProof};
+use axiam_core::models::oauth2_client::{CreateRefreshToken, CreateSessionClient};
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::password_reset::CreatePasswordResetToken;
+use axiam_core::models::session::CreateSession;
 use axiam_core::models::tenant::CreateTenant;
 use axiam_core::repository::{
     ConsentRepository, EmailVerificationTokenRepository, ErasureProofRepository,
-    ExportJobRepository, OrganizationRepository, PasswordResetTokenRepository, TenantRepository,
+    ExportJobRepository, OrganizationRepository, PasswordResetTokenRepository,
+    RefreshTokenRepository, SessionClientRepository, SessionRepository, TenantRepository,
 };
 use axiam_db::run_migrations;
 use axiam_server::cleanup::{CleanupTask, SweptClientGrants};
@@ -377,4 +380,166 @@ async fn a_tick_clears_address_and_user_agent_from_consents_of_erased_accounts()
         assert_eq!(rows[0].ip_address.is_some(), stays, "{user_id} in {tenant}");
         assert_eq!(rows[0].user_agent.is_some(), stays);
     }
+}
+
+struct Sessions {
+    db: Surreal<Db>,
+    tenant_id: Uuid,
+}
+
+impl Sessions {
+    /// A session named `name` (its token hash) that expires `hours` from now.
+    async fn session(&self, name: &str, hours: i64) -> Uuid {
+        axiam_db::SurrealSessionRepository::new(self.db.clone())
+            .create(CreateSession {
+                tenant_id: self.tenant_id,
+                user_id: Uuid::new_v4(),
+                token_hash: name.into(),
+                ip_address: Some("192.0.2.7".into()),
+                user_agent: None,
+                expires_at: Utc::now() + chrono::Duration::hours(hours),
+                authenticated_at: Utc::now(),
+                amr: Vec::new(),
+                browser_token_hash: None,
+                lineage_id: None,
+            })
+            .await
+            .unwrap()
+            .id
+    }
+
+    /// A refresh token named `name`, expiring `hours` from now.
+    async fn refresh_token(&self, name: &str, session: Uuid, lineage: Uuid, hours: i64) {
+        axiam_db::SurrealRefreshTokenRepository::new(self.db.clone())
+            .create(CreateRefreshToken {
+                tenant_id: self.tenant_id,
+                token_hash: name.into(),
+                client_id: "client".into(),
+                user_id: Some(Uuid::new_v4()),
+                scopes: Vec::new(),
+                session_id: Some(session),
+                requested_userinfo_claims: Vec::new(),
+                resource: None,
+                auth_time: None,
+                acr: None,
+                amr: Vec::new(),
+                dpop_jkt: None,
+                lineage_id: Some(lineage),
+                expires_at: Utc::now() + chrono::Duration::hours(hours),
+            })
+            .await
+            .unwrap();
+    }
+
+    /// A participant named `name` (its client id) of `session`, recorded
+    /// `days` ago.
+    async fn participant(&self, name: &str, session: Uuid, days: u32) {
+        axiam_db::SurrealSessionClientRepository::new(self.db.clone())
+            .record(CreateSessionClient {
+                tenant_id: self.tenant_id,
+                session_id: session,
+                client_id: name.into(),
+                user_id: Uuid::new_v4(),
+            })
+            .await
+            .unwrap();
+        run(
+            &self.db,
+            &format!(
+                "UPDATE session_client SET created_at = time::now() - {days}d \
+                 WHERE client_id = '{name}'"
+            ),
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn a_tick_removes_expired_sessions_and_keeps_usable_ones() {
+    let (db, tenant_id) = setup().await;
+    let s = Sessions {
+        db: db.clone(),
+        tenant_id,
+    };
+    let day = 24;
+
+    let expired = s.session("expired", -2 * day).await;
+    s.participant("of-expired", expired, 3).await;
+    // Inside the grace period after expiry.
+    s.session("just-expired", -1).await;
+    let live = s.session("live", day).await;
+    s.participant("of-live", live, 3).await;
+
+    // Expired, but a refresh token of it can still be used.
+    let offline = s.session("offline", -2 * day).await;
+    s.refresh_token("offline", offline, offline, day).await;
+    s.participant("of-offline", offline, 3).await;
+    // The same, known only through the lineage.
+    let lineage = s.session("lineage", -2 * day).await;
+    s.refresh_token("lineage", Uuid::new_v4(), lineage, day)
+        .await;
+    // Its token was rotated a moment ago: the successor is being written.
+    let rotating = s.session("rotating", -2 * day).await;
+    s.refresh_token("rotating", rotating, rotating, day).await;
+    // Revoked or expired tokens hold nothing.
+    let revoked = s.session("revoked-token", -2 * day).await;
+    s.refresh_token("revoked", revoked, revoked, day).await;
+    let dead = s.session("dead-token", -2 * day).await;
+    s.refresh_token("dead", dead, dead, -1).await;
+    run(
+        &db,
+        "UPDATE oauth2_refresh_token SET revoked = true, rotated_at = time::now() \
+         WHERE token_hash = 'rotating'; \
+         UPDATE oauth2_refresh_token SET revoked = true WHERE token_hash = 'revoked'",
+    )
+    .await;
+
+    // Participants whose session row is gone.
+    let rotated_away = Uuid::new_v4();
+    s.participant("rotated-away", rotated_away, 3).await;
+    run(
+        &db,
+        &format!(
+            "UPDATE session_client SET lineage_id = '{live}' WHERE client_id = 'rotated-away'"
+        ),
+    )
+    .await;
+    s.participant("orphan", Uuid::new_v4(), 3).await;
+    s.participant("orphan-new", Uuid::new_v4(), 0).await;
+    let gone = Uuid::new_v4();
+    s.refresh_token("gone", gone, gone, day).await;
+    s.participant("orphan-with-token", gone, 3).await;
+
+    run(
+        &db,
+        "CREATE revoked_session SET sid_hash = 'kept', expires_at = time::now() + 1h",
+    )
+    .await;
+
+    let health = one_tick(&db).await;
+
+    assert_eq!(
+        values(&db, "SELECT VALUE token_hash FROM session").await,
+        ["just-expired", "lineage", "live", "offline", "rotating"]
+    );
+    assert_eq!(
+        values(&db, "SELECT VALUE client_id FROM session_client").await,
+        [
+            "of-live",
+            "of-offline",
+            "orphan-new",
+            "orphan-with-token",
+            "rotated-away"
+        ]
+    );
+    assert_eq!(
+        values(&db, "SELECT VALUE sid_hash FROM revoked_session").await,
+        ["kept"]
+    );
+    assert!(
+        health
+            .snapshot()
+            .iter()
+            .any(|job| job.name == "session_sweep")
+    );
 }

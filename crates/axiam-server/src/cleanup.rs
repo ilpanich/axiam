@@ -217,6 +217,8 @@ pub struct CleanupTask<C: Connection> {
     email_change_notice_repo: Option<Arc<axiam_db::SurrealAccountLockReportRepository<C>>>,
     /// H-139: stale organization delete marks. `None` clears none.
     organization_repo: Option<Arc<axiam_db::SurrealOrganizationRepository<C>>>,
+    /// SESSION-SWEEP: where the last run stopped.
+    session_sweep_cursor: std::sync::Mutex<SessionSweepCursor>,
     /// H-143: the two mailed-token tables. `None` sweeps neither.
     mail_token_repos: Option<MailTokenRepos<C>>,
     /// T-470: forwards to Vault the revocations of `vault_pki` leaves it does
@@ -610,6 +612,75 @@ pub const REFRESH_SWEEP_MAX_BATCHES: u32 = 10;
 /// [`axiam_oauth2::token::REFRESH_REPLAY_RETENTION_SECS`].
 pub const REFRESH_REPLAY_RETENTION: chrono::TimeDelta =
     chrono::TimeDelta::seconds(axiam_oauth2::token::REFRESH_REPLAY_RETENTION_SECS);
+
+/// SESSION-SWEEP: how long a session is kept past its expiry, and how old a
+/// participation must be before the sweep looks at it. Longer than an
+/// authorization code lives, and a margin for the replicas' clocks.
+pub const SESSION_SWEEP_GRACE: chrono::TimeDelta = chrono::TimeDelta::hours(24);
+
+/// Rows one page of the `session_sweep` job reads.
+pub const SESSION_SWEEP_BATCH: u32 = 500;
+
+/// Pages one run of the `session_sweep` job takes from each table: at most
+/// `BATCH * MAX_BATCHES` rows a tick, the next tick going on where this one
+/// stopped, so a backlog neither loads the database at once nor is held up by
+/// the rows that have to stay.
+pub const SESSION_SWEEP_MAX_BATCHES: u32 = 20;
+
+/// Where the `session_sweep` job stopped in `session` and `session_client`;
+/// empty for the start.
+#[derive(Debug, Default, Clone)]
+pub struct SessionSweepCursor {
+    sessions: String,
+    participants: String,
+}
+
+/// SESSION-SWEEP: delete expired sessions and the participations nothing needs
+/// any more, up to [`SESSION_SWEEP_MAX_BATCHES`] pages of each, and report the
+/// rows removed.
+///
+/// Sessions first: what keeps a participation is its session.
+///
+/// # Errors
+///
+/// The repository's error from the page that failed; pages already deleted stay
+/// deleted, and the next run starts again at the failed page.
+pub async fn sweep_sessions<C: Connection>(
+    repo: &SurrealSessionRepository<C>,
+    now: chrono::DateTime<Utc>,
+    cursor: &mut SessionSweepCursor,
+    shutdown: &watch::Receiver<bool>,
+) -> Result<u64, AxiamError> {
+    let before = now - SESSION_SWEEP_GRACE;
+    let mut removed = 0_u64;
+    for _ in 0..SESSION_SWEEP_MAX_BATCHES {
+        if *shutdown.borrow() {
+            return Ok(removed);
+        }
+        let page = repo
+            .sweep_expired(before, &cursor.sessions, SESSION_SWEEP_BATCH)
+            .await?;
+        removed += page.removed;
+        cursor.sessions = page.next.unwrap_or_default();
+        if cursor.sessions.is_empty() {
+            break;
+        }
+    }
+    for _ in 0..SESSION_SWEEP_MAX_BATCHES {
+        if *shutdown.borrow() {
+            break;
+        }
+        let page = repo
+            .sweep_orphaned_participants(before, &cursor.participants, SESSION_SWEEP_BATCH)
+            .await?;
+        removed += page.removed;
+        cursor.participants = page.next.unwrap_or_default();
+        if cursor.participants.is_empty() {
+            break;
+        }
+    }
+    Ok(removed)
+}
 
 /// Rows one batch of the `erased_consent_client_data` job clears (CONSENT-IP).
 pub const ERASED_CONSENT_BATCH: u32 = 500;
@@ -3396,6 +3467,7 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             mail_token_repos: None,
             organization_repo: None,
             vault_revocations: None,
+            session_sweep_cursor: Default::default(),
             last_orphan_scan: None,
             step_for_tests: None,
             audited: AuditedWork::new(shutdown.clone()),
@@ -3799,6 +3871,17 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             "erased_consent_client_data",
             self.clear_erased_consent_client_data().await,
             tracing::Level::INFO,
+        );
+
+        if self.stop_requested() {
+            return;
+        }
+        // SESSION-SWEEP: expired sessions and finished participations.
+        Self::record(
+            &self.job_health,
+            "session_sweep",
+            self.sweep_sessions().await,
+            tracing::Level::DEBUG,
         );
 
         if self.stop_requested() {
@@ -4227,6 +4310,20 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             }
         }
         Ok(cleared)
+    }
+
+    /// [`sweep_sessions`], from where the last run stopped.
+    async fn sweep_sessions(&self) -> Result<u64, AxiamError> {
+        let held = |e: std::sync::PoisonError<_>| e.into_inner();
+        let mut cursor = self
+            .session_sweep_cursor
+            .lock()
+            .unwrap_or_else(held)
+            .clone();
+        let swept =
+            sweep_sessions(&self.session_repo, Utc::now(), &mut cursor, &self.shutdown).await;
+        *self.session_sweep_cursor.lock().unwrap_or_else(held) = cursor;
+        swept
     }
 
     /// Delete refresh-token rows past their expiry plus the replay-detection

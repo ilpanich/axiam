@@ -3320,6 +3320,18 @@ rows of deliveries lost on restart, external audit ingestion — is reviewed pat
 by path in
 [`claude_dev/audit-durability-review-minimal-profile-2026-10-05.md`](../../claude_dev/audit-durability-review-minimal-profile-2026-10-05.md).
 
+#### The session sweep (`session_sweep`)
+
+The cleanup task's `session_sweep` job (on `GET /health/jobs`, run at the cleanup
+interval by every replica) deletes `session` rows **24 hours** past their expiry
+and the `session_client` rows (which clients took part in a session) that
+nothing needs any more. A session stays while an unexpired refresh token of it,
+or of its lineage, is not revoked, or was rotated within those 24 hours; a
+participation stays while its session, its lineage or such a token exists. A run
+reads at most 10 000 rows of each table (20 pages of 500) and the next tick goes
+on where it stopped, so the first runs after an upgrade, which find every session
+that ever expired, work through the backlog over as many ticks as it needs.
+
 #### The refresh-token sweep (`oauth2_refresh_token`)
 
 The cleanup task's `oauth2_refresh_token` job (on `GET /health/jobs`, run at the

@@ -5,18 +5,21 @@
 //! (CONSENT-IP).
 
 use axiam_core::models::gdpr::{CreateConsent, CreateExportJob};
-use axiam_core::models::oauth2_client::CreateSessionClient;
+use axiam_core::models::oauth2_client::{CreateRefreshToken, CreateSessionClient};
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::password_reset::CreatePasswordResetToken;
+use axiam_core::models::session::CreateSession;
 use axiam_core::models::tenant::CreateTenant;
 use axiam_core::models::user::{CreateUser, User};
 use axiam_core::repository::{
     ConsentRepository, ExportJobRepository, OrganizationRepository, PasswordResetTokenRepository,
-    SessionClientRepository, TenantRepository, UserRepository,
+    RefreshTokenRepository, SessionClientRepository, SessionRepository, TenantRepository,
+    UserRepository,
 };
 use axiam_db::repository::{
     SurrealConsentRepository, SurrealExportJobRepository, SurrealOrganizationRepository,
-    SurrealPasswordResetTokenRepository, SurrealSessionClientRepository, SurrealTenantRepository,
+    SurrealPasswordResetTokenRepository, SurrealRefreshTokenRepository,
+    SurrealSessionClientRepository, SurrealSessionRepository, SurrealTenantRepository,
     SurrealUserRepository,
 };
 use axiam_test_support::test_password;
@@ -367,5 +370,73 @@ async fn erasure_and_admin_delete_keep_the_consent_and_drop_its_address_and_user
             before.user_id
         );
         assert_eq!(after.user_agent, stays.then(|| "test-agent".into()));
+    }
+}
+
+/// SESSION-SWEEP: a page takes at most `limit` rows, and a row that has to stay
+/// is passed over rather than read again, so it cannot hold up the rest.
+#[tokio::test]
+async fn the_session_sweep_is_paged_and_kept_rows_do_not_hold_it_up() {
+    let (db, tenant_id) = setup().await;
+    let sessions = SurrealSessionRepository::new(db.clone());
+    let tokens = SurrealRefreshTokenRepository::new(db.clone());
+    let mut held = Vec::new();
+    for n in 0..7 {
+        let session = sessions
+            .create(CreateSession {
+                tenant_id,
+                user_id: Uuid::new_v4(),
+                token_hash: format!("hash-{n}"),
+                ip_address: None,
+                user_agent: None,
+                expires_at: Utc::now() - Duration::days(2),
+                authenticated_at: Utc::now() - Duration::days(3),
+                amr: Vec::new(),
+                browser_token_hash: None,
+                lineage_id: None,
+            })
+            .await
+            .unwrap();
+        // The three with the lowest ids stay: they are what a first page reads.
+        if n < 3 {
+            tokens
+                .create(CreateRefreshToken {
+                    tenant_id,
+                    token_hash: format!("token-{n}"),
+                    client_id: "client".into(),
+                    user_id: Some(session.user_id),
+                    scopes: Vec::new(),
+                    session_id: Some(session.id),
+                    requested_userinfo_claims: Vec::new(),
+                    resource: None,
+                    auth_time: None,
+                    acr: None,
+                    amr: Vec::new(),
+                    dpop_jkt: None,
+                    lineage_id: Some(session.id),
+                    expires_at: Utc::now() + Duration::days(1),
+                })
+                .await
+                .unwrap();
+            held.push(session.id);
+        }
+    }
+
+    let before = Utc::now() - Duration::days(1);
+    let (mut after, mut removed, mut pages) = (String::new(), 0, 0);
+    loop {
+        let page = sessions.sweep_expired(before, &after, 2).await.unwrap();
+        assert!(page.removed <= 2);
+        removed += page.removed;
+        pages += 1;
+        match page.next {
+            Some(next) => after = next,
+            None => break,
+        }
+    }
+
+    assert_eq!((removed, pages), (4, 4));
+    for id in held {
+        sessions.get_by_id(tenant_id, id).await.unwrap();
     }
 }

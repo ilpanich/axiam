@@ -510,8 +510,8 @@ column is missing from it.
 
 | Store | Data | At erasure or deletion | Until |
 |---|---|---|---|
-| `session` | IP address, user agent | deleted | |
-| `session_client` | which clients took part in a session | deleted | |
+| `session` | IP address, user agent | deleted | 24 hours after it expires, while no refresh token still uses it |
+| `session_client` | which clients took part in a session | deleted | its session and refresh tokens are gone |
 | `export_job` | the encrypted export | deleted | the job is over (see §1) |
 | `audit_log` | IP address | cleared by Art. 17 erasure only | audit retention |
 | `consent` | IP address, user agent | cleared, by erasure and by administrative deletion; the record is kept | the tenant is purged |
@@ -525,6 +525,9 @@ that fails. For accounts erased under Art. 17 before this was so, the cleanup
 task's `erased_consent_client_data` job clears them in batches, finding them by
 their `erasure_proof` record. An account an administrator deleted before then
 has no such record and keeps the two values.
+
+The cleanup task's `session_sweep` job deletes expired sessions and the
+participation records that are no longer needed, in bounded batches.
 
 ---
 

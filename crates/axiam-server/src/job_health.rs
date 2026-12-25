@@ -77,6 +77,8 @@ pub const SWEEP_JOBS: &[&str] = &[
     "gdpr_export_retention",
     // CONSENT-IP: address and user agent on the consents of erased accounts.
     "erased_consent_client_data",
+    // SESSION-SWEEP: expired sessions and finished participations.
+    "session_sweep",
     "audit_retention",
     // P23W4-06 (#535): the dynamic-registration sweeps. DCR and CIMD are tenant
     // settings, not a process switch, so the sweeps run on every start (each

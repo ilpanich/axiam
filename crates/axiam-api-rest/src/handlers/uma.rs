@@ -23,6 +23,7 @@ use uuid::Uuid;
 
 use crate::authz::AuthzData;
 use crate::error::AxiamApiError;
+use crate::network_gate::CacheFlush;
 use crate::state::AppState;
 
 /// A validated **Protection API Token** and the resource server it names.
@@ -421,6 +422,7 @@ pub async fn read_resource_set<C: Connection + Clone>(
 )]
 pub async fn update_resource_set<C: Connection + Clone>(
     pat: ProtectionApiToken,
+    authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
     body: web::Json<ResourceSet>,
@@ -463,7 +465,16 @@ pub async fn update_resource_set<C: Connection + Clone>(
         )
         .await?;
 
-    let scopes = sync_scopes(&state, pat.tenant_id, id, &body.resource_scopes).await?;
+    let scopes = sync_scopes(&state, pat.tenant_id, id, &body.resource_scopes).await;
+    // D7 (REVOCATION): a removed scope leaves the grants that named it. On
+    // every update, since a retry finds nothing left to remove (S2 review N1),
+    // and before a failure is answered: some scopes may have gone by then.
+    authz
+        .get_ref()
+        .as_ref()
+        .invalidate_tenant(pat.tenant_id)
+        .await?;
+    let scopes = scopes?;
 
     Ok(HttpResponse::Ok().json(ResourceSet {
         id: Some(resource.id),
@@ -487,11 +498,19 @@ pub async fn update_resource_set<C: Connection + Clone>(
 )]
 pub async fn delete_resource_set<C: Connection + Clone>(
     pat: ProtectionApiToken,
+    authz: AuthzData,
     state: web::Data<AppState<C>>,
     path: web::Path<Uuid>,
 ) -> Result<HttpResponse, AxiamApiError> {
     let id = path.into_inner();
-    registered_by_pat(&state, &pat, id).await?;
+    // D7 (REVOCATION): as `DELETE /api/v1/resources/{id}`, a retry that finds
+    // the resource gone included.
+    let flush = CacheFlush::Tenant;
+    if let Err(AxiamApiError(error)) = registered_by_pat(&state, &pat, id).await {
+        flush
+            .after(authz.get_ref().as_ref(), pat.tenant_id, Err::<(), _>(error))
+            .await?;
+    }
     // §4.1 of the network design note: a resource server cannot delete a node
     // of the reserved `/network` subtree (the quarantine branch, say).
     let _cleared = crate::network_gate::authorize_as(
@@ -501,7 +520,10 @@ pub async fn delete_resource_set<C: Connection + Clone>(
         axiam_authz::network_gate::NetworkWrite::ResourceDelete { resource_id: id },
     )
     .await?;
-    state.resource_repo.delete(pat.tenant_id, id).await?;
+    let written = state.resource_repo.delete(pat.tenant_id, id).await;
+    flush
+        .after(authz.get_ref().as_ref(), pat.tenant_id, written)
+        .await?;
 
     tracing::info!(
         target: "axiam::audit",

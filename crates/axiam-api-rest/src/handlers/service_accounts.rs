@@ -15,6 +15,7 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedPrincipal;
+use crate::network_gate::CacheFlush;
 use crate::state::AppState;
 
 // -----------------------------------------------------------------------
@@ -249,9 +250,14 @@ pub async fn delete<C: Connection + Clone>(
     RequirePermission::new("service_accounts:delete", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
-    state
+    let id = path.into_inner();
+    let written = state
         .service_account_repo
-        .delete(principal.tenant_id, path.into_inner())
+        .delete(principal.tenant_id, id)
+        .await;
+    // D7 (REVOCATION — security critical): its role assignments went with it.
+    CacheFlush::Subject(id)
+        .after(authz.get_ref().as_ref(), principal.tenant_id, written)
         .await?;
     Ok(HttpResponse::NoContent().finish())
 }

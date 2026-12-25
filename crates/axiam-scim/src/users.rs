@@ -1277,13 +1277,16 @@ pub async fn delete<C: Connection + Clone>(
         }
         Ok::<u64, ScimError>(certificates_revoked)
     })
-    .await?;
+    .await;
 
-    authz
+    // Whether or not the deletion was completed: the memberships and roles may
+    // have gone before the step that failed.
+    let flushed = authz
         .get_ref()
         .as_ref()
         .invalidate_subject(tenant_id, id)
-        .await?;
+        .await;
+    let certificates_revoked = certificates_revoked?;
 
     axiam_api_rest::subject_credentials::audit_certificates_revoked(
         &state,
@@ -1295,6 +1298,7 @@ pub async fn delete<C: Connection + Clone>(
         "scim_deleted",
     )
     .await;
+    flushed?;
 
     state
         .emit_webhook(tenant_id, "user.deleted", json!({ "id": id }))

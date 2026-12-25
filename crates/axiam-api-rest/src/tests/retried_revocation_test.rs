@@ -15,6 +15,7 @@ use axiam_auth::config::AuthConfig;
 use axiam_authz::types::{AccessDecision, AccessRequest};
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::group::CreateGroup;
+use axiam_core::models::network::NetworkSegmentKind;
 use axiam_core::models::permission::CreatePermission;
 use axiam_core::models::resource::CreateResource;
 use axiam_core::models::role::{AssignmentScope, CreateRole};
@@ -33,7 +34,9 @@ use super::user_invalidation_test::make_admin;
 use crate::authz::{AuthzChecker, AuthzData};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedPrincipal;
-use crate::handlers::{groups, permissions, resources, roles, scopes};
+use crate::handlers::{
+    groups, network, permissions, resources, roles, scopes, service_accounts, users,
+};
 use crate::state::AppState;
 
 /// Allows every check and records every flush; the first `outage` of them
@@ -362,4 +365,105 @@ async fn a_retried_delete_or_membership_flushes_before_it_is_refused() {
         )
     })
     .await;
+}
+
+/// #1061: the writes that did not flush at all. A deleted machine identity
+/// loses its roles, a deleted segment its place in the resource tree.
+#[actix_web::test]
+async fn a_deleted_service_account_or_segment_is_flushed_on_every_attempt() {
+    let w = World::new().await;
+    w.retried(
+        "service account delete",
+        Some(w.service_account),
+        404,
+        || {
+            service_accounts::delete(
+                w.caller(),
+                w.authz(),
+                w.state.clone(),
+                web::Path::from(w.service_account),
+            )
+        },
+    )
+    .await;
+
+    let request = || actix_web::test::TestRequest::default().to_http_request();
+    let created = network::create_segment(
+        make_admin(w.tenant),
+        w.authz(),
+        w.state.clone(),
+        request(),
+        web::Json(network::CreateNetworkSegmentRequest {
+            kind: NetworkSegmentKind::Access,
+            site_key: "default".into(),
+            name: "staff".into(),
+            vlan_id: 10,
+            filter_ids: Vec::new(),
+            rank: Some(1),
+            enabled: true,
+        }),
+    )
+    .await
+    .unwrap();
+    let created: serde_json::Value = serde_json::from_slice(
+        &actix_web::body::to_bytes(created.into_body())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let id: Uuid = serde_json::from_value(created["id"].clone()).unwrap();
+    let version = created["version"].as_u64().unwrap();
+    w.retried("segment delete", None, 404, || async {
+        network::delete_segment(
+            make_admin(w.tenant),
+            w.authz(),
+            w.state.clone(),
+            request(),
+            web::Path::from(id),
+            web::Query(network::VersionQuery { version }),
+        )
+        .await
+        .map_err(|error| error.0)
+    })
+    .await;
+}
+
+/// #1061: a user's roles go before the account does. A deletion that fails in
+/// between has revoked them, so it flushes although it answers an error.
+#[actix_web::test]
+async fn a_user_deletion_that_fails_half_way_flushes_what_it_removed() {
+    let w = World::new().await;
+    w.state
+        .role_repo
+        .assign_to_user(w.tenant, w.user, w.role, AssignmentScope::global())
+        .await
+        .unwrap();
+    w.state
+        .db
+        .current()
+        .query("REMOVE TABLE certificate")
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+
+    let deleted = users::delete(
+        make_admin(w.tenant),
+        w.authz(),
+        w.state.clone(),
+        web::Path::from(w.user),
+        actix_web::test::TestRequest::default().to_http_request(),
+    )
+    .await;
+    assert!(deleted.is_err(), "precondition: the revocation failed");
+    let roles = &w.state.role_repo;
+    assert!(
+        roles
+            .get_user_role_assignments(w.tenant, w.user)
+            .await
+            .unwrap()
+            .is_empty(),
+        "precondition: after the roles went"
+    );
+    assert_eq!(*w.checker.flushes.lock().unwrap(), [Some(w.user)]);
 }

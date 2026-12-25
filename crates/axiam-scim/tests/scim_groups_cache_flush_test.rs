@@ -463,3 +463,61 @@ async fn a_retried_scim_group_write_flushes_before_it_is_refused() {
     assert_eq!(f.scim(delete).await, 404);
     assert_eq!(f.cache.get(&f.request(user)), None, "the delete");
 }
+
+/// S2 review N1, #1061: `PUT` and "remove all members" work out what to remove,
+/// so the retry of one whose broadcast was not confirmed finds nothing left. It
+/// answers `200` and must flush all the same, whoever was removed.
+#[actix_rt::test]
+async fn a_retried_scim_membership_replacement_flushes_with_nothing_left_to_remove() {
+    let f = Fixture::new().await;
+    let groups = SurrealGroupRepository::new(f.db.clone());
+    let allow = f.role(PermissionEffect::Allow).await;
+    let (gone, kept) = (f.active_user().await, f.active_user().await);
+    let group = f.group(allow, &[gone, kept]).await;
+    let uri = format!("/scim/v2/Groups/{group}");
+    let put = |members: &[Uuid]| {
+        let members: Vec<_> = members.iter().map(|id| json!({ "value": id })).collect();
+        test::TestRequest::put()
+            .uri(&uri)
+            .set_json(json!({ "displayName": "replaced", "members": members }))
+    };
+    let clear = || {
+        test::TestRequest::patch()
+            .uri(&uri)
+            .set_json(patch_op(json!({ "op": "remove", "path": "members" })))
+    };
+
+    for (what, member, retry) in [("PUT", gone, put(&[kept])), ("PATCH", kept, clear())] {
+        assert_eq!(f.check(member).await, AccessDecision::Allow);
+        groups
+            .remove_member(f.tenant_id, member, group)
+            .await
+            .unwrap();
+        assert_eq!(f.scim(retry).await, 200, "{what}");
+        assert_eq!(f.cache.get(&f.request(member)), None, "{what}");
+    }
+}
+
+/// #1061: a user's memberships go before the account does. A deletion
+/// that fails in between has revoked them, so it flushes although it fails.
+#[actix_rt::test]
+async fn a_scim_user_deletion_that_fails_half_way_flushes_what_it_removed() {
+    let f = Fixture::new().await;
+    let allow = f.role(PermissionEffect::Allow).await;
+    let user = f.active_user().await;
+    f.group(allow, &[user]).await;
+    assert_eq!(f.check(user).await, AccessDecision::Allow);
+    f.db.query("REMOVE TABLE certificate")
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+
+    let delete = test::TestRequest::delete().uri(&format!("/scim/v2/Users/{user}"));
+    assert_eq!(
+        f.scim(delete).await,
+        500,
+        "precondition: the revocation failed"
+    );
+    assert_eq!(f.cache.get(&f.request(user)), None);
+}

@@ -23,6 +23,8 @@ use axiam_auth::config::AuthConfig;
 use axiam_auth::machine::{MachineAdmission, MachinePrincipals};
 use axiam_auth::token::{AUD_M2M, AUD_USER, SubjectKind, issue_access_token};
 use axiam_authz::AuthorizationEngine;
+use axiam_authz::decision_cache::{DecisionCache, DecisionCacheConfig};
+use axiam_authz::types::{AccessRequest, SubjectScope};
 use axiam_core::models::oauth2_client::AuthnRequestParamsMode;
 use axiam_core::models::oauth2_client::CreateOAuth2Client;
 use axiam_core::models::organization::CreateOrganization;
@@ -1991,4 +1993,73 @@ async fn a_token_pre_issue_patch_enriches_the_rpt() {
         claims.permissions.is_some(),
         "the RPT keeps its permissions"
     );
+}
+
+/// S2 review N1, #1061: narrowing or deregistering a resource set takes access
+/// away as the resource routes do, so it flushes the decision cache, also when a
+/// retry finds the scope or the set gone.
+#[actix_web::test]
+async fn narrowing_or_deregistering_a_resource_set_flushes_the_decision_cache() {
+    let f = setup().await;
+    let cache = Arc::new(DecisionCache::new(DecisionCacheConfig {
+        ttl: std::time::Duration::from_secs(300),
+        max_entries_per_tenant: 1000,
+    }));
+    let engine: Arc<dyn AuthzChecker> = Arc::new(
+        AuthorizationEngine::new(
+            SurrealRoleRepository::new(f.db.clone()),
+            SurrealPermissionRepository::new(f.db.clone()),
+            SurrealResourceRepository::new(f.db.clone()),
+            SurrealScopeRepository::new(f.db.clone()),
+            SurrealGroupRepository::new(f.db.clone()),
+        )
+        .with_decision_cache(Arc::clone(&cache)),
+    );
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(f.auth.clone()))
+            .app_data(web::Data::new(machine_admission(&f.db)))
+            .app_data(web::Data::new(uma_state(&f)))
+            .app_data(web::Data::new(Arc::clone(&engine)))
+            .configure(|cfg| register_api_v1_routes::<TestDb>(cfg, &RateLimitConfig::default())),
+    )
+    .await;
+
+    let put = || {
+        test::TestRequest::put()
+            .set_json(json!({ "name": "narrowed", "type": "document", "resource_scopes": [] }))
+    };
+    for (what, request, status) in [
+        ("update", put(), 200),
+        ("repeated update", put(), 200),
+        ("delete", test::TestRequest::delete(), 204),
+        ("repeated delete", test::TestRequest::delete(), 404),
+    ] {
+        engine
+            .check_access(&AccessRequest {
+                tenant_id: f.tenant_id,
+                subject_scope: SubjectScope::Tenant,
+                subject_id: f.user_id,
+                action: "view".into(),
+                resource_id: f.resource_id,
+                scope: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(cache.tenant_len(f.tenant_id), 1, "{what}: cached");
+        let request = request
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri(&format!("/uma2/rreg/resource_set/{}", f.resource_id))
+            .insert_header((
+                "Authorization",
+                format!("Bearer {}", pat(&f, &f.rs_client_id)),
+            ))
+            .to_request();
+        assert_eq!(
+            test::call_service(&app, request).await.status(),
+            status,
+            "{what}"
+        );
+        assert_eq!(cache.tenant_len(f.tenant_id), 0, "{what}: flushed");
+    }
 }

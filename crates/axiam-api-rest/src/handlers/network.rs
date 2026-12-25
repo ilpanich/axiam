@@ -112,9 +112,9 @@ use axiam_authz::network_gate::{
 use axiam_core::error::{AxiamError, NetworkConflict};
 use axiam_core::models::audit::{AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::network::{
-    CapChange, NETWORK_READ, NetworkPolicy, NetworkSegment, NetworkSegmentKind,
-    NetworkSegmentUpdate, NewNetworkSegment, NewReplyProfile, ReplyProfile, ReplyProfileReplace,
-    SetNetworkPolicy, network_root_id, render_path,
+    CapChange, NETWORK_READ, NETWORK_SEGMENTS_WRITE, NetworkPolicy, NetworkSegment,
+    NetworkSegmentKind, NetworkSegmentUpdate, NewNetworkSegment, NewReplyProfile, ReplyProfile,
+    ReplyProfileReplace, SetNetworkPolicy, network_root_id, render_path,
 };
 use axiam_core::models::radius_reply::ReplyProfileInput;
 use axiam_core::repository::{
@@ -1289,17 +1289,34 @@ pub async fn delete_segment<C: Connection + Clone>(
         after: after.clone(),
     };
 
+    let cleared = network_gate::authorize(
+        &principal,
+        authz.get_ref().as_ref(),
+        &state,
+        NetworkWrite::SegmentDelete { segment_id: id },
+    )
+    .await;
+    // S2 review N1: the retry of a delete whose flush below was not confirmed
+    // finds no segment, and the gate has none to ask the caller's right on. It
+    // flushes for whoever holds the right on the whole tree, not for anybody.
+    if matches!(&cleared, Err(AxiamApiError(AxiamError::NotFound { .. })))
+        && RequirePermission::new(NETWORK_SEGMENTS_WRITE, network_root_id(principal.tenant_id))
+            .check(&principal, authz.get_ref().as_ref())
+            .await
+            .is_ok()
+    {
+        authz
+            .get_ref()
+            .as_ref()
+            .invalidate_tenant(principal.tenant_id)
+            .await?;
+    }
+
     let (clearance, before) = clear_existing_write(
         &state,
         &http_req,
         &principal,
-        network_gate::authorize(
-            &principal,
-            authz.get_ref().as_ref(),
-            &state,
-            NetworkWrite::SegmentDelete { segment_id: id },
-        )
-        .await,
+        cleared,
         PreWriteHook::Segment,
         "delete",
         id,
@@ -1328,6 +1345,13 @@ pub async fn delete_segment<C: Connection + Clone>(
         after,
     )
     .await;
+    // D7 (REVOCATION — security critical): as any deleted resource, the node no
+    // longer inherits from its site. Flush the tenant.
+    authz
+        .get_ref()
+        .as_ref()
+        .invalidate_tenant(principal.tenant_id)
+        .await?;
     Ok(HttpResponse::NoContent().finish())
 }
 

@@ -20,6 +20,7 @@
 //! `/api/v1/groups/*` regardless.
 
 use actix_web::{HttpRequest, HttpResponse, web};
+use axiam_core::error::AxiamError;
 use axiam_core::models::group::{CreateGroup, Group, UpdateGroup};
 use axiam_core::repository::{GroupRepository, Pagination};
 use serde::{Deserialize, Serialize};
@@ -358,20 +359,32 @@ pub async fn replace<C: Connection + Clone>(
     let requested_ids: std::collections::HashSet<Uuid> =
         req.members.iter().map(|m| m.value).collect();
 
-    for to_add in requested_ids.difference(&current_member_ids) {
-        state
-            .group_repo
-            .add_member(user.tenant_id(), *to_add, id)
-            .await?;
-        flush_member(&authz, user.tenant_id(), *to_add).await?;
+    let written = async {
+        for to_add in requested_ids.difference(&current_member_ids) {
+            state
+                .group_repo
+                .add_member(user.tenant_id(), *to_add, id)
+                .await?;
+        }
+        for to_remove in current_member_ids.difference(&requested_ids) {
+            state
+                .group_repo
+                .remove_member(user.tenant_id(), *to_remove, id)
+                .await?;
+        }
+        Ok::<(), AxiamError>(())
     }
-    for to_remove in current_member_ids.difference(&requested_ids) {
-        state
-            .group_repo
-            .remove_member(user.tenant_id(), *to_remove, id)
-            .await?;
-        flush_member(&authz, user.tenant_id(), *to_remove).await?;
-    }
+    .await;
+    // D7 (REVOCATION): the tenant and not the members above, on every `PUT`.
+    // One whose broadcast was not confirmed is retried, and the retry finds
+    // them gone and cannot name them (S2 review N1). Before a failed write is
+    // answered, too: the ones ahead of it landed.
+    authz
+        .get_ref()
+        .as_ref()
+        .invalidate_tenant(user.tenant_id())
+        .await?;
+    written?;
 
     let members = scim_members(&state, user.tenant_id(), id).await?;
     Ok(HttpResponse::Ok().json(ScimGroup::build(&updated, members, &http_req)))
@@ -452,13 +465,23 @@ pub async fn patch<C: Connection + Clone>(
                         },
                     )
                     .await?;
-                for member in existing.items {
-                    state
-                        .group_repo
-                        .remove_member(user.tenant_id(), member.id, id)
-                        .await?;
-                    flush_member(&authz, user.tenant_id(), member.id).await?;
+                let written = async {
+                    for member in existing.items {
+                        state
+                            .group_repo
+                            .remove_member(user.tenant_id(), member.id, id)
+                            .await?;
+                    }
+                    Ok::<(), AxiamError>(())
                 }
+                .await;
+                // The tenant, for the reason `replace` gives.
+                authz
+                    .get_ref()
+                    .as_ref()
+                    .invalidate_tenant(user.tenant_id())
+                    .await?;
+                written?;
             }
         }
     }

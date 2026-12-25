@@ -765,7 +765,19 @@ pub async fn delete<C: Connection + Clone>(
         }
         Ok::<u64, AxiamApiError>(certificates_revoked)
     })
-    .await?;
+    .await;
+
+    // D7 (REVOCATION — security critical): the subject no longer exists, so every
+    // cached `Allow` naming it is now a decision about a deleted principal. Flush
+    // this subject before returning; without it the deleted user's cached allows
+    // survive until the TTL expires. A deletion that failed part-way flushes too:
+    // the memberships and roles may have gone before the step that failed.
+    let flushed = authz
+        .get_ref()
+        .as_ref()
+        .invalidate_subject(user.tenant_id, target_id)
+        .await;
+    let certificates_revoked = certificates_revoked?;
 
     // One row for the certificates the deletion revoked (#533). They are on
     // their issuers' lists already; a `vault_pki` issuer's list in Vault is
@@ -782,15 +794,7 @@ pub async fn delete<C: Connection + Clone>(
     )
     .await;
 
-    // D7 (REVOCATION — security critical): the subject no longer exists, so every
-    // cached `Allow` naming it is now a decision about a deleted principal. Flush
-    // this subject before returning; without it the deleted user's cached allows
-    // survive until the TTL expires.
-    authz
-        .get_ref()
-        .as_ref()
-        .invalidate_subject(user.tenant_id, target_id)
-        .await?;
+    flushed?;
 
     // CQ-B22: dispatch the domain event to subscribed webhooks (best-effort).
     state

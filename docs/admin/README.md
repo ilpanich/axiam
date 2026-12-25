@@ -754,9 +754,9 @@ directly into the mutation handlers:
 
 | Mutation | Invalidation |
 | --- | --- |
-| Unassign role from user; remove user from group | Targeted — that one subject |
+| Unassign role from user; remove user from group; delete user or service account | Targeted — that one subject |
 | Assign role to user; add user to group (widening) | Targeted — that one subject |
-| Unassign role from group; revoke grant from role; delete/update role or permission; assign role to group or grant to role; create/update/delete resource; rename/delete scope; delete group | Per-tenant flush (affected-subject set not known without a query) |
+| Unassign role from group; revoke grant from role; delete/update role or permission; assign role to group or grant to role; create/update/delete resource; rename/delete scope; delete group; delete network segment; update/delete UMA resource set; SCIM `PUT` of a group and SCIM `PATCH` removing all its members | Per-tenant flush (affected-subject set not known without a query) |
 
 A per-tenant flush is the conservative fallback for coarse mutations; it can
 never leave a stale allow. **The security guarantee is: on the replica that

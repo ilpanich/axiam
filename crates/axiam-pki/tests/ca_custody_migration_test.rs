@@ -27,6 +27,7 @@ use axiam_pki::{
     VaultPkiConfig, VaultPkiIssuer, VaultPkiLocator,
 };
 use serde_json::json;
+use support::VaultServer;
 use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
 use uuid::Uuid;
@@ -125,7 +126,7 @@ async fn mount_vault_accepts_writes(server: &MockServer, pem_readback: &str) {
 
 #[tokio::test]
 async fn migrating_a_database_ca_into_vault_moves_the_key_and_re_keys_the_row() {
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     mount_vault_accepts_writes(&server, "unused").await;
     Mock::given(method("DELETE"))
         .respond_with(ResponseTemplate::new(204))
@@ -198,7 +199,7 @@ async fn a_release_failure_still_completes_the_migration() {
     // the operation and leave the row pointing at a custodian that no longer
     // has it. Migrating Vault -> database with Vault's DELETE refusing is the
     // way to drive that arm: the database store's own delete cannot fail.
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     let db = setup_db().await;
     let org = Uuid::new_v4();
 
@@ -296,20 +297,22 @@ async fn migrating_an_imported_trust_anchor_is_refused() {
     // An imported trust anchor is a certificate AXIAM holds no private key
     // for. There is nothing to move, and the message has to say so — an
     // operator reading "migration failed" would reasonably retry it.
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     mount_vault_accepts_writes(&server, "unused").await;
     let db = setup_db().await;
     let org = Uuid::new_v4();
 
-    let repo = SurrealCaCertificateRepository::new(db.clone());
     let generated = service(&db, custodians(None, CaKeyCustody::Database))
         .generate(new_ca(org))
         .await
         .unwrap()
         .certificate;
-    repo.update_key_custody(org, generated.id, CaKeyCustody::External, None, None)
-        .await
-        .expect("re-mark the row as an imported anchor");
+    // Re-mark the row as an imported anchor.
+    run(
+        &db,
+        "UPDATE ca_certificate SET key_custody = 'external', encrypted_private_key = NONE",
+    )
+    .await;
 
     let err = service(&db, custodians(Some(&server), CaKeyCustody::Vault))
         .migrate_key_custody(org, generated.id)
@@ -341,8 +344,8 @@ async fn migrating_an_unknown_ca_is_not_found() {
 // ---------------------------------------------------------------------------
 
 /// Vault writes and deletes accepted, and a database-custody CA to move.
-async fn database_ca_and_vault() -> (MockServer, Surreal<TestDb>, Uuid, Uuid) {
-    let server = MockServer::start().await;
+async fn database_ca_and_vault() -> (VaultServer, Surreal<TestDb>, Uuid, Uuid) {
+    let server = VaultServer::start().await;
     mount_vault_accepts_writes(&server, "unused").await;
     Mock::given(method("DELETE"))
         .respond_with(ResponseTemplate::new(204))
@@ -409,7 +412,7 @@ async fn migrating_an_expired_ca_is_refused() {
 /// update must lose, and the copy already written to the target is released.
 #[tokio::test]
 async fn a_ca_revoked_while_its_key_is_being_copied_is_not_moved() {
-    let server = MockServer::start().await;
+    let server = VaultServer::start().await;
     Mock::given(method("POST"))
         .and(path_regex(r"^/v1/secret/data/.*"))
         .respond_with(
@@ -474,11 +477,13 @@ struct PkiEngine {
     /// Refuse `keys/import` and reading a key, as a policy written before
     /// AXIAM named its keys does.
     old_policy: bool,
+    /// How much longer the answer that names a new issuer takes.
+    slower_by: std::time::Duration,
 }
 
 impl PkiEngine {
-    async fn start(&self) -> MockServer {
-        let server = MockServer::start().await;
+    async fn start(&self) -> VaultServer {
+        let server = VaultServer::start().await;
         Mock::given(any())
             .respond_with(self.clone())
             .mount(&server)
@@ -538,7 +543,7 @@ impl Respond for PkiEngine {
                 // Long enough for a test to act between the import and the
                 // row's update.
                 data(json!({ "imported_issuers": [id], "mapping": { &id: key_id } }))
-                    .set_delay(std::time::Duration::from_millis(500))
+                    .set_delay(std::time::Duration::from_millis(500) + self.slower_by)
             }
             ("GET", ("key", id)) => match self
                 .keys
@@ -604,14 +609,24 @@ async fn run(db: &Surreal<TestDb>, statement: &str) {
     db.query(statement).await.unwrap().check().unwrap();
 }
 
-/// Every update of a CA row fails with `message` until the event is removed.
+/// Every update that moves a CA's key fails with `message` until the event is
+/// removed.
 async fn refuse_updates(db: &Surreal<TestDb>, message: &str) {
     run(
         db,
         &format!(
             "DEFINE EVENT refuse ON TABLE ca_certificate WHEN $event = 'UPDATE' \
+             AND $before.key_custody != $after.key_custody \
              THEN {{ THROW '{message}' }}"
         ),
+    )
+    .await;
+}
+
+async fn expire_the_lease(db: &Surreal<TestDb>) {
+    run(
+        db,
+        "UPDATE ca_certificate SET custody_lease_expires_at = time::now() - 1s",
     )
     .await;
 }
@@ -700,10 +715,15 @@ async fn an_issuer_the_row_names_is_not_released() {
             root: None,
         })
         .unwrap();
-        SurrealCaCertificateRepository::new(db.clone())
-            .update_key_custody(org, id, CaKeyCustody::VaultPki, Some(locator), None)
-            .await
-            .unwrap();
+        db.query(
+            "UPDATE ca_certificate SET key_custody = 'vault_pki', key_locator = $locator, \
+             encrypted_private_key = NONE",
+        )
+        .bind(("locator", locator))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
         refuse_updates(&db, "connection reset").await;
     })
     .await;
@@ -727,6 +747,17 @@ async fn a_migration_that_stopped_after_the_import_can_be_run_again() {
             }
         } => {}
     }
+
+    // The one that was cut off still has its lease.
+    let refused = to_vault
+        .migrate_key_custody(org, id)
+        .await
+        .expect_err("the lease has not expired");
+    assert!(
+        matches!(&refused, AxiamError::Conflict { reason } if reason.contains("under way")),
+        "{refused:?}"
+    );
+    expire_the_lease(&db).await;
 
     let migrated = to_vault
         .migrate_key_custody(org, id)
@@ -788,4 +819,108 @@ async fn a_policy_without_the_key_paths_still_migrates() {
         .await
         .unwrap();
     assert_eq!(migrated.key_custody, CaKeyCustody::VaultPki);
+}
+
+/// S2 review B, answer 5. Two migrations of one CA, interleaved: the second
+/// imports the issuer the first one made, its row write fails, and it cleans
+/// up before the first one writes the row. The CA must still have a key.
+#[tokio::test]
+async fn two_interleaved_migrations_never_lose_the_key() {
+    let (db, org, id) = database_ca().await;
+    let engine = PkiEngine {
+        slower_by: std::time::Duration::from_secs(3),
+        ..Default::default()
+    };
+    let (server_a, server_b) = (engine.start().await, engine.start().await);
+    let (node_a, node_b) = (to_vault_pki(&db, &server_a), to_vault_pki(&db, &server_b));
+    let (first, second) = tokio::join!(node_a.migrate_key_custody(org, id), async {
+        while engine.live_issuers() == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        refuse_updates(&db, "disk full").await;
+        let second = node_b.migrate_key_custody(org, id).await;
+        run(&db, "REMOVE EVENT refuse ON TABLE ca_certificate").await;
+        second
+    });
+    second.expect_err("the second migration did not move the key");
+    assert_key_is_held(&db, &engine, org, id).await;
+    assert_eq!(first.unwrap().key_custody, CaKeyCustody::VaultPki);
+}
+
+/// A migration was held up for so long that its lease ran out and another one
+/// took over. It can record nothing any more, and it leaves the issuer alone:
+/// the other one may be about to record it.
+#[tokio::test]
+async fn a_migration_that_lost_its_lease_records_and_deletes_nothing() {
+    let (db, org, id) = database_ca().await;
+    let engine = PkiEngine::default();
+    let refused = migrate_while(&db, &engine, (org, id), async {
+        run(
+            &db,
+            "UPDATE ca_certificate SET custody_lease_holder = 'another', \
+             custody_lease_expires_at = time::now() + 10m",
+        )
+        .await;
+    })
+    .await
+    .expect_err("another migration has the lease");
+    assert!(
+        matches!(&refused, AxiamError::Conflict { reason } if reason.contains("took over")),
+        "{refused:?}"
+    );
+    assert_eq!(engine.live_issuers(), 1);
+    let row = SurrealCaCertificateRepository::new(db.clone())
+        .get_by_id(org, id)
+        .await
+        .unwrap();
+    assert_eq!(row.key_custody, CaKeyCustody::Database);
+    assert!(row.encrypted_private_key.is_some());
+
+    // The lease was not this one's to give back.
+    migrate_while(&db, &engine, (org, id), async {})
+        .await
+        .expect_err("another migration has the lease");
+}
+
+/// A migration that ended gives its lease back, whether it moved the key or not.
+#[tokio::test]
+async fn a_failed_migration_can_be_run_again_at_once() {
+    let (db, org, id) = database_ca().await;
+    let engine = PkiEngine::default();
+    migrate_while(&db, &engine, (org, id), async {
+        refuse_updates(&db, "disk full").await;
+    })
+    .await
+    .expect_err("the row could not be written");
+    run(&db, "REMOVE EVENT refuse ON TABLE ca_certificate").await;
+    let migrated = migrate_while(&db, &engine, (org, id), async {})
+        .await
+        .expect("no lease is left behind");
+    assert_eq!(migrated.key_custody, CaKeyCustody::VaultPki);
+    assert_key_is_held(&db, &engine, org, id).await;
+}
+
+/// The custodian the row names holds the key: the sealed copy in the row, or a
+/// live issuer.
+async fn assert_key_is_held(db: &Surreal<TestDb>, engine: &PkiEngine, org: Uuid, id: Uuid) {
+    let row = SurrealCaCertificateRepository::new(db.clone())
+        .get_by_id(org, id)
+        .await
+        .unwrap();
+    match row.key_custody {
+        CaKeyCustody::Database => assert!(row.encrypted_private_key.is_some()),
+        CaKeyCustody::VaultPki => {
+            let locator = VaultPkiLocator::parse(row.key_locator.as_deref().unwrap()).unwrap();
+            assert!(
+                engine
+                    .issuers
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(held, ..)| *held == locator.issuing.issuer),
+                "the row names an issuer that was deleted, and the source copy is gone"
+            );
+        }
+        other => panic!("{other}"),
+    }
 }

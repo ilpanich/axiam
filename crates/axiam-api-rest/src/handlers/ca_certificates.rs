@@ -665,7 +665,8 @@ pub struct MigrateCustodyResponse {
         (status = 403, description = "Different organization"),
         (status = 404, description = "CA certificate not found"),
         (status = 409, description = "`conflict`: the CA is revoked, expired or not yet \
-                                      valid; nothing was moved"),
+                                      valid, or another migration of its key is under way; \
+                                      nothing was moved"),
     ),
     security(("bearer" = []))
 )]

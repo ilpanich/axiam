@@ -3,8 +3,8 @@
 use axiam_core::ca_keys::CaKeyCustody;
 use axiam_core::error::AxiamResult;
 use axiam_core::models::certificate::{
-    CaCertificate, CaVaultForwardCandidate, CertificateStatus, KeyAlgorithm, RevocationStamp,
-    RevokedCertificate, StoreCaCertificate,
+    CaCertificate, CaKeyMove, CaVaultForwardCandidate, CertificateStatus, KeyAlgorithm,
+    RevocationStamp, RevokedCertificate, StoreCaCertificate,
 };
 use axiam_core::repository::{CaCertificateRepository, PaginatedResult, Pagination};
 use chrono::{DateTime, Utc};
@@ -664,13 +664,81 @@ impl<C: Connection> CaCertificateRepository for SurrealCaCertificateRepository<C
         Ok(row.into_entry(id)?)
     }
 
-    async fn update_key_custody(
+    async fn claim_custody_lease(
         &self,
         organization_id: Uuid,
         id: Uuid,
         custody: CaKeyCustody,
-        key_locator: Option<String>,
-        encrypted_private_key: Option<Vec<u8>>,
+        holder: Uuid,
+        ttl: std::time::Duration,
+    ) -> AxiamResult<Option<CaCertificate>> {
+        // One guarded statement, retried on a write conflict: of two claims the
+        // loser runs again and finds the winner's lease.
+        let rows = retry_on_write_conflict(|| async {
+            let mut result = self
+                .db
+                .current()
+                .query(
+                    "UPDATE type::record('ca_certificate', $id) SET \
+                     custody_lease_holder = $holder, \
+                     custody_lease_expires_at = time::now() + duration::from_secs($ttl) \
+                     WHERE organization_id = $org_id AND status = $active \
+                       AND key_custody = $custody \
+                       AND (custody_lease_holder = NONE OR custody_lease_holder = $holder \
+                            OR custody_lease_expires_at = NONE \
+                            OR custody_lease_expires_at <= time::now())",
+                )
+                .bind(("id", id.to_string()))
+                .bind(("org_id", organization_id.to_string()))
+                .bind(("active", status_str(&CertificateStatus::Active)))
+                .bind(("custody", custody.to_string()))
+                .bind(("holder", holder.to_string()))
+                .bind(("ttl", i64::try_from(ttl.as_secs()).unwrap_or(i64::MAX)))
+                .await?
+                .check()?;
+            result.take::<Vec<CaCertificateRow>>(0)
+        })
+        .await
+        .map_err(DbError::from)?;
+        Ok(rows
+            .into_iter()
+            .next()
+            .map(|row| row.into_entry(id))
+            .transpose()?)
+    }
+
+    async fn release_custody_lease(
+        &self,
+        organization_id: Uuid,
+        id: Uuid,
+        holder: Uuid,
+    ) -> AxiamResult<()> {
+        retry_on_write_conflict(|| async {
+            self.db
+                .current()
+                .query(
+                    "UPDATE type::record('ca_certificate', $id) SET \
+                     custody_lease_holder = NONE, custody_lease_expires_at = NONE \
+                     WHERE organization_id = $org_id AND custody_lease_holder = $holder \
+                     RETURN NONE",
+                )
+                .bind(("id", id.to_string()))
+                .bind(("org_id", organization_id.to_string()))
+                .bind(("holder", holder.to_string()))
+                .await?
+                .check()?;
+            Ok::<(), surrealdb::Error>(())
+        })
+        .await
+        .map_err(DbError::from)?;
+        Ok(())
+    }
+
+    async fn update_key_custody(
+        &self,
+        organization_id: Uuid,
+        id: Uuid,
+        key_move: CaKeyMove,
     ) -> AxiamResult<CaCertificate> {
         // Custody, locator and ciphertext move in ONE statement. Two would
         // leave a window in which the row names Vault *and* still holds the
@@ -690,16 +758,21 @@ impl<C: Connection> CaCertificateRepository for SurrealCaCertificateRepository<C
                      key_custody = $custody, \
                      key_locator = $key_locator, \
                      encrypted_private_key = $encrypted_private_key \
-                     WHERE organization_id = $org_id AND status = $active",
+                     WHERE organization_id = $org_id AND status = $active \
+                       AND key_custody = $from \
+                       AND custody_lease_holder = $lease",
                 )
                 .bind(("id", id.to_string()))
                 .bind(("org_id", organization_id.to_string()))
                 .bind(("active", status_str(&CertificateStatus::Active)))
-                .bind(("custody", custody.to_string()))
-                .bind(("key_locator", key_locator.clone()))
+                .bind(("from", key_move.from.to_string()))
+                .bind(("lease", key_move.lease.to_string()))
+                .bind(("custody", key_move.to.to_string()))
+                .bind(("key_locator", key_move.key_locator.clone()))
                 .bind((
                     "encrypted_private_key",
-                    encrypted_private_key
+                    key_move
+                        .encrypted_private_key
                         .clone()
                         .map(surrealdb_types::Bytes::from),
                 ))
@@ -710,10 +783,15 @@ impl<C: Connection> CaCertificateRepository for SurrealCaCertificateRepository<C
         .await
         .map_err(DbError::from)?;
         let Some(row) = rows.into_iter().next() else {
-            // Nothing matched: either no such CA, or it is no longer active.
-            self.get_by_id(organization_id, id).await?;
+            // Nothing matched: no such CA, or one of the three conditions.
+            let row = self.get_by_id(organization_id, id).await?;
+            let reason = if row.status == CertificateStatus::Active {
+                "another migration of this CA's key took over, so this one recorded nothing"
+            } else {
+                "the CA is no longer active, so its key was not moved"
+            };
             return Err(axiam_core::error::AxiamError::Conflict {
-                reason: "the CA is no longer active, so its key was not moved".into(),
+                reason: reason.into(),
             });
         };
 

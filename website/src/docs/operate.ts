@@ -840,7 +840,7 @@ export const OPERATE_PAGES: DocPage[] = [
       },
       {
         type: "p",
-        text: "An existing key can be moved between custodians with `migrate-custody` **without re-issuing anything beneath it**. The migration copies the key to the new custodian, records the change, and only then releases it from the old one — an order that can never leave a CA without its key, in either direction.",
+        text: "An existing key can be moved between custodians with `migrate-custody` **without re-issuing anything beneath it**. The migration copies the key to the new custodian, records the change, and only then releases it from the old one — an order that can never leave a CA without its key, in either direction. One migration per CA runs at a time; a second one is answered `409`.",
       },
       {
         type: "note",

@@ -6403,10 +6403,10 @@ UPDATE user SET federation_provisioned_at = created_at
 ";
 
 // -----------------------------------------------------------------------
-// Schema v133 — H-009: the login hop's first leg
+// Schema v133 — H-009: the login hop's first leg; the lease of a custody move
 // -----------------------------------------------------------------------
 //
-// Additive DDL only: one new table, nothing backfilled. A return leg that was
+// Additive DDL only: one new table and optional fields, nothing backfilled. A return leg that was
 // under way when the server was upgraded has no row and is answered
 // `login_required` once.
 //
@@ -6414,6 +6414,9 @@ UPDATE user SET federation_provisioned_at = created_at
 // demands an interaction, while the browser is on the sign-in page; see
 // `axiam_core::models::login_hop`. Digests only. Rows go with their tenant
 // (`SurrealTenantRepository::delete`) and are swept when expired.
+//
+// **`ca_certificate.custody_lease_*`**: which migration is moving the CA's key
+// to another custodian, and until when it may. Absent when none is.
 const SCHEMA_V133: &str = "\
 DEFINE TABLE IF NOT EXISTS oauth2_login_hop SCHEMAFULL;
 DEFINE FIELD IF NOT EXISTS tenant_id ON TABLE oauth2_login_hop TYPE string;
@@ -6432,13 +6435,16 @@ DEFINE INDEX IF NOT EXISTS idx_oauth2_login_hop_handle ON TABLE oauth2_login_hop
     COLUMNS handle_hash UNIQUE;
 DEFINE INDEX IF NOT EXISTS idx_oauth2_login_hop_expires ON TABLE oauth2_login_hop
     COLUMNS expires_at;
+DEFINE FIELD IF NOT EXISTS custody_lease_holder ON TABLE ca_certificate TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS custody_lease_expires_at ON TABLE ca_certificate
+    TYPE option<datetime>;
 ";
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// H-009 — v133 adds one table and touches nothing else.
+    /// H-009 — v133 adds one table and optional fields, and touches nothing else.
     #[test]
     fn v133_is_additive() {
         assert!(is_additive(SCHEMA_V133));

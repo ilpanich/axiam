@@ -12551,7 +12551,7 @@ by §2.
   `status: "Anonymized"` and applies nothing: a service account is deleted with
   `service_accounts.delete`.
 - **(f) Certificate authorities.** `ca_certificates.migrate_custody` answers `409` unless the CA is
-  active and within its validity. The signing-CA routes, and the organization routes that name a
+  active and within its validity, and while another migration of the same CA is under way. The signing-CA routes, and the organization routes that name a
   tenant in their path, answer `404` for a tenant of another organization.
 - **(g) CSR subjects.** `certificates.sign_csr` and `ca_certificates.sign_signing_ca_csr` answer `400` for a common
   name that contains `=` and for an RSA key below 4096 bits. Every operation that issues a certificate

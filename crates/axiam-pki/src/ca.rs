@@ -1,12 +1,12 @@
 //! CA certificate generation and management service.
 
 use axiam_core::ca_keys::{
-    CaGenerationRequest, CaKeyCustody, CaKeyRef, IntermediateCaRequest, IntermediateSigningRequest,
-    IntermediateSpec, StoredCaKey,
+    CaGenerationRequest, CaKeyCustody, CaKeyRef, CaKeyStore, IntermediateCaRequest,
+    IntermediateSigningRequest, IntermediateSpec, StoredCaKey,
 };
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::certificate::{
-    CaCertificate, CertificateStatus, CreateCaCertificate, CreateIntermediateCa,
+    CaCertificate, CaKeyMove, CertificateStatus, CreateCaCertificate, CreateIntermediateCa,
     GeneratedCaCertificate, ImportCaCertificate, KeyAlgorithm, SignIntermediateCsr,
     StoreCaCertificate,
 };
@@ -43,6 +43,13 @@ pub use crate::config::PkiConfig;
 /// certificate lifetimes. Values above this are rejected to prevent
 /// chrono/time overflow and to enforce security best practice.
 pub const MAX_CA_VALIDITY_DAYS: u32 = 7300;
+
+/// How long one custody migration keeps every other one off the same CA.
+///
+/// Longer than the custodians' own timeouts allow a migration to take (at most
+/// five calls of 60 seconds each into Vault's PKI engine). It ends earlier when
+/// the migration ends; only a migration that was cut off leaves it to expire.
+const CUSTODY_LEASE: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// Service for CA certificate operations.
 #[derive(Clone)]
@@ -890,6 +897,10 @@ impl<R: CaCertificateRepository> CaService<R> {
     ///    ciphertext cleared in the same statement.
     /// 4. Best-effort release from the old custodian.
     ///
+    /// All of it under a lease on the CA ([`CUSTODY_LEASE`]), so that two
+    /// migrations never work on the same copy: a key is deleted at a custodian
+    /// only by the migration that holds the lease at that moment.
+    ///
     /// A failure at step 1 or 2 leaves the CA exactly as it was: the row still
     /// names the old custodian, which still holds the key, and issuance is
     /// unaffected. A failure at step 3 releases the copy made at step 2, unless
@@ -905,12 +916,13 @@ impl<R: CaCertificateRepository> CaService<R> {
     /// overwrites. In Vault's PKI engine it is a **live issuer**: whoever may
     /// call the mount can sign with it, until the migration is run again, which
     /// finds and records it ([`crate::VaultPkiCaKeyStore`]), or an operator
-    /// deletes it.
+    /// deletes it. The lease of the migration that stopped runs out first.
     ///
     /// # Errors
     ///
     /// - The CA is revoked, expired or not yet valid (`Conflict`), including a
     ///   revocation that arrives while the key is being copied.
+    /// - Another migration of this CA is under way (`Conflict`).
     /// - No custodian configured, or the CA is already under the configured one.
     /// - The CA is under `external` custody: AXIAM holds no key to move.
     /// - The CA is under a custodian that will not hand its key over
@@ -965,7 +977,86 @@ impl<R: CaCertificateRepository> CaService<R> {
             });
         }
 
-        let key_ref = Self::key_ref(&certificate);
+        let lease = Uuid::new_v4();
+        let Some(certificate) = self
+            .repo
+            .claim_custody_lease(
+                organization_id,
+                id,
+                certificate.key_custody,
+                lease,
+                CUSTODY_LEASE,
+            )
+            .await?
+        else {
+            let row = self.repo.get_by_id(organization_id, id).await?;
+            let reason = if row.status != CertificateStatus::Active {
+                "only an active, currently valid CA can have its key moved".into()
+            } else if row.key_custody != certificate.key_custody {
+                format!(
+                    "this CA's key was moved to the `{}` custodian meanwhile",
+                    row.key_custody
+                )
+            } else {
+                "another migration of this CA's key is under way, or was cut off less than ten \
+                 minutes ago"
+                    .into()
+            };
+            return Err(AxiamError::Conflict { reason });
+        };
+
+        let moved = self.move_key(&certificate, source, target, lease).await;
+        if let Err(error) = self
+            .repo
+            .release_custody_lease(organization_id, id, lease)
+            .await
+        {
+            tracing::warn!(
+                %error,
+                %organization_id,
+                ca_id = %id,
+                "the lease of a custody migration could not be given back; the next migration \
+                 of this CA is refused until it expires"
+            );
+        }
+        moved
+    }
+
+    /// Whether the copy of this CA's key that its row (which names `custody`)
+    /// does not name may be deleted: `lease` is extended, so that no other
+    /// migration can be using it, or the CA is gone or no longer active, so
+    /// that none can start or be recorded. `false` when that cannot be told.
+    async fn may_delete_copy(
+        &self,
+        organization_id: Uuid,
+        id: Uuid,
+        custody: CaKeyCustody,
+        lease: Uuid,
+    ) -> bool {
+        match self
+            .repo
+            .claim_custody_lease(organization_id, id, custody, lease, CUSTODY_LEASE)
+            .await
+        {
+            Ok(Some(_)) => true,
+            Ok(None) => match self.repo.get_by_id(organization_id, id).await {
+                Ok(row) => row.status != CertificateStatus::Active,
+                Err(e) => matches!(e, AxiamError::NotFound { .. }),
+            },
+            Err(_) => false,
+        }
+    }
+
+    /// The four steps of [`Self::migrate_key_custody`], under `lease`.
+    async fn move_key(
+        &self,
+        certificate: &CaCertificate,
+        source: &dyn CaKeyStore,
+        target: &dyn CaKeyStore,
+        lease: Uuid,
+    ) -> AxiamResult<CaCertificate> {
+        let (organization_id, id) = (certificate.organization_id, certificate.id);
+        let key_ref = Self::key_ref(certificate);
         let private_key_pem = source
             .load(&key_ref, certificate.encrypted_private_key.as_deref())
             .await?;
@@ -993,9 +1084,13 @@ impl<R: CaCertificateRepository> CaService<R> {
             .update_key_custody(
                 organization_id,
                 id,
-                target.custody(),
-                locator.clone(),
-                ciphertext,
+                CaKeyMove {
+                    from: certificate.key_custody,
+                    to: target.custody(),
+                    lease,
+                    key_locator: locator.clone(),
+                    encrypted_private_key: ciphertext,
+                },
             )
             .await
         {
@@ -1014,6 +1109,21 @@ impl<R: CaCertificateRepository> CaService<R> {
                             return Err(e);
                         }
                         row
+                    }
+                    Ok(_) | Err(AxiamError::NotFound { .. })
+                        if !self
+                            .may_delete_copy(organization_id, id, certificate.key_custody, lease)
+                            .await =>
+                    {
+                        tracing::warn!(
+                            %organization_id,
+                            ca_id = %id,
+                            custody = %target.custody(),
+                            locator = locator.as_deref().unwrap_or_default(),
+                            "custody migration failed after another one took over; the copy at \
+                             the new custodian was kept, because that one may be using it"
+                        );
+                        return Err(e);
                     }
                     Ok(_) | Err(AxiamError::NotFound { .. }) => {
                         let target_ref = CaKeyRef {
@@ -1053,7 +1163,17 @@ impl<R: CaCertificateRepository> CaService<R> {
             }
         };
 
-        if let Err(e) = source.delete(&key_ref).await {
+        let released = if self
+            .may_delete_copy(organization_id, id, updated.key_custody, lease)
+            .await
+        {
+            source.delete(&key_ref).await
+        } else {
+            Err(AxiamError::Conflict {
+                reason: "the migration's lease could not be kept".into(),
+            })
+        };
+        if let Err(e) = released {
             tracing::warn!(
                 error = %e,
                 %organization_id,

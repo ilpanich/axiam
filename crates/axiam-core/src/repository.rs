@@ -3920,18 +3920,43 @@ pub trait CaCertificateRepository: Send + Sync {
         enabled: bool,
     ) -> impl Future<Output = AxiamResult<CaCertificate>> + Send;
 
+    /// Take, or extend, the lease under which a CA's key is moved to another
+    /// custodian. One migration at a time: two of them work on the same copy at
+    /// the target, and the one that fails would delete the other's.
+    ///
+    /// Answers the row as it is under the lease, or `None` when it was not
+    /// taken: the CA does not exist, is not active, is not at `custody`, or
+    /// another holder's lease has not expired. The database's clock decides.
+    fn claim_custody_lease(
+        &self,
+        organization_id: Uuid,
+        id: Uuid,
+        custody: crate::ca_keys::CaKeyCustody,
+        holder: Uuid,
+        ttl: std::time::Duration,
+    ) -> impl Future<Output = AxiamResult<Option<CaCertificate>>> + Send;
+
+    /// Give a lease back. Nothing happens when `holder` does not have it.
+    fn release_custody_lease(
+        &self,
+        organization_id: Uuid,
+        id: Uuid,
+        holder: Uuid,
+    ) -> impl Future<Output = AxiamResult<()>> + Send;
+
     /// Record that a CA's signing key now lives with a different custodian.
     ///
     /// Writes only while the CA is still active, so a revocation that raced the
-    /// move wins: a `Conflict` means nothing was written (H-055).
+    /// move wins, and only while the row names `from` and `lease` holds the
+    /// lease: a `Conflict` means nothing was written (H-055).
     ///
     /// The row is the authority on where a key is: the signing path asks the
     /// record, not the environment, which is what lets a deployment that adopts
     /// Vault keep issuing from the CAs it already had. Moving a key is therefore
     /// two acts — copy the material, then update this — and this is the second.
     ///
-    /// `encrypted_private_key` is set to exactly what is passed, and the two
-    /// arguments are how a custodian says where the key went: a referencing
+    /// `encrypted_private_key` is set to exactly what is passed, and it and
+    /// `key_locator` are how a custodian says where the key went: a referencing
     /// custodian (Vault) supplies `key_locator` and no ciphertext, an inlining
     /// one (database) supplies ciphertext and no locator.
     ///
@@ -3949,9 +3974,7 @@ pub trait CaCertificateRepository: Send + Sync {
         &self,
         organization_id: Uuid,
         id: Uuid,
-        custody: crate::ca_keys::CaKeyCustody,
-        key_locator: Option<String>,
-        encrypted_private_key: Option<Vec<u8>>,
+        key_move: crate::models::certificate::CaKeyMove,
     ) -> impl Future<Output = AxiamResult<CaCertificate>> + Send;
 
     /// Every active CA flagged as an mTLS trust anchor, across all organizations.

@@ -408,7 +408,11 @@ exactly as it was and issuance is unaffected, and releases the copy again; a
 failure of the final delete leaves the key at the old custodian, where it has to
 be deleted by hand. If AXIAM itself stops half-way, the copy stays at the new
 custodian with no record naming it, and in the PKI engine that copy is a live
-issuer: **run the move again**, which finds it and completes. The row's own
+issuer: **run the move again**, which finds it and completes. That is possible
+ten minutes after the first move started: one move at a time holds a lease on
+the CA, and a second one is answered `409` until the first has ended or its
+lease has run out. Nodes still on a version before the lease do not respect it,
+so move no key during a rolling upgrade. The row's own
 ciphertext is cleared in the same statement that records the new custodian — a key in Vault *and* still sealed in
 its row has not been moved, it has been duplicated.
 

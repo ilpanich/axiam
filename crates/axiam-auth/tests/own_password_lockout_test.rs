@@ -136,21 +136,27 @@ impl Fx {
         self.users.get_by_id(self.tenant_id, user.id).await.unwrap()
     }
 
-    async fn guess(&self, name: &str) -> String {
-        let answer: AxiamResult<_> = self
-            .svc
+    async fn login(&self, name: &str, password: String) -> AxiamResult<()> {
+        self.svc
             .login(LoginInput {
                 tenant_id: self.tenant_id,
                 org_id: self.org_id,
                 username_or_email: name.into(),
-                password: other_password(),
+                password,
                 ip_address: None,
                 user_agent: None,
                 mfa_policy: None,
                 lockout_policy: None,
             })
-            .await;
-        format!("{:?}", answer.map(|_| ()).unwrap_err())
+            .await
+            .map(|_| ())
+    }
+
+    async fn guess(&self, name: &str) -> String {
+        format!(
+            "{:?}",
+            self.login(name, other_password()).await.unwrap_err()
+        )
     }
 
     /// The end of a browser sign-in through a provider: no AXIAM credential.
@@ -283,4 +289,41 @@ async fn a_lockout_that_starts_during_a_provider_sign_in_ends_it() {
     let row = fx.read(&user).await;
     assert_eq!(row.failed_login_attempts, THRESHOLD);
     assert_eq!(row.locked_until, Some(until));
+}
+
+/// S2 review N3: an account marked as having no password of its own can hold
+/// one all the same (a password from before the credential epoch existed).
+/// Once that password has signed in, or passed a step-up, wrong guesses count.
+/// A provider sign-in proves no password and leaves the mark.
+#[tokio::test]
+async fn a_marked_account_whose_password_is_right_is_counted_from_then_on() {
+    let fx = Fx::new().await;
+    for path in ["login", "step_up"] {
+        let user = fx.user(path, true).await;
+        fx.provider_session(&user).await.unwrap();
+        for _ in 0..THRESHOLD + 1 {
+            fx.guess(path).await;
+        }
+        assert!(
+            fx.read(&user).await.locked_until.is_none(),
+            "{path}: marked"
+        );
+
+        if path == "login" {
+            fx.login(path, test_password()).await.expect("signs in");
+        } else {
+            fx.svc
+                .verify_current_password(fx.tenant_id, user.id, &test_password(), None)
+                .await
+                .expect("the password is right");
+        }
+        assert_eq!(fx.read(&user).await.failed_login_attempts, 0, "{path}");
+        for _ in 0..THRESHOLD {
+            fx.guess(path).await;
+        }
+        assert!(
+            fx.read(&user).await.locked_until.is_some(),
+            "{path}: an own password is protected"
+        );
+    }
 }

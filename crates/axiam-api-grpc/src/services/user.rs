@@ -622,6 +622,12 @@ impl<U: UserRepository + 'static> UserService for UserServiceImpl<U> {
                 .await;
                 return Ok(invalid);
             }
+            if user.credential_changed_at.is_none() {
+                self.user_repo
+                    .note_own_password(claims_tenant_id, user.id)
+                    .await
+                    .map_err(|e| Status::internal(e.to_string()))?;
+            }
             self.audit_credential_check(
                 claims_tenant_id,
                 caller_id,

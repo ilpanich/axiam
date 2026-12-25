@@ -691,12 +691,13 @@ async fn grpc_validate_credentials_does_not_lock_an_account_without_a_password()
     .await;
     let token = mint_m2m_token(tenant_id, sa_id, &auth_config);
     let user_repo = SurrealUserRepository::new(db.clone());
+    let own_password = Uuid::new_v4().to_string();
     let federated = user_repo
         .create(CreateUser {
             tenant_id,
             username: "federated".into(),
             email: "federated@example.com".into(),
-            password: Uuid::new_v4().to_string(),
+            password: own_password.clone(),
             metadata: None,
         })
         .await
@@ -771,6 +772,27 @@ async fn grpc_validate_credentials_does_not_lock_an_account_without_a_password()
     let row = user_repo.get_by_id(tenant_id, federated.id).await.unwrap();
     assert!(row.locked_until.is_none());
     assert_eq!(row.failed_login_attempts, 0);
+
+    // S2 review N3: the right password shows that it has one after all, and
+    // wrong ones count from then on.
+    let mut ask = async |password: String| {
+        client
+            .validate_credentials(ValidateCredentialsRequest {
+                tenant_id: tenant_id.to_string(),
+                username_or_email: "federated".into(),
+                password,
+            })
+            .await
+            .expect("the call succeeds")
+            .into_inner()
+            .valid
+    };
+    assert!(ask(own_password).await);
+    for _ in 0..auth_config.max_failed_login_attempts {
+        assert!(!ask("definitely-wrong-password".into()).await);
+    }
+    let row = user_repo.get_by_id(tenant_id, federated.id).await.unwrap();
+    assert!(axiam_auth::lockout::is_locked_out(&row));
 }
 
 // ---------------------------------------------------------------------------

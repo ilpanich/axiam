@@ -1030,6 +1030,11 @@ impl<
         {
             return Err(AuthError::InvalidCredentials.into());
         }
+        // A changed credential already says the account has one; the read is
+        // spared.
+        if user.credential_changed_at.is_none() {
+            self.user_repo.note_own_password(tenant_id, user.id).await?;
+        }
 
         // 5c. X1 `login.post_auth` — after the credentials verify, before any
         //     session or challenge is issued.
@@ -2448,6 +2453,9 @@ impl<
             self.record_failed_login(tenant_id, &user, lockout_policy)
                 .await?;
             return Err(AuthError::InvalidCredentials.into());
+        }
+        if user.credential_changed_at.is_none() {
+            self.user_repo.note_own_password(tenant_id, user_id).await?;
         }
         Ok(())
     }

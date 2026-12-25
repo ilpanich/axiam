@@ -60,7 +60,9 @@ Only an account with a password of its own can come under a failed-login lockout
 An account that a provider sign-in created, or SCIM without a `password`, has none
 until one is set for it: wrong passwords for it are refused with the usual answer
 but not counted, so nobody who knows its address can lock it. Failures and locks
-that a version up to 1.7.1 counted for such an account are disregarded. For a
+that a version up to 1.7.1 counted for such an account are disregarded. A password
+that verifies settles it the other way: an account an upgrade took for one without
+a password counts wrong passwords again from its first sign-in with its own. For a
 linked account that does have a password, a successful sign-in through a provider
 resets the failure counter, as a successful password sign-in does.
 

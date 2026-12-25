@@ -1603,6 +1603,36 @@ async fn n5_abandoned_login_starts_accrue_toward_lockout() {
     );
 }
 
+/// S2 review N3: an account marked as having no password of its own that signs
+/// in with one, over OPAQUE as over the password endpoint, is counted from then
+/// on.
+#[actix_web::test]
+async fn an_opaque_sign_in_ends_the_no_own_password_mark() {
+    let (db, org_id, tenant_id, user_id, app) = enrolled_app!("n3-marked");
+    set_lockout_threshold(&db, org_id, 3).await;
+    db.query(
+        "UPDATE type::record('user', $id) SET federation_provisioned_at = time::now(), \
+         credential_changed_at = NONE",
+    )
+    .bind(("id", user_id.to_string()))
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+    let guess = async |from: u32| {
+        for n in from..from + 4 {
+            guess_at_start(&app, org_id, tenant_id, USERNAME, wrong_password(), peer(n)).await;
+        }
+        axiam_auth::lockout::is_locked_out(&load_user(&db, tenant_id, user_id).await)
+    };
+    assert!(!guess(0).await, "marked: not counted");
+
+    let (_, _, status, _, _) =
+        opaque_login(&app, org_id, tenant_id, USERNAME, new_password()).await;
+    assert_eq!(status, 200);
+    assert!(guess(10).await, "counted since the password signed in");
+}
+
 /// The report's second half: a locked account must not be served the record
 /// that lets the right password be recognised, and what it is served must look
 /// like what an unknown name is served (RFC 9807 §10.9).

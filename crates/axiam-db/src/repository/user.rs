@@ -307,7 +307,8 @@ const HAS_OPEN_LOCK_REPORT: &str = "array::len((SELECT VALUE meta::id(id) \
 
 /// Whether a `user` row is an account without a password of its own (S2-R1): a
 /// federated sign-in created it (schema v128) and no credential was set since
-/// (v117). Its hash is of a random value nobody holds, so a wrong password says
+/// (v117), nor has a password of it ever verified (`note_own_password` clears
+/// the marker). Its hash is of a random value nobody holds, so a wrong password says
 /// nothing about it. A directory account's password is its directory's and is
 /// guessed there, so it is not one of these. The same rule as
 /// `is_federated_only` of the account-link handlers, and as [`lockout_state`].
@@ -1601,6 +1602,37 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
             .into());
         }
         Ok(())
+    }
+
+    async fn note_own_password(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<()> {
+        let _forget = RecordCaches::user_write(self.record_caches.as_deref(), tenant_id, user_id);
+        // The credential epoch is not stamped instead of clearing the marker:
+        // the password did not change, and a new epoch would end every session
+        // and refresh token issued before.
+        let query = format!(
+            "UPDATE type::record('user', $id) SET \
+             federation_provisioned_at = NONE, \
+             failed_login_attempts = 0, \
+             last_failed_login_at = NONE, \
+             locked_until = NONE, \
+             updated_at = time::now() \
+             WHERE tenant_id = $tenant_id AND {NO_OWN_PASSWORD} RETURN NONE"
+        );
+        let (id, tenant) = (user_id.to_string(), tenant_id.to_string());
+        crate::helpers::retry_on_write_conflict(|| async {
+            self.db
+                .current()
+                .query(&query)
+                .bind(("id", id.clone()))
+                .bind(("tenant_id", tenant.clone()))
+                .await
+                .map_err(DbError::from)?
+                .check()
+                .map_err(|e| classify_write_error(e.to_string(), "user"))
+                .map(|_| ())
+        })
+        .await
+        .map_err(Into::into)
     }
 
     async fn create_directory_account(&self, input: CreateDirectoryAccount) -> AxiamResult<User> {

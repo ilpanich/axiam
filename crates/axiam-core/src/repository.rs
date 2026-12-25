@@ -778,7 +778,8 @@ pub trait UserRepository: Send + Sync {
     /// only here, by the provisioning paths, and no REST, SCIM or gRPC request
     /// chooses it — unlike `metadata.provisioned_by`, which the account's owner
     /// can rewrite. "Federated-only" is the marker with no credential change
-    /// since (`credential_changed_at` unset). The default implementation
+    /// since (`credential_changed_at` unset); a password that verifies removes
+    /// it ([`note_own_password`](Self::note_own_password)). The default implementation
     /// refuses, so a test double that never provisions needs nothing new; the
     /// provisioning path logs a refusal and continues.
     fn mark_federation_provisioned(
@@ -791,6 +792,23 @@ pub trait UserRepository: Send + Sync {
                 "this user repository does not record federation provisioning".into(),
             ))
         }
+    }
+
+    /// Record that a password of `user_id` has just verified. An account
+    /// marked as having none of its own
+    /// ([`mark_federation_provisioned`](Self::mark_federation_provisioned),
+    /// or the backfill of schema v132) has shown that it does: the marker goes,
+    /// with whatever was counted while it stood, so wrong passwords count
+    /// against the account from here on (S2 review N3). Any other account is
+    /// left alone.
+    ///
+    /// Not for a sign-in through a provider, which proves no password.
+    fn note_own_password(
+        &self,
+        _tenant_id: Uuid,
+        _user_id: Uuid,
+    ) -> impl Future<Output = AxiamResult<()>> + Send {
+        async { Ok(()) }
     }
 
     /// Create a directory account in **one write** (G-3, T23.3.3): `Active`,

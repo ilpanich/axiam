@@ -1633,12 +1633,16 @@ async fn resolve_sensitive_scopes<C: Connection + Clone>(
 ///
 /// # Both reads fail closed, in the recoverable direction
 ///
-/// A client read that fails reports `NotApplicable` — there is no client, so
-/// the authorization is about to fail anyway inside the service, with the
-/// error that names the real problem rather than a consent question about a
-/// client that does not exist. A consent read that fails reports the consent
-/// as **missing**, which asks again rather than proceeding: the same direction
-/// `resolve_sensitive_scopes` takes, for the same reason.
+/// A client that **does not exist** reports `NotApplicable`: the authorization
+/// is about to fail anyway inside the service, with the error that names the
+/// real problem rather than a consent question about nobody. Any other failure
+/// of either read says nothing about the client or the user's answer, and
+/// reports the consent as **missing**, which asks rather than proceeding: the
+/// same direction `resolve_sensitive_scopes` takes, for the same reason. The
+/// service's own read may succeed a moment later, so `NotApplicable` there
+/// would have skipped the question for a client that needs it. An
+/// administrator's client can thus be sent to the consent page while the
+/// database fails; its next request is answered as usual.
 async fn resolve_external_consent<C: Connection + Clone>(
     state: &AppState<C>,
     tenant_id: Uuid,
@@ -1651,15 +1655,25 @@ async fn resolve_external_consent<C: Connection + Clone>(
     let managed_by = match state.client_managed_by_cache.get(tenant_id, client_id) {
         Some(managed_by) => managed_by,
         None => {
-            let Ok(client) = axiam_core::repository::OAuth2ClientRepository::get_by_client_id(
+            let client = match axiam_core::repository::OAuth2ClientRepository::get_by_client_id(
                 &state.oauth2_client_repo,
                 tenant_id,
                 client_id,
             )
             .await
-            else {
+            {
+                Ok(client) => client,
                 // Not cached: a missing client is never remembered.
-                return Requested::NotApplicable;
+                Err(AxiamError::NotFound { .. }) => return Requested::NotApplicable,
+                Err(e) => {
+                    tracing::error!(
+                        error = %e,
+                        %tenant_id,
+                        "could not read the OAuth2 client; treating the authorization as \
+                         unconsented, which asks rather than proceeding"
+                    );
+                    return Requested::ConsentMissing;
+                }
             };
             state
                 .client_managed_by_cache
@@ -7683,6 +7697,42 @@ mod request_object_tests {
         for e in [by_value, by_reference] {
             assert_ne!(e.error_code(), "invalid_request");
         }
+    }
+}
+
+#[cfg(test)]
+mod external_consent_tests {
+    use axiam_oauth2::external_consent::Requested;
+    use surrealdb::Surreal;
+    use surrealdb::engine::local::Mem;
+
+    use super::*;
+
+    /// S2 review N6: only the answer "there is no such client" ends the
+    /// question. A read that failed says nothing about the client, so it must
+    /// not let one that registered itself past the consent it needs.
+    #[actix_web::test]
+    async fn a_client_read_that_fails_asks_for_consent() {
+        let ask = async |db: Surreal<surrealdb::engine::local::Db>| {
+            let state = AppState::for_test(db, AuthConfig::default());
+            resolve_external_consent(
+                &state,
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                "oa_client",
+                Some("openid"),
+            )
+            .await
+        };
+
+        // No namespace is selected: every query fails.
+        let broken = Surreal::new::<Mem>(()).await.unwrap();
+        assert_eq!(ask(broken).await, Requested::ConsentMissing);
+
+        let db = Surreal::new::<Mem>(()).await.unwrap();
+        db.use_ns("test").use_db("test").await.unwrap();
+        axiam_db::run_migrations(&db).await.unwrap();
+        assert_eq!(ask(db).await, Requested::NotApplicable);
     }
 }
 

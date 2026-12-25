@@ -37,6 +37,7 @@ fn hop(tenant_id: Uuid, handle_hash: &str, ttl_secs: i64) -> NewLoginHop {
     NewLoginHop {
         tenant_id,
         client_id: "oa_test".into(),
+        request_digest: digest(),
         reauthenticate: true,
         handle_hash: handle_hash.to_owned(),
         binding_hash: digest(),
@@ -59,6 +60,7 @@ async fn a_record_round_trips_and_is_consumed_once() {
         .unwrap()
         .expect("the pending row");
     assert_eq!(got.client_id, "oa_test");
+    assert!(got.request_digest == input.request_digest);
     assert!(got.reauthenticate);
     assert!(got.binding_hash == input.binding_hash);
     // Stored at full precision: the comparison with `authenticated_at` relies

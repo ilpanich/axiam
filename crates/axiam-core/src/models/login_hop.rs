@@ -6,8 +6,8 @@
 //! marker the browser comes back with is a query parameter anybody can write,
 //! so it proves nothing about a sign-in. This record does: it is written when
 //! the browser is sent away, and the return leg is admitted only when it names
-//! a live record of its own and the session authenticated after
-//! [`LoginHop::created_at`].
+//! a live record of its own, carries the request the record was written for, and
+//! the session authenticated after [`LoginHop::created_at`].
 //!
 //! The shape is [`crate::models::saml_authn_request`]'s. A row is not a
 //! credential: it names a tenant and a client and an instant. Only SHA-256
@@ -30,6 +30,11 @@ pub struct NewLoginHop {
     pub tenant_id: Uuid,
     /// The `client_id` of the authorization request.
     pub client_id: String,
+    /// SHA-256 (hex) of the authorization request the browser was sent away
+    /// with: its query string, without AXIAM's own markers. The return leg must
+    /// carry the same one, so a record serves one request and not another of
+    /// the same client.
+    pub request_digest: String,
     /// Whether the sign-in page was told to authenticate the user afresh.
     /// `false` only for a question (`prompt=consent`, `prompt=select_account`)
     /// put to a browser that held no session: any sign-in answers that one,
@@ -50,6 +55,8 @@ pub struct NewLoginHop {
 pub struct LoginHop {
     /// See [`NewLoginHop::client_id`].
     pub client_id: String,
+    /// See [`NewLoginHop::request_digest`].
+    pub request_digest: String,
     /// See [`NewLoginHop::reauthenticate`].
     pub reauthenticate: bool,
     /// See [`NewLoginHop::binding_hash`].

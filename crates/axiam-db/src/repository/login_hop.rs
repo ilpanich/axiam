@@ -21,6 +21,7 @@ use crate::helpers::{classify_replay_write_error, cleanup_expired_rows, is_trans
 #[derive(Debug, SurrealValue)]
 struct LoginHopRow {
     client_id: String,
+    request_digest: String,
     reauthenticate: bool,
     binding_hash: String,
     created_at: DateTime<Utc>,
@@ -30,6 +31,7 @@ impl From<LoginHopRow> for LoginHop {
     fn from(row: LoginHopRow) -> Self {
         Self {
             client_id: row.client_id,
+            request_digest: row.request_digest,
             reauthenticate: row.reauthenticate,
             binding_hash: row.binding_hash,
             created_at: row.created_at,
@@ -67,6 +69,7 @@ impl<C: Connection> LoginHopRepository for SurrealLoginHopRepository<C> {
                 "CREATE type::record('oauth2_login_hop', $id) SET \
                  tenant_id = $tenant_id, \
                  client_id = $client_id, \
+                 request_digest = $request_digest, \
                  reauthenticate = $reauthenticate, \
                  handle_hash = $handle_hash, \
                  binding_hash = $binding_hash, \
@@ -78,6 +81,7 @@ impl<C: Connection> LoginHopRepository for SurrealLoginHopRepository<C> {
             .bind(("id", new_id().to_string()))
             .bind(("tenant_id", input.tenant_id.to_string()))
             .bind(("client_id", input.client_id))
+            .bind(("request_digest", input.request_digest))
             .bind(("reauthenticate", input.reauthenticate))
             .bind(("handle_hash", input.handle_hash))
             .bind(("binding_hash", input.binding_hash))
@@ -100,7 +104,7 @@ impl<C: Connection> LoginHopRepository for SurrealLoginHopRepository<C> {
             .db
             .current()
             .query(
-                "SELECT client_id, reauthenticate, binding_hash, created_at \
+                "SELECT client_id, request_digest, reauthenticate, binding_hash, created_at \
                  FROM oauth2_login_hop \
                  WHERE tenant_id = $tenant_id AND handle_hash = $hash \
                  AND status = 'pending' AND expires_at > time::now() LIMIT 1",

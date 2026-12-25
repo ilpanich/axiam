@@ -6421,6 +6421,8 @@ const SCHEMA_V133: &str = "\
 DEFINE TABLE IF NOT EXISTS oauth2_login_hop SCHEMAFULL;
 DEFINE FIELD IF NOT EXISTS tenant_id ON TABLE oauth2_login_hop TYPE string;
 DEFINE FIELD IF NOT EXISTS client_id ON TABLE oauth2_login_hop TYPE string;
+DEFINE FIELD IF NOT EXISTS request_digest ON TABLE oauth2_login_hop TYPE string
+    ASSERT string::len($value) = 64;
 DEFINE FIELD IF NOT EXISTS reauthenticate ON TABLE oauth2_login_hop TYPE bool;
 DEFINE FIELD IF NOT EXISTS handle_hash ON TABLE oauth2_login_hop TYPE string
     ASSERT string::len($value) = 64;

@@ -5,8 +5,8 @@
 //! sign-in page. Anybody can write it, so for a request that demands an
 //! interaction the marker's value is the handle of a record this module stored
 //! when it sent the browser away ([`axiam_core::models::login_hop`]).
-//! [`find`] reads that record for the browser, tenant and client it was
-//! written for, and `axiam_oauth2::honour` compares the session's
+//! [`find`] reads that record for the browser, tenant, client and request it
+//! was written for, and `axiam_oauth2::honour` compares the session's
 //! authentication with it. The pattern is the SAML IdP's
 //! (`crate::handlers::saml_idp`), and the primitives are the same ones.
 
@@ -16,6 +16,7 @@ use axiam_core::error::AxiamResult;
 use axiam_core::models::login_hop::{LOGIN_HOP_TTL_SECS, NewLoginHop};
 use axiam_core::repository::LoginHopRepository;
 use axiam_oauth2::honour::FirstLeg;
+use axiam_oauth2::login_hop::request_digest;
 use chrono::{Duration, Utc};
 use subtle::ConstantTimeEq;
 use surrealdb::Connection;
@@ -46,17 +47,12 @@ impl NewHop {
         &self.handle
     }
 
-    /// Store the first leg, and return the cookie that binds it to the
-    /// browser. `authorize_path` is the path the request arrived at and will
-    /// come back to; the cookie is sent nowhere else.
+    /// Store the first leg, and return the cookie that binds it to the browser.
     pub(crate) async fn store<C: Connection + Clone>(
         self,
         state: &AppState<C>,
-        tenant_id: Uuid,
-        client_id: &str,
-        authorize_path: &str,
-        reauthenticate: bool,
-    ) -> AxiamResult<Cookie<'static>> {
+        first: SentAway<'_>,
+    ) -> AxiamResult<Vec<Cookie<'static>>> {
         let handle_hash = sha256_hex(&self.handle);
         let binding = random_token();
         let created_at = Utc::now();
@@ -64,22 +60,37 @@ impl NewHop {
             .oauth2
             .login_hop_repo
             .create(NewLoginHop {
-                tenant_id,
-                client_id: client_id.to_owned(),
-                reauthenticate,
+                tenant_id: first.tenant_id,
+                client_id: first.client_id.to_owned(),
+                request_digest: request_digest(first.query),
+                reauthenticate: first.reauthenticate,
                 handle_hash: handle_hash.clone(),
                 binding_hash: sha256_hex(&binding),
                 created_at,
                 expires_at: created_at + Duration::seconds(LOGIN_HOP_TTL_SECS),
             })
             .await?;
-        Ok(binding_cookie(
+        Ok(vec![binding_cookie(
             &handle_hash,
             binding,
-            authorize_path,
+            first.authorize_path,
             LOGIN_HOP_TTL_SECS,
-        ))
+        )])
     }
+}
+
+/// The request a browser is sent away with.
+pub(crate) struct SentAway<'a> {
+    /// See [`NewLoginHop::tenant_id`].
+    pub(crate) tenant_id: Uuid,
+    /// See [`NewLoginHop::client_id`].
+    pub(crate) client_id: &'a str,
+    /// The path the request arrived at, and the binding cookie's.
+    pub(crate) authorize_path: &'a str,
+    /// The query in the `return_to`; markers in it do not matter.
+    pub(crate) query: &'a str,
+    /// See [`NewLoginHop::reauthenticate`].
+    pub(crate) reauthenticate: bool,
 }
 
 /// A live record that belongs to this request.
@@ -90,7 +101,8 @@ pub(crate) struct FoundHop {
 }
 
 /// The record `marker` names, when it is pending, unexpired and was written for
-/// this tenant, this client and this browser. A read: it spends nothing.
+/// this tenant, this client, this browser and this request, whose query as the
+/// client sent it is `query`. A read: it spends nothing.
 ///
 /// `None` for every other case, a failed read included: the return leg is then
 /// refused, never admitted.
@@ -99,6 +111,7 @@ pub(crate) async fn find<C: Connection + Clone>(
     req: &HttpRequest,
     tenant_id: Uuid,
     client_id: &str,
+    query: &str,
     marker: Option<&str>,
 ) -> Option<FoundHop> {
     let handle = marker.filter(|value| is_handle(value))?;
@@ -120,7 +133,9 @@ pub(crate) async fn find<C: Connection + Clone>(
         .as_bytes()
         .ct_eq(record.binding_hash.as_bytes())
         .into();
-    (same_browser && record.client_id == client_id).then_some(FoundHop {
+    let same_request =
+        record.client_id == client_id && record.request_digest == request_digest(query);
+    (same_browser && same_request).then_some(FoundHop {
         first_leg: FirstLeg {
             created_at: record.created_at,
             reauthenticate: record.reauthenticate,
@@ -145,10 +160,15 @@ impl FoundHop {
 
     /// The removal of the binding cookie, once the record is spent.
     pub(crate) fn clear_cookie(&self, authorize_path: &str) -> Cookie<'static> {
-        let mut cookie = binding_cookie(&self.handle_hash, String::new(), authorize_path, 0);
-        cookie.make_removal();
-        cookie
+        removal(binding_cookie_name(&self.handle_hash), authorize_path)
     }
+}
+
+/// The removal of the binding cookie called `name`.
+fn removal(name: String, authorize_path: &str) -> Cookie<'static> {
+    let mut cookie = named_cookie(name, String::new(), authorize_path, 0);
+    cookie.make_removal();
+    cookie
 }
 
 fn binding_cookie_name(handle_hash: &str) -> String {
@@ -163,7 +183,11 @@ fn binding_cookie(
     path: &str,
     max_age_secs: i64,
 ) -> Cookie<'static> {
-    Cookie::build((binding_cookie_name(handle_hash), value))
+    named_cookie(binding_cookie_name(handle_hash), value, path, max_age_secs)
+}
+
+fn named_cookie(name: String, value: String, path: &str, max_age_secs: i64) -> Cookie<'static> {
+    Cookie::build((name, value))
         .http_only(true)
         .secure(true)
         .same_site(SameSite::Lax)

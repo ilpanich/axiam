@@ -2793,3 +2793,34 @@ async fn h009_a_record_is_written_only_for_a_demanded_interaction() {
     assert_eq!(cookie.path(), Some("/oauth2/authorize"));
     assert!(cookie.to_string().contains("SameSite=Lax"), "{cookie}");
 }
+
+/// S2 review B, L1: a record serves the request it was written for. The
+/// binding cookie and the handle do not carry a sign-in over to a request with
+/// another parameter; the request they belong to still finishes.
+#[actix_rt::test]
+async fn h009_a_record_does_not_serve_a_changed_request() {
+    let w = HopWorld::new().await;
+    let app = test_app!(w.db, w.auth);
+    let (client_id, _) = create_client(&app, &w.admin(), honour_client()).await;
+    let old = w.session(3600).await;
+    let query = format!("{}&prompt=login", base_query(&client_id));
+    let leg = return_leg_of(&authorize(&app, &old, &query).await);
+    let fresh = w.session(0).await;
+
+    for (case, changed) in [
+        ("another state", leg.query.replace("w4-state", "other")),
+        (
+            "another scope",
+            leg.query.replace("scope=openid", "scope=openid+profile"),
+        ),
+        ("one more parameter", format!("{}&nonce=n", leg.query)),
+    ] {
+        assert_ne!(changed, leg.query, "{case}");
+        let changed = ReturnLeg {
+            query: changed,
+            cookie: leg.cookie.clone(),
+        };
+        assert_login_required(&come_back(&app, &fresh, &changed).await, case);
+    }
+    code_of(&come_back(&app, &fresh, &leg).await);
+}

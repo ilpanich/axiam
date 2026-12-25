@@ -364,8 +364,9 @@ response sets a cookie, `axiam_login_hop_` and sixteen hex digits (`HttpOnly`,
 `Secure`, `SameSite=Lax`, scoped to the authorization endpoint).
 
 The request gets a code when it comes back only if the record is still live, was
-written for the same tenant, client and browser, has not been used, and the
-session authenticated **after** it was written. For `prompt=consent` and
+written for the same tenant, client and browser, has not been used, the request
+is the one it was written for, with every parameter unchanged, and the session
+authenticated **after** it was written. For `prompt=consent` and
 `prompt=select_account` from a browser that held no session, any sign-in counts,
 also one through a provider that authenticated the user earlier. Anything else is
 answered `login_required` at the relying party. Two tabs have a record each.

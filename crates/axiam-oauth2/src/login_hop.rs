@@ -113,6 +113,8 @@
 
 use std::fmt;
 
+use sha2::{Digest, Sha256};
+
 /// The query parameter that marks an authorization request as the return leg
 /// of a login hop.
 ///
@@ -358,6 +360,21 @@ pub fn build_bound_return_to_at(authorize_path: &str, query: &str, handle: &str)
     let candidate = format!("{authorize_path}?{query}&{LOGIN_HOP_MARKER}={handle}");
     validate_return_to_at(&candidate, authorize_path).ok()?;
     Some(candidate)
+}
+
+/// SHA-256 (hex) of the authorization request in `query`: every parameter the
+/// client sent, decoded, in order, without AXIAM's own markers. The first leg
+/// stores it and the return leg must match it (H-009), whatever the browser did
+/// to the encoding on the way and whichever markers were added since.
+#[must_use]
+pub fn request_digest(query: &str) -> String {
+    let mut client_sent = url::form_urlencoded::Serializer::new(String::new());
+    client_sent.extend_pairs(
+        url::form_urlencoded::parse(query.as_bytes()).filter(|(name, _)| {
+            ![LOGIN_HOP_MARKER, CONSENT_HOP_MARKER, USER_DECLINED_MARKER].contains(&name.as_ref())
+        }),
+    );
+    hex::encode(Sha256::digest(client_sent.finish().as_bytes()))
 }
 
 /// The marker a **consent** hop carries (W7).
@@ -793,6 +810,28 @@ pub fn is_return_leg(marker: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_request_digest_reads_the_request_and_nothing_else() {
+        let first = request_digest("client_id=a&scope=openid%20email&state=s");
+        for same in [
+            "client_id=a&scope=openid+email&state=s",
+            "client_id=a&scope=openid%20email&state=s&axiam_login_hop=x",
+            "client_id=a&scope=openid%20email&state=s&axiam_login_hop=x&axiam_consent_hop=1\
+             &axiam_user_declined=1",
+        ] {
+            assert_eq!(request_digest(same), first, "{same}");
+        }
+        for other in [
+            "client_id=a&scope=openid%20email&state=t",
+            "client_id=a&scope=openid&state=s",
+            "client_id=a&scope=openid%20email&state=s&claims=%7B%7D",
+            "client_id=a&scope=openid%20email&state=s&state=s",
+            "client_id=a&scope=openid%20email%26state%3Ds",
+        ] {
+            assert_ne!(request_digest(other), first, "{other}");
+        }
+    }
 
     const GOOD: &str = "/oauth2/authorize?response_type=code&client_id=oa_1&\
                         redirect_uri=https%3A%2F%2Frp.example%2Fcb";

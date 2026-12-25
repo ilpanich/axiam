@@ -41,7 +41,7 @@ use axiam_db::{SurrealAuditLogRepository, SurrealTenantRepository};
 use crate::extractors::auth::{AuthenticatedUser, MaybeAuthenticatedUser};
 use crate::extractors::cert_auth::VerifiedClientCert;
 use crate::extractors::client_info::{client_ip, peer_ip};
-use crate::login_hop_record::NewHop;
+use crate::login_hop_record::{NewHop, SentAway};
 use crate::state::AppState;
 
 /// Cap for the caller-supplied `client_id` recorded in a failed-client-auth
@@ -1113,9 +1113,10 @@ async fn resolve_authorize_principal<C: Connection + Clone>(
                 .is_some_and(AuthnRequestParams::asks_for_interaction)
         };
     let hop = asks_for_interaction.then(NewHop::mint);
+    let client_query = client_query_of(http_req);
     let Some(return_to) = axiam_oauth2::login_hop::build_bound_return_to_at(
         &authorize_path,
-        &client_query_of(http_req),
+        &client_query,
         hop.as_ref().map_or("1", NewHop::handle),
     ) else {
         // Nothing safe to come back to. Answer as if the request had been
@@ -1194,18 +1195,21 @@ async fn resolve_authorize_principal<C: Connection + Clone>(
         axiam_oauth2::login_hop::build_login_redirect_for(&return_to, stale, None, &cosmetic);
 
     let binding = match hop {
-        None => None,
+        None => Vec::new(),
         Some(hop) => match hop
             .store(
                 state,
-                tenant_id,
-                &q.client_id,
-                &authorize_path,
-                stale || cosmetic.fresh_authentication,
+                SentAway {
+                    tenant_id,
+                    client_id: &q.client_id,
+                    authorize_path: &authorize_path,
+                    query: &client_query,
+                    reauthenticate: stale || cosmetic.fresh_authentication,
+                },
             )
             .await
         {
-            Ok(cookie) => Some(cookie),
+            Ok(cookies) => cookies,
             // Without the record the return leg would be refused after the
             // person typed a password. Say so now.
             Err(e) => {
@@ -1225,7 +1229,7 @@ async fn resolve_authorize_principal<C: Connection + Clone>(
         // cached, and it must not travel onward as a referrer.
         .append_header((actix_web::http::header::CACHE_CONTROL, "no-store"))
         .append_header(("Referrer-Policy", "no-referrer"));
-    if let Some(cookie) = binding {
+    for cookie in binding {
         builder.cookie_0_18(cookie);
     }
     if stale {
@@ -1806,6 +1810,7 @@ pub async fn authorize<C: Connection + Clone>(
         &http_req,
         user.tenant_id,
         &q.client_id,
+        &client_query_of(&http_req),
         q.login_hop.as_deref(),
     )
     .await;
@@ -2409,15 +2414,20 @@ pub async fn authorize<C: Connection + Clone>(
                 match hop
                     .store(
                         &state,
-                        user.tenant_id,
-                        &authorized_client_id,
-                        &authorize_path,
-                        true,
+                        SentAway {
+                            tenant_id: user.tenant_id,
+                            client_id: &authorized_client_id,
+                            authorize_path: &authorize_path,
+                            query: &client_query,
+                            reauthenticate: true,
+                        },
                     )
                     .await
                 {
-                    Ok(cookie) => {
-                        builder.cookie_0_18(cookie);
+                    Ok(cookies) => {
+                        for cookie in cookies {
+                            builder.cookie_0_18(cookie);
+                        }
                     }
                     Err(e) => {
                         tracing::error!(error = %e, "could not record a login hop");

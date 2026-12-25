@@ -369,7 +369,7 @@ impl StaleRefusal {
 /// # Errors
 ///
 /// Whatever `repository_write` returns; the flush's error once the write
-/// landed; `AxiamError::Internal` if the runtime cancels the task (it shuts
+/// landed, or answered that there was nothing left to do ([`CacheFlush::after`]); `AxiamError::Internal` if the runtime cancels the task (it shuts
 /// down). A panic in the task is resumed here.
 pub async fn write_and_record<C, T, W>(
     state: &AppState<C>,
@@ -399,16 +399,10 @@ where
                 }) {
                     refusal.append(&audit, &error).await;
                 }
-                return Err(error);
+                return flush.after(authz.as_ref(), tenant_id, Err(error)).await;
             }
         };
-        let flushed = match flush {
-            CacheFlush::None => Ok(()),
-            CacheFlush::Subject(subject_id) => {
-                authz.invalidate_subject(tenant_id, subject_id).await
-            }
-            CacheFlush::Tenant => authz.invalidate_tenant(tenant_id).await,
-        };
+        let flushed = flush.run(authz.as_ref(), tenant_id).await;
         match row {
             Ok(None) => {}
             Ok(Some(entry)) => {
@@ -515,6 +509,44 @@ pub enum CacheFlush {
     /// assignment, a role delete, a grant or a revoke): every decision of the
     /// tenant.
     Tenant,
+}
+
+impl CacheFlush {
+    /// Flush, here and on every replica.
+    async fn run(self, authz: &dyn AuthzChecker, tenant_id: uuid::Uuid) -> Result<(), AxiamError> {
+        match self {
+            Self::None => Ok(()),
+            Self::Subject(subject_id) => authz.invalidate_subject(tenant_id, subject_id).await,
+            Self::Tenant => authz.invalidate_tenant(tenant_id).await,
+        }
+    }
+
+    /// The answer of a write that flushes once it landed.
+    ///
+    /// A write whose broadcast could not be confirmed answers `503` and is
+    /// retried, and the retry finds its row gone (or, for an addition, there).
+    /// So `NotFound` and `AlreadyExists` flush too, before they are answered,
+    /// and an unconfirmed flush answers `503` again; without that the retry
+    /// would end the matter with a decision still cached on other replicas
+    /// (S2 review N1). Any other error wrote nothing and flushes nothing.
+    ///
+    /// # Errors
+    ///
+    /// The flush's error, else whatever `written` holds.
+    pub async fn after<T>(
+        self,
+        authz: &dyn AuthzChecker,
+        tenant_id: uuid::Uuid,
+        written: Result<T, AxiamError>,
+    ) -> Result<T, AxiamError> {
+        if matches!(
+            written,
+            Ok(_) | Err(AxiamError::NotFound { .. } | AxiamError::AlreadyExists { .. })
+        ) {
+            self.run(authz, tenant_id).await?;
+        }
+        written
+    }
 }
 
 /// The success row of a cleared write, built from the clearance alone

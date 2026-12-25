@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedPrincipal;
-use crate::network_gate;
+use crate::network_gate::{self, CacheFlush};
 use crate::state::AppState;
 use axiam_authz::network_gate::NetworkWrite;
 
@@ -248,16 +248,14 @@ pub async fn delete<C: Connection + Clone>(
         NetworkWrite::PermissionDelete { permission_id },
     )
     .await?;
-    state
+    let written = state
         .permission_repo
         .delete(principal.tenant_id, permission_id)
-        .await?;
+        .await;
     // D7 (REVOCATION — security critical): deleting a permission removes it
     // from every role/subject that was granted it. Flush the tenant.
-    authz
-        .get_ref()
-        .as_ref()
-        .invalidate_tenant(principal.tenant_id)
+    CacheFlush::Tenant
+        .after(authz.get_ref().as_ref(), principal.tenant_id, written)
         .await?;
     Ok(HttpResponse::NoContent().finish())
 }

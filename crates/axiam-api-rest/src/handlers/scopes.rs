@@ -11,6 +11,7 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedPrincipal;
+use crate::network_gate::CacheFlush;
 use crate::state::AppState;
 
 // -----------------------------------------------------------------------
@@ -34,14 +35,13 @@ async fn scope_of_path<C: Connection + Clone>(
     state: &AppState<C>,
     tenant_id: Uuid,
     path: &ScopePath,
-) -> Result<Scope, AxiamApiError> {
+) -> Result<Scope, AxiamError> {
     let scope = state.scope_repo.get_by_id(tenant_id, path.scope_id).await?;
     if scope.resource_id != path.resource_id {
         return Err(AxiamError::NotFound {
             entity: "Scope".into(),
             id: path.scope_id.to_string(),
-        }
-        .into());
+        });
     }
     Ok(scope)
 }
@@ -225,17 +225,19 @@ pub async fn delete<C: Connection + Clone>(
     RequirePermission::new("scopes:delete", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
-    scope_of_path(state.get_ref(), principal.tenant_id, &path).await?;
-    state
-        .scope_repo
-        .delete(principal.tenant_id, path.scope_id)
-        .await?;
+    let written = match scope_of_path(state.get_ref(), principal.tenant_id, &path).await {
+        Ok(_) => {
+            state
+                .scope_repo
+                .delete(principal.tenant_id, path.scope_id)
+                .await
+        }
+        Err(error) => Err(error),
+    };
     // D7 (REVOCATION — security critical): deleting a scope removes it from
     // grants that referenced it, narrowing scoped access — flush the tenant.
-    authz
-        .get_ref()
-        .as_ref()
-        .invalidate_tenant(principal.tenant_id)
+    CacheFlush::Tenant
+        .after(authz.get_ref().as_ref(), principal.tenant_id, written)
         .await?;
     Ok(HttpResponse::NoContent().finish())
 }

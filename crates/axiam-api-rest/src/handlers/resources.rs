@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedPrincipal;
-use crate::network_gate;
+use crate::network_gate::{self, CacheFlush};
 use crate::state::AppState;
 use axiam_authz::network_gate::NetworkWrite;
 
@@ -267,16 +267,14 @@ pub async fn delete<C: Connection + Clone>(
         NetworkWrite::ResourceDelete { resource_id },
     )
     .await?;
-    state
+    let written = state
         .resource_repo
         .delete(principal.tenant_id, resource_id)
-        .await?;
+        .await;
     // D7 (REVOCATION — security critical): deleting a resource removes it (and
     // its subtree scoping) from the hierarchy, narrowing access. Flush tenant.
-    authz
-        .get_ref()
-        .as_ref()
-        .invalidate_tenant(principal.tenant_id)
+    CacheFlush::Tenant
+        .after(authz.get_ref().as_ref(), principal.tenant_id, written)
         .await?;
     Ok(HttpResponse::NoContent().finish())
 }

@@ -28,6 +28,7 @@ use surrealdb::Connection;
 use uuid::Uuid;
 
 use axiam_api_rest::authz::AuthzData;
+use axiam_api_rest::network_gate::CacheFlush;
 use axiam_api_rest::state::AppState;
 
 use crate::auth::{ScimPrincipal, require_scim_provision};
@@ -423,11 +424,13 @@ pub async fn patch<C: Connection + Clone>(
     for action in &delta.member_actions {
         match action {
             MemberAction::Add(member_id) => {
-                state
+                let written = state
                     .group_repo
                     .add_member(user.tenant_id(), *member_id, id)
+                    .await;
+                CacheFlush::Subject(*member_id)
+                    .after(authz.get_ref().as_ref(), user.tenant_id(), written)
                     .await?;
-                flush_member(&authz, user.tenant_id(), *member_id).await?;
             }
             MemberAction::Remove(member_id) => {
                 state
@@ -480,14 +483,12 @@ pub async fn delete<C: Connection + Clone>(
     // SCIM-local copy of that check would have been the second of four: the
     // native `/api/v1/groups/{id}` handler needed the same fix, and the third
     // and fourth copies arrive with the next two resource types.
-    state.group_repo.delete(user.tenant_id(), id).await?;
+    let written = state.group_repo.delete(user.tenant_id(), id).await;
     // D7 (#798): deleting a group drops every member's inherited roles, and
     // the member set is gone with it, so the tenant is flushed, as the native
     // `DELETE /api/v1/groups/{id}` does.
-    authz
-        .get_ref()
-        .as_ref()
-        .invalidate_tenant(user.tenant_id())
+    CacheFlush::Tenant
+        .after(authz.get_ref().as_ref(), user.tenant_id(), written)
         .await?;
     Ok(HttpResponse::NoContent().finish())
 }

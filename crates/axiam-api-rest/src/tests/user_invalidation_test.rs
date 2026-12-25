@@ -82,7 +82,7 @@ async fn setup_db() -> Surreal<TestDb> {
     db
 }
 
-fn make_admin(tenant_id: Uuid) -> AuthenticatedUser {
+pub(super) fn make_admin(tenant_id: Uuid) -> AuthenticatedUser {
     let user_id = Uuid::new_v4();
     let session_id = Uuid::new_v4();
     AuthenticatedUser {

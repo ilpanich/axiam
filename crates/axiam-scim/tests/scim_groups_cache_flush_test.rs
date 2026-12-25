@@ -430,3 +430,36 @@ async fn a_scim_group_delete_is_not_served_from_the_cache() {
     assert_eq!(f.cache.tenant_len(f.tenant_id), 0);
     assert!(matches!(f.check(user).await, AccessDecision::Deny(_)));
 }
+
+/// S2 review N1: the row is written and the broadcast was not confirmed, so
+/// the provider retries. The retry of a delete finds no group and the retry of
+/// an addition finds the member there; both flush before they are refused.
+#[actix_rt::test]
+async fn a_retried_scim_group_write_flushes_before_it_is_refused() {
+    let f = Fixture::new().await;
+    let user = f.active_user().await;
+    let groups = SurrealGroupRepository::new(f.db.clone());
+    let allow = f.role(PermissionEffect::Allow).await;
+    let allowing = f.group(allow, &[user]).await;
+    let deny = f.role(PermissionEffect::Deny).await;
+    let denying = f.group(deny, &[]).await;
+
+    assert_eq!(f.check(user).await, AccessDecision::Allow);
+    groups.add_member(f.tenant_id, user, denying).await.unwrap();
+    let add = test::TestRequest::patch()
+        .uri(&format!("/scim/v2/Groups/{denying}"))
+        .set_json(patch_op(json!({
+            "op": "add",
+            "path": "members",
+            "value": [{ "value": user }]
+        })));
+    assert_eq!(f.scim(add).await, 409);
+    assert_eq!(f.cache.get(&f.request(user)), None, "the addition");
+
+    groups.delete(f.tenant_id, denying).await.unwrap();
+    assert_eq!(f.check(user).await, AccessDecision::Allow);
+    groups.delete(f.tenant_id, allowing).await.unwrap();
+    let delete = test::TestRequest::delete().uri(&format!("/scim/v2/Groups/{allowing}"));
+    assert_eq!(f.scim(delete).await, 404);
+    assert_eq!(f.cache.get(&f.request(user)), None, "the delete");
+}

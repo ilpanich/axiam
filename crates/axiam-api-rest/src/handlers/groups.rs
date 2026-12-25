@@ -12,6 +12,7 @@ use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedPrincipal;
 use crate::handlers::service_accounts::ServiceAccountResponse;
 use crate::handlers::users::UserResponse;
+use crate::network_gate::CacheFlush;
 use crate::state::AppState;
 
 // -----------------------------------------------------------------------
@@ -192,16 +193,14 @@ pub async fn delete<C: Connection + Clone>(
     RequirePermission::new("groups:delete", Uuid::nil())
         .check(&principal, authz.get_ref().as_ref())
         .await?;
-    state
+    let written = state
         .group_repo
         .delete(principal.tenant_id, path.into_inner())
-        .await?;
+        .await;
     // D7 (REVOCATION — security critical): deleting a group removes its
     // inherited roles from every member. Member set unknown here — flush tenant.
-    authz
-        .get_ref()
-        .as_ref()
-        .invalidate_tenant(principal.tenant_id)
+    CacheFlush::Tenant
+        .after(authz.get_ref().as_ref(), principal.tenant_id, written)
         .await?;
     Ok(HttpResponse::NoContent().finish())
 }
@@ -233,16 +232,14 @@ pub async fn add_member<C: Connection + Clone>(
         .check(&principal, authz.get_ref().as_ref())
         .await?;
     let new_member = body.user_id;
-    state
+    let written = state
         .group_repo
         .add_member(principal.tenant_id, body.user_id, path.into_inner())
-        .await?;
+        .await;
     // D7: adding a member widens that one subject's inherited access (safe
     // direction) — targeted flush so it takes effect immediately.
-    authz
-        .get_ref()
-        .as_ref()
-        .invalidate_subject(principal.tenant_id, new_member)
+    CacheFlush::Subject(new_member)
+        .after(authz.get_ref().as_ref(), principal.tenant_id, written)
         .await?;
     Ok(HttpResponse::NoContent().finish())
 }
@@ -351,16 +348,14 @@ pub async fn add_service_account_member<C: Connection + Clone>(
         .check(&principal, authz.get_ref().as_ref())
         .await?;
     let new_member = body.service_account_id;
-    state
+    let written = state
         .group_repo
         .add_service_account_member(principal.tenant_id, new_member, path.into_inner())
-        .await?;
+        .await;
     // D7: adding a member widens that one subject's inherited access (the safe
     // direction) — targeted flush so it takes effect immediately.
-    authz
-        .get_ref()
-        .as_ref()
-        .invalidate_subject(principal.tenant_id, new_member)
+    CacheFlush::Subject(new_member)
+        .after(authz.get_ref().as_ref(), principal.tenant_id, written)
         .await?;
     Ok(HttpResponse::NoContent().finish())
 }

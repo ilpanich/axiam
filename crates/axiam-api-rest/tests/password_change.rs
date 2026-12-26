@@ -123,6 +123,13 @@ async fn setup_db() -> (Surreal<TestDb>, Uuid, Uuid, Uuid) {
 
 macro_rules! test_app {
     ($db:expr, $auth:expr) => {
+        test_app!(
+            $db,
+            $auth,
+            web::Data::new(AppState::for_test($db.clone(), $auth.clone()))
+        )
+    };
+    ($db:expr, $auth:expr, $state:expr) => {
         test::init_service(
             App::new()
                 .app_data(web::Data::new($auth.clone()))
@@ -130,10 +137,7 @@ macro_rules! test_app {
                     Arc::new(SurrealSessionRepository::new($db.clone()))
                         as Arc<dyn axiam_api_rest::SessionValidator>,
                 ))
-                .app_data(web::Data::new(AppState::for_test(
-                    $db.clone(),
-                    $auth.clone(),
-                )))
+                .app_data($state.clone())
                 .app_data(web::Data::new(
                     Arc::new(AllowAllAuthzChecker) as Arc<dyn AuthzChecker>
                 ))
@@ -435,33 +439,38 @@ async fn wrong_current_passwords_lock_the_account() {
 
 /// H-003: guesses sent together all read the account before the first of them
 /// has locked it. The right one among them must not get through once the
-/// threshold is reached.
+/// threshold is reached. Here it is held between the read and the verify, by
+/// taking every hash permit, until the lock is stored.
 #[actix_rt::test]
 async fn a_lock_that_lands_while_the_password_is_verified_stops_the_change() {
     let (db, org_id, tenant_id, user_id) = setup_db().await;
-    set_threshold(&db, org_id, 1).await;
     let auth = test_auth_config();
-    let app = test_app!(db, auth);
+    let state = web::Data::new(AppState::for_test(db.clone(), auth.clone()));
+    let permits = Arc::clone(&state.crypto_semaphore);
+    let app = test_app!(db, auth, state);
     let session = login(&app, org_id, tenant_id, INITIAL_PASSWORD)
         .await
         .expect("login must succeed");
     let before = load_user(&db, tenant_id, user_id).await;
 
-    let guesses = (1..=8u8).map(|n| {
-        let (app, session) = (&app, &session);
-        async move { guess!(app, session, n, "WrongCurrentPw123") }
-    });
+    let all = u32::try_from(permits.available_permits()).unwrap();
+    let held = permits.acquire_many(all).await.unwrap();
     let right = async { guess!(&app, session, 9, INITIAL_PASSWORD) };
-    let (wrong, right) = futures::join!(futures::future::join_all(guesses), right);
-    assert!(wrong.iter().all(|status| *status == 401), "{wrong:?}");
+    let lock = async {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        SurrealUserRepository::new(db.clone())
+            .increment_failed_logins(tenant_id, user_id, 1, 300, 2.0, 3600)
+            .await
+            .unwrap();
+        drop(held);
+    };
+    let (right, ()) = futures::join!(right, lock);
+
+    assert_eq!(right, 401);
     let user = load_user(&db, tenant_id, user_id).await;
-    // Whichever came first: a change that went through did so before any lock.
-    match right {
-        204 => assert_ne!(user.password_hash, before.password_hash),
-        401 => assert_eq!(user.password_hash, before.password_hash),
-        other => panic!("unexpected answer {other}"),
-    }
-    assert!(user.failed_login_attempts >= 1);
+    assert_eq!(user.password_hash, before.password_hash);
+    assert!(axiam_auth::lockout::is_locked_out(&user));
+    assert_eq!(user.failed_login_attempts, 1);
 }
 
 /// S2-R1 holds here too: an account without a password of its own is refused,

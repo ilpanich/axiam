@@ -2426,7 +2426,8 @@ impl<
     ///   `None`), so a stolen session cannot guess the password without bound;
     /// * while the account is temporarily locked the password is not checked
     ///   at all, and the answer is the same refusal (after the same equalising
-    ///   verify), as a sign-in during the lockout is answered.
+    ///   verify), as a sign-in during the lockout is answered;
+    /// * a lock that lands while the password is being verified refuses it too.
     ///
     /// `Err(InvalidCredentials)` means "not re-verified": nothing may be
     /// changed.
@@ -2467,6 +2468,15 @@ impl<
         if !verdict.is_match() {
             self.record_failed_login(tenant_id, &user, lockout_policy)
                 .await?;
+            return Err(AuthError::InvalidCredentials.into());
+        }
+        // Asked again after the verify, as there: guesses sent together were
+        // all read before the first of them locked the account.
+        if !self
+            .user_repo
+            .admit_unless_locked(tenant_id, user_id, false)
+            .await?
+        {
             return Err(AuthError::InvalidCredentials.into());
         }
         if user.credential_changed_at.is_none() {

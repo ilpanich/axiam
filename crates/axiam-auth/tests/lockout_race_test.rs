@@ -12,6 +12,10 @@
 //! has read the account (all see `threshold − 1` and no lock), and holds the
 //! correct one's admission until every wrong one's increment has committed —
 //! the interleaving the audit describes, made certain rather than likely.
+//!
+//! The password change and the step-up check of a signed-in account answer the
+//! same guesses. For them a second wrapper locks the account right after the
+//! service has read it.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -20,14 +24,16 @@ use axiam_auth::config::AuthConfig;
 use axiam_auth::service::{AuthService, LoginInput, LoginResult};
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::organization::CreateOrganization;
+use axiam_core::models::settings::PasswordPolicy;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::{CreateUser, UpdateUser, User, UserStatus};
 use axiam_core::repository::{
     OrganizationRepository, PaginatedResult, Pagination, TenantRepository, UserRepository,
 };
 use axiam_db::repository::{
-    SurrealFederationLinkRepository, SurrealOrganizationRepository, SurrealRefreshTokenRepository,
-    SurrealSessionRepository, SurrealTenantRepository, SurrealUserRepository,
+    SurrealFederationLinkRepository, SurrealOrganizationRepository,
+    SurrealPasswordHistoryRepository, SurrealRefreshTokenRepository, SurrealSessionRepository,
+    SurrealTenantRepository, SurrealUserRepository,
 };
 use axiam_test_support::{other_password, test_password};
 use surrealdb::Surreal;
@@ -205,11 +211,11 @@ async fn account(w: &World, name: &str, failures: u32) -> Uuid {
     user.id
 }
 
-fn service(
+fn service<U: UserRepository + Clone>(
     w: &World,
-    users: Racing,
+    users: U,
 ) -> AuthService<
-    Racing,
+    U,
     SurrealSessionRepository<Db>,
     SurrealFederationLinkRepository<Db>,
     SurrealRefreshTokenRepository<Db>,
@@ -373,4 +379,108 @@ async fn an_expired_lock_admits_the_sign_in_and_is_cleared() {
         .unwrap();
     assert_eq!(after.failed_login_attempts, 0);
     assert!(after.locked_until.is_none());
+}
+
+/// Locks the account as soon as the service has read it: what a parallel wrong
+/// guess does that reaches the threshold while this one is being verified.
+#[derive(Clone)]
+struct LocksAfterRead(SurrealUserRepository<Db>);
+
+impl UserRepository for LocksAfterRead {
+    async fn create(&self, input: CreateUser) -> AxiamResult<User> {
+        self.0.create(input).await
+    }
+    async fn get_by_id(&self, t: Uuid, id: Uuid) -> AxiamResult<User> {
+        let user = self.0.get_by_id(t, id).await?;
+        self.0
+            .increment_failed_logins(t, id, 1, 300, 2.0, 3600)
+            .await?;
+        Ok(user)
+    }
+    async fn get_by_username(&self, t: Uuid, name: &str) -> AxiamResult<User> {
+        self.0.get_by_username(t, name).await
+    }
+    async fn get_by_email(&self, t: Uuid, email: &str) -> AxiamResult<User> {
+        self.0.get_by_email(t, email).await
+    }
+    async fn update(&self, t: Uuid, id: Uuid, input: UpdateUser) -> AxiamResult<User> {
+        self.0.update(t, id, input).await
+    }
+    async fn delete(&self, t: Uuid, id: Uuid) -> AxiamResult<()> {
+        self.0.delete(t, id).await
+    }
+    async fn update_totp_step(&self, t: Uuid, id: Uuid, step: u64) -> AxiamResult<bool> {
+        self.0.update_totp_step(t, id, step).await
+    }
+    async fn list(&self, t: Uuid, p: Pagination) -> AxiamResult<PaginatedResult<User>> {
+        self.0.list(t, p).await
+    }
+    async fn increment_failed_logins(
+        &self,
+        t: Uuid,
+        id: Uuid,
+        threshold: u32,
+        base: i64,
+        mult: f64,
+        max: i64,
+    ) -> AxiamResult<()> {
+        self.0
+            .increment_failed_logins(t, id, threshold, base, mult, max)
+            .await
+    }
+    async fn admit_unless_locked(&self, t: Uuid, id: Uuid, clear: bool) -> AxiamResult<bool> {
+        self.0.admit_unless_locked(t, id, clear).await
+    }
+    async fn anonymize_user(&self, t: Uuid, id: Uuid, hash: &str, p: &str) -> AxiamResult<()> {
+        self.0.anonymize_user(t, id, hash, p).await
+    }
+}
+
+/// H-003, SB-08: the right password among guesses sent together is refused once
+/// one of the others has locked the account, although it was read unlocked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lock_that_lands_after_the_read_stops_a_password_change_and_a_step_up() {
+    let w = world().await;
+    let users = SurrealUserRepository::new(w.db.clone());
+    let policy = PasswordPolicy {
+        min_length: 12,
+        require_uppercase: true,
+        require_lowercase: true,
+        require_digits: true,
+        require_symbols: false,
+        password_history_count: 0,
+        hibp_check_enabled: false,
+    };
+    for path in ["password change", "step-up"] {
+        let user_id = account(&w, &path.replace(' ', "-"), 0).await;
+        let before = users.get_by_id(w.tenant_id, user_id).await.unwrap();
+        let svc = service(&w, LocksAfterRead(users.clone()));
+        let refused = if path == "step-up" {
+            svc.verify_current_password(w.tenant_id, user_id, &test_password(), None)
+                .await
+        } else {
+            svc.change_password(
+                w.tenant_id,
+                user_id,
+                Uuid::new_v4(),
+                &test_password(),
+                "An0therStr0ngPassphrase",
+                &policy,
+                &SurrealPasswordHistoryRepository::new(w.db.clone()),
+                None,
+            )
+            .await
+        };
+        assert!(
+            matches!(refused, Err(AxiamError::AuthenticationFailed { .. })),
+            "{path}: {refused:?}"
+        );
+        let after = users.get_by_id(w.tenant_id, user_id).await.unwrap();
+        assert_eq!(after.password_hash, before.password_hash, "{path}");
+        assert!(axiam_auth::lockout::is_locked_out(&after), "{path}");
+        assert_eq!(
+            after.failed_login_attempts, 1,
+            "{path}: the right password is not counted as a wrong one"
+        );
+    }
 }

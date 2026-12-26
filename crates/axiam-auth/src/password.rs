@@ -395,6 +395,8 @@ pub async fn upgrade_after_sign_in<U: UserRepository>(
     verified_hash: &str,
 ) {
     let Ok(permit) = crypto_semaphore.try_acquire() else {
+        // Every attempt reaches this under load, so no account is named.
+        tracing::debug!("password hash upgrade skipped: every hash permit is in use");
         return;
     };
     let hashed = tokio::task::spawn_blocking(move || peppers.hash(&password)).await;

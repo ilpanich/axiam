@@ -2470,7 +2470,7 @@ have to be re-established — nothing is assumed across a boundary.
   never stored or logged.
 - **Login is enumeration-safe and brute-force-resistant**: an unknown user, a
   bad password and an account serving a lockout return the same uniform failure,
-  and each costs one Argon2id verify under the same bounded hash permit — against
+  and each costs one Argon2id verify (two while a previous pepper is configured) under the same bounded hash permit — against
   a dummy hash when there is no real one to check, never the locked account's own
   — so neither timing nor, under load, the `503` status distinguishes them, and
   gRPC `ValidateCredentials` equalises every refusal the same way; failed

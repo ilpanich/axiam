@@ -967,30 +967,52 @@ e-mail change and MFA or passkey changes check. Those follow the table.
 
 #### Procedure
 
-1. **Announce the new pepper** (more than one replica only). Leave
+1. **Announce the new pepper.** Skip this step only if the old process has
+   stopped before the new one starts: a rolling update runs both for a moment
+   even with one replica. Leave
    `AXIAM__AUTH__PEPPER` as it is, set `AXIAM__AUTH__PEPPER_PREVIOUS` to the
    **new** value and roll the fleet. Every replica can now read what the next
    step writes. Without this step, a replica that has not restarted yet refuses
    the right password of a user another replica has already rewritten, and
    counts it towards the account lockout.
 2. **Switch.** Set `AXIAM__AUTH__PEPPER` to the new value and
-   `AXIAM__AUTH__PEPPER_PREVIOUS` to the old one. Roll the fleet.
-3. **Wait** until enough accounts have signed in. Every stored password hash
-   begins with the version of its pepper, so SurrealDB can count them:
+   `AXIAM__AUTH__PEPPER_PREVIOUS` to the old one, **both in one write** (one
+   `vault kv patch` with both fields, one edit of the Secret). A replica that
+   starts between two writes does not know the old value: it refuses right
+   passwords and counts them towards the lockout. Roll the fleet.
+3. **Wait** until enough accounts have entered their password. Every stored
+   password hash begins with the version of its pepper, so SurrealDB can count
+   them:
 
    ```sql
    SELECT string::split(password_hash, '$')[0] AS version, count() AS accounts
-   FROM user WHERE password_hash != '' GROUP BY version;
+   FROM user WHERE password_hash != '' AND directory_external_id = NONE
+     AND (federation_provisioned_at = NONE OR credential_changed_at != NONE)
+   GROUP BY version;
    ```
 
-   The version of an account that has just signed in is the new one. An empty
-   version is a hash written by 1.7 or earlier, or without a pepper. Accounts
-   that come from a directory or an identity provider hold the hash of a random
-   value: they are counted, are never rewritten, and lose nothing.
-4. **Unset** `AXIAM__AUTH__PEPPER_PREVIOUS`. An account that did not sign in
-   since step 2 needs a new password, and such a client a new secret
-   ([below](#when-hashes-no-longer-verify)). Password-history entries under the
-   old pepper stop matching, so those passwords can be used again.
+   The version of an account that has just signed in with its password is the
+   new one. An empty version is a hash written by 1.7 or earlier, or without a
+   pepper. Accounts of a directory, and those an identity provider created and
+   that never set a password, are left out: their hash is of a random value and
+   needs no rewriting.
+
+   Go by the count, not by the time that has passed. A server that is busy
+   hashing leaves a rewrite for the next sign-in. And **signing in with OPAQUE,
+   a passkey or an identity provider rewrites nothing**, because the server does
+   not see the password: an account that also has a password stays under the old
+   version until its owner enters it, for a sign-in or to confirm another
+   change. Where OPAQUE is required that is nearly every account. The query
+   counts these accounts but cannot tell them from idle ones.
+4. **Unset** `AXIAM__AUTH__PEPPER_PREVIOUS`. The password of an account that
+   did not enter it since step 2 is refused from then on, and such a client
+   needs a new secret ([below](#when-hashes-no-longer-verify)). An owner who
+   uses OPAQUE, a passkey or a provider still signs in, but can no longer
+   confirm a change of password, e-mail, MFA or passkeys, and each attempt
+   counts towards the lockout, which stops OPAQUE sign-in as well. While the
+   count is high, leave the value set, or have those users set a new password
+   first. Password-history entries under the old pepper stop matching, so those
+   passwords can be used again.
 
 Both values can come from the secret provider instead: `auth_pepper` and
 `auth_pepper_previous` in Vault or as files (the `env` provider reads the latter

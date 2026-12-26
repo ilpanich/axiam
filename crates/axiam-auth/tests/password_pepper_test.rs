@@ -509,6 +509,63 @@ async fn an_upgrade_never_restores_a_password_that_was_replaced() {
     assert_eq!(w.alice().await.password_hash, replacement);
 }
 
+/// With no hash permit free the sign-in does not wait for the upgrade: the hash
+/// stays for the next one, and the log says so without naming the account.
+#[tokio::test]
+async fn an_upgrade_skipped_for_want_of_a_permit_is_logged() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let w = World::new().await;
+    w.store(LEGACY_OLD).await;
+    let log = Log::default();
+    let watching = tracing::subscriber::set_default(log.clone());
+    password::upgrade_after_sign_in(
+        &w.users,
+        &Semaphore::new(0),
+        Peppers::new(Some(NEW.into()), Some(OLD.into())),
+        w.tenant,
+        w.alice,
+        PASSWORD.into(),
+        LEGACY_OLD,
+    )
+    .await;
+    drop(watching);
+    assert_eq!(w.alice().await.password_hash, LEGACY_OLD);
+    let lines = log.0.lock().unwrap().clone();
+    let skipped: Vec<_> = lines.iter().filter(|l| l.contains("skipped")).collect();
+    assert_eq!(skipped.len(), 1, "{lines:?}");
+    for named in [w.alice, w.tenant] {
+        assert!(!skipped[0].contains(&named.to_string()), "{skipped:?}");
+    }
+}
+
+/// A subscriber that keeps the fields of every event, as text.
+#[derive(Clone, Default)]
+struct Log(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl tracing::Subscriber for Log {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Text(String);
+        impl tracing::field::Visit for Text {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0 += &format!("{field}={value:?} ");
+            }
+        }
+        let mut text = Text(String::new());
+        event.record(&mut text);
+        self.0.lock().unwrap().push(text.0);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
 /// While servers with both settings run together, each accepts what the other
 /// wrote: the rolling rotation of the deployment guide.
 #[tokio::test]
@@ -568,4 +625,23 @@ async fn the_query_of_the_deployment_guide_counts_hashes_by_pepper_version() {
         count().await,
         [serde_json::json!({ "version": version, "accounts": 1 })]
     );
+
+    // An account without a password of its own is not counted: nothing ever
+    // rewrites its hash. One that set a password later is.
+    for (marks, counted) in [
+        ("directory_external_id = 'entry-1'", false),
+        (
+            "directory_external_id = NONE, federation_provisioned_at = time::now(), \
+             credential_changed_at = NONE",
+            false,
+        ),
+        ("credential_changed_at = time::now()", true),
+    ] {
+        w.db.query(format!("UPDATE user SET {marks}"))
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        assert_eq!(count().await.len(), usize::from(counted), "{marks}");
+    }
 }

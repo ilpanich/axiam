@@ -48,10 +48,11 @@ from __future__ import annotations
 import argparse
 import sys
 
-# Not an Argon2id encoded hash: `$argon2id$...` is the only shape the verifier
-# accepts, so this fails to parse and every login against a bulk user is denied
-# before any password comparison happens. Written in full words so that anyone
-# who greps a datastore dump and finds it knows immediately what it is.
+# Not an Argon2id encoded hash: the verifier accepts only `$argon2id$...`, with
+# or without a `v2.<pepper version>` before it, so this fails to parse and every
+# login against a bulk user is denied before any password comparison happens.
+# Written in full words so that anyone who greps a datastore dump and finds it
+# knows immediately what it is.
 NON_AUTHENTICATABLE = "!axiam-bulk-seed-fixture-not-authenticatable!"
 
 # UUID namespaces per entity kind. Each is a syntactically valid UUIDv4

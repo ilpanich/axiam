@@ -394,7 +394,7 @@ struct RedemptionRow {
     already_verified: bool,
 }
 
-fn parse_status(s: &str) -> Result<UserStatus, DbError> {
+pub(crate) fn parse_status(s: &str) -> Result<UserStatus, DbError> {
     match s {
         "Active" => Ok(UserStatus::Active),
         "Inactive" => Ok(UserStatus::Inactive),

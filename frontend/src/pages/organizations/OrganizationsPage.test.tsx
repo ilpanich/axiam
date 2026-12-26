@@ -161,6 +161,30 @@ describe("OrganizationsPage", () => {
     expect(await screen.findByText("Slug already exists")).toBeInTheDocument();
   });
 
+  // H-105: the refusal names who may do it, so it is shown as the server words it.
+  it("says who may create an organization, and shows the server's refusal", async () => {
+    const refusal =
+      "authorization denied: only a deployment operator may create an organization: the " +
+      "account created at bootstrap, or an account whose user ID is listed in " +
+      "AXIAM__DEPLOYMENT_OPERATORS (this account: 0190b7a2-6f4e-7c1d-9a3b-5e8f2d4c6b7a)";
+    apiMock.get.mockResolvedValue(res(orgs));
+    apiMock.post.mockRejectedValue({
+      isAxiosError: true,
+      message: "Request failed with status code 403",
+      response: {
+        status: 403,
+        data: { error: "authorization_denied", message: refusal },
+      },
+    });
+    renderWithProviders(<OrganizationsPage />);
+    await userEvent.click(await screen.findByRole("button", { name: /New Organization/ }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText(/Only a deployment operator can create/)).toBeInTheDocument();
+    await userEvent.type(within(dialog).getByLabelText("Name *"), "Beta");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Create" }));
+    expect(await screen.findByText(refusal)).toBeInTheDocument();
+  });
+
   it("edits an existing organization, pre-filling from metadata", async () => {
     apiMock.get.mockResolvedValue(res(orgs));
     apiMock.put.mockResolvedValue(res({ ...orgs[0], name: "Acme Corp 2" }));

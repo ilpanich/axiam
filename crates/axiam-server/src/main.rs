@@ -586,6 +586,24 @@ async fn main() -> std::io::Result<()> {
         }
     }
 
+    // H-105: say which configured operators cannot act, and whether anybody can.
+    match axiam_server::boot::report_deployment_operators(
+        &config.deployment_operators,
+        &pool.handle_for_repo().current(),
+    )
+    .await
+    {
+        Ok(report) => {
+            for warning in report.warnings {
+                tracing::warn!("{warning}");
+            }
+            if let Some(nobody) = report.nobody {
+                tracing::info!("{nobody}");
+            }
+        }
+        Err(e) => tracing::warn!(error = %e, "Failed to look up the deployment operators"),
+    }
+
     // Boot backfill: encrypt any legacy plaintext federation client_secret rows (D-12).
     // Idempotent — rows that are already encrypted are skipped. Runs before HTTP bind
     // to avoid serving plaintext-secret rows after this deploy.

@@ -537,9 +537,56 @@ never in git):
 | `AXIAM__AUTH__PEPPER_PREVIOUS` | Second pepper, **verify-only**, for passwords and for client and service-account secrets, set for the duration of a pepper rotation. Doubles the cost of every password check. Unset outside a rotation. See below. |
 | `AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT` | `true` keeps storing password hashes in the form that 1.7 and earlier read. Default `false`. Set it **before** the first 1.8 replica starts if you may have to go back, and unset it afterwards: read [Going back to 1.7](#going-back-to-17-password-hashes). |
 
+One more setting decides who may do something, rather than how a secret is
+kept. It is no secret: set it in the ConfigMap or the Compose file.
+
+| Key | Purpose |
+|---|---|
+| `AXIAM__DEPLOYMENT_OPERATORS` | The **deployment operators**: the user IDs that may create an organization, separated by commas. They come on top of the account created at bootstrap, which the server remembers if the bootstrap ran on 1.8 or later. Unset by default. See [Deployment operators](#deployment-operators). |
+
 Set every value to a placeholder such as `<set-in-secret-manager>` in any
 example or template you author — never commit real key material, and never
 reuse the same value across environments.
+
+### Deployment operators
+
+Creating an organization (`POST /api/v1/organizations`) concerns the whole
+deployment, not one organization. Only a **deployment operator** can do it:
+
+- the account created at [bootstrap](../admin/README.md), or
+- an account whose user ID is listed in `AXIAM__DEPLOYMENT_OPERATORS`.
+
+No API, role or permission makes anyone an operator. Being one is not enough
+either: the account must also belong to an organization's own scope, hold
+`organizations:create` there (its `super-admin` role does) and not be disabled,
+locked by an administrator or deleted. An operator gets no other right, and
+sees no other organization.
+
+```yaml
+AXIAM__DEPLOYMENT_OPERATORS: "0190b7a2-6f4e-7c1d-9a3b-5e8f2d4c6b7a,0190b7a2-7a10-7f00-8c2d-1b2c3d4e5f60"
+```
+
+- **Where the ID comes from.** `GET /api/v1/auth/me` returns the caller's as
+  `user.id`, and the refusal of `POST /api/v1/organizations` names it.
+- **Who reads the list.** The server, once at start. Change it on every replica
+  and restart them; until then replicas can answer differently.
+- **A wrong entry.** The server **refuses to start** on an entry that is not a
+  UUID, on an empty one (`a,,b`, or a comma at the end) and on the nil UUID. An
+  empty value counts as unset. An ID that no usable account has does not stop
+  the start, because deleting an account must not stop the server: it is logged
+  as a warning at each start and has no effect.
+- **A service account** cannot be an operator.
+
+**The bootstrap account.** The bootstrap writes the new account's ID into the
+record that allows it to run only once, in the same transaction. No API writes
+that record. **A deployment that was set up before 1.8 has no such ID**, and the
+server does not guess one: set `AXIAM__DEPLOYMENT_OPERATORS` if you need to
+create organizations. While there is no operator the server says so at start.
+
+**The only operator is lost** (left, deleted, or cannot sign in). List another
+account and restart. It needs `organizations:create` in the scope of its own
+organization. To take the right away from the bootstrap account, disable or
+delete it: leaving it out of the list changes nothing.
 
 ### What a tenant's directory needs (LDAP / Active Directory)
 
@@ -1132,6 +1179,15 @@ password reset included. See
 
 ### Tenants, organizations and organization operators
 
+- **H-105 — act** if you create organizations after the first one. `POST
+  /api/v1/organizations` is now for a deployment operator only: the account
+  created at bootstrap, or one listed in `AXIAM__DEPLOYMENT_OPERATORS`. Before,
+  the `super-admin` of any organization could do it, a customer's included. **A
+  deployment that was set up before 1.8 does not know its bootstrap account**,
+  so nobody can create an organization until you set the list; everything else
+  works as before. The `403` names the caller's user ID, which is what goes into
+  the list. During a rolling upgrade the replicas on 1.7 still apply the old
+  rule. See [Deployment operators](#deployment-operators).
 - **SB-01 (C1) — act** if organization operators hold grants restricted to
   some tenants. An organization-level handler now asks the permission again
   where the act lands: in the organization scope for organization acts (tenant

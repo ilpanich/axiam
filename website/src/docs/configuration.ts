@@ -960,6 +960,18 @@ export const CONFIGURATION_PAGES: DocPage[] = [
           ],
         ],
       },
+      { type: "h", id: "deployment-operators", text: "Deployment operators" },
+      {
+        type: "table",
+        headers: ["Variable", "Meaning", "Example"],
+        rows: [
+          [
+            "AXIAM__DEPLOYMENT_OPERATORS",
+            "User IDs, separated by commas, that may create an organization. They come on top of the account created at bootstrap, which the server remembers if the bootstrap ran on 1.8 or later; a deployment that was set up earlier has to list one. No API, role or permission makes anyone an operator, and the account still needs `organizations:create` in the scope of its own organization. The server refuses to start on an entry that is not a UUID, and logs a warning for an ID no usable account has. Read once at start. Unset by default.",
+            "0190b7a2-6f4e-7c1d-9a3b-5e8f2d4c6b7a",
+          ],
+        ],
+      },
       { type: "h", id: "audit-retention", text: "Audit retention" },
       {
         type: "table",

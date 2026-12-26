@@ -713,6 +713,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "erasure_proof_user_index",
         sql: SCHEMA_V136,
     },
+    Migration {
+        version: 137,
+        name: "bootstrap_admin_user",
+        sql: SCHEMA_V137,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -6500,9 +6505,28 @@ const SCHEMA_V136: &str = "\
 DEFINE INDEX IF NOT EXISTS idx_erasure_proof_user ON TABLE erasure_proof FIELDS user_id;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v137 — the bootstrap remembers whom it created (H-105)
+// -----------------------------------------------------------------------
+//
+// Additive DDL only: one optional field, written by the bootstrap transaction
+// and by nothing else. No backfill: a deployment bootstrapped before this holds
+// no record of which account that was, and guessing one would hand the
+// deployment to it.
+const SCHEMA_V137: &str = "\
+DEFINE FIELD IF NOT EXISTS admin_user_id ON TABLE bootstrap_lock TYPE option<string> READONLY;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// H-105 — v137 adds one optional field and touches nothing else.
+    #[test]
+    fn v137_is_additive() {
+        assert!(is_additive(SCHEMA_V137));
+        assert!(SCHEMA_V137.contains("option<string>"));
+    }
 
     /// H-073 — v136 adds one index and touches nothing else.
     #[test]
@@ -9036,8 +9060,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&136),
-            "v136 is the newest migration (H-073: one index on `erasure_proof`, additive); \
+            Some(&137),
+            "v137 is the newest migration (H-105: the optional `bootstrap_lock.admin_user_id`, \
+             additive, no backfill); \
+             v136 was (H-073: one index on `erasure_proof`, additive); \
              v135 was (SCIM-SEARCH: two indexes, additive); \
              v134 was (S2 review N4: the optional \
              `user.directory_withdrawn_at`, additive); v133 was (H-009: the `oauth2_login_hop` table, additive); \

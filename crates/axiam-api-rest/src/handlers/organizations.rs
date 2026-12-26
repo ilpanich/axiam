@@ -4,6 +4,7 @@ use actix_web::{HttpResponse, web};
 use axiam_core::error::AxiamError;
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::certificate::CertificateStatus;
+use axiam_core::models::deployment::DEPLOYMENT_OPERATORS_ENV;
 use axiam_core::models::organization::{CreateOrganization, Organization, UpdateOrganization};
 use axiam_core::repository::{
     OrganizationRepository, PaginatedResult, Pagination, RoleRepository, TenantRepository,
@@ -40,6 +41,11 @@ pub struct UpdateOrganizationRequest {
 }
 
 /// `POST /api/v1/organizations`
+///
+/// Only a deployment operator may create an organization: the account created at
+/// bootstrap, or an account whose user ID is listed in the server configuration
+/// (`AXIAM__DEPLOYMENT_OPERATORS`). No API makes an account one. The operator
+/// also needs `organizations:create` in the scope of its own organization.
 #[utoipa::path(
     post,
     path = "/api/v1/organizations",
@@ -47,6 +53,9 @@ pub struct UpdateOrganizationRequest {
     request_body = CreateOrganizationRequest,
     responses(
         (status = 201, description = "Organization created", body = Organization),
+        (status = 403, description = "`authorization_denied`: the caller is not a deployment \
+                                      operator, lacks `organizations:create`, or is not an \
+                                      organization-level principal"),
     ),
     security(("bearer" = []))
 )]
@@ -69,16 +78,7 @@ pub async fn create<C: Connection + Clone>(
     )
     .await?;
 
-    // Restrict organization creation to system-wide super-admin only.
-    if !caller_is_super_admin(&state, &user).await? {
-        return Err(AxiamApiError(
-            axiam_core::error::AxiamError::AuthorizationDenied {
-                reason: "organization creation is restricted to super-admin".into(),
-                action: None,
-                resource_id: None,
-            },
-        ));
-    }
+    require_deployment_operator(&state, &user).await?;
 
     let req = body.into_inner();
     let input = CreateOrganization {
@@ -88,6 +88,47 @@ pub async fn create<C: Connection + Clone>(
     };
     let org = state.org_repo.create(input).await?;
     Ok(HttpResponse::Created().json(org))
+}
+
+/// H-105: refuses a caller that is not a deployment operator.
+///
+/// The checks before this one all speak for the caller's own organization, and
+/// every organization has a `super-admin`; an organization is created in the
+/// deployment. So the answer comes from outside the API's reach: the server
+/// configuration, or the record the bootstrap wrote.
+///
+/// The account is read again, because a session alone does not say that it is
+/// still usable. A temporary sign-in lockout does not count: it keeps a guesser
+/// out, not the person who has signed in.
+async fn require_deployment_operator<C: Connection + Clone>(
+    state: &AppState<C>,
+    user: &AuthenticatedUser,
+) -> Result<(), AxiamApiError> {
+    use axiam_db::deployment_operator::{BootstrapAccount, bootstrap_account, operator_obstacle};
+
+    let db = state.db.current();
+    let named = state.deployment_operators.contains(user.user_id)
+        || bootstrap_account(&db).await.map_err(AxiamError::from)?
+            == BootstrapAccount::Recorded(user.user_id);
+    if named
+        && operator_obstacle(&db, user.user_id)
+            .await
+            .map_err(AxiamError::from)?
+            .is_none()
+    {
+        return Ok(());
+    }
+    Err(AxiamError::AuthorizationDenied {
+        reason: format!(
+            "only a deployment operator may create an organization: the account created at \
+             bootstrap, or an account whose user ID is listed in {DEPLOYMENT_OPERATORS_ENV} \
+             (this account: {})",
+            user.user_id
+        ),
+        action: None,
+        resource_id: None,
+    }
+    .into())
 }
 
 /// Whether the caller holds the `super-admin` role.

@@ -109,9 +109,9 @@ export function OrganizationsPage() {
       resetCreateForm();
     },
     onError: (err: unknown) => {
-      setCreateError(
-        err instanceof Error ? err.message : "Failed to create organization.",
-      );
+      // H-105: the server's sentence says who may create an organization and
+      // names this account's user ID.
+      setCreateError(getApiErrorMessage(err));
     },
   });
 
@@ -288,7 +288,9 @@ export function OrganizationsPage() {
           // role, so the permission check this used to have (none at all, and
           // none would have helped) said yes to a principal
           // `require_organization_principal` refuses. The standing is what
-          // decides, and `useCanActOnOrganization` is that standing.
+          // decides, and `useCanActOnOrganization` is that standing. The
+          // server also asks for a deployment operator (H-105); no response
+          // carries that, so the dialog says it.
           canActOnOrganization ? (
             <Button
               onClick={() => {
@@ -324,6 +326,12 @@ export function OrganizationsPage() {
         error={createError}
         errorId="organization-create-error"
       >
+        {/* H-105. The console cannot tell whether this account is one: the
+            server decides, from its configuration and the bootstrap record. */}
+        <p className="text-sm text-muted-foreground">
+          Only a deployment operator can create an organization: the account
+          created at bootstrap, or one listed in the server configuration.
+        </p>
         <OrgFormFields
           name={createName}
           slug={createSlug}

@@ -608,7 +608,11 @@ pub async fn bootstrap<C: Connection + Clone>(
     // no duplicate super-admin.
     let mut txn_stmts = vec![
         "BEGIN TRANSACTION".to_string(),
-        "CREATE type::record('bootstrap_lock', 'global') SET locked_at = time::now()".to_string(),
+        // H-105: the account created below is a deployment operator, and this is
+        // the one record of it (`axiam_db::deployment_operator`).
+        "CREATE type::record('bootstrap_lock', 'global') \
+         SET locked_at = time::now(), admin_user_id = $user_id"
+            .to_string(),
         "CREATE type::record('user', $user_id) SET \
            tenant_id = $tenant_id, \
            username = $username, email = $email, \

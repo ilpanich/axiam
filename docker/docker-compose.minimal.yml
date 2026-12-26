@@ -161,6 +161,10 @@ services:
       # remove it once going back is ruled out ("Going back to 1.7" in
       # docs/deployment/README.md).
       # AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT: "true"
+      # Who may create an organization, besides the account created at bootstrap:
+      # user IDs, separated by commas. A deployment that was set up before 1.8
+      # has to name one ("Deployment operators" in docs/deployment/README.md).
+      # AXIAM__DEPLOYMENT_OPERATORS: "<user-id>"
       AXIAM__AUTH__EMAIL_ENCRYPTION_KEY: "${AXIAM__AUTH__EMAIL_ENCRYPTION_KEY:?email encryption key missing - run 'just minimal-up' instead of raw docker compose}"
       AXIAM__AUTH__GDPR_PSEUDONYM_PEPPER: "${AXIAM__AUTH__GDPR_PSEUDONYM_PEPPER:?GDPR pseudonym pepper missing - run 'just minimal-up' instead of raw docker compose}"
       AXIAM__AUTH__MFA_ENCRYPTION_KEY: "${AXIAM__AUTH__MFA_ENCRYPTION_KEY:?MFA encryption key missing - run 'just minimal-up' instead of raw docker compose}"

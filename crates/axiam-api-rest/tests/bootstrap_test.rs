@@ -1472,3 +1472,130 @@ async fn bootstrap_hashes_in_the_configured_form() {
         );
     }
 }
+
+/// H-105: the bootstrap records the account it creates, and that account may
+/// create an organization without being listed. A second `super-admin` of the
+/// same organization may not, and on a deployment that holds no such record
+/// nobody may.
+#[actix_rt::test]
+async fn h105_the_bootstrap_account_is_a_deployment_operator() {
+    use axiam_core::models::role::AssignmentScope;
+    use axiam_core::models::user::CreateUser;
+    use axiam_core::repository::{Pagination, RoleRepository, UserRepository};
+    use axiam_db::deployment_operator::{BootstrapAccount, bootstrap_account};
+
+    let _guard = env_guard().await;
+    let db = setup_empty_db().await;
+    assert_eq!(
+        bootstrap_account(&db).await.unwrap(),
+        BootstrapAccount::None
+    );
+    let token = first_boot_token(&db).await;
+    let auth = test_auth_config();
+    let authz = make_authz(&db);
+    let app = test_app!(db, auth, authz);
+
+    let req = test::TestRequest::post()
+        .uri("/api/v1/admin/bootstrap")
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .set_json(serde_json::json!({
+            "organization_name": "First Org",
+            "email": "root@example.com",
+            "username": "root",
+            "password": TEST_PASSWORD,
+            "setup_token": token,
+        }))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status().as_u16(), 201);
+    let made: Value = test::read_body_json(resp).await;
+    let id = |field: &str| Uuid::parse_str(made[field].as_str().unwrap()).unwrap();
+    let (root, scope, org) = (id("user_id"), id("tenant_id"), id("organization_id"));
+    assert_eq!(
+        bootstrap_account(&db).await.unwrap(),
+        BootstrapAccount::Recorded(root)
+    );
+
+    let second = SurrealUserRepository::new(db.clone())
+        .create(CreateUser {
+            tenant_id: scope,
+            username: "second".into(),
+            email: "second@example.com".into(),
+            password: TEST_PASSWORD.into(),
+            metadata: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let roles = SurrealRoleRepository::new(db.clone());
+    let page = Pagination {
+        offset: 0,
+        limit: 100,
+        search: None,
+    };
+    let super_admin = roles
+        .list(scope, page)
+        .await
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|r| r.name == "super-admin")
+        .unwrap()
+        .id;
+    roles
+        .assign_to_user(scope, second, super_admin, AssignmentScope::global())
+        .await
+        .unwrap();
+
+    let create = async |user: Uuid, slug: &str| {
+        let bearer = axiam_auth::token::issue_access_token(
+            user,
+            scope,
+            org,
+            &[],
+            &auth,
+            Uuid::new_v4().to_string(),
+            axiam_auth::token::AUD_USER,
+        )
+        .unwrap();
+        let req = test::TestRequest::post()
+            .uri("/api/v1/organizations")
+            .insert_header(("Authorization", format!("Bearer {bearer}")))
+            .insert_header(("Cookie", "axiam_csrf=t"))
+            .insert_header(("X-CSRF-Token", "t"))
+            .set_json(serde_json::json!({ "name": "Next", "slug": slug }))
+            .to_request();
+        test::call_service(&app, req).await.status().as_u16()
+    };
+    assert_eq!(create(second, "by-second").await, 403);
+    assert_eq!(create(root, "by-root").await, 201);
+
+    // As v137 finds a deployment that was bootstrapped before it.
+    db.query("DELETE bootstrap_lock; CREATE bootstrap_lock:global SET locked_at = time::now()")
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    assert_eq!(
+        bootstrap_account(&db).await.unwrap(),
+        BootstrapAccount::Unrecorded
+    );
+    assert_eq!(create(root, "by-root-again").await, 403);
+}
+
+/// H-105: nothing rewrites the record of who bootstrapped the deployment.
+#[actix_rt::test]
+async fn h105_the_bootstrap_record_is_read_only() {
+    let db = setup_empty_db().await;
+    db.query("CREATE bootstrap_lock:global SET admin_user_id = 'first'")
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    let rewritten = db
+        .query("UPDATE bootstrap_lock:global SET admin_user_id = 'second'")
+        .await
+        .unwrap()
+        .check();
+    assert!(rewritten.is_err());
+}

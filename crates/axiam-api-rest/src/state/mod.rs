@@ -311,6 +311,10 @@ pub struct AppState<C: Connection + Clone> {
     /// (`profile`, `unavailable`) and by the reactor-administration routes,
     /// which answer `409` rather than `503` in the minimal profile.
     pub deployment_profile: axiam_core::models::deployment::DeploymentProfile,
+    /// H-105: the user IDs the server configuration names as deployment
+    /// operators (`AXIAM__DEPLOYMENT_OPERATORS`), beside the account created at
+    /// bootstrap. Read by `POST /api/v1/organizations`.
+    pub deployment_operators: axiam_core::models::deployment::DeploymentOperators,
     pub audit_repo: SurrealAuditLogRepository<C>,
     /// R112W4-02 (T-444): where a cleared network write's task runs, and the
     /// tracker an orderly stop waits on so the write keeps its row.
@@ -913,6 +917,7 @@ impl<C: Connection + Clone> AppState<C> {
             health_checker: Arc::new(crate::health::AlwaysHealthy),
             job_health: Arc::new(crate::health::NoJobs),
             deployment_profile: axiam_core::models::deployment::DeploymentProfile::Full,
+            deployment_operators: Default::default(),
             audit_repo: SurrealAuditLogRepository::new(db.clone()),
             // Worker-local and still tracked: a test that stops a server sets
             // `NetworkWriteTasks::on` itself.

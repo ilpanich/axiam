@@ -246,6 +246,10 @@ services:
       # remove it once going back is ruled out ("Going back to 1.7" in
       # docs/deployment/README.md).
       # AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT: "true"
+      # Who may create an organization, besides the account created at bootstrap:
+      # user IDs, separated by commas. A deployment that was set up before 1.8
+      # has to name one ("Deployment operators" in docs/deployment/README.md).
+      # AXIAM__DEPLOYMENT_OPERATORS: "<user-id>"
       AXIAM__AUTH__JWT_PRIVATE_KEY_PEM: "${AXIAM__AUTH__JWT_PRIVATE_KEY_PEM:?JWT private key missing - run 'just prod-up' instead of raw docker compose}"
       AXIAM__AUTH__JWT_PUBLIC_KEY_PEM: "${AXIAM__AUTH__JWT_PUBLIC_KEY_PEM:?JWT public key missing - run 'just prod-up' instead of raw docker compose}"
       # -- Rate-limit keying -------------------------------------------------

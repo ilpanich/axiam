@@ -159,6 +159,11 @@ pub struct AppConfig {
     /// Both states are logged at startup, exactly as retention is.
     #[serde(default)]
     pub audit: AuditCollectionConfig,
+    /// The user IDs that are deployment operators beside the account created at
+    /// bootstrap (H-105): `AXIAM__DEPLOYMENT_OPERATORS`, separated by commas.
+    /// An entry that is not a user ID stops the start.
+    #[serde(default)]
+    pub deployment_operators: axiam_core::models::deployment::DeploymentOperators,
     /// AES-256-GCM key (32 bytes) for encrypting email provider secrets at rest
     /// (D-17). Loaded from `AXIAM__AUTH__EMAIL_ENCRYPTION_KEY` (hex-encoded, 64 chars).
     /// Skipped by serde — populated manually from env at startup.
@@ -330,6 +335,7 @@ impl Default for AppConfig {
             cleanup_interval_secs: default_cleanup_interval_secs(),
             audit_retention_days: default_audit_retention_days(),
             audit: AuditCollectionConfig::default(),
+            deployment_operators: Default::default(),
             email_encryption_key: None,
             directory_encryption_key: None,
             saml_pairwise_key: None,
@@ -337,6 +343,57 @@ impl Default for AppConfig {
             pki_encryption_key: None,
         }
     }
+}
+
+/// What the log says at start about the deployment's operators (H-105).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct OperatorReport {
+    /// One line per configured ID that cannot act as an operator. Not a reason
+    /// to refuse the start: whoever may delete that account could stop the
+    /// server with it.
+    pub warnings: Vec<String>,
+    /// Said when no account can act as one, on a deployment that is set up.
+    pub nobody: Option<String>,
+}
+
+/// Compares the configured operators and the bootstrap record with the stored
+/// accounts.
+pub async fn report_deployment_operators<C: Connection>(
+    operators: &axiam_core::models::deployment::DeploymentOperators,
+    db: &surrealdb::Surreal<C>,
+) -> Result<OperatorReport, axiam_db::DbError> {
+    use axiam_core::models::deployment::DEPLOYMENT_OPERATORS_ENV as ENV;
+    use axiam_db::deployment_operator::{BootstrapAccount, bootstrap_account, operator_obstacle};
+
+    let mut report = OperatorReport::default();
+    let mut usable = false;
+    for id in operators.ids() {
+        match operator_obstacle(db, *id).await? {
+            None => usable = true,
+            Some(obstacle) => report.warnings.push(format!(
+                "{ENV} lists {id}, which cannot act as a deployment operator: {obstacle}"
+            )),
+        }
+    }
+    let reason = match bootstrap_account(db).await? {
+        // The bootstrap to come creates the first operator.
+        BootstrapAccount::None => return Ok(report),
+        BootstrapAccount::Unrecorded => {
+            "this deployment was set up before the server recorded the bootstrap account"
+        }
+        BootstrapAccount::Recorded(id) => match operator_obstacle(db, id).await? {
+            None => return Ok(report),
+            Some(_) => "the account created at bootstrap can no longer act as one",
+        },
+    };
+    if !usable {
+        report.nobody = Some(format!(
+            "No deployment operator, so nobody can create an organization: {reason}. To name \
+             one, set {ENV} to a user ID and restart (docs/deployment/README.md, \"Deployment \
+             operators\")"
+        ));
+    }
+    Ok(report)
 }
 
 /// Everything [`compose_app`] reads, owned once and cloned per worker.
@@ -3368,6 +3425,7 @@ where
         // T-129: the same tracker the cleanup loop writes to.
         job_health: std::sync::Arc::new(job_health.clone()),
         deployment_profile,
+        deployment_operators: config.deployment_operators.clone(),
         audit_repo: audit_repo.clone(),
         network_writes: network_writes.clone(),
         org_repo: org_repo.clone(),
@@ -4215,6 +4273,130 @@ mod tests {
             .expect("build")
             .try_deserialize()
             .expect("deserialize")
+    }
+
+    /// H-105: the variable reaches the field, unset and blank name nobody, and
+    /// a wrong entry stops the load with a message that names the variable.
+    #[test]
+    fn the_deployment_operators_are_read_or_refused() {
+        const ENV: &str = axiam_core::models::deployment::DEPLOYMENT_OPERATORS_ENV;
+        let id = uuid::Uuid::new_v4();
+        for nobody in [config_from(&[]), config_from(&[(ENV, "")])] {
+            assert!(nobody.deployment_operators.ids().is_empty());
+        }
+        let set = config_from(&[(ENV, &format!("{id}, {}", uuid::Uuid::new_v4()))]);
+        assert!(set.deployment_operators.contains(id));
+        assert_eq!(set.deployment_operators.ids().len(), 2);
+
+        let source: HashMap<String, String> = [(ENV.to_owned(), format!("{id},not-an-id"))].into();
+        let refused = config::Config::builder()
+            .add_source(
+                config::Environment::with_prefix("AXIAM")
+                    .separator("__")
+                    .source(Some(source)),
+            )
+            .build()
+            .and_then(|c| c.try_deserialize::<super::AppConfig>())
+            .expect_err("the server must not start")
+            .to_string();
+        assert!(
+            refused.contains(ENV) && refused.contains("not-an-id"),
+            "{refused}"
+        );
+    }
+
+    /// H-105: what the log says at start, for each state a deployment can be in.
+    #[tokio::test]
+    async fn the_deployment_operator_report() {
+        use axiam_core::models::deployment::DeploymentOperators;
+        use surrealdb::engine::local::Mem;
+
+        let db = surrealdb::Surreal::new::<Mem>(()).await.unwrap();
+        db.use_ns("test").use_db("test").await.unwrap();
+        axiam_db::run_migrations(&db).await.unwrap();
+        let ids: [uuid::Uuid; 5] = std::array::from_fn(|_| uuid::Uuid::new_v4());
+        let [usable, disabled, local, unknown, root] = ids;
+        let listed = |ids: &[uuid::Uuid]| -> DeploymentOperators {
+            serde_json::from_value(serde_json::json!(ids)).unwrap()
+        };
+        let report = async |ids: &[uuid::Uuid]| {
+            super::report_deployment_operators(&listed(ids), &db)
+                .await
+                .unwrap()
+        };
+
+        // Not set up yet: silent, unless somebody is listed.
+        assert_eq!(report(&[]).await, super::OperatorReport::default());
+        assert_eq!(report(&[unknown]).await.warnings.len(), 1);
+
+        db.query(
+            "CREATE tenant:scope SET organization_id = 'o', name = 's', slug = 's', \
+             kind = 'organization', status = 'Active', metadata = {}; \
+             CREATE tenant:plain SET organization_id = 'o', name = 'p', slug = 'p', \
+             kind = 'standard', status = 'Active', metadata = {}; \
+             FOR $u IN $users { CREATE type::record('user', $u[0]) SET tenant_id = $u[1], \
+             username = $u[0], email = $u[0], password_hash = '', status = $u[2], \
+             mfa_enabled = false, failed_login_attempts = 0, metadata = {} };",
+        )
+        .bind((
+            "users",
+            [
+                (usable, "scope", "Active"),
+                (disabled, "scope", "Inactive"),
+                (local, "plain", "Active"),
+                (root, "scope", "Active"),
+            ]
+            .map(|(id, tenant, status)| vec![id.to_string(), tenant.to_owned(), status.to_owned()])
+            .to_vec(),
+        ))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+
+        // Set up before the account was recorded.
+        let old = report(&[]).await;
+        assert!(old.warnings.is_empty());
+        let nobody = old.nobody.expect("said");
+        assert!(nobody.contains("AXIAM__DEPLOYMENT_OPERATORS"), "{nobody}");
+        assert!(nobody.contains("before the server recorded"), "{nobody}");
+
+        let mixed = report(&[usable, disabled, local, unknown]).await;
+        assert_eq!(mixed.nobody, None);
+        assert_eq!(mixed.warnings.len(), 3, "{:#?}", mixed.warnings);
+        for (id, why) in [
+            (disabled, "disabled"),
+            (local, "belongs to a tenant"),
+            (unknown, "no user account"),
+        ] {
+            let id = id.to_string();
+            assert!(
+                mixed
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains(&id) && w.contains(why)),
+                "{:#?}",
+                mixed.warnings
+            );
+        }
+        assert!(report(&[disabled]).await.nobody.is_some());
+
+        // Recorded: enough on its own, until that account is shut out.
+        db.query("CREATE bootstrap_lock:global SET admin_user_id = $root")
+            .bind(("root", root.to_string()))
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        assert_eq!(report(&[]).await, super::OperatorReport::default());
+        db.query("UPDATE type::record('user', $root) SET status = 'Deleted'")
+            .bind(("root", root.to_string()))
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        assert!(report(&[]).await.nobody.unwrap().contains("no longer"));
+        assert_eq!(report(&[usable]).await.nobody, None);
     }
 
     /// H-099: plaintext client ID metadata documents are off unless the

@@ -195,8 +195,10 @@ Organizations are top-level entities; tenants nest under an organization and
 provide full data isolation (users, roles, permissions, resources are all
 tenant-scoped).
 
-To create an organization (restricted to an existing super-admin — this is
-the one action not scoped by the caller's own tenant):
+To create an organization (restricted to a
+[deployment operator](../deployment/README.md#deployment-operators): the account
+created at bootstrap, or one listed in `AXIAM__DEPLOYMENT_OPERATORS`; an
+organization's `super-admin` role alone is not enough):
 
 ```
 POST /api/v1/organizations

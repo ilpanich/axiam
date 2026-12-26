@@ -132,6 +132,10 @@ data:
   # once going back is ruled out ("Going back to 1.7" in
   # docs/deployment/README.md). Not together with auth_pepper_previous.
   # AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT: "true"
+  # Who may create an organization, besides the account created at bootstrap:
+  # user IDs, separated by commas. A deployment that was set up before 1.8 has
+  # to name one ("Deployment operators" in docs/deployment/README.md).
+  # AXIAM__DEPLOYMENT_OPERATORS: "<user-id>"
   # ---------------------------------------------------------------------
   # Audit dead-letter file (P23W5-A7)
   # ---------------------------------------------------------------------

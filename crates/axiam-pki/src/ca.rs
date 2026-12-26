@@ -26,6 +26,7 @@ use x509_parser::time::ASN1Time;
 use zeroize::Zeroize;
 
 use crate::ca_key_store::CaKeyCustodians;
+use crate::ca_text::{certificate_pem, check_trust_anchor, only_certificate, recorded_certificate};
 use crate::cert::{
     CUSTODIAN_REVOKE_ATTEMPTS, CUSTODIAN_REVOKE_BUDGET, CustodianRevocation, attempt_custodian,
     serial_hex,
@@ -356,8 +357,17 @@ impl<R: CaCertificateRepository> CaService<R> {
     /// anything is written. Storing a mismatched pair would produce a CA that
     /// looks issuable and fails at the first signature, with a message about
     /// key parsing that names nothing an operator did.
-    pub async fn import(&self, input: ImportCaCertificate) -> AxiamResult<CaCertificate> {
+    ///
+    /// The text must hold exactly one certificate, and one the TLS stack takes
+    /// as a trust anchor. It is stored as encoded here, not as supplied
+    /// (S4-AB1).
+    pub async fn import(&self, mut input: ImportCaCertificate) -> AxiamResult<CaCertificate> {
+        let der = only_certificate(&input.public_cert_pem)?;
+        input.public_cert_pem = certificate_pem(&der);
         let parsed = parse_ca_certificate(&input.public_cert_pem)?;
+        check_trust_anchor(&der).map_err(|e| AxiamError::Validation {
+            message: format!("the supplied CA certificate cannot be used as a trust anchor: {e}"),
+        })?;
 
         if let Some(ref key_pem) = input.private_key_pem {
             verify_key_matches_certificate(key_pem, &input.public_cert_pem)?;
@@ -583,7 +593,7 @@ impl<R: CaCertificateRepository> CaService<R> {
                 parent_ca_id: Some(parent.id),
                 subject: input.subject,
                 public_cert_pem,
-                chain_pem: Some(chain_below(&parent)),
+                chain_pem: Some(chain_below(&parent)?),
                 fingerprint,
                 key_algorithm: input.key_algorithm,
                 not_before,
@@ -764,7 +774,7 @@ impl<R: CaCertificateRepository> CaService<R> {
                 parent_ca_id: Some(parent.id),
                 subject: parsed.subject,
                 public_cert_pem,
-                chain_pem: Some(chain_below(&parent)),
+                chain_pem: Some(chain_below(&parent)?),
                 fingerprint,
                 key_algorithm: parsed.key_algorithm,
                 not_before: parsed.not_before,
@@ -1057,6 +1067,7 @@ impl<R: CaCertificateRepository> CaService<R> {
     ) -> AxiamResult<CaCertificate> {
         let (organization_id, id) = (certificate.organization_id, certificate.id);
         let key_ref = Self::key_ref(certificate);
+        let recorded = recorded_certificate(certificate)?;
         let private_key_pem = source
             .load(&key_ref, certificate.encrypted_private_key.as_deref())
             .await?;
@@ -1065,12 +1076,7 @@ impl<R: CaCertificateRepository> CaService<R> {
         // than a safe needs the certificate alongside the key, and every other
         // custodian's default body ignores it and calls `store`.
         let stored = target
-            .import_ca(
-                organization_id,
-                id,
-                &certificate.public_cert_pem,
-                &private_key_pem,
-            )
+            .import_ca(organization_id, id, &recorded.pem, &private_key_pem)
             .await?;
         // Both halves, not just the locator: an inlining custodian (database)
         // hands back ciphertext and no locator, and the row's column is the
@@ -1610,12 +1616,12 @@ fn intermediate_params(
 
 /// The chain a certificate signed by `parent` needs: the parent, then whatever
 /// the parent itself chains to.
-fn chain_below(parent: &CaCertificate) -> String {
-    let mut blocks = vec![parent.public_cert_pem.clone()];
+fn chain_below(parent: &CaCertificate) -> AxiamResult<String> {
+    let mut blocks = vec![recorded_certificate(parent)?.pem];
     if let Some(ref above) = parent.chain_pem {
         blocks.push(above.clone());
     }
-    join_pem(&blocks)
+    Ok(join_pem(&blocks))
 }
 
 /// The validity window for a certificate signed by `parent`.
@@ -2274,6 +2280,35 @@ mod import_tests {
             .push(DnType::CommonName, "leaf.example");
         let leaf = leaf_params.signed_by(&leaf_key, &issuer).unwrap();
         (leaf_key.serialize_pem(), leaf.pem())
+    }
+
+    /// S4-AB1: a chain is handed to every client of the CA below, so of a
+    /// parent stored with more than one certificate it carries the recorded
+    /// one alone.
+    #[test]
+    fn a_chain_holds_only_the_certificate_the_parent_is_recorded_as() {
+        let ((_, recorded), (_, other)) = (self_signed_ca("Parent", 10), self_signed_ca("X", 10));
+        let parsed = parse_ca_certificate(&recorded).unwrap();
+        let parent = CaCertificate {
+            id: Uuid::new_v4(),
+            organization_id: Uuid::new_v4(),
+            tenant_id: None,
+            parent_ca_id: None,
+            subject: parsed.subject,
+            public_cert_pem: format!("{recorded}{other}"),
+            chain_pem: None,
+            fingerprint: parsed.fingerprint,
+            key_algorithm: parsed.key_algorithm,
+            not_before: parsed.not_before,
+            not_after: parsed.not_after,
+            status: CertificateStatus::Active,
+            encrypted_private_key: None,
+            key_custody: CaKeyCustody::External,
+            key_locator: None,
+            mtls_trust_anchor: false,
+            created_at: Utc::now(),
+        };
+        assert_eq!(chain_below(&parent).unwrap(), recorded);
     }
 
     #[test]

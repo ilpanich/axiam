@@ -2013,25 +2013,43 @@ where
     // operator's own file at that same path look alike.
     let client_ca_origin = crate::tls::ClientCaOrigin::of_configured(&tls_config);
     let operator_owns_bundle = crate::mtls_anchors::operator_owns_bundle_path(&tls_config);
-    let anchor_result = {
-        use axiam_core::repository::CaCertificateRepository as _;
-        // A fresh handle: `ca_cert_repo` was moved into the CA service above,
-        // and the repositories are cheap clones over one shared pool.
-        SurrealCaCertificateRepository::new(pool.handle_for_repo())
-            .list_mtls_trust_anchors()
-            .await
-    };
+    // A fresh handle: `ca_cert_repo` was moved into the CA service above, and
+    // the repositories are cheap clones over one shared pool.
+    let anchor_repo = SurrealCaCertificateRepository::new(pool.handle_for_repo());
+    let anchor_result = anchor_repo
+        .read_mtls_trust_anchors()
+        .await
+        .map(crate::mtls_anchors::AnchorSet::of);
+    // S4-AB1: an import took any text that began with a CA until now.
+    match anchor_repo.list_with_several_certificates().await {
+        Ok(cas) => {
+            for ca in cas {
+                tracing::warn!(
+                    ca_id = %ca.record_id,
+                    organization_id = %ca.organization_id,
+                    subject = %ca.subject,
+                    mtls_trust_anchor = ca.mtls_trust_anchor.unwrap_or(false),
+                    "the stored text of this CA holds more than one PEM block; AXIAM uses only \
+                     the certificate it is recorded and shown as. If another CA was meant to be \
+                     trusted too, import it on its own"
+                );
+            }
+        }
+        Err(e) => tracing::warn!(error = %e, "could not look for CAs with several certificates"),
+    }
     // What the listeners below will hold of the flagged CAs; the periodic
     // re-read compares with it (H-140).
     let mut installed_anchors = String::new();
+    let mut skipped_anchors = Vec::new();
     match anchor_result {
         Ok(anchors) => {
+            anchors.report_skipped();
             let plan = crate::mtls_anchors::plan(&tls_config, &anchors);
             match &plan {
                 crate::mtls_anchors::AnchorPlan::NoAnchors => {}
                 crate::mtls_anchors::AnchorPlan::NoBundlePath => {
                     tracing::warn!(
-                        anchors = anchors.len(),
+                        anchors = anchors.count,
                         "CA certificates are flagged as mTLS trust anchors but there is \
                          nowhere to write the bundle — set \
                          AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH (or \
@@ -2077,6 +2095,7 @@ where
                     }
                 }
             }
+            skipped_anchors = anchors.skipped;
         }
         Err(e) => tracing::error!(
             error = %e,
@@ -2102,7 +2121,8 @@ where
             crate::mtls_anchors::bundle_path(&tls_config)
         },
     )
-    .with_installed(installed_anchors);
+    .with_installed(installed_anchors)
+    .with_skipped(skipped_anchors);
     // H-140: tell the other replicas after a change, and hear of theirs. The
     // message only says "read again"; the task spawned beside the listeners
     // below does the reading, and also does it on an interval, so a lost

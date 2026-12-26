@@ -10,6 +10,7 @@
 //! verifier is a process-global set once.
 
 mod mtls_common;
+mod mtls_fingerprint;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -26,7 +27,8 @@ use axiam_core::models::certificate::{KeyAlgorithm, StoreCaCertificate};
 use axiam_core::repository::CaCertificateRepository as _;
 use axiam_db::SurrealCaCertificateRepository;
 use axiam_server::mtls_anchors::{
-    TrustAnchorAnnouncer, TrustAnchorReload, apply, installed_by, plan, spawn_trust_anchor_sync,
+    AnchorSet, TrustAnchorAnnouncer, TrustAnchorReload, apply, installed_by, plan,
+    spawn_trust_anchor_sync,
 };
 use axiam_server::tls::{
     ClientCaOrigin, GrpcClientAuth, build_grpc_rustls_server_config_with_client_auth,
@@ -34,6 +36,7 @@ use axiam_server::tls::{
 };
 use chrono::Utc;
 use mtls_common::{ScratchDir, TestCa, client, connect};
+use mtls_fingerprint::fingerprint;
 use rcgen::SanType;
 use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, Mem};
@@ -60,7 +63,7 @@ async fn store_flagged(repo: &SurrealCaCertificateRepository<Db>, org: Uuid, ca:
         subject: "CN=Device CA".into(),
         public_cert_pem: ca.pem.clone(),
         chain_pem: None,
-        fingerprint: format!("fp-{id}"),
+        fingerprint: fingerprint(&ca.pem),
         key_algorithm: KeyAlgorithm::Ed25519,
         not_before: Utc::now() - chrono::Duration::days(1),
         not_after: Utc::now() + chrono::Duration::days(365),
@@ -126,7 +129,7 @@ async fn a_change_made_on_another_replica_reaches_both_listeners() {
         key_path: Some(key_path.clone()),
         ..TlsConfig::default()
     };
-    let anchors = elsewhere.list_mtls_trust_anchors().await.unwrap();
+    let anchors = AnchorSet::of(elsewhere.read_mtls_trust_anchors().await.unwrap());
     let boot_plan = plan(&tls, &anchors);
     let bundle = apply(&mut tls, &boot_plan).unwrap().expect("bundle");
     let rest = Arc::new(
@@ -213,24 +216,31 @@ async fn a_change_made_on_another_replica_reaches_both_listeners() {
     assert!(both_accept(&b));
 
     // --- A failed read ----------------------------------------------------
-    // The un-flag is written while the read fails (a row that does not decode
-    // stands for any failure). The set is kept, not emptied; once the read
+    // The un-flag is written while the read fails. The set is kept, not emptied; once the read
     // works again the un-flag still arrives, with no message.
     let c = TestCa::new("Device CA C");
     let c_id = store_flagged(&elsewhere, org, &c).await;
     within(SOON, "a further CA", || both_accept(&c)).await;
-    set_key_algorithm(&db, b_id, "Unreadable").await;
-    db.query("UPDATE type::record('ca_certificate', $id) SET mtls_trust_anchor = false")
-        .bind(("id", c_id.to_string()))
-        .await
-        .unwrap()
-        .check()
-        .unwrap();
+    db.query(
+        "BEGIN; \
+         UPDATE type::record('ca_certificate', $id) SET mtls_trust_anchor = false; \
+         DEFINE FIELD outage ON ca_certificate COMPUTED { THROW 'the database is away' }; \
+         COMMIT;",
+    )
+    .bind(("id", c_id.to_string()))
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
     assert!(reload.refresh().await.is_err(), "the read fails");
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert!(both_accept(&b) && both_accept(&c), "the set is kept");
     assert_eq!(count(&bundle), 2, "and so is the bundle");
-    set_key_algorithm(&db, b_id, "Ed25519").await;
+    db.query("REMOVE FIELD outage ON ca_certificate")
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
     within(SOON, "un-flagged during an outage", || both_refuse(&c)).await;
     assert!(both_accept(&b));
 
@@ -250,28 +260,16 @@ async fn a_change_made_on_another_replica_reaches_both_listeners() {
     );
 
     // It is tried again, so the next flagged CA replaces what was kept.
-    store_flagged(&elsewhere, org, &c).await;
+    elsewhere
+        .set_mtls_trust_anchor(org, c_id, true)
+        .await
+        .unwrap();
     within(SOON, "gRPC follows again", || {
         both_accept(&c) && both_refuse(&b)
     })
     .await;
     sync.abort();
     assert_eq!(tls.client_auth, ClientAuth::Optional);
-}
-
-/// Write a CA's key algorithm past the schema's assertion: any value but the
-/// known ones makes the read of the anchors fail.
-async fn set_key_algorithm(db: &Surreal<Db>, id: Uuid, value: &str) {
-    db.query(
-        "DEFINE FIELD OVERWRITE key_algorithm ON ca_certificate TYPE string; \
-         UPDATE type::record('ca_certificate', $id) SET key_algorithm = $value",
-    )
-    .bind(("id", id.to_string()))
-    .bind(("value", value.to_string()))
-    .await
-    .unwrap()
-    .check()
-    .unwrap();
 }
 
 fn count(bundle: &Path) -> usize {

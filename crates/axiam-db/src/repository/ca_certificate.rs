@@ -312,6 +312,102 @@ impl<C: Connection> SurrealCaCertificateRepository<C> {
     }
 }
 
+/// The flagged CAs as they were read, row by row.
+#[derive(Debug, Clone, Default)]
+pub struct MtlsTrustAnchorRows {
+    /// The flagged, active and unexpired CAs, oldest first.
+    pub anchors: Vec<CaCertificate>,
+    /// Rows among them that do not decode: the record's id and why.
+    pub unreadable: Vec<(String, String)>,
+}
+
+/// A stored CA whose text holds more than one PEM block.
+#[derive(Debug, Clone, PartialEq, Eq, SurrealValue)]
+pub struct CaWithSeveralCertificates {
+    /// The CA.
+    pub record_id: String,
+    /// Its organization.
+    pub organization_id: String,
+    /// The subject it is recorded under.
+    pub subject: String,
+    /// Whether it is flagged as an mTLS trust anchor.
+    pub mtls_trust_anchor: Option<bool>,
+}
+
+impl<C: Connection> SurrealCaCertificateRepository<C> {
+    /// Every CA flagged as an mTLS trust anchor that is active and unexpired.
+    ///
+    /// Each row is decoded on its own (S4-AB1): one that does not decode is
+    /// named in the answer and keeps no other CA from being read.
+    ///
+    /// # Errors
+    ///
+    /// The database could not be read at all.
+    pub async fn read_mtls_trust_anchors(&self) -> AxiamResult<MtlsTrustAnchorRows> {
+        // Not organization-scoped, by design — see the trait's doc comment.
+        //
+        // `status = 'Active'` and the notAfter guard are the security-relevant
+        // half: a revoked CA in the client trust store would let a certificate
+        // the operator has already disowned authenticate a client, and an
+        // expired one is a root whose own chain no longer validates.
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "SELECT meta::id(id) AS record_id, * FROM ca_certificate \
+                 WHERE mtls_trust_anchor = true \
+                   AND status = 'Active' \
+                   AND not_after > time::now() \
+                 ORDER BY created_at ASC",
+            )
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(|e| DbError::Migration(e.to_string()))?;
+        let rows: Vec<surrealdb_types::Value> = result.take(0).map_err(DbError::from)?;
+        let mut read = MtlsTrustAnchorRows::default();
+        for row in rows {
+            let id = match row.get("record_id") {
+                surrealdb_types::Value::String(id) => id.clone(),
+                _ => "unknown".to_owned(),
+            };
+            let decoded = CaCertificateRowWithId::from_value(row)
+                .map_err(|e| e.to_string())
+                .and_then(|row| row.try_into_entry().map_err(|e| e.to_string()));
+            match decoded {
+                Ok(ca) => read.anchors.push(ca),
+                Err(why) => read.unreadable.push((id, why)),
+            }
+        }
+        Ok(read)
+    }
+
+    /// Every stored CA whose text holds more than one PEM block, which no
+    /// import accepts any more (S4-AB1). At most 100 are named.
+    ///
+    /// # Errors
+    ///
+    /// The database could not be read.
+    pub async fn list_with_several_certificates(
+        &self,
+    ) -> AxiamResult<Vec<CaWithSeveralCertificates>> {
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "SELECT meta::id(id) AS record_id, organization_id, subject, mtls_trust_anchor \
+                 FROM ca_certificate \
+                 WHERE array::len(string::split(public_cert_pem, '-----BEGIN')) > 2 \
+                 LIMIT 100",
+            )
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(|e| DbError::Migration(e.to_string()))?;
+        Ok(result.take(0).map_err(DbError::from)?)
+    }
+}
+
 impl<C: Connection> CaCertificateRepository for SurrealCaCertificateRepository<C> {
     async fn create(&self, input: StoreCaCertificate) -> AxiamResult<CaCertificate> {
         // The id comes from the caller, not from `new_id()` here: a custodian
@@ -861,32 +957,7 @@ impl<C: Connection> CaCertificateRepository for SurrealCaCertificateRepository<C
     }
 
     async fn list_mtls_trust_anchors(&self) -> AxiamResult<Vec<CaCertificate>> {
-        // Not organization-scoped, by design — see the trait's doc comment.
-        //
-        // `status = 'Active'` and the notAfter guard are the security-relevant
-        // half: a revoked CA in the client trust store would let a certificate
-        // the operator has already disowned authenticate a client, and an
-        // expired one is a root whose own chain no longer validates.
-        let result = self
-            .db
-            .current()
-            .query(
-                "SELECT meta::id(id) AS record_id, * FROM ca_certificate \
-                 WHERE mtls_trust_anchor = true \
-                   AND status = 'Active' \
-                   AND not_after > time::now() \
-                 ORDER BY created_at ASC",
-            )
-            .await
-            .map_err(DbError::from)?;
-
-        let mut result = result
-            .check()
-            .map_err(|e| DbError::Migration(e.to_string()))?;
-        let rows: Vec<CaCertificateRowWithId> = result.take(0).map_err(DbError::from)?;
-        rows.into_iter()
-            .map(|row| row.try_into_entry().map_err(Into::into))
-            .collect()
+        Ok(self.read_mtls_trust_anchors().await?.anchors)
     }
 
     async fn list_by_fingerprints(

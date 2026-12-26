@@ -147,6 +147,8 @@ The certificate is refused unless it is genuinely usable as a CA:
 | Refusal | Why |
 | --- | --- |
 | Not a PEM-encoded X.509 certificate | Nothing to import. |
+| More than one PEM block | AXIAM records and shows one certificate per CA. Import each CA on its own, and the chain above it not at all. |
+| The TLS stack does not accept it as a trust anchor (bytes after the certificate, for example) | It could be flagged for mTLS, but no listener could trust it. |
 | Basic Constraints does not say `CA:TRUE` | A leaf imported as a CA appears in the issuing-CA list and everything it signs is rejected by anything that checks the chain. |
 | Already expired | Leaf validity is capped to the CA's, so it could never issue anything. |
 | Public key algorithm is not Ed25519, RSA, or ECDSA on P-384 or P-521 | AXIAM cannot sign with it. A P-256 CA is refused by name: AXIAM does not issue under P-256 CA keys, which the Chrome Root Program stops accepting in Chrome 164 (2027-03-15). |
@@ -160,6 +162,9 @@ The certificate is refused unless it is genuinely usable as a CA:
   more. It records custody `external`, and `/api/v1/certificates` refuses to
   issue against it with a message saying so — rather than failing at the point
   of use with an error about a missing key.
+
+AXIAM stores the certificate alone, encoded anew: text around it, such as what
+`openssl x509 -text` prints, is accepted and dropped.
 
 Importing needs `ca_certificates:generate`, the same permission as generating:
 from every relying party's point of view the two are the same act, because both
@@ -1321,6 +1326,25 @@ that state the server does not come up until a CA is flagged or `CLIENT_AUTH`
 is changed. Earlier releases let a flag change replace your bundle, drop
 `required` to "no certificate requested", or keep the un-flagged CA trusted
 until the next restart (audit lead N19, wave-5 review).
+
+### What is trusted of a flagged CA
+
+Exactly one certificate per flagged CA: the one AXIAM recorded and shows,
+found in the stored text by its fingerprint. Releases before 1.8 stored whatever
+text was imported, and every certificate in it was trusted once the CA was
+flagged. Startup logs a warning for each stored CA with more than one PEM block;
+if a second CA in it was meant to be trusted too, import it on its own and flag
+it.
+
+A flagged CA whose stored certificate cannot be used is left out, is named in the
+log at `ERROR`, and stops no other CA from being trusted or removed. If it was
+trusted before, it no longer is.
+
+A CA flagged by one organization is trusted by the listener, which serves every
+organization. An organization can import and flag the public certificate of a CA
+it does not own. That lets clients of that CA complete a handshake; it does not
+sign them in. A device certificate must be on record in the tenant, and
+`tls_client_auth` accepts only a CA of the client's own organization.
 
 ### The private key never leaves its custodian
 

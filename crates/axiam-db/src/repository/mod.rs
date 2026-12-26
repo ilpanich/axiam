@@ -80,7 +80,9 @@ pub use account_deletion::{
 pub use account_lock_report::SurrealAccountLockReportRepository;
 pub use amqp_nonce_replay::SurrealAmqpNonceRepository;
 pub use audit::SurrealAuditLogRepository;
-pub use ca_certificate::SurrealCaCertificateRepository;
+pub use ca_certificate::{
+    CaWithSeveralCertificates, MtlsTrustAnchorRows, SurrealCaCertificateRepository,
+};
 pub use certificate::SurrealCertificateRepository;
 pub use ciba_request::SurrealCibaRequestRepository;
 pub use consent::SurrealConsentRepository;

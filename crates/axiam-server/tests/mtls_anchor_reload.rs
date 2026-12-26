@@ -20,6 +20,8 @@
 //! boot could not reproduce is the failure the write-then-swap ordering exists
 //! to prevent. The install half is covered by `tls`'s own verifier tests.
 
+mod mtls_fingerprint;
+
 use std::path::PathBuf;
 
 use axiam_api_rest::TrustAnchorReloader as _;
@@ -29,6 +31,7 @@ use axiam_core::repository::CaCertificateRepository as _;
 use axiam_db::{SurrealCaCertificateRepository, run_migrations};
 use axiam_server::mtls_anchors::TrustAnchorReload;
 use chrono::{Duration, Utc};
+use mtls_fingerprint::fingerprint;
 use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, Mem};
 use uuid::Uuid;
@@ -59,6 +62,17 @@ impl Drop for ScratchDir {
     }
 }
 
+/// The certificate of a CA of its own.
+fn ca_pem(name: &str) -> String {
+    let key = rcgen::KeyPair::generate().unwrap();
+    let mut params = rcgen::CertificateParams::default();
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, name);
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    params.self_signed(&key).unwrap().pem()
+}
+
 /// Store a CA, optionally flagged as an mTLS trust anchor. Returns its id.
 async fn store_ca(
     repo: &SurrealCaCertificateRepository<Db>,
@@ -75,7 +89,7 @@ async fn store_ca(
         subject: "CN=Reload Root".into(),
         public_cert_pem: pem.into(),
         chain_pem: None,
-        fingerprint: format!("fp-{id}"),
+        fingerprint: fingerprint(pem),
         key_algorithm: KeyAlgorithm::Ed25519,
         not_before: Utc::now() - Duration::days(1),
         not_after: Utc::now() + Duration::days(365),
@@ -96,10 +110,11 @@ async fn store_ca(
 
 #[tokio::test]
 async fn reload_writes_the_bundle_from_the_database() {
+    let anchor_a = ca_pem("ANCHOR-A");
     let db = db_with_migrations().await;
     let repo = SurrealCaCertificateRepository::new(db.clone());
     let org = Uuid::new_v4();
-    store_ca(&repo, org, "-----ANCHOR-A-----", true).await;
+    store_ca(&repo, org, &anchor_a, true).await;
 
     let dir = ScratchDir::new();
     // Deliberately nested: the parent does not exist, and a first-ever reload
@@ -110,10 +125,7 @@ async fn reload_writes_the_bundle_from_the_database() {
     // `None` = no listener in this process, so there was nothing to install
     // into. The write still happened, which is the assertion that matters.
     assert_eq!(reloader.reload().await.expect("reload must succeed"), None);
-    assert_eq!(
-        std::fs::read_to_string(&path).unwrap(),
-        "-----ANCHOR-A-----\n"
-    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), anchor_a);
 }
 
 /// The set is re-read, not appended to.
@@ -124,10 +136,12 @@ async fn reload_writes_the_bundle_from_the_database() {
 /// "converge" has to mean the file, not just the listener.
 #[tokio::test]
 async fn reload_rebuilds_the_whole_set_rather_than_appending() {
+    let anchor_a = ca_pem("ANCHOR-A");
+    let anchor_b = ca_pem("ANCHOR-B");
     let db = db_with_migrations().await;
     let repo = SurrealCaCertificateRepository::new(db.clone());
     let org = Uuid::new_v4();
-    store_ca(&repo, org, "-----ANCHOR-A-----", true).await;
+    store_ca(&repo, org, &anchor_a, true).await;
 
     let dir = ScratchDir::new();
     let path = dir.join("client-ca.pem");
@@ -137,19 +151,16 @@ async fn reload_rebuilds_the_whole_set_rather_than_appending() {
     );
 
     reloader.reload().await.expect("first reload");
-    assert_eq!(
-        std::fs::read_to_string(&path).unwrap(),
-        "-----ANCHOR-A-----\n"
-    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), anchor_a);
 
-    store_ca(&repo, org, "-----ANCHOR-B-----", true).await;
+    store_ca(&repo, org, &anchor_b, true).await;
     reloader.reload().await.expect("second reload");
 
     let written = std::fs::read_to_string(&path).unwrap();
-    assert!(written.contains("-----ANCHOR-A-----"), "got {written:?}");
-    assert!(written.contains("-----ANCHOR-B-----"), "got {written:?}");
+    assert!(written.contains(&anchor_a), "got {written:?}");
+    assert!(written.contains(&anchor_b), "got {written:?}");
     assert_eq!(
-        written.lines().count(),
+        written.matches("-----BEGIN CERTIFICATE-----").count(),
         2,
         "the bundle is the whole set, each certificate once: {written:?}"
     );
@@ -159,10 +170,11 @@ async fn reload_rebuilds_the_whole_set_rather_than_appending() {
 /// next boot to read back as trusted.
 #[tokio::test]
 async fn reload_after_the_last_anchor_is_unflagged_empties_the_bundle() {
+    let anchor_a = ca_pem("ANCHOR-A");
     let db = db_with_migrations().await;
     let repo = SurrealCaCertificateRepository::new(db.clone());
     let org = Uuid::new_v4();
-    let id = store_ca(&repo, org, "-----ANCHOR-A-----", true).await;
+    let id = store_ca(&repo, org, &anchor_a, true).await;
 
     let dir = ScratchDir::new();
     let path = dir.join("client-ca.pem");
@@ -188,11 +200,13 @@ async fn reload_after_the_last_anchor_is_unflagged_empties_the_bundle() {
 /// An unflagged CA is never in the bundle in the first place.
 #[tokio::test]
 async fn an_unflagged_ca_is_not_written_to_the_bundle() {
+    let flagged = ca_pem("FLAGGED");
+    let not_flagged = ca_pem("NOT-FLAGGED");
     let db = db_with_migrations().await;
     let repo = SurrealCaCertificateRepository::new(db.clone());
     let org = Uuid::new_v4();
-    store_ca(&repo, org, "-----FLAGGED-----", true).await;
-    store_ca(&repo, org, "-----NOT-FLAGGED-----", false).await;
+    store_ca(&repo, org, &flagged, true).await;
+    store_ca(&repo, org, &not_flagged, false).await;
 
     let dir = ScratchDir::new();
     let path = dir.join("client-ca.pem");
@@ -200,7 +214,7 @@ async fn an_unflagged_ca_is_not_written_to_the_bundle() {
     reloader.reload().await.expect("reload must succeed");
 
     let written = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(written, "-----FLAGGED-----\n", "got {written:?}");
+    assert_eq!(written, flagged, "got {written:?}");
 }
 
 /// A deployment with nowhere to write still reloads.
@@ -211,9 +225,10 @@ async fn an_unflagged_ca_is_not_written_to_the_bundle() {
 /// updated, so this must not be an error.
 #[tokio::test]
 async fn reload_without_a_bundle_path_writes_nothing_and_still_succeeds() {
+    let anchor_a = ca_pem("ANCHOR-A");
     let db = db_with_migrations().await;
     let repo = SurrealCaCertificateRepository::new(db.clone());
-    store_ca(&repo, Uuid::new_v4(), "-----ANCHOR-A-----", true).await;
+    store_ca(&repo, Uuid::new_v4(), &anchor_a, true).await;
 
     let reloader = TrustAnchorReload::new(repo, None);
     assert_eq!(reloader.reload().await.expect("reload must succeed"), None);
@@ -227,10 +242,12 @@ async fn reload_without_a_bundle_path_writes_nothing_and_still_succeeds() {
 /// in the deployment.
 #[tokio::test]
 async fn the_bundle_spans_organizations() {
+    let org_one = ca_pem("ORG-ONE");
+    let org_two = ca_pem("ORG-TWO");
     let db = db_with_migrations().await;
     let repo = SurrealCaCertificateRepository::new(db.clone());
-    store_ca(&repo, Uuid::new_v4(), "-----ORG-ONE-----", true).await;
-    store_ca(&repo, Uuid::new_v4(), "-----ORG-TWO-----", true).await;
+    store_ca(&repo, Uuid::new_v4(), &org_one, true).await;
+    store_ca(&repo, Uuid::new_v4(), &org_two, true).await;
 
     let dir = ScratchDir::new();
     let path = dir.join("client-ca.pem");
@@ -238,6 +255,6 @@ async fn the_bundle_spans_organizations() {
     reloader.reload().await.expect("reload must succeed");
 
     let written = std::fs::read_to_string(&path).unwrap();
-    assert!(written.contains("-----ORG-ONE-----"), "got {written:?}");
-    assert!(written.contains("-----ORG-TWO-----"), "got {written:?}");
+    assert!(written.contains(&org_one), "got {written:?}");
+    assert!(written.contains(&org_two), "got {written:?}");
 }

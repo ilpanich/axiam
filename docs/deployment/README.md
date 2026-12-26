@@ -1355,6 +1355,12 @@ password reset included. See
   until a CA is flagged again, and the next boot in that state refuses to start,
   as before. The gRPC listener is reloaded even when the REST reload fails.
   See [the gRPC listener](#the-grpc-listener-tls-and-client-certificates).
+- **S4-AB1 — act** if you imported a CA together with other certificates.
+  `POST .../ca-certificates/import` takes exactly one certificate and answers
+  `400` for more than one PEM block. Of a CA stored before, the listeners trust
+  only the certificate AXIAM shows for it. Look for `holds more than one PEM
+  block` in the log of the first start; import any other CA you relied on by
+  itself, and flag it. See [PKI](../pki/README.md#what-is-trusted-of-a-flagged-ca).
 
 ### TLS key exchange
 

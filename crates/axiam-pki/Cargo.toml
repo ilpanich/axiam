@@ -54,6 +54,9 @@ url = { workspace = true }
 jsonwebtoken = { workspace = true }
 # D1/D3 (X3): parse the vendored root anchor and x5c chain entries from PEM.
 pem = { workspace = true }
+# S4-AB1: an imported CA must be one the TLS listeners can use as a trust
+# anchor. Already in Cargo.lock through rustls.
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false }
 
 [dev-dependencies]
 axiam-db = { workspace = true }

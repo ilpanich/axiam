@@ -22,6 +22,8 @@
 //! harmless — a reload re-reads each listener's own bundle file, and no test
 //! but the reload test changes its file after building.
 
+mod mtls_fingerprint;
+
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -56,6 +58,7 @@ use axiam_server::mtls_anchors::TrustAnchorReload;
 use axiam_server::tls::{
     GrpcClientAuth, build_grpc_rustls_server_config_with_client_auth, resolve_grpc_tls,
 };
+use mtls_fingerprint::fingerprint;
 use rcgen::{
     BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose, PKCS_ED25519,
 };
@@ -942,7 +945,7 @@ async fn store_flagged_ca(repo: &SurrealCaCertificateRepository<Db>, org: Uuid, 
         subject: "Client CA".into(),
         public_cert_pem: pem.into(),
         chain_pem: None,
-        fingerprint: format!("fp-{id}"),
+        fingerprint: fingerprint(pem),
         key_algorithm: KeyAlgorithm::Ed25519,
         not_before: chrono::Utc::now() - chrono::Duration::days(1),
         not_after: chrono::Utc::now() + chrono::Duration::days(365),

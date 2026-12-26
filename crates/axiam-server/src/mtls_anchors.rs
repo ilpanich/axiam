@@ -74,7 +74,6 @@ use std::time::Duration;
 
 use axiam_api_rest::config::{ClientAuth, TlsConfig};
 use axiam_core::error::{AxiamError, AxiamResult};
-use axiam_core::models::certificate::CaCertificate;
 use tokio::sync::{Mutex, Notify};
 
 /// The bundle filename used when only [`TlsConfig::cert_path`] is known.
@@ -151,28 +150,76 @@ pub fn operator_owns_bundle_path(tls: &TlsConfig) -> bool {
     }
 }
 
-/// Concatenate the anchors' public certificates into one PEM bundle.
+/// A flagged CA that is not trusted because its row or its text cannot be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedCa {
+    /// The CA's id.
+    pub id: String,
+    /// What is wrong with it.
+    pub reason: String,
+}
+
+/// The client trust anchors the flagged CAs come to.
 ///
-/// Each certificate is newline-terminated so two PEMs cannot run together —
-/// `-----END CERTIFICATE----------BEGIN CERTIFICATE-----` parses as neither,
-/// and the resulting trust store would silently be empty.
+/// Built CA by CA (S4-AB1): the one certificate AXIAM recorded of each
+/// ([`axiam_pki::recorded_certificate`]), and nothing else its stored text may
+/// hold. A CA that has none, or one the TLS stack does not take as a trust
+/// anchor, is left out and named; it holds back no other CA's change, and if it
+/// was trusted before it no longer is.
 ///
 /// A CA's `chain_pem` is **not** included. Under `vault_pki` custody
 /// `public_cert_pem` is the signing intermediate and `chain_pem` carries the
 /// root above it; adding the root to a *client* trust store would extend trust
 /// to everything else that root ever signs, which is broader than the operator
 /// flagged.
-fn bundle_pem(anchors: &[CaCertificate]) -> String {
-    let mut out = String::new();
-    for anchor in anchors {
-        let pem = anchor.public_cert_pem.trim_end();
-        if pem.is_empty() {
-            continue;
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AnchorSet {
+    /// The certificates, each one PEM block on lines of its own.
+    pub pem: String,
+    /// How many there are.
+    pub count: usize,
+    /// The flagged CAs that are not among them.
+    pub skipped: Vec<SkippedCa>,
+}
+
+impl AnchorSet {
+    /// The set `rows` come to.
+    pub fn of(rows: axiam_db::MtlsTrustAnchorRows) -> Self {
+        let mut set = Self::default();
+        for (id, reason) in rows.unreadable {
+            set.skipped.push(SkippedCa { id, reason });
         }
-        out.push_str(pem);
-        out.push('\n');
+        for ca in &rows.anchors {
+            let usable = axiam_pki::recorded_certificate(ca)
+                .map_err(|e| e.to_string())
+                .and_then(|recorded| {
+                    axiam_pki::check_trust_anchor(&recorded.der).map(|()| recorded.pem)
+                });
+            match usable {
+                Ok(pem) => {
+                    set.pem.push_str(&pem);
+                    set.count += 1;
+                }
+                Err(reason) => set.skipped.push(SkippedCa {
+                    id: ca.id.to_string(),
+                    reason,
+                }),
+            }
+        }
+        set
     }
-    out
+
+    /// Log the flagged CAs that are not trusted.
+    pub fn report_skipped(&self) {
+        for ca in &self.skipped {
+            tracing::error!(
+                ca_id = %ca.id,
+                reason = %ca.reason,
+                "a CA is flagged as an mTLS trust anchor but cannot be used as one and is NOT \
+                 trusted; import it again, or un-flag it"
+            );
+        }
+    }
 }
 
 /// Decide what to do with the flagged CAs, without touching the filesystem.
@@ -184,14 +231,14 @@ fn bundle_pem(anchors: &[CaCertificate]) -> String {
 ///
 /// ```
 /// use axiam_api_rest::config::{ClientAuth, TlsConfig};
-/// use axiam_server::mtls_anchors::{plan, AnchorPlan};
+/// use axiam_server::mtls_anchors::{plan, AnchorPlan, AnchorSet};
 ///
 /// // No flagged CAs: nothing changes, which is every existing deployment.
 /// let tls = TlsConfig::default();
-/// assert_eq!(plan(&tls, &[]), AnchorPlan::NoAnchors);
+/// assert_eq!(plan(&tls, &AnchorSet::default()), AnchorPlan::NoAnchors);
 /// ```
-pub fn plan(tls: &TlsConfig, anchors: &[CaCertificate]) -> AnchorPlan {
-    if anchors.is_empty() {
+pub fn plan(tls: &TlsConfig, anchors: &AnchorSet) -> AnchorPlan {
+    if anchors.count == 0 {
         return AnchorPlan::NoAnchors;
     }
     let Some(path) = bundle_path(tls) else {
@@ -200,13 +247,13 @@ pub fn plan(tls: &TlsConfig, anchors: &[CaCertificate]) -> AnchorPlan {
     if operator_owns_bundle_path(tls) {
         return AnchorPlan::OperatorOwnsBundlePath {
             path,
-            anchor_count: anchors.len(),
+            anchor_count: anchors.count,
         };
     }
     AnchorPlan::Write {
         path,
-        pem: bundle_pem(anchors),
-        anchor_count: anchors.len(),
+        pem: anchors.pem.clone(),
+        anchor_count: anchors.count,
         // An operator who set `client_auth` made a decision — including the
         // decision to leave it `off` while keeping a CA flagged for a later
         // change. `Off` is the default, so "still Off" is the only reading
@@ -329,6 +376,9 @@ pub struct TrustAnchorReload<C: surrealdb::Connection> {
     /// Held from the read to the install. Without it two reloads could
     /// overlap, and the one that read before an un-flag install after it.
     installed: Mutex<Option<String>>,
+    /// The flagged CAs the last read could not use, so that they are logged
+    /// when they change and not on every read.
+    skipped: std::sync::Mutex<Vec<SkippedCa>>,
     announcer: Option<Arc<dyn TrustAnchorAnnouncer>>,
     /// Asks the sync task for a read now.
     wake: Arc<Notify>,
@@ -344,6 +394,7 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
             ca_repo,
             bundle_path,
             installed: Mutex::new(Some(String::new())),
+            skipped: std::sync::Mutex::new(Vec::new()),
             announcer: None,
             wake: Arc::new(Notify::new()),
         }
@@ -358,6 +409,25 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
     pub fn with_installed(mut self, pem: String) -> Self {
         self.installed = Mutex::new(Some(pem));
         self
+    }
+
+    /// The flagged CAs boot found unusable, and logged.
+    pub fn with_skipped(mut self, skipped: Vec<SkippedCa>) -> Self {
+        self.skipped = std::sync::Mutex::new(skipped);
+        self
+    }
+
+    /// Log the flagged CAs `set` leaves out, if they are not those the last
+    /// read left out.
+    fn note_skipped(&self, set: &AnchorSet) {
+        let mut known = self
+            .skipped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *known != set.skipped {
+            set.report_skipped();
+            known.clone_from(&set.skipped);
+        }
     }
 
     /// Tell the other replicas after each change made on this one.
@@ -383,8 +453,6 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
     }
 
     async fn bring_in_step(&self, only_if_changed: bool) -> AxiamResult<Option<usize>> {
-        use axiam_core::repository::CaCertificateRepository as _;
-
         let mut installed = self.installed.lock().await;
 
         // Re-read rather than accept a delta from the caller. The listener's
@@ -394,12 +462,14 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
         //
         // A read that fails or never answers returns here, before anything is
         // touched. An empty answer to a read that succeeded is the truth.
-        let anchors = tokio::time::timeout(READ_TIMEOUT, self.ca_repo.list_mtls_trust_anchors())
+        let rows = tokio::time::timeout(READ_TIMEOUT, self.ca_repo.read_mtls_trust_anchors())
             .await
             .map_err(|_| {
                 AxiamError::Internal("reading the mTLS trust anchors timed out".to_string())
             })??;
-        let pem = bundle_pem(&anchors);
+        let set = AnchorSet::of(rows);
+        self.note_skipped(&set);
+        let pem = set.pem;
         if only_if_changed && installed.as_deref() == Some(pem.as_str()) {
             return Ok(None);
         }
@@ -448,7 +518,7 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
         *installed = Some(pem);
         if only_if_changed {
             tracing::info!(
-                flagged_cas = anchors.len(),
+                trusted_cas = set.count,
                 "the flagged mTLS trust anchors changed in the database; listeners reloaded"
             );
         }
@@ -494,9 +564,9 @@ impl<C: surrealdb::Connection> axiam_api_rest::TrustAnchorReloader for TrustAnch
 ///
 /// `written` tells whether [`apply`] wrote the bundle. If it did not, no
 /// flagged CA reached a listener, and the first refresh installs what it finds.
-pub fn installed_by(anchors: &[CaCertificate], written: bool) -> String {
+pub fn installed_by(anchors: &AnchorSet, written: bool) -> String {
     if written {
-        bundle_pem(anchors)
+        anchors.pem.clone()
     } else {
         String::new()
     }
@@ -546,11 +616,31 @@ pub fn spawn_trust_anchor_sync<C: surrealdb::Connection>(
 mod tests {
     use super::*;
     use axiam_core::ca_keys::CaKeyCustody;
-    use axiam_core::models::certificate::{CertificateStatus, KeyAlgorithm};
+    use axiam_core::models::certificate::{CaCertificate, CertificateStatus, KeyAlgorithm};
     use chrono::{Duration, Utc};
     use uuid::Uuid;
 
-    fn anchor(pem: &str) -> CaCertificate {
+    /// The PEM of a CA of its own.
+    fn ca_pem(name: &str) -> String {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut params = rcgen::CertificateParams::default();
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, name);
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        params.self_signed(&key).unwrap().pem()
+    }
+
+    /// The SHA-256 of the first certificate in `pem`.
+    fn fingerprint(pem: &str) -> String {
+        use rustls::pki_types::pem::PemObject as _;
+        use sha2::Digest as _;
+        let der = rustls::pki_types::CertificateDer::from_pem_slice(pem.as_bytes()).unwrap();
+        hex::encode(sha2::Sha256::digest(der))
+    }
+
+    /// A flagged CA recorded with `fingerprint`, whose stored text is `pem`.
+    fn row(pem: &str, fingerprint: String) -> CaCertificate {
         CaCertificate {
             id: Uuid::new_v4(),
             organization_id: Uuid::new_v4(),
@@ -559,7 +649,7 @@ mod tests {
             subject: "CN=Test Root".into(),
             public_cert_pem: pem.into(),
             chain_pem: None,
-            fingerprint: "ff".into(),
+            fingerprint,
             key_algorithm: KeyAlgorithm::Ed25519,
             not_before: Utc::now() - Duration::days(1),
             not_after: Utc::now() + Duration::days(365),
@@ -570,6 +660,19 @@ mod tests {
             mtls_trust_anchor: true,
             created_at: Utc::now(),
         }
+    }
+
+    fn set(anchors: Vec<CaCertificate>) -> AnchorSet {
+        AnchorSet::of(axiam_db::MtlsTrustAnchorRows {
+            anchors,
+            unreadable: Vec::new(),
+        })
+    }
+
+    /// What one flagged CA comes to.
+    fn one() -> AnchorSet {
+        let pem = ca_pem("One");
+        set(vec![row(&pem, fingerprint(&pem))])
     }
 
     fn tls_with_cert(dir: &Path) -> TlsConfig {
@@ -584,19 +687,22 @@ mod tests {
     #[test]
     fn no_flagged_cas_changes_nothing() {
         // The property every existing deployment depends on.
-        assert_eq!(plan(&TlsConfig::default(), &[]), AnchorPlan::NoAnchors);
+        assert_eq!(
+            plan(&TlsConfig::default(), &AnchorSet::default()),
+            AnchorPlan::NoAnchors
+        );
     }
 
     #[test]
     fn flagged_cas_with_nowhere_to_write_are_reported_not_guessed() {
         let tls = TlsConfig::default(); // no cert_path, no bundle path
-        assert_eq!(plan(&tls, &[anchor("PEM")]), AnchorPlan::NoBundlePath);
+        assert_eq!(plan(&tls, &one()), AnchorPlan::NoBundlePath);
     }
 
     #[test]
     fn the_bundle_lands_beside_the_servers_own_certificate_by_default() {
         let tls = tls_with_cert(Path::new("/etc/axiam/tls"));
-        match plan(&tls, &[anchor("PEM")]) {
+        match plan(&tls, &one()) {
             AnchorPlan::Write { path, .. } => {
                 assert_eq!(path, Path::new("/etc/axiam/tls/client-ca-bundle.pem"));
             }
@@ -608,7 +714,7 @@ mod tests {
     fn an_explicit_bundle_path_wins_over_the_derived_one() {
         let mut tls = tls_with_cert(Path::new("/etc/axiam/tls"));
         tls.client_ca_bundle_path = Some(PathBuf::from("/srv/anchors.pem"));
-        match plan(&tls, &[anchor("PEM")]) {
+        match plan(&tls, &one()) {
             AnchorPlan::Write { path, .. } => assert_eq!(path, Path::new("/srv/anchors.pem")),
             other => panic!("expected a write plan, got {other:?}"),
         }
@@ -621,7 +727,7 @@ mod tests {
         // `optional` would be a security regression performed by a convenience.
         let mut tls = tls_with_cert(Path::new("/etc/axiam/tls"));
         tls.client_auth = ClientAuth::Required;
-        match plan(&tls, &[anchor("PEM")]) {
+        match plan(&tls, &one()) {
             AnchorPlan::Write {
                 set_client_auth, ..
             } => assert!(!set_client_auth),
@@ -633,7 +739,7 @@ mod tests {
     fn an_operators_own_ca_bundle_is_never_replaced() {
         let mut tls = tls_with_cert(Path::new("/etc/axiam/tls"));
         tls.client_ca_path = Some(PathBuf::from("/etc/pki/corporate-roots.pem"));
-        match plan(&tls, &[anchor("PEM")]) {
+        match plan(&tls, &one()) {
             AnchorPlan::Write {
                 set_client_ca_path, ..
             } => assert!(!set_client_ca_path),
@@ -641,36 +747,84 @@ mod tests {
         }
     }
 
+    /// The certificates are separated whatever the stored text ends with.
+    /// Without that the concatenation reads
+    /// `-----END CERTIFICATE----------BEGIN CERTIFICATE-----`, which parses as
+    /// neither certificate and yields a silently empty trust store.
     #[test]
-    fn certificates_are_newline_separated_so_they_cannot_run_together() {
-        // Without the separator the concatenation reads
-        // `-----END CERTIFICATE----------BEGIN CERTIFICATE-----`, which parses
-        // as neither certificate and yields a silently empty trust store.
-        let pem = bundle_pem(&[anchor("-----A-----"), anchor("-----B-----")]);
-        assert_eq!(pem, "-----A-----\n-----B-----\n");
+    fn certificates_cannot_run_together() {
+        let (a, b) = (ca_pem("A"), ca_pem("B"));
+        let set = set(vec![
+            row(a.trim_end(), fingerprint(&a)),
+            row(&b, fingerprint(&b)),
+        ]);
+        assert_eq!(set.pem, format!("{a}{b}"));
+        assert_eq!(set.count, 2);
+        assert_eq!(set.skipped, Vec::new());
     }
 
+    /// S4-AB1: of a stored CA only the certificate it is recorded as, wherever
+    /// it stands in the text; and a CA without it is named, not trusted.
     #[test]
-    fn a_certificate_already_ending_in_a_newline_does_not_get_a_second() {
-        let pem = bundle_pem(&[anchor("-----A-----\n")]);
-        assert_eq!(pem, "-----A-----\n");
+    fn a_ca_contributes_the_certificate_it_is_recorded_as_or_nothing() {
+        let (recorded, other) = (ca_pem("Recorded"), ca_pem("Other"));
+        let broken = "-----BEGIN CERTIFICATE-----\n%%\n-----END CERTIFICATE-----\n";
+        for text in [
+            format!("{recorded}{other}"),
+            format!("{other}{recorded}"),
+            format!("{recorded}{broken}"),
+            format!("{broken}{recorded}"),
+            format!("words {recorded}-----BEGIN"),
+        ] {
+            let set = set(vec![row(&text, fingerprint(&recorded))]);
+            assert_eq!(set.pem, recorded, "{text}");
+            assert_eq!(set.skipped, Vec::new());
+        }
+        for text in [other.as_str(), broken, ""] {
+            let bad = row(text, fingerprint(&recorded));
+            let id = bad.id.to_string();
+            let set = set(vec![bad, row(&other, fingerprint(&other))]);
+            assert_eq!(set.pem, other, "{text}");
+            assert_eq!(set.skipped.len(), 1, "{text}");
+            assert_eq!(set.skipped[0].id, id);
+        }
     }
 
+    /// Bytes after the certificate inside its block, which the stored
+    /// fingerprint covers: the TLS stack would refuse the whole set over it.
     #[test]
-    fn an_empty_certificate_is_skipped_rather_than_writing_a_blank_line() {
-        let pem = bundle_pem(&[anchor(""), anchor("-----B-----")]);
-        assert_eq!(pem, "-----B-----\n");
+    fn a_certificate_the_tls_stack_refuses_is_left_out() {
+        use rustls::pki_types::pem::PemObject as _;
+        use sha2::Digest as _;
+        let good = ca_pem("Good");
+        let mut der =
+            rustls::pki_types::CertificateDer::from_pem_slice(ca_pem("Trailing").as_bytes())
+                .unwrap()
+                .to_vec();
+        der.extend_from_slice(&[5, 0]);
+        use base64::Engine as _;
+        let text = format!(
+            "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+            base64::engine::general_purpose::STANDARD.encode(&der)
+        );
+        let set = set(vec![
+            row(&text, hex::encode(sha2::Sha256::digest(&der))),
+            row(&good, fingerprint(&good)),
+        ]);
+        assert_eq!(set.pem, good);
+        assert_eq!(set.skipped.len(), 1);
     }
 
     #[test]
     fn apply_writes_the_bundle_and_points_the_listener_at_it() {
         let dir = std::env::temp_dir().join(format!("axiam-mtls-{}", Uuid::new_v4()));
         let mut tls = tls_with_cert(&dir);
-        let p = plan(&tls, &[anchor("-----A-----")]);
+        let set = one();
+        let p = plan(&tls, &set);
         let written = apply(&mut tls, &p).expect("write must succeed");
 
         let path = written.expect("a write plan returns its path");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "-----A-----\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), set.pem);
         // Optional, not Required — see `apply`.
         assert_eq!(tls.client_auth, ClientAuth::Optional);
         assert_eq!(tls.client_ca_path, Some(path));
@@ -691,7 +845,7 @@ mod tests {
         tls.client_auth = ClientAuth::Required;
         tls.client_ca_path = Some(operator_file.clone());
 
-        let p = plan(&tls, &[anchor("-----FLAGGED-----")]);
+        let p = plan(&tls, &one());
         let written = apply(&mut tls, &p).expect("apply must not fail");
 
         assert_eq!(written, None, "nothing is written: {p:?}");

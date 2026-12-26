@@ -134,7 +134,8 @@ pub async fn generate<C: Connection + Clone>(
 /// would enforce the claim while every relying party read the certificate.
 #[derive(Deserialize, utoipa::ToSchema)]
 pub struct ImportCaCertificateRequest {
-    /// PEM-encoded CA certificate.
+    /// PEM-encoded CA certificate: exactly one. A second PEM block is refused,
+    /// and AXIAM stores the certificate alone, without any text around it.
     pub public_cert_pem: String,
     /// PEM-encoded private key, if AXIAM is to take custody of it.
     ///
@@ -194,7 +195,8 @@ impl std::fmt::Debug for ImportCaCertificateRequest {
     responses(
         (status = 409, description = "`already_exists`: a certificate with this issuer and serial number is already stored"),
         (status = 201, description = "CA certificate imported", body = CaCertificate),
-        (status = 400, description = "Not a CA certificate, already expired, or the \
+        (status = 400, description = "Not exactly one PEM certificate, not a CA certificate, \
+                                      not usable as a trust anchor, already expired, or the \
                                       supplied key does not match it"),
     ),
     security(("bearer" = []))

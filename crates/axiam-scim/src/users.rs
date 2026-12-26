@@ -56,6 +56,7 @@ use uuid::Uuid;
 
 use axiam_api_rest::authz::AuthzData;
 use axiam_api_rest::extractors::client_info::{client_ip, user_agent};
+use axiam_api_rest::handlers::password_notice::{PasswordChangedBy, mail_password_changed};
 use axiam_api_rest::ssf_emitter::{
     ChangeType, CredentialDetail, CredentialType, InitiatingEntity, SsfSubject, with_cause,
 };
@@ -1211,6 +1212,13 @@ pub async fn patch<C: Connection + Clone>(
                         CredentialDetail::default(),
                     )
                     .await;
+                mail_password_changed(
+                    &state,
+                    u.tenant_id,
+                    u.id,
+                    PasswordChangedBy::AdministratorOrSystem,
+                )
+                .await;
             }
             emit_account_state(&state, &current.status, &u).await;
         })

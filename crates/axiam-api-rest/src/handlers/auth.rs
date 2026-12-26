@@ -22,6 +22,7 @@ use crate::error::AxiamApiError;
 use crate::extractors::auth::{AuthenticatedUser, ConsoleSignIn};
 use crate::extractors::cert_auth::CertificateAuthenticated;
 use crate::extractors::client_info::{client_ip, user_agent};
+use crate::handlers::password_notice::{PasswordChangedBy, mail_password_changed};
 use crate::middleware::csrf::{
     HEADER_CSRF, access_cookie, clear_access_cookie, clear_csrf_cookie, clear_op_session_cookies,
     clear_refresh_cookie, csrf_cookie, generate_csrf_token, refresh_cookie,
@@ -1909,6 +1910,7 @@ pub async fn change_password<C: Connection + Clone>(
                 CredentialDetail::default(),
             )
             .await;
+        mail_password_changed(&state, tenant_id, user.user_id, PasswordChangedBy::Owner).await;
         match revocation {
             Some(error) => {
                 crate::handlers::password_reset::record_credential_written_revocation_failed(

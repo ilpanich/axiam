@@ -46,7 +46,8 @@ Then, through the same code paths the rest of AXIAM uses:
 
 6. the password is replaced by an unusable one (which also drops an OPAQUE
    record and moves the credential epoch, so every artefact of the old password
-   is refused);
+   is refused), and the account's address, if it is verified, gets the
+   [password-changed mail](federation-account-linking.md#the-password-changed-mail);
 7. **every TOTP secret and every WebAuthn credential** (passkeys and security
    keys) is removed, as `POST /api/v1/users/{id}/reset-mfa` does, so a factor
    enrolled with a stolen session does not survive. If your organization
@@ -125,7 +126,8 @@ to any address other than these two. The unlock:
 - marks the report **resolved**, recording you, your note and the outcome:
   this is the **last** step, so an unlock that fails part-way leaves the report
   open and you can simply retry;
-- mails a password-reset link to the chosen address.
+- mails a password-reset link to the chosen address, and the notice that the
+  password was changed.
 
 A report can be resolved once; a second unlock answers `409`.
 

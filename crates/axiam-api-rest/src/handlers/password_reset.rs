@@ -13,6 +13,7 @@ use surrealdb::Connection;
 use uuid::Uuid;
 
 use crate::error::AxiamApiError;
+use crate::handlers::password_notice::{PasswordChangedBy, mail_password_changed};
 use crate::ssf_emitter::{CredentialDetail, with_cause};
 use crate::state::AppState;
 use axiam_oauth2::ssf::{ChangeType, CredentialType, InitiatingEntity};
@@ -422,6 +423,13 @@ pub async fn confirm_reset<C: Connection + Clone>(
                 CredentialDetail::default(),
             )
             .await;
+        mail_password_changed(
+            &state,
+            req.tenant_id,
+            confirmed.user_id,
+            PasswordChangedBy::MailedLink,
+        )
+        .await;
         match confirmed.revocation {
             Some(error) => {
                 // QR13-1: the request row of this 500 is a `Failure`, which

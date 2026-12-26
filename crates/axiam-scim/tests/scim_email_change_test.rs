@@ -5,6 +5,8 @@
 //! an address nobody had confirmed. A changed address is now unverified and is
 //! sent the verification mail, as after `PUT /api/v1/users/{id}`. Addresses are
 //! compared as they are written, as everywhere in AXIAM.
+//!
+//! Also PWD-NOTICE: the mails a password written through SCIM causes.
 
 use std::sync::{Arc, Mutex};
 
@@ -375,4 +377,73 @@ async fn a_refused_write_keeps_the_verification() {
         assert!(user.email_verified_at.is_some());
         assert!(f.sent().is_empty());
     }
+}
+
+impl Fixture {
+    /// A `PATCH` that replaces each `path` with its value.
+    async fn patch_all(&self, values: &[(&str, Value)]) -> (u16, Value) {
+        let operations: Vec<Value> = values
+            .iter()
+            .map(|(path, value)| json!({ "op": "replace", "path": path, "value": value }))
+            .collect();
+        self.send(test::TestRequest::patch().set_json(json!({
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": operations,
+        })))
+        .await
+    }
+}
+
+/// PWD-NOTICE: a password a connected system writes is mailed to its owner,
+/// once.
+#[actix_rt::test]
+async fn a_password_written_by_patch_is_mailed_once() {
+    let f = Fixture::new().await;
+    let password = json!(generated_secret("New1"));
+    let (status, body) = f.patch_all(&[("password", password)]).await;
+    assert_eq!(status, 200, "{body}");
+
+    let sent = f.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].mail_type, MailType::PasswordChanged);
+    assert_eq!(sent[0].to_address, OLD);
+    assert_eq!(sent[0].user_id, f.target);
+    assert_eq!(
+        sent[0].template_context["changed_by"],
+        "by an administrator or a connected system"
+    );
+}
+
+/// `PUT` does not write the password it may carry, so it mails nobody; nor
+/// does a `PATCH` of something else. An address written in the same request
+/// has not been verified and is sent only the verification mail.
+#[actix_rt::test]
+async fn nothing_is_mailed_without_a_password_or_to_an_unverified_address() {
+    let f = Fixture::new().await;
+    let before = f.user().await.password_hash;
+    let (status, body) = f
+        .send(test::TestRequest::put().set_json(json!({
+            "userName": "worker",
+            "active": true,
+            "password": generated_secret("New1"),
+            "emails": [{ "value": OLD, "primary": true }]
+        })))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(f.user().await.password_hash == before);
+    let (status, body) = f.patch_all(&[("userName", json!("worker-2"))]).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(f.sent().is_empty());
+
+    let (status, body) = f
+        .patch_all(&[
+            ("emails", json!([{ "value": NEW, "primary": true }])),
+            ("password", json!(generated_secret("New1"))),
+        ])
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(f.user().await.password_hash != before);
+    let sent = f.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].mail_type, MailType::EmailVerification);
 }

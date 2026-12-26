@@ -27,6 +27,9 @@ a mail scanner that fetches links cannot trigger it. When you confirm:
   received the notice, unless another account has taken this address since;
 - a **report** is filed for your administrators.
 
+A mail that your password was changed follows, now and again when an
+administrator unlocks the account. Both are part of this.
+
 An administrator then reviews the report. They confirm who you are **through a
 channel they already trust**, such as your manager, a phone number on record or
 your organization's helpdesk, and not by writing to this address or the new one:

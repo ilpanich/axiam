@@ -93,6 +93,10 @@ address does not. The links stay, and signing in through them still works. *Forg
 same rule for an account that does have a password. A request it refuses is
 answered like any other (`sent: true`), and no mail is sent.
 
+Because the links stay, whoever sets a password is told about them: the mail
+[*The password of your … account was changed*](#the-password-changed-mail) names
+every linked provider, so a link somebody else made does not go unnoticed.
+
 An organization that relies on GitHub or another plain OAuth2 provider as its
 only way in should know that its people can set an AXIAM password too. Removing
 somebody at the provider is not enough: disable the AXIAM account as well.
@@ -170,6 +174,26 @@ linked), `federation_unlinked` ("*{{provider_name}} was unlinked from your
 {{tenant_name}} account*") and `federation_link_invitation` ("*Link
 {{provider_name}} to your {{tenant_name}} account*"). The recipient is always
 re-read from the user record.
+
+### The password-changed mail
+
+`password_changed` ("*The password of your {{tenant_name}} account was
+changed*") goes to the account after every change of its password. The template
+has three placeholders of its own:
+
+| Placeholder | Value |
+|---|---|
+| `{{changed_at}}` | when, in UTC |
+| `{{changed_by}}` | how: "by the account's owner, while signed in", "through a link sent by email, such as a password reset link", or "by an administrator or a connected system" |
+| `{{linked_providers}}` | the names of the linked providers, or "none" |
+
+It is sent after a change from the profile, a reset by mail (a first password
+included), the lock and the unlock of a [reported account](account-lock-reports.md),
+and a SCIM `PATCH` that sets a password. It is not sent when an account is
+created, for a directory account, or to an address that is not verified; a SCIM
+`PATCH` that also changes the address therefore causes only the verification
+mail. If the mail cannot be queued, the password change stands and the failure
+is logged. There is no setting to switch it off.
 
 ## Apps
 

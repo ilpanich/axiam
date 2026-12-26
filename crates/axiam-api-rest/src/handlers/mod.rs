@@ -32,6 +32,7 @@ pub mod opaque;
 pub mod opaque_enrollment;
 pub mod org_scope;
 pub mod organizations;
+pub mod password_notice;
 pub mod password_reset;
 pub mod permissions;
 pub mod pgp_keys;

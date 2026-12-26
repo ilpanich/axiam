@@ -235,6 +235,18 @@ where
 
 type Sent = Arc<Mutex<Vec<OutboundMailMessage>>>;
 
+/// The recipient and the "how" of every password-changed notice sent so far.
+fn password_notices(sent: &Sent) -> Vec<(String, String)> {
+    let how =
+        |m: &OutboundMailMessage| m.template_context["changed_by"].as_str().map(str::to_owned);
+    sent.lock()
+        .unwrap()
+        .iter()
+        .filter(|m| m.mail_type == MailType::PasswordChanged)
+        .map(|m| (m.to_address.clone(), how(m).unwrap()))
+        .collect()
+}
+
 /// The link of the one email-change notice sent so far: (tenant, change, token).
 fn notice_link(sent: &Sent) -> (String, String, String) {
     let links = notice_links(sent);
@@ -513,6 +525,14 @@ async fn get_does_not_lock_and_post_locks_reverts_revokes_and_files_a_report() {
     assert_eq!(locked.status, UserStatus::Locked, "the account is locked");
     assert_eq!(locked.email, VICTIM_EMAIL, "the old address is back");
     assert!(locked.email_verified_at.is_some(), "and verified");
+    // PWD-NOTICE: the lock replaced the password; its owner is told once.
+    assert_eq!(
+        password_notices(&recorder.sent),
+        [(
+            VICTIM_EMAIL.to_owned(),
+            "through a link sent by email, such as a password reset link".to_owned()
+        )]
+    );
 
     assert_eq!(
         test::call_service(&app, me(&session))
@@ -862,6 +882,14 @@ async fn unlock_resolves_the_report_and_the_user_gets_in_after_the_reset() {
     );
     assert_eq!(body["account_status"], "Active");
     assert_eq!(body["password_reset_sent"], true);
+    // PWD-NOTICE: the unlock replaced the password again.
+    assert_eq!(
+        password_notices(&recorder.sent),
+        [(
+            VICTIM_EMAIL.to_owned(),
+            "by an administrator or a connected system".to_owned()
+        )]
+    );
 
     let users = SurrealUserRepository::new(f.db.clone());
     assert_eq!(

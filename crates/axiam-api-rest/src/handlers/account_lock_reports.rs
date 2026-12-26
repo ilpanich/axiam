@@ -75,6 +75,7 @@ use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
 use crate::extractors::auth::AuthenticatedUser;
 use crate::extractors::client_info::client_ip;
+use crate::handlers::password_notice::{PasswordChangedBy, mail_password_changed};
 use crate::state::AppState;
 
 /// The permission that reads and resolves account-lock reports.
@@ -445,6 +446,9 @@ async fn complete_lock<C: Connection + Clone>(
     }
 
     let failed = wipe_credentials(state, authz, tenant_id, user_id, true).await;
+    if !failed.contains(&"password") {
+        mail_password_changed(state, tenant_id, user_id, PasswordChangedBy::MailedLink).await;
+    }
     state
         .ssf
         .emitter
@@ -806,6 +810,13 @@ pub async fn unlock<C: Connection + Clone>(
         }
         Err(other) => return Err(other.into()),
     };
+    mail_password_changed(
+        &state,
+        tenant_id,
+        report.user_id,
+        PasswordChangedBy::AdministratorOrSystem,
+    )
+    .await;
     state
         .auth_service
         .revoke_all_sessions(tenant_id, report.user_id)

@@ -210,6 +210,9 @@ async fn set_opaque_mode(db: &Surreal<TestDb>, org_id: Uuid, mode: OpaqueMode) {
 
 macro_rules! test_app {
     ($db:expr, $auth:expr) => {
+        test_app!($db, $auth, AppState::for_test($db.clone(), $auth.clone()))
+    };
+    ($db:expr, $auth:expr, $state:expr) => {
         test::init_service(
             App::new()
                 .app_data(web::Data::new($auth.clone()))
@@ -217,10 +220,7 @@ macro_rules! test_app {
                     Arc::new(SurrealSessionRepository::new($db.clone()))
                         as Arc<dyn axiam_api_rest::SessionValidator>,
                 ))
-                .app_data(web::Data::new(AppState::for_test(
-                    $db.clone(),
-                    $auth.clone(),
-                )))
+                .app_data(web::Data::new($state))
                 .app_data(web::Data::new(
                     Arc::new(AllowAllAuthzChecker) as Arc<dyn AuthzChecker>
                 ))
@@ -1734,6 +1734,66 @@ async fn n7_control_a_change_with_a_new_record_keeps_it() {
         password_login(&app, org_id, tenant_id, reset_password())
             .await
             .is_some()
+    );
+}
+
+/// The mail queue: records what is published.
+#[derive(Clone, Default)]
+struct RecordingMail(Arc<std::sync::Mutex<Vec<axiam_core::models::mail::OutboundMailMessage>>>);
+
+impl axiam_core::repository::MailPublisher for RecordingMail {
+    async fn publish(
+        &self,
+        msg: axiam_core::models::mail::OutboundMailMessage,
+    ) -> axiam_core::error::AxiamResult<()> {
+        self.0.lock().unwrap().push(msg);
+        Ok(())
+    }
+}
+
+/// PWD-NOTICE: a change that writes the hash and the OPAQUE record is one
+/// change, and its owner gets one mail.
+#[actix_web::test]
+async fn a_change_with_a_record_is_mailed_once() {
+    let (db, org_id, tenant_id, user_id) = setup_db("pwd-notice").await;
+    set_opaque_mode(&db, org_id, OpaqueMode::Optional).await;
+    SurrealUserRepository::new(db.clone())
+        .update(
+            tenant_id,
+            user_id,
+            UpdateUser {
+                email_verified_at: Some(Some(chrono::Utc::now())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let auth = test_auth_config();
+    let mail = RecordingMail::default();
+    let mut state = AppState::for_test(db.clone(), auth.clone());
+    state.mail.mail_outbound_publisher = Arc::new(mail.clone());
+    let app = test_app!(db, auth, state);
+    let (access, csrf) = password_login(&app, org_id, tenant_id, password())
+        .await
+        .unwrap();
+    let status = enroll_via_password_change(
+        &app,
+        org_id,
+        tenant_id,
+        &access,
+        &csrf,
+        password(),
+        new_password(),
+    )
+    .await;
+    assert_eq!(status, 204);
+    assert!(record_exists(&db, tenant_id, user_id).await);
+
+    let sent = mail.0.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].mail_type,
+        axiam_core::models::mail::MailType::PasswordChanged
     );
 }
 

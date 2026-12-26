@@ -726,6 +726,10 @@ fn publisher_site(mail_type: &MailType) -> PublisherSite {
             file: "crates/axiam-api-rest/src/handlers/federation_account_links.rs",
             keys: &["provider_name", "unlinked_at"],
         },
+        MailType::PasswordChanged => PublisherSite {
+            file: "crates/axiam-api-rest/src/handlers/password_notice.rs",
+            keys: &["changed_at", "changed_by", "linked_providers"],
+        },
         MailType::FederationLinkInvitation => PublisherSite {
             file: "crates/axiam-api-rest/src/handlers/federation_account_links.rs",
             keys: &["provider_name", "action_url", "expiry_time"],

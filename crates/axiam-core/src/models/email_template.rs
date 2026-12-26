@@ -41,6 +41,8 @@ pub enum TemplateKind {
     /// Sent to an account after its owner unlinked a federation provider from
     /// it (U-bundle review L3).
     FederationUnlinked,
+    /// Sent to an account after its password was changed (PWD-NOTICE).
+    PasswordChanged,
 }
 
 impl TemplateKind {
@@ -57,6 +59,7 @@ impl TemplateKind {
         Self::FederationLinked,
         Self::FederationLinkInvitation,
         Self::FederationUnlinked,
+        Self::PasswordChanged,
     ];
 
     /// Return a built-in default template for this kind.
@@ -67,6 +70,8 @@ impl TemplateKind {
     /// - `ExportReady`: `username`, `tenant_name`, `action_url` (download link), `expiry_time`
     /// - `CibaApproval`: `username`, `tenant_name`, `client_name`, `binding_message`,
     ///   `action_url` (the approval page), `expiry_time`
+    /// - `PasswordChanged`: `username`, `tenant_name`, `changed_at`, `changed_by`
+    ///   (how, as a phrase), `linked_providers` (names, or "none")
     pub fn builtin_template(&self) -> (&'static str, &'static str, &'static str) {
         // (subject, html_body, text_body)
         match self {
@@ -108,6 +113,7 @@ impl std::fmt::Display for TemplateKind {
             Self::FederationLinked => write!(f, "federation_linked"),
             Self::FederationLinkInvitation => write!(f, "federation_link_invitation"),
             Self::FederationUnlinked => write!(f, "federation_unlinked"),
+            Self::PasswordChanged => write!(f, "password_changed"),
         }
     }
 }
@@ -128,6 +134,7 @@ impl std::str::FromStr for TemplateKind {
             "federation_linked" => Ok(Self::FederationLinked),
             "federation_link_invitation" => Ok(Self::FederationLinkInvitation),
             "federation_unlinked" => Ok(Self::FederationUnlinked),
+            "password_changed" => Ok(Self::PasswordChanged),
             other => Err(format!("invalid template kind: {other}")),
         }
     }
@@ -278,8 +285,8 @@ mod tests {
     // --- TemplateKind::ALL ---
 
     #[test]
-    fn all_contains_eleven_kinds() {
-        assert_eq!(TemplateKind::ALL.len(), 11);
+    fn all_contains_twelve_kinds() {
+        assert_eq!(TemplateKind::ALL.len(), 12);
     }
 
     #[test]
@@ -292,6 +299,7 @@ mod tests {
             TemplateKind::FederationLinked,
             TemplateKind::FederationLinkInvitation,
             TemplateKind::FederationUnlinked,
+            TemplateKind::PasswordChanged,
         ] {
             let s = kind.to_string();
             let parsed: TemplateKind = s.parse().unwrap();

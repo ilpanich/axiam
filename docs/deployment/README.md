@@ -1351,6 +1351,13 @@ password reset included. See
   it. See
   [linking during a sign-in](../api/federation-account-linking.md#4-during-a-sign-in).
 
+- **PWD-NOTICE.** People now get a mail when their password changes, whoever
+  changed it, if their address is verified. A SCIM sync that writes passwords
+  in bulk causes one mail each. During a rolling upgrade, a replica of the
+  earlier release does not know this mail: it refuses it and writes an
+  `amqp.internal_message_rejected` audit row. See
+  [the password-changed mail](../admin/federation-account-linking.md#the-password-changed-mail).
+
 ### OAuth2, UMA and token exchange
 
 - **SB-16 (N3) — act** for UMA clients. The `uma-ticket` grant refuses

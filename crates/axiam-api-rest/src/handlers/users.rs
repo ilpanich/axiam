@@ -470,6 +470,14 @@ pub async fn update<C: Connection + Clone>(
         } else {
             None // no change
         },
+        // O-7b (D-c): ANY write that changes the address clears its
+        // verification, an administrator's as well as the user's own (SEC-050
+        // above). An administrator's word is not proof that the new mailbox is
+        // the person's: the new address is sent the first-verification mail
+        // below, as on a self change. Decided inside the write: the address
+        // read here may have changed by then (S3 re-check, N1). A writer that
+        // sets the verification itself keeps its value.
+        unverify_changed_email: true,
         ..Default::default()
     };
 
@@ -502,19 +510,7 @@ pub async fn update<C: Connection + Clone>(
             .await?;
     }
 
-    // O-7b (D-c): ANY write that changes the address clears its verification,
-    // an administrator's as well as the user's own (SEC-050 above). An
-    // administrator's word is not proof that the new mailbox is the person's:
-    // the new address is sent the first-verification mail below, as on a self
-    // change. A writer that sets the verification itself keeps its value.
-    let email_changed = match (&input.email, &before) {
-        (Some(new_email), Some(before)) => new_email != &before.email,
-        (Some(_), None) => true,
-        _ => false,
-    };
-    if email_changed && input.email_verified_at.is_none() {
-        input.email_verified_at = Some(None);
-    }
+    let writes_email = input.email.is_some();
     let status_before = match input.status {
         Some(_) => before.as_ref().map(|u| u.status.clone()),
         None => None,
@@ -603,8 +599,14 @@ pub async fn update<C: Connection + Clone>(
     // `POST /auth/verify-email`. Until then `email_verified_at` stays unset
     // (above) and no password reset is mailed to it. Best-effort, as at user
     // creation: the update is committed, and `resend-verification` mints a
-    // fresh link if this one is lost.
-    if (email_changed_for_self || email_changed) && updated.email_verified_at.is_none() {
+    // fresh link if this one is lost. An address equal to the one read above
+    // can have lost its verification too, if it was written over another.
+    if writes_email
+        && updated.email_verified_at.is_none()
+        && before
+            .as_ref()
+            .is_none_or(|b| b.email != updated.email || b.email_verified_at.is_some())
+    {
         crate::handlers::email_verification::enqueue_verification_email(
             &state,
             updated.tenant_id,

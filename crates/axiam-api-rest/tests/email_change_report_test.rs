@@ -1769,6 +1769,83 @@ async fn d_c_an_administrators_email_change_clears_the_verification() {
     );
 }
 
+/// S3 re-check N1: whether the address changed is decided inside the write. An
+/// administrator repeats the address the request read as current while another
+/// writer moves the account to a verified one: written over that one, the old
+/// address must not come back marked verified, and it is sent the link.
+#[actix_rt::test]
+async fn n1_an_address_changed_during_an_administrators_write_is_not_left_verified() {
+    let f = setup(true).await;
+    let auth = test_auth_config();
+    let recorder = RecordingPublisher::default();
+    let app = test_app!(f.db, auth, recorder);
+    let admin = admin_session(&app, &f).await;
+    recorder.sent.lock().unwrap().clear();
+    // Holds the administrator's write open, so that the other one commits
+    // after the request has read the account and before it has written it.
+    f.db.query(format!(
+        "DEFINE EVENT slow ON TABLE user \
+         WHEN $event = 'UPDATE' AND $after.email = '{VICTIM_EMAIL}' THEN {{ sleep(400ms) }}"
+    ))
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+
+    let users = SurrealUserRepository::new(f.db.clone());
+    let (status, other) = futures::join!(
+        admin_put(&app, &admin, &f, json!({ "email": VICTIM_EMAIL })),
+        async {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            let elsewhere = UpdateUser {
+                email: Some("elsewhere@example.test".into()),
+                email_verified_at: Some(Some(chrono::Utc::now())),
+                ..Default::default()
+            };
+            users.update(f.tenant_id, f.user_id, elsewhere).await
+        }
+    );
+    assert_eq!(status, 200);
+    assert_eq!(other.unwrap().email, "elsewhere@example.test");
+    let account = users.get_by_id(f.tenant_id, f.user_id).await.unwrap();
+    assert_eq!(account.email, VICTIM_EMAIL, "the administrator wrote last");
+    assert!(
+        account.email_verified_at.is_none(),
+        "the address was written over a different one"
+    );
+    assert!(
+        recorder
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| m.mail_type == MailType::EmailVerification && m.to_address == VICTIM_EMAIL),
+        "the unverified address is sent the link"
+    );
+}
+
+/// Repeating the current address changes nothing: it stays verified, and
+/// nobody is mailed.
+#[actix_rt::test]
+async fn n1_repeating_the_current_address_keeps_it_verified() {
+    let f = setup(true).await;
+    let auth = test_auth_config();
+    let recorder = RecordingPublisher::default();
+    let app = test_app!(f.db, auth, recorder);
+    let admin = admin_session(&app, &f).await;
+    recorder.sent.lock().unwrap().clear();
+    assert_eq!(
+        admin_put(&app, &admin, &f, json!({ "email": VICTIM_EMAIL })).await,
+        200
+    );
+    let account = SurrealUserRepository::new(f.db.clone())
+        .get_by_id(f.tenant_id, f.user_id)
+        .await
+        .unwrap();
+    assert!(account.email_verified_at.is_some());
+    assert!(recorder.sent.lock().unwrap().is_empty());
+}
+
 /// L3: an unlock that fails leaves the report open, so it can be retried.
 #[actix_rt::test]
 async fn l3_a_failed_unlock_leaves_the_report_open() {

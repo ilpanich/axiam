@@ -131,6 +131,7 @@ applied. These replace every "ask maintainer" mark in sections 4 and 5.
 | LINK-AT-SIGN-IN | 2026-12-25 (maintainer proposal): a first browser sign-in at a provider whose email already belongs to an account no longer ends at the `409`. The person is asked to sign in to that account (password, plus its second factor when it has one) and the provider is linked to it in the same flow. Never linked by email alone. Planned in S5, after S5c, contract 1.75 |
 | LINK-AT-SIGN-IN (SAML, Apple) | 2026-12-25: for this one case their return answers with a redirect to the sign-in page (`error=account_exists` and the offer) instead of the `409` JSON; upgrade note |
 | LINK-AT-SIGN-IN (proof) | 2026-12-25: any complete local sign-in to the account made after the offer counts, a passkey included |
+| PWD-NOTICE | 2026-12-26: every successful password change sends the account's owner a mail that names the linked providers (batch S5e; closes the S5c residual) |
 | VM-UPGRADE | 2026-12-26 (maintainer request): with the examples and benchmarks, after S5 and the contract bump, the scripts and documents of `infra/axiam-tech-vm` (and runbook §13.2, §13.3) explain and carry out the upgrade of the running 1.7.1 deployment to this round's release: backup first, the new settings, a truthful way back |
 | H-140 (last CA on gRPC) | 2026-12-26: when the last CA is un-flagged or revoked, the gRPC listener follows the REST rule instead of keeping its previous set: under `required` it refuses every client until a CA is flagged again. An operator's own bundle is not affected. Upgrade note; batch S4d |
 | S4-AB1 | 2026-12-26: importing a CA takes exactly one certificate (400 otherwise); from CAs already stored, only the certificate AXIAM shows is trusted. Upgrade note |
@@ -1134,3 +1135,20 @@ the SAML and Apple return had no failing run first. Executor's run: lib tests of
 binaries, 0 failed; clippy and fmt clean on the six crates. Admin UI: vitest passed on its own branch.
 **Not checked.** A real identity provider, in particular whether Apple states `auth_time` and how SAML providers treat `ForceAuthn`; server and UI
 together; the tests of the build without SAML; FULL tier (S5 gate).
+
+### EXECUTED batch S5d (2026-12-26): linking a provider during sign-in (LINK-AT-SIGN-IN)
+
+- **Server** `71d31cc`, `41d1468`, `f7bdcf1` (#1092): when somebody signs in through a provider and the address already has an account, the refusal now carries an offer. After a
+  complete local sign-in to that account, passkeys included, the provider is linked. The offer is valid for 15 minutes and once, and bound to the browser.
+  Nothing is joined by address alone. SAML and Apple return to the sign-in page (`303`) instead of a page of JSON. Migration v139 (additive).
+- **Admin UI**: the offer on the sign-in page, the password or provider confirmation where it is needed, and "Continue without linking".
+
+**Not anticipated.** The page needs two more answers than the design had: `current_password` for an account that has a password but signed in another way, and
+`link_offer_invalid` to tell a lost offer from a wrong password. The address of a deleted account is free, so a new account is created there as before.
+
+**Tests.** Three seen failing first (`409` instead of `303`); one of them pinned the old answer for Apple. The new endpoints had no failing run first. Executor's run: the lib tests
+of six crates and the affected integration binaries, 0 failed; clippy and fmt clean on the six crates. Admin UI: vitest and mocked browser tests on its own branch.
+**Not checked.** Server and UI together; a passkey sign-in from end to end; a real provider; FULL tier (S5 gate).
+**Residual.** "After the offer" compares the clocks of two replicas. Whoever accepts an offer in a browser where another person's provider account is signed in links that
+account; the description before the sign-in and the mail to the owner are the safeguards. 15 tests in `federation_test` fail in a build without SAML, at `c92ee7f` too:
+they call SAML routes without the feature gate, and CI does not run them.

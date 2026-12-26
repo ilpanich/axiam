@@ -991,3 +991,20 @@ pinned the old rule now list the caller as operator. Executor's run: 2,173 passe
 **Residual.** An operator's token held by a relying party works here as on the rest of the admin API. User administrators of the operator's own
 organization can disable that account or take over its recovery. `GET /organizations` still shows only the caller's own organization; a view
 across organizations would be new API.
+
+### EXECUTED batch S4b (2026-12-26)
+
+- **H-140** `19bd9e5` (#1079): a change of the trust anchors sends a signed "read again" message on its own exchange
+  (`axiam.mtls.trust_anchors.reload`), and every replica reads the database itself. A periodic read
+  (`AXIAM__SERVER__TLS__TRUST_ANCHOR_RELOAD_INTERVAL_SECS`, 60 s by default, cannot be turned off) covers a lost message and a deployment
+  without a broker. A failed read keeps the installed set and is retried; reads are limited to one per second and never overlap.
+- **H-140, resumed sessions** `ba97334` (#1080, found on the way): resuming a TLS session skipped the certificate check, so a client of a removed
+  CA could keep coming back. When an anchor leaves the set, the listener forgets its sessions and offers none for 30 seconds.
+- **H-142** `c916168` (#1081): the answer of the flag operation says what it changes under an operator's own bundle; documentation and UI text too.
+
+**Tests.** All three seen failing first. Executor's run: 53 passed in the nine affected integration binaries on the final commit, all library tests of
+the touched crates before it. Two real server processes with one database and one broker: un-flag, re-flag and revoke on the first were
+followed by the second on REST and gRPC.
+**Not checked.** A real 1.7 replica beside 1.8, a broker outage in the running server, a broker user with restricted permissions, SAML off, FULL tier.
+**Residual.** Open connections stay authenticated until they close. A 1.7 replica follows a change made on 1.8 only when it restarts.
+**Open.** When the *last* CA is un-flagged or revoked, the gRPC listener keeps its previous set (older, documented rule): asked the maintainer.

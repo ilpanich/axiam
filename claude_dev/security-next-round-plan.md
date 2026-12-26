@@ -943,3 +943,16 @@ rest-period tests were written with the fix and not seen failing first.
 
 **Not anticipated.** `verify_directory_password` lacks the same lock recheck as L2; added to S3g. Other queries that use closure or `FOR`
 variables on compound indexes may have the slow path too; not searched, listed for the residuals.
+
+### EXECUTED batch S3g (2026-12-26)
+
+- **S3-L2, directory accounts** `877b960` (#1077): a directory step-up asks for the lock again after a successful bind.
+- **CA-02, way back to 1.7** `3035033` (#1076): `AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT`, off by default. While on, every writer stores the
+  1.7 form, and a hash already in the new form is rewritten back when its owner next enters the password. The server warns at start and
+  refuses to start together with a previous pepper. All writers share one function; a source-scanning test fails on a writer that hashes
+  another way. It does not notice a writer built on a user repository without a pepper (older gap).
+
+**Tests.** Nine seen failing first (one for the lock, eight for the setting); two guard tests passed from the start.
+**Checked with the published 1.7.1 image** on one datastore, versions run in turn: setting on, 1.7.1 signs in and resets; setting off, both
+answer 500 and the reset link is spent; turned on late, the next sign-in on 1.8 repairs the account.
+**Not checked.** Both versions serving at once; whether anything besides password hashes prevents a rollback.

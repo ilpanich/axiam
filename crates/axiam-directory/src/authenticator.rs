@@ -309,7 +309,11 @@ impl<R: DirectoryConfigRepository> RepositoryDirectoryAuthenticator<R> {
         {
             return Ok(Arc::clone(tls));
         }
-        let tls = client_config(&config.trust_anchors_pem).map_err(|error| {
+        let tls = client_config(
+            &config.trust_anchors_pem,
+            self.client.prefers_strongest_kex(),
+        )
+        .map_err(|error| {
             tracing::warn!(
                 target: "axiam::directory",
                 tenant_id = %config.tenant_id,

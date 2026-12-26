@@ -35,13 +35,14 @@
 //! # Crypto provider
 //!
 //! The configuration names its provider explicitly rather than reading the
-//! process default: `axiam_core::tls::crypto_provider()`, the one every AXIAM
-//! TLS endpoint uses (aws-lc-rs, `X25519MLKEM768` offered first, then the two
-//! NIST-curve hybrids, X25519, P-256, P-384). The workspace links both `ring` and `aws-lc-rs`, so a process
-//! that never installed a default (a test binary, an embedder) would otherwise
-//! panic at the first handshake. The hybrid groups are TLS 1.3-only; a directory
-//! that negotiates TLS 1.2 uses a classical group, as before. The first
-//! `ClientHello` carries an X25519 key share beside the hybrid one, so a
+//! process default: `axiam_core::tls::outbound_crypto_provider()`, the one every
+//! outgoing AXIAM connection uses (aws-lc-rs, `X25519MLKEM768` offered first
+//! unless the deployment prefers `SecP384r1MLKEM1024`, then the other hybrids,
+//! X25519, P-256, P-384). The workspace links both `ring` and `aws-lc-rs`, so a
+//! process that never installed a default (a test binary, an embedder) would
+//! otherwise panic at the first handshake. The hybrid groups are TLS 1.3-only; a
+//! directory that negotiates TLS 1.2 uses a classical group, as before. The
+//! first `ClientHello` carries an X25519 key share beside the hybrid one, so a
 //! directory without ML-KEM answers without another round trip.
 
 use std::sync::Arc;
@@ -71,15 +72,21 @@ pub enum TlsSetupError {
 }
 
 /// Build the client configuration for a tenant's directory from its trust
-/// anchors.
+/// anchors. `prefer_strongest_kex` is the deployment's
+/// `AXIAM__OUTBOUND_TLS__PREFER_STRONGEST_KEX`.
 ///
 /// # Errors
 ///
 /// [`TlsSetupError`] when an anchor cannot be used. An empty list is not an
 /// error: it selects the `webpki-roots` bundle.
-pub fn client_config(trust_anchors_pem: &[String]) -> Result<Arc<ClientConfig>, TlsSetupError> {
+pub fn client_config(
+    trust_anchors_pem: &[String],
+    prefer_strongest_kex: bool,
+) -> Result<Arc<ClientConfig>, TlsSetupError> {
     let roots = root_store(trust_anchors_pem)?;
-    let provider = Arc::new(axiam_core::tls::crypto_provider());
+    let provider = Arc::new(axiam_core::tls::outbound_crypto_provider(
+        prefer_strongest_kex,
+    ));
     let mut config = ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
         .map_err(|_| TlsSetupError::Protocol)?
@@ -129,7 +136,7 @@ mod tests {
     /// negotiates TLS 1.2 with a directory that offers nothing newer.
     #[test]
     fn the_client_offers_x25519mlkem768_first_and_keeps_tls12() {
-        let config = client_config(&[ca_pem()]).unwrap();
+        let config = client_config(&[ca_pem()], false).unwrap();
         assert!(axiam_core::tls::offers_post_quantum_first(
             config.crypto_provider()
         ));
@@ -170,7 +177,7 @@ mod tests {
             .unwrap();
         let mut server = rustls::ServerConnection::new(Arc::new(server)).unwrap();
         let mut client = rustls::ClientConnection::new(
-            client_config(&[cert.pem()]).unwrap(),
+            client_config(&[cert.pem()], false).unwrap(),
             "directory.test".try_into().unwrap(),
         )
         .unwrap();
@@ -201,7 +208,7 @@ mod tests {
     fn an_empty_anchor_list_selects_the_public_bundle() {
         let roots = root_store(&[]).unwrap();
         assert_eq!(roots.len(), webpki_roots::TLS_SERVER_ROOTS.len());
-        assert!(client_config(&[]).is_ok());
+        assert!(client_config(&[], false).is_ok());
     }
 
     /// Configured anchors replace the public bundle rather than joining it: a
@@ -219,7 +226,7 @@ mod tests {
             root_store(&[ca_pem(), "not pem".into()]).unwrap_err(),
             TlsSetupError::NoCertificate(1)
         );
-        assert!(client_config(&["".into()]).is_err());
+        assert!(client_config(&["".into()], false).is_err());
     }
 
     #[test]
@@ -235,7 +242,7 @@ mod tests {
     /// is pinned end to end in `tests/client_test.rs`, against a live server.)
     #[test]
     fn no_client_certificate_is_configured() {
-        let config = client_config(&[]).unwrap();
+        let config = client_config(&[], false).unwrap();
         assert!(!config.client_auth_cert_resolver.has_certs());
         assert!(!config.key_log.will_log("CLIENT_RANDOM"));
     }

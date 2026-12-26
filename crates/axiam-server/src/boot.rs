@@ -111,6 +111,19 @@ pub struct AuditCollectionConfig {
     pub minimise: bool,
 }
 
+/// How AXIAM's own outgoing TLS connections behave: HTTPS (Vault, identity
+/// providers, webhooks, SCIM targets, mail APIs), the broker, LDAP, SMTP and
+/// the datastore. The listeners do not read it.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct OutboundTlsConfig {
+    /// `AXIAM__OUTBOUND_TLS__PREFER_STRONGEST_KEX`, off by default (PQ-1): offer
+    /// the key-exchange group `SecP384r1MLKEM1024` before `X25519MLKEM768`. A
+    /// preference: a peer that lacks it still gets another group. A value that
+    /// is not a boolean stops the start.
+    pub prefer_strongest_kex: bool,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
@@ -130,6 +143,10 @@ pub struct AppConfig {
     pub oauth2: axiam_oauth2::jwks_cache::JwksCacheConfig,
     #[serde(default)]
     pub amqp: AmqpConfig,
+    /// The outgoing TLS connections. `main` reads it before it installs the
+    /// process-wide rustls provider, which cannot be replaced afterwards.
+    #[serde(default)]
+    pub outbound_tls: OutboundTlsConfig,
     #[serde(default)]
     pub rate_limit: RateLimitConfig,
     /// How often (in seconds) the background cleanup task sweeps expired rows.
@@ -269,7 +286,8 @@ pub fn directory_client(config: &AppConfig) -> Arc<axiam_directory::DirectoryCli
     Arc::new(
         axiam_directory::DirectoryClient::new(axiam_directory::ClientLimits::default())
             .with_address_policy(Arc::new(policy))
-            .with_max_message_bytes(max_message_bytes),
+            .with_max_message_bytes(max_message_bytes)
+            .with_prefer_strongest_kex(config.outbound_tls.prefer_strongest_kex),
     )
 }
 
@@ -331,6 +349,7 @@ impl Default for AppConfig {
             authz: axiam_authz::AuthzConfig::default(),
             oauth2: axiam_oauth2::jwks_cache::JwksCacheConfig::default(),
             amqp: AmqpConfig::default(),
+            outbound_tls: OutboundTlsConfig::default(),
             rate_limit: RateLimitConfig::default(),
             cleanup_interval_secs: default_cleanup_interval_secs(),
             audit_retention_days: default_audit_retention_days(),
@@ -4335,6 +4354,21 @@ mod tests {
             .expect("build")
             .try_deserialize()
             .expect("deserialize")
+    }
+
+    /// PQ-1: the variable reaches the LDAP client, which does not take the
+    /// process default. (`tests/outbound_kex_preference.rs` has the others.)
+    #[test]
+    fn the_outbound_key_exchange_preference_reaches_the_directory_client() {
+        const ENV: &str = "AXIAM__OUTBOUND_TLS__PREFER_STRONGEST_KEX";
+        for (env, expected) in [
+            (vec![], false),
+            (vec![(ENV, "false")], false),
+            (vec![(ENV, "true")], true),
+        ] {
+            let client = super::directory_client(&config_from(&env));
+            assert_eq!(client.prefers_strongest_kex(), expected, "{env:?}");
+        }
     }
 
     /// H-105: the variable reaches the field, unset and blank name nobody, and

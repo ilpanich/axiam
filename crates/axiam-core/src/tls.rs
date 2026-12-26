@@ -169,6 +169,23 @@ pub fn crypto_provider() -> CryptoProvider {
     }
 }
 
+/// The provider for AXIAM's own **outgoing** connections: [`crypto_provider`],
+/// or, with `prefer_strongest`, the same groups with `SecP384r1MLKEM1024` moved
+/// to the front (PQ-1, `AXIAM__OUTBOUND_TLS__PREFER_STRONGEST_KEX`).
+///
+/// A preference, never a requirement: every group stays offered. The listeners
+/// use [`crypto_provider`] and do not know the setting.
+pub fn outbound_crypto_provider(prefer_strongest: bool) -> CryptoProvider {
+    let mut provider = crypto_provider();
+    if prefer_strongest {
+        // Stable, so the others keep their order.
+        provider
+            .kx_groups
+            .sort_by_key(|group| group.name() != NamedGroup::secp384r1MLKEM1024);
+    }
+    provider
+}
+
 /// The key shares a client AXIAM configures itself sends in its first
 /// `ClientHello`: one for the hybrid group and one for the classical group it
 /// lists first. After a handshake with the same server, only one for the group
@@ -224,14 +241,25 @@ fn is_hybrid(group: NamedGroup) -> bool {
 /// Returns `true` if this call installed it, `false` if a default was already
 /// installed (by an earlier call, or by an embedder). Idempotent.
 pub fn install_process_default() -> bool {
-    crypto_provider().install_default().is_ok()
+    install_outbound_default(false)
 }
 
-/// Whether the installed process-default provider offers
-/// [`POST_QUANTUM_KX_GROUP`] first — `false` when none is installed, or when
-/// an embedder installed a different one before AXIAM could.
+/// [`install_process_default`] with [`outbound_crypto_provider`]'s preference.
+/// The process default is what the outgoing clients take; both listeners name
+/// their provider themselves. It can be installed once, so the setting has to
+/// be known before the first client is built.
+pub fn install_outbound_default(prefer_strongest: bool) -> bool {
+    outbound_crypto_provider(prefer_strongest)
+        .install_default()
+        .is_ok()
+}
+
+/// Whether the installed process-default provider offers a post-quantum hybrid
+/// group first — `false` when none is installed, or when an embedder installed
+/// a different one before AXIAM could.
 pub fn process_default_prefers_post_quantum() -> bool {
-    CryptoProvider::get_default().is_some_and(|p| offers_post_quantum_first(p))
+    CryptoProvider::get_default()
+        .is_some_and(|p| p.kx_groups.first().is_some_and(|g| is_hybrid(g.name())))
 }
 
 /// Whether `provider` offers [`POST_QUANTUM_KX_GROUP`] as its first group.
@@ -271,6 +299,25 @@ mod tests {
             ]
         );
         assert!(offers_post_quantum_first(&crypto_provider()));
+    }
+
+    #[test]
+    fn the_strongest_group_moves_first_only_when_asked_for() {
+        assert_eq!(
+            names(&outbound_crypto_provider(false)),
+            names(&crypto_provider())
+        );
+        assert_eq!(
+            names(&outbound_crypto_provider(true)),
+            vec![
+                NamedGroup::secp384r1MLKEM1024,
+                NamedGroup::X25519MLKEM768,
+                NamedGroup::secp256r1MLKEM768,
+                NamedGroup::X25519,
+                NamedGroup::secp256r1,
+                NamedGroup::secp384r1,
+            ]
+        );
     }
 
     #[test]

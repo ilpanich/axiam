@@ -972,6 +972,18 @@ export const CONFIGURATION_PAGES: DocPage[] = [
           ],
         ],
       },
+      { type: "h", id: "outbound-tls", text: "Outgoing TLS connections" },
+      {
+        type: "table",
+        headers: ["Variable", "Meaning", "Default"],
+        rows: [
+          [
+            "AXIAM__OUTBOUND_TLS__PREFER_STRONGEST_KEX",
+            "`true` makes AXIAM's own outgoing TLS connections (HTTPS, the broker, LDAP, SMTP, the datastore) offer the key-exchange group SecP384r1MLKEM1024 first, then X25519MLKEM768. A preference, never a requirement: a peer that lacks it gets another group. The REST and gRPC listeners do not change with it, because there the client's order decides among the post-quantum groups. A value that is not a boolean stops the start.",
+            "false",
+          ],
+        ],
+      },
       { type: "h", id: "audit-retention", text: "Audit retention" },
       {
         type: "table",

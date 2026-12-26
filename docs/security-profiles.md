@@ -27,8 +27,11 @@ When `AXIAM__SERVER__TLS__ENABLED=true`, the server builds a rustls
   `SecP384r1MLKEM1024` (for peers limited to the NIST curves), then X25519,
   P-256, P-384. rustls picks any hybrid group the client lists before every
   classical one, and among the hybrid groups it follows the *client's* order; a
-  client that lists none falls back to X25519, and nothing requires them. Signatures stay classical: the verification set
-  is aws-lc-rs' without ML-DSA, i.e. Ed25519, ECDSA P-256/P-384/P-521 and RSA.
+  client that lists none falls back to X25519, and nothing requires them.
+  `AXIAM__OUTBOUND_TLS__PREFER_STRONGEST_KEX` changes the order of AXIAM's
+  outgoing connections only, not of the listeners. Signatures stay classical:
+  the verification set is aws-lc-rs' without ML-DSA, i.e. Ed25519, ECDSA
+  P-256/P-384/P-521 and RSA.
 
 ### Native client-certificate auth (mTLS)
 

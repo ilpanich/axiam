@@ -1367,7 +1367,9 @@ password reset included. See
   about 1.5 KB, and need one more round trip with a server that has no ML-KEM.
   Check a firewall or an old TLS proxy on the way out that drops large or split
   `ClientHello` messages. See
-  [the edge](#the-edge-tls-13-and-post-quantum-key-exchange).
+  [the edge](#the-edge-tls-13-and-post-quantum-key-exchange). New and off by
+  default: `AXIAM__OUTBOUND_TLS__PREFER_STRONGEST_KEX`, see
+  [Outgoing connections](#outgoing-connections-prefer-the-strongest-key-exchange).
 
 ### SCIM
 
@@ -2597,6 +2599,30 @@ An `https` origin is verified exactly as before: the certificate is checked
 against `AXIAM_BACKEND_SNI`, never against whatever address the lookup returned,
 so a wrong DNS answer fails the handshake rather than reaching a different
 server.
+
+### Outgoing connections: prefer the strongest key exchange
+
+`AXIAM__OUTBOUND_TLS__PREFER_STRONGEST_KEX` — default `false`.
+
+With `true`, AXIAM's own **outgoing** TLS connections offer SecP384r1MLKEM1024
+(ML-KEM-1024 with P-384) first, then X25519MLKEM768, SecP256r1MLKEM768, X25519,
+P-256 and P-384. It is a preference, not a requirement: a peer that lacks the
+first group still gets another one.
+
+- **What follows it.** HTTPS (Vault, identity providers, webhooks, SCIM
+  targets, mail APIs), the broker over AMQPS, LDAP directories, SMTP, and the
+  datastore when its URL is `https://` or `wss://`, `axiam-server setup-token
+  --remint` included.
+- **What does not.** AXIAM's REST and gRPC listeners: there the client's order
+  decides, so a client that lists SecP384r1MLKEM1024 first gets it without any
+  setting. `axiam-server healthcheck` ignores the setting too, and offers
+  classical groups only; it probes the server on the same host. The frontend's
+  nginx and your TLS edge have settings of their own.
+- **What it costs.** ML-KEM-1024 keys are larger, and a peer without
+  SecP384r1MLKEM1024 may need one more round trip.
+- **Who reads it.** The server, once at start. A value that is not a boolean, an
+  empty one included, **stops the start**. A server that has the setting on says
+  so in its log.
 
 ### The gRPC listener: TLS and client certificates
 

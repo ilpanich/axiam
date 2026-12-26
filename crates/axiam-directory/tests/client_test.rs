@@ -39,7 +39,7 @@ fn target_for(server: &TestServer, tenant_id: Uuid) -> DirectoryTarget {
         base_dn: BASE_DN.into(),
         user_filter: "(&(objectClass=person)(uid={username}))".into(),
         attributes: DirectoryKind::OpenLdap.default_user_attribute_map(),
-        tls: client_config(std::slice::from_ref(&server.ca.pem)).unwrap(),
+        tls: client_config(std::slice::from_ref(&server.ca.pem), false).unwrap(),
     }
 }
 
@@ -218,7 +218,7 @@ async fn a_certificate_outside_the_tenant_anchors_is_refused_before_any_bind() {
     .await;
     let client = support::loopback_client(fast_limits());
     let mut target = target_for(&server, Uuid::new_v4());
-    target.tls = client_config(&[TestCa::new().pem]).unwrap();
+    target.tls = client_config(&[TestCa::new().pem], false).unwrap();
 
     let outcome = auth(&client, &target, "alice", &alice_password()).await;
     assert_eq!(outcome.unwrap_err(), DirectoryAuthError::Unavailable);
@@ -240,7 +240,7 @@ async fn the_public_bundle_does_not_trust_a_private_ca() {
     .await;
     let client = support::loopback_client(fast_limits());
     let mut target = target_for(&server, Uuid::new_v4());
-    target.tls = client_config(&[]).unwrap();
+    target.tls = client_config(&[], false).unwrap();
     let outcome = auth(&client, &target, "alice", &alice_password()).await;
     assert_eq!(outcome.unwrap_err(), DirectoryAuthError::Unavailable);
     assert!(server.binds().is_empty());

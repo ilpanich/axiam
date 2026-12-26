@@ -106,6 +106,8 @@ async fn main() -> std::io::Result<()> {
         "Global allocator: platform default (glibc malloc)"
     );
 
+    let mut config = load_config();
+
     // REQ-15 AC-1: install the process-level rustls CryptoProvider.
     // rustls 0.23 links BOTH `ring` and `aws-lc-rs` in this build (transitively —
     // e.g. via rustls-platform-verifier), so it cannot auto-select a default
@@ -115,21 +117,25 @@ async fn main() -> std::io::Result<()> {
     // outbound clients do not: lapin's connector and `ClientConfig::builder()`
     // resolve the process default, and reqwest 0.12 and lettre take it when
     // one is installed. Install AXIAM's one provider —
-    // `axiam_core::tls::crypto_provider()`, aws-lc-rs with X25519MLKEM768
-    // offered first (PQ-KEX) — once, before any listener or client is built,
-    // so every TLS connection this process makes or accepts uses it.
+    // `axiam_core::tls::outbound_crypto_provider()`, aws-lc-rs with
+    // X25519MLKEM768 offered first (PQ-KEX) or, on request, SecP384r1MLKEM1024
+    // (PQ-1) — once, before any listener or client is built, so every TLS
+    // connection this process makes uses it. A default cannot be replaced, so
+    // the configuration is loaded first; loading it opens no connection.
     // Idempotent: `false` means a provider was already installed.
-    if !axiam_core::tls::install_process_default() {
+    let prefer_strongest_kex = config.outbound_tls.prefer_strongest_kex;
+    if !axiam_core::tls::install_outbound_default(prefer_strongest_kex) {
         tracing::debug!("rustls default CryptoProvider was already installed");
     }
     if !axiam_core::tls::process_default_prefers_post_quantum() {
         tracing::warn!(
-            "the process-default rustls CryptoProvider does not offer X25519MLKEM768 \
-             first; outbound TLS (HTTP, SMTP, AMQP) will use classical key exchange"
+            "the process-default rustls CryptoProvider does not offer a post-quantum \
+             group first; outbound TLS (HTTP, SMTP, AMQP) will use classical key exchange"
         );
     }
-
-    let mut config = load_config();
+    if prefer_strongest_kex {
+        tracing::info!("outbound TLS offers the key-exchange group SecP384r1MLKEM1024 first");
+    }
 
     // ---------------------------------------------------------------------
     // Secrets
@@ -764,6 +770,7 @@ async fn main() -> std::io::Result<()> {
 /// [`axiam_db::SetupTokenRemint`].
 async fn remint_setup_token() -> i32 {
     let config = load_config();
+    axiam_core::tls::install_outbound_default(config.outbound_tls.prefer_strongest_kex);
 
     let pool = match axiam_db::DbPool::connect(&config.db).await {
         Ok(pool) => pool,

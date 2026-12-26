@@ -181,6 +181,12 @@ handshake on **every** connection — a per-request fixed cost that inflated p2
 token-endpoint latency in the 2026-07-19 benchmark. Resumption lets repeat
 connections from the same client resume instead.
 
+A resumed session skips the client-certificate check. When a CA leaves the
+client trust store, the listener therefore forgets every session opened before
+and gives out none for 30 seconds; clients then make one full handshake. The
+gRPC listener does the same with its in-process sessions when it verifies
+clients.
+
 ### 0-RTT / early data — **explicitly disabled** (decision)
 
 TLS 1.3 **0-RTT / early-data is deliberately NOT enabled.** rustls'

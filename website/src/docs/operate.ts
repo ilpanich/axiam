@@ -890,7 +890,7 @@ export const OPERATE_PAGES: DocPage[] = [
       },
       {
         type: "note",
-        text: "Three properties of that reload are worth knowing. The verifier is installed even when `client_auth` is `off` and starts in exactly that posture, which is what lets a deployment that boots with no flagged CA reach the anchored state without a restart. A failed reload changes nothing — the replacement set is parsed and the verifier fully built before anything is swapped, so a malformed bundle leaves the previous one serving. And connections already established keep the verifier they handshook with, which is correct rather than a limitation: ending an already-authenticated session is what session revocation is for.",
+        text: "Three properties of that reload are worth knowing. The verifier is installed even when `client_auth` is `off` and starts in exactly that posture, which is what lets a deployment that boots with no flagged CA reach the anchored state without a restart. A failed reload changes nothing — the replacement set is parsed and the verifier fully built before anything is swapped, so a malformed bundle leaves the previous one serving. And connections already established keep the verifier they handshook with, which is correct rather than a limitation: ending an already-authenticated session is what session revocation is for. TLS sessions are another matter: when a CA leaves the trust store, the sessions opened before can no longer be resumed, so every client is verified again on its next connection.",
       },
       {
         type: "p",

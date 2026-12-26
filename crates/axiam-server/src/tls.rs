@@ -30,7 +30,8 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::danger::ClientCertVerifier;
 use rustls::server::{
-    ClientHello, ResolvesServerCert, ServerSessionMemoryCache, WebPkiClientVerifier,
+    ClientHello, ProducesTickets, ResolvesServerCert, ServerSessionMemoryCache,
+    StoresServerSessions, WebPkiClientVerifier,
 };
 use rustls::sign::CertifiedKey;
 use rustls::{RootCertStore, ServerConfig};
@@ -1037,6 +1038,125 @@ pub fn spawn_leaf_reloader(interval_secs: u64) {
 // Hot-reloadable client trust anchors
 // ---------------------------------------------------------------------------
 
+/// How long no session is offered for resumption after an anchor was removed.
+/// Longer than either listener lets a handshake take (10 s for gRPC, less for
+/// REST), so one that was verified against the old set cannot leave a session
+/// behind the new one.
+const RESUMPTION_PAUSE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The TLS sessions a listener that verifies clients can resume.
+///
+/// Resuming skips the client-certificate verifier: rustls restores the
+/// certificate from the session, and hands out a new session each time. A
+/// client whose CA was un-flagged or revoked could therefore keep being
+/// recognised without ever being verified again. So the sessions belong to the
+/// anchor set they were opened under, and are all forgotten when an anchor
+/// leaves it ([`ReloadableClientCertVerifier::replace`]). The next connection
+/// of every client is then a full handshake.
+#[derive(Debug)]
+struct ResumableSessions {
+    current: ArcSwap<SessionKeys>,
+}
+
+#[derive(Debug)]
+struct SessionKeys {
+    /// Encrypts tickets the client keeps; `None` where the listener uses none
+    /// and keeps its sessions in `memory`.
+    ticketer: Option<Arc<dyn ProducesTickets>>,
+    memory: Arc<dyn StoresServerSessions>,
+    /// No session is offered before this.
+    paused_until: Option<std::time::Instant>,
+}
+
+impl ResumableSessions {
+    /// Sessions held in this process's memory, no tickets.
+    fn in_memory() -> Self {
+        Self {
+            current: ArcSwap::from_pointee(SessionKeys {
+                ticketer: None,
+                memory: ServerSessionMemoryCache::new(RESUMPTION_CACHE_SIZE),
+                paused_until: None,
+            }),
+        }
+    }
+
+    /// Use stateless tickets from now on.
+    fn use_tickets(&self) -> Result<(), rustls::Error> {
+        let ticketer = axiam_core::tls::ticketer()?;
+        self.current.store(Arc::new(SessionKeys {
+            ticketer: Some(ticketer),
+            memory: ServerSessionMemoryCache::new(RESUMPTION_CACHE_SIZE),
+            paused_until: None,
+        }));
+        Ok(())
+    }
+
+    /// Forget every session, and offer none for [`RESUMPTION_PAUSE`].
+    fn forget_all(&self) {
+        let ticketer = self.current.load().ticketer.as_ref().and_then(|_| {
+            axiam_core::tls::ticketer()
+                .inspect_err(|e| {
+                    tracing::warn!(error = %e, "no new TLS ticket key; tickets are now off");
+                })
+                .ok()
+        });
+        self.current.store(Arc::new(SessionKeys {
+            ticketer,
+            memory: ServerSessionMemoryCache::new(RESUMPTION_CACHE_SIZE),
+            paused_until: Some(std::time::Instant::now() + RESUMPTION_PAUSE),
+        }));
+    }
+}
+
+impl SessionKeys {
+    fn paused(&self) -> bool {
+        self.paused_until
+            .is_some_and(|until| std::time::Instant::now() < until)
+    }
+}
+
+impl StoresServerSessions for ResumableSessions {
+    fn put(&self, key: Vec<u8>, value: Vec<u8>) -> bool {
+        let current = self.current.load();
+        !current.paused() && current.memory.put(key, value)
+    }
+
+    fn get(&self, key: &[u8]) -> Option<Vec<u8>> {
+        self.current.load().memory.get(key)
+    }
+
+    fn take(&self, key: &[u8]) -> Option<Vec<u8>> {
+        self.current.load().memory.take(key)
+    }
+
+    fn can_cache(&self) -> bool {
+        self.current.load().memory.can_cache()
+    }
+}
+
+impl ProducesTickets for ResumableSessions {
+    fn enabled(&self) -> bool {
+        self.current.load().ticketer.is_some()
+    }
+
+    fn lifetime(&self) -> u32 {
+        let current = self.current.load();
+        current.ticketer.as_ref().map_or(0, |t| t.lifetime())
+    }
+
+    fn encrypt(&self, plain: &[u8]) -> Option<Vec<u8>> {
+        let current = self.current.load();
+        if current.paused() {
+            return None;
+        }
+        current.ticketer.as_ref()?.encrypt(plain)
+    }
+
+    fn decrypt(&self, cipher: &[u8]) -> Option<Vec<u8>> {
+        self.current.load().ticketer.as_ref()?.decrypt(cipher)
+    }
+}
+
 /// A [`ClientCertVerifier`] whose trust anchors can be replaced while the
 /// server is listening.
 ///
@@ -1055,7 +1175,8 @@ pub fn spawn_leaf_reloader(interval_secs: u64) {
 /// already established keep the verifier they handshook with, which is correct:
 /// a certificate accepted a moment ago does not become invalid mid-connection,
 /// and revocation of an established session is what session invalidation is
-/// for.
+/// for. A new connection that resumes a TLS session is verified again once an
+/// anchor has left the set ([`ResumableSessions`]).
 ///
 /// # The empty state
 ///
@@ -1078,6 +1199,9 @@ pub struct ReloadableClientCertVerifier {
     /// ([`ClientAuth::OptionalSelfSigned`]). Reloading anchors must not be
     /// able to change either.
     policy: ClientAuth,
+    /// The sessions opened under `anchors`. The listener's configuration must
+    /// use this for its session storage (and ticketer).
+    sessions: Arc<ResumableSessions>,
 }
 
 /// What the verifier currently trusts.
@@ -1175,6 +1299,27 @@ impl ReloadableClientCertVerifier {
         Self {
             anchors: ArcSwap::from_pointee(Anchors::None),
             policy,
+            sessions: Arc::new(ResumableSessions::in_memory()),
+        }
+    }
+
+    /// Install `next`, and end resumption for the sessions of the set it
+    /// replaces when an anchor of that set is not in it. After the swap: a
+    /// session offered in between is one of those forgotten.
+    fn install(&self, next: Anchors) {
+        let kept = match &next {
+            Anchors::Some(installed) => Some(Arc::clone(&installed.roots)),
+            Anchors::None | Anchors::RejectAll => None,
+        };
+        let previous = self.anchors.swap(Arc::new(next));
+        if let Anchors::Some(previous) = &*previous
+            && previous
+                .roots
+                .roots
+                .iter()
+                .any(|anchor| !kept.as_ref().is_some_and(|k| k.roots.contains(anchor)))
+        {
+            self.sessions.forget_all();
         }
     }
 
@@ -1214,9 +1359,9 @@ impl ReloadableClientCertVerifier {
                      the listener still requests a client certificate and refuses every \
                      one until a trust anchor is installed again"
                 );
-                self.anchors.store(Arc::new(Anchors::RejectAll));
+                self.install(Anchors::RejectAll);
             } else {
-                self.anchors.store(Arc::new(Anchors::None));
+                self.install(Anchors::None);
             }
             return Ok(0);
         }
@@ -1230,12 +1375,12 @@ impl ReloadableClientCertVerifier {
         }
         .map_err(|e| io::Error::other(format!("failed to build client cert verifier: {e}")))?;
 
-        self.anchors.store(Arc::new(Anchors::Some(Installed {
+        self.install(Anchors::Some(Installed {
             verifier,
             roots,
             fingerprints: Arc::new(fingerprints),
             provider: provider.clone(),
-        })));
+        }));
         Ok(count)
     }
 
@@ -1613,6 +1758,7 @@ pub fn build_rustls_server_config_with_origin(
         let count = reloadable.replace(roots, &provider)?;
         tracing::info!(anchors = count, "client trust anchors loaded");
     }
+    let sessions = Arc::clone(&reloadable.sessions);
     let builder =
         builder.with_client_cert_verifier(reloadable.clone() as Arc<dyn ClientCertVerifier>);
     install_reloadable_verifier(
@@ -1648,15 +1794,18 @@ pub fn build_rustls_server_config_with_origin(
     // rustls' `max_early_data_size` stays at its default 0 because the token
     // endpoints are non-idempotent POSTs and early data is replayable
     // (see docs/security-profiles.md).
-    config.session_storage = ServerSessionMemoryCache::new(RESUMPTION_CACHE_SIZE);
-    match axiam_core::tls::ticketer() {
-        Ok(ticketer) => config.ticketer = ticketer,
+    //
+    // Both are the verifier's own, so that no session outlives the trust anchor
+    // it was opened under ([`ResumableSessions`]).
+    match sessions.use_tickets() {
+        Ok(()) => config.ticketer = sessions.clone(),
         Err(e) => tracing::warn!(
             error = %e,
-            "failed to construct a TLS ticketer; session resumption disabled \
-             (falling back to full handshakes)"
+            "failed to construct a TLS ticketer; sessions are resumed from this \
+             process's memory instead"
         ),
     }
+    config.session_storage = sessions;
 
     Ok(config)
 }
@@ -2065,6 +2214,7 @@ pub fn build_grpc_rustls_server_config_with_client_auth(
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|e| io::Error::other(format!("rustls TLS 1.3 configuration failed: {e}")))?;
 
+    let mut sessions = None;
     let builder = match client_auth.ca_path() {
         None => builder.with_no_client_auth(),
         Some(ca_path) => {
@@ -2072,6 +2222,7 @@ pub fn build_grpc_rustls_server_config_with_client_auth(
             let count = verifier.replace(read_grpc_client_ca_roots(ca_path)?, &provider)?;
             tracing::info!(anchors = count, "gRPC client trust anchors loaded");
             register_grpc_verifier(&verifier, ca_path, &provider);
+            sessions = Some(Arc::clone(&verifier.sessions));
             builder.with_client_cert_verifier(verifier as Arc<dyn ClientCertVerifier>)
         }
     };
@@ -2080,6 +2231,11 @@ pub fn build_grpc_rustls_server_config_with_client_auth(
         shared_resolver(cert_path, key_path, &provider)? as Arc<dyn ResolvesServerCert>
     );
     config.alpn_protocols = vec![GRPC_ALPN_H2.to_vec()];
+    // rustls keeps sessions in memory by default. Under a verifier they are
+    // the verifier's, for the reason the REST listener's are.
+    if let Some(sessions) = sessions {
+        config.session_storage = sessions;
+    }
     Ok(config)
 }
 

@@ -291,7 +291,7 @@ describe("LoginPage with a stored link offer", () => {
   }
 
   it("says the link was not made after a refusal, and continues where it was going", async () => {
-    const alert = await signInExpecting(refusal(401));
+    const alert = await signInExpecting(refusal(401, { reason_code: "link_offer_invalid" }));
     expect(alert).toHaveTextContent(
       "You are signed in, but GitHub was not linked. Try again with GitHub, or link it in your profile.",
     );
@@ -504,6 +504,23 @@ describe("LoginPage with a stored link offer", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(
       "You are signed in as bob, which is not the account GitHub is to be linked to.",
     );
+    expect(readLinkOffer()).not.toBeNull();
+  });
+
+  it("asks to sign in again when the session has ended, keeping the offer", async () => {
+    server({
+      [COMPLETE_URL]: () => Promise.reject(refusal(401, { error: "authentication_failed" })),
+    });
+    rememberLinkOffer(OFFER, HOP, "GitHub");
+    open();
+    await panel();
+    await signIn();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Your session has ended. Sign in again to finish linking GitHub.",
+    );
+    expect(screen.queryByRole("button", { name: "Continue without linking" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Sign in again" }));
+    await waitFor(() => expect(assign).toHaveBeenCalled());
     expect(readLinkOffer()).not.toBeNull();
   });
 

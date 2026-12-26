@@ -167,6 +167,37 @@ describe("finishWithLinkOffer", () => {
     expect(readLinkOffer()).not.toBeNull();
   });
 
+  it("keeps the offer when the session cannot be renewed", async () => {
+    rememberLinkOffer(OFFER, HOP);
+    server(refusal(401, { error: "authentication_failed" }), true);
+    await expect(finishWithLinkOffer()).resolves.toEqual({
+      kind: "sign_in_again",
+      providerName: "GitHub",
+      hop: HOP,
+    });
+    expect(readLinkOffer()).not.toBeNull();
+  });
+
+  it("does not send a password when the session cannot be renewed", async () => {
+    rememberLinkOffer(OFFER, HOP);
+    server(linked);
+    apiMock.get.mockRejectedValue(refusal(401));
+    await expect(finishWithLinkOffer(password)).resolves.toMatchObject({ kind: "sign_in_again" });
+    expect(apiMock.post.mock.calls.some(([u]) => u === COMPLETE_URL)).toBe(false);
+    expect(readLinkOffer()).not.toBeNull();
+  });
+
+  it.each([401, 400])("keeps the offer after %i for a step-up token", async (status) => {
+    rememberLinkOffer(OFFER, HOP);
+    server(refusal(status), true);
+    await expect(finishWithLinkOffer({ step_up_token: "t" })).resolves.toEqual({
+      kind: "retry",
+      providerName: "GitHub",
+      hop: HOP,
+    });
+    expect(readLinkOffer()).not.toBeNull();
+  });
+
   it("does not call complete when the offer has expired already", async () => {
     rememberLinkOffer(OFFER, HOP);
     server(linked, false, 401);

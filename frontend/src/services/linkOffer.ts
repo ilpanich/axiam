@@ -137,6 +137,8 @@ export type LinkOfferResult = { hop?: SsoLoginHop } & (
   | { kind: "refused"; message: string; unavailable: boolean; offer: string }
   /** The server could not be reached or failed; the offer is kept. */
   | { kind: "retry"; providerName?: string }
+  /** The session has ended; the offer is kept for after the next sign-in. */
+  | { kind: "sign_in_again"; providerName?: string }
 );
 
 /** Whether going on from this result gives the offer up for good. */
@@ -176,6 +178,16 @@ export async function finishWithLinkOffer(proof?: LinkProof): Promise<LinkOfferR
   }
   const providerName = info?.provider_name ?? providerHint;
 
+  // A request with a password is not repeated after a refresh, so an aged-out
+  // session is renewed by an ordinary read first.
+  if (proof && "current_password" in proof) {
+    try {
+      await federationLinksService.listMine();
+    } catch (err) {
+      if (getApiErrorStatus(err) === 401) return { kind: "sign_in_again", providerName, hop };
+    }
+  }
+
   try {
     const result = await linkOfferService.complete(offer, proof);
     return done({ kind: "linked", providerName: result.link.provider_name, hop });
@@ -197,6 +209,12 @@ export async function finishWithLinkOffer(proof?: LinkProof): Promise<LinkOfferR
     if (passwordSent && (status === 400 || status === 401 || status === 429)) {
       return { kind: "password_required", providerName, error: message, hop };
     }
+    // A wrong, spent or unfitting step-up token: the offer is still good.
+    if (proof && "step_up_token" in proof && (status === 400 || status === 401)) {
+      return { kind: "retry", providerName, hop };
+    }
+    // The refresh did not help either.
+    if (status === 401) return { kind: "sign_in_again", providerName, hop };
     if (status === 409 && getApiErrorReasonCode(err) === "signed_in_to_another_account") {
       return { kind: "other_account", providerName, ...(info && { email: info.email }), hop };
     }

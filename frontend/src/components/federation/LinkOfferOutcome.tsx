@@ -67,6 +67,10 @@ export function LinkOfferOutcome({
     message = format(m.linkOfferPasswordPrompt, {
       provider: result.providerName ?? m.linkOfferYourProvider,
     });
+  } else if (result.kind === "sign_in_again") {
+    message = format(m.linkOfferSessionEnded, {
+      provider: result.providerName ?? m.linkOfferYourProvider,
+    });
   } else if (result.kind === "retry") {
     message = format(m.linkOfferUnreachable, {
       provider: result.providerName ?? m.linkOfferYourProvider,
@@ -144,7 +148,11 @@ export function LinkOfferOutcome({
             {m.linkOfferRetry}
           </Button>
         )}
-        {result.kind === "other_account" ? (
+        {result.kind === "sign_in_again" ? (
+          <Button type="button" size="sm" onClick={onSwitch}>
+            {m.linkOfferSignInAgain}
+          </Button>
+        ) : result.kind === "other_account" ? (
           <>
             <Button type="button" size="sm" onClick={onContinue}>
               {format(m.linkOfferContinueAs, { username })}

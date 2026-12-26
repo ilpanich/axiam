@@ -415,3 +415,37 @@ describe("response interceptor — silent refresh path", () => {
     expect(clearAuthSpy).toHaveBeenCalled();
   });
 });
+
+describe("completing a link offer", () => {
+  const COMPLETE = "/api/v1/users/me/federation-links/offer/complete";
+
+  function failure(body: object, data: object = {}) {
+    const adapter = vi.fn().mockResolvedValue({ data: "repeated" });
+    const config = cfg({ url: COMPLETE, data: JSON.stringify(body), adapter });
+    return { adapter, error: { config, response: { status: 401, data } } };
+  }
+
+  it("refreshes once and repeats when nothing but the offer was sent", async () => {
+    signedIn();
+    const refresh = vi.spyOn(api, "post").mockResolvedValue({ data: {} });
+    const { adapter, error } = failure({ offer: "o" });
+    await expect(resHandler.rejected(error)).resolves.toMatchObject({ data: "repeated" });
+    expect(refresh).toHaveBeenCalledExactlyOnceWith("/api/v1/auth/refresh", {
+      tenant_id: TENANT_ID,
+    });
+    expect(adapter).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["the offer is gone", { offer: "o" }, { reason_code: "link_offer_invalid" }],
+    ["a password was sent", { offer: "o", current_password: "p" }, {}],
+    ["a step-up token was sent", { offer: "o", step_up_token: "t" }, {}],
+  ])("neither refreshes nor repeats when %s", async (_n, body, data) => {
+    signedIn();
+    const refresh = vi.spyOn(api, "post");
+    const { adapter, error } = failure(body, data);
+    await expect(resHandler.rejected(error)).rejects.toBe(error);
+    expect(refresh).not.toHaveBeenCalled();
+    expect(adapter).not.toHaveBeenCalled();
+  });
+});

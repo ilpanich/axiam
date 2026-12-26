@@ -89,12 +89,25 @@ const SKIP_REFRESH = [
   "/api/v1/auth/refresh",
   "/api/v1/auth/login",
   "/api/v1/auth/logout",
-  // A link offer's 401 means the offer is gone, not that the session aged out.
+  // Public: a link offer's 401 means the offer is gone.
   "/api/v1/auth/federation/link-offer",
-  "/api/v1/users/me/federation-links/offer/complete",
   "/api/v1/auth/webauthn/authenticate/start",
   "/api/v1/auth/webauthn/authenticate/finish",
 ];
+
+/**
+ * Completing a link offer answers 401 for three reasons, and only an aged-out
+ * session may be refreshed and repeated: not an offer that is gone, and not a
+ * request with a proof, which may be wrong or spent and is never sent twice.
+ */
+function isOfferRefusal(error: AxiosError): boolean {
+  if (!error.config?.url?.includes("/federation-links/offer/complete")) return false;
+  const reason = (error.response?.data as { reason_code?: unknown } | undefined)?.reason_code;
+  return (
+    reason === "link_offer_invalid" ||
+    /"(current_password|step_up_token)":/.test(String(error.config.data))
+  );
+}
 
 // Response interceptor: handle 401 with silent cookie-based refresh (per D-14)
 api.interceptors.response.use(
@@ -116,6 +129,7 @@ api.interceptors.response.use(
       error.response?.status === 401 &&
       !originalRequest._retry &&
       !isSkipRefresh &&
+      !isOfferRefusal(error) &&
       isAuthenticated
     ) {
       // CQ-F32: set _retry BEFORE the isRefreshing queue check and refresh call so

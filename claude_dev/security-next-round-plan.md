@@ -1112,3 +1112,25 @@ message as plain JSON. Planned with S5b.
   the seven affected crates and the eight mTLS and gRPC test binaries of `axiam-server`, all green.
 - **Not checked.** Two real server processes on one volume, and I/O errors of a real network volume (simulated with pipes and constructed errors). The browser
   suite last ran before S4; it is repeated at the end of S5.
+
+### EXECUTED batch S5c (2026-12-26): changing sign-in providers without a password
+
+- **H-134, first password** `db7561c` (#1090): "Forgot password" works for an account linked only to plain OAuth2 providers, with an address that
+  AXIAM's own mail verified. An OIDC, SAML or directory account stays excluded. The rule is checked at the request and again when the link is used.
+- **H-134, new sign-in at a linked provider** `fa8c90b`: an account without a password confirms a link or unlink that way and gets a proof for one
+  change, valid five minutes and bound to the session. A provider that states no usable sign-in time, or an earlier one, is refused with
+  a reason. Migration v138 (additive).
+- **H-134, SAML and Apple** `9aa97fd`: their form return goes back to the profile with a one-time code of 60 seconds.
+- **H-136** `35e129a` (#1091): `native/start` gives a mobile app a `state` and a nonce for one attempt. `state` stays optional, so released
+  apps keep working and gain nothing until they send it.
+- **Admin UI for H-134**: "Confirm with <provider>" on the profile page.
+
+**Not anticipated.** AXIAM sends no "password changed" mail today, so the notice naming the linked providers after a reset is left out: somebody who opened an
+account at a provider with another person's address keeps that link after the owner sets a password. A SAML provider that offers only HTTP-POST
+is refused at the start, although the list shows it as usable. Three more routes need an exclusion in the management registry at the contract bump.
+
+**Tests.** Seen failing first: six for the first password, two rewritten tests for the dead end, one for the native link. The new endpoints and
+the SAML and Apple return had no failing run first. Executor's run: lib tests of core, db, auth, federation, api-rest and server, and the affected integration
+binaries, 0 failed; clippy and fmt clean on the six crates. Admin UI: vitest passed on its own branch.
+**Not checked.** A real identity provider, in particular whether Apple states `auth_time` and how SAML providers treat `ForceAuthn`; server and UI
+together; the tests of the build without SAML; FULL tier (S5 gate).

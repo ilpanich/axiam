@@ -913,6 +913,12 @@ async fn bootstrap_admin_can_login() {
         .to_request();
     let resp = test::call_service(&app, req).await;
     let status = resp.status().as_u16();
+    let cookies: Vec<String> = resp
+        .headers()
+        .get_all("set-cookie")
+        .filter_map(|set| set.to_str().ok()?.split(';').next())
+        .map(str::to_owned)
+        .collect();
     let body = test::read_body(resp).await;
     assert_eq!(
         status,
@@ -920,6 +926,22 @@ async fn bootstrap_admin_can_login() {
         "bootstrapped admin must be able to log in, got {status}. body = {}",
         String::from_utf8_lossy(&body)
     );
+
+    // 4. With the cookies of that sign-in, which is what the console sends, it
+    //    creates the next organization (H-105, S4-AB9).
+    let csrf = cookies
+        .iter()
+        .find_map(|cookie| cookie.strip_prefix("axiam_csrf="))
+        .expect("a CSRF cookie");
+    let req = test::TestRequest::post()
+        .uri("/api/v1/organizations")
+        .peer_addr(peer)
+        .insert_header(("X-CSRF-Token", csrf))
+        .insert_header(("Cookie", cookies.join("; ")))
+        .set_json(serde_json::json!({ "name": "Next", "slug": "next" }))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status().as_u16(), 201);
 }
 
 // ---------------------------------------------------------------------------

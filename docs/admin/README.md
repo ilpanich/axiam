@@ -198,7 +198,8 @@ tenant-scoped).
 To create an organization (restricted to a
 [deployment operator](../deployment/README.md#deployment-operators): the account
 created at bootstrap, or one listed in `AXIAM__DEPLOYMENT_OPERATORS`; an
-organization's `super-admin` role alone is not enough):
+organization's `super-admin` role alone is not enough), signed in to AXIAM
+itself; a token issued to an application is refused:
 
 ```
 POST /api/v1/organizations

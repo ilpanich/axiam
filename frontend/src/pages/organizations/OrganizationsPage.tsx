@@ -330,7 +330,8 @@ export function OrganizationsPage() {
             server decides, from its configuration and the bootstrap record. */}
         <p className="text-sm text-muted-foreground">
           Only a deployment operator can create an organization: the account
-          created at bootstrap, or one listed in the server configuration.
+          created at bootstrap, or one listed in the server configuration. It
+          has to be signed in to AXIAM itself, as here.
         </p>
         <OrgFormFields
           name={createName}

@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use crate::authz::{AuthzData, RequirePermission};
 use crate::error::AxiamApiError;
-use crate::extractors::auth::AuthenticatedUser;
+use crate::extractors::auth::{AuthenticatedUser, ConsoleSignIn};
 use crate::handlers::gdpr::write_audit_with_dead_letter;
 use crate::handlers::tenants::TENANT_DELETED_ACTION;
 use crate::state::AppState;
@@ -46,6 +46,11 @@ pub struct UpdateOrganizationRequest {
 /// bootstrap, or an account whose user ID is listed in the server configuration
 /// (`AXIAM__DEPLOYMENT_OPERATORS`). No API makes an account one. The operator
 /// also needs `organizations:create` in the scope of its own organization.
+///
+/// It takes the session of the operator's own sign-in to AXIAM (S4-AB9). A token
+/// that AXIAM issued to an OAuth2 client, and one obtained by token exchange, is
+/// refused: an application the operator signs in to cannot do this in their
+/// name.
 #[utoipa::path(
     post,
     path = "/api/v1/organizations",
@@ -55,12 +60,14 @@ pub struct UpdateOrganizationRequest {
         (status = 201, description = "Organization created", body = Organization),
         (status = 403, description = "`authorization_denied`: the caller is not a deployment \
                                       operator, lacks `organizations:create`, or is not an \
-                                      organization-level principal"),
+                                      organization-level principal; or the token does not come \
+                                      from the operator's own sign-in to AXIAM but was issued to \
+                                      an OAuth2 client or obtained by token exchange"),
     ),
     security(("bearer" = []))
 )]
 pub async fn create<C: Connection + Clone>(
-    user: AuthenticatedUser,
+    ConsoleSignIn(user): ConsoleSignIn,
     authz: AuthzData,
     state: web::Data<AppState<C>>,
     body: web::Json<CreateOrganizationRequest>,

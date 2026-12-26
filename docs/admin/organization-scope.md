@@ -125,7 +125,8 @@ meaning.
 Creating an organization needs more than an organization-level account: it is
 reserved to a
 [deployment operator](../deployment/README.md#deployment-operators), whom only
-the server configuration or the bootstrap names.
+the server configuration or the bootstrap names, and takes that person's own
+sign-in to AXIAM, not a token issued to an application.
 
 ### Reach is a property of the whole set
 

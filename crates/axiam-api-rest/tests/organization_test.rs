@@ -907,3 +907,116 @@ async fn h105_a_machine_token_is_not_an_operator() {
     let app = test_app!(db, auth, &[operator]);
     assert_eq!(create_org!(app, machine, "by-machine").0, 401);
 }
+
+/// S4-AB9: creating an organization takes the session of a sign-in to AXIAM.
+/// Every token of an operator that a grant produced is refused, whether or not
+/// it names the operator's live session, and the sign-in's own is not.
+#[actix_rt::test]
+async fn only_an_operators_own_sign_in_creates_an_organization() {
+    use axiam_auth::token::{
+        AUD_M2M, AUD_USER, AccessTokenSpec, SubjectKind, exchanged_token_spec, issue_rpt,
+    };
+    use axiam_core::models::session::CreateSession;
+    use axiam_core::repository::SessionRepository;
+
+    let (db, org_id, _) = setup_db().await;
+    let auth = test_auth_config();
+    let scope = organization_scope_tenant(&db, org_id).await;
+    let (operator, _) = organization_account(&db, &auth, org_id, scope, "op", "super-admin").await;
+    let sessions = axiam_db::repository::SurrealSessionRepository::new(db.clone());
+    let session = sessions
+        .create(CreateSession {
+            tenant_id: scope,
+            user_id: operator,
+            token_hash: Uuid::new_v4().to_string(),
+            ip_address: None,
+            user_agent: None,
+            expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+            authenticated_at: chrono::Utc::now(),
+            amr: vec![],
+            browser_token_hash: None,
+            lineage_id: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let mut state = AppState::for_test(db.clone(), auth.clone());
+    state.deployment_operators =
+        serde_json::from_value(serde_json::json!([operator])).expect("user IDs");
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(auth.clone()))
+            .app_data(web::Data::new(state))
+            .app_data(web::Data::new(
+                Arc::new(sessions) as Arc<dyn axiam_api_rest::SessionValidator>
+            ))
+            .app_data(web::Data::new(
+                Arc::new(AllowAllAuthzChecker) as Arc<dyn AuthzChecker>
+            ))
+            .configure(|cfg| register_api_v1_routes::<TestDb>(cfg, &RateLimitConfig::default())),
+    )
+    .await;
+
+    let fresh = || Uuid::new_v4().to_string();
+    // The code, refresh, CIBA and native sign-in grants mint this shape, and
+    // the device grant without a session.
+    let client = |session: Option<Uuid>| {
+        AccessTokenSpec::user(operator, scope, org_id, fresh())
+            .client_id(Some("oa_app"))
+            .session(session)
+            .issue(&auth)
+            .unwrap()
+    };
+    let exchanged = |session: Option<Uuid>| {
+        let expires = chrono::Utc::now().timestamp() + 300;
+        exchanged_token_spec(
+            &operator.to_string(),
+            SubjectKind::User,
+            scope,
+            org_id,
+            &[],
+            fresh(),
+            AUD_USER,
+            expires,
+            None,
+            None,
+            None,
+            "oa_exchanger",
+        )
+        .session(session)
+        .issue(&auth)
+        .unwrap()
+    };
+    let rpt = |session: Option<Uuid>| {
+        issue_rpt(operator, scope, org_id, vec![], 300, session, &auth, None).unwrap()
+    };
+    let service_account = AccessTokenSpec::service_account(operator, scope, org_id, fresh())
+        .aud(AUD_M2M)
+        .issue(&auth)
+        .unwrap();
+
+    let mut got = Vec::new();
+    for (name, token, expected) in [
+        ("client", client(Some(session)), 403),
+        ("client without a session", client(None), 403),
+        ("exchanged", exchanged(Some(session)), 403),
+        ("exchanged without a session", exchanged(None), 403),
+        ("rpt", rpt(Some(session)), 401),
+        ("rpt without a session", rpt(None), 401),
+        ("service account", service_account, 401),
+    ] {
+        let (status, body) = create_org!(app, token, format!("by-{}", name.replace(' ', "-")));
+        if status != expected {
+            got.push((name, status, body));
+        } else if status == 403 {
+            assert_eq!(body["error"], "authorization_denied", "{name}: {body}");
+        }
+    }
+    assert!(got.is_empty(), "{got:?}");
+
+    let sign_in = AccessTokenSpec::user(operator, scope, org_id, session.to_string())
+        .issue(&auth)
+        .unwrap();
+    let (status, body) = create_org!(app, sign_in, "by-sign-in");
+    assert_eq!(status, 201, "{body}");
+}

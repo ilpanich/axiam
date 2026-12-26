@@ -451,7 +451,7 @@ export const AUTHORIZATION_PAGES: DocPage[] = [
       {
         type: "list",
         items: [
-          "`organizations:create`, `organizations:update`, `organizations:delete` — creating one also takes a deployment operator: the account created at bootstrap, or one listed in `AXIAM__DEPLOYMENT_OPERATORS`",
+          "`organizations:create`, `organizations:update`, `organizations:delete` — creating one also takes a deployment operator: the account created at bootstrap, or one listed in `AXIAM__DEPLOYMENT_OPERATORS`, signed in to AXIAM itself",
           "`tenants:create`, `tenants:update`, `tenants:delete`",
           "`ca_certificates:generate`, `ca_certificates:revoke`, `ca_certificates:manage` — the last one covers the mTLS trust-anchor flag",
           "The FIDO metadata (MDS) refresh, whose trust store is deployment-global",

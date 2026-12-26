@@ -569,6 +569,12 @@ either: the account must also belong to an organization's own scope, hold
 locked by an administrator or deleted. An operator gets no other right, and
 sees no other organization.
 
+It also takes the operator's **own sign-in to AXIAM**: the admin console, or a
+script that signs in through `/api/v1/auth/login`. A token that an application
+received for the operator, through an OAuth2 or OIDC sign-in, native sign-in, a
+refresh, CIBA, the device flow or token exchange, is refused `403`, so an
+application the operator signs in to cannot create organizations in their name.
+
 ```yaml
 AXIAM__DEPLOYMENT_OPERATORS: "0190b7a2-6f4e-7c1d-9a3b-5e8f2d4c6b7a,0190b7a2-7a10-7f00-8c2d-1b2c3d4e5f60"
 ```
@@ -1194,7 +1200,10 @@ password reset included. See
   so nobody can create an organization until you set the list; everything else
   works as before. The `403` names the caller's user ID, which is what goes into
   the list. During a rolling upgrade the replicas on 1.7 still apply the old
-  rule. See [Deployment operators](#deployment-operators).
+  rule. It also takes the operator's own sign-in to AXIAM: a script that creates
+  organizations with a token issued to an OAuth2 client, or obtained by token
+  exchange, now gets `403` and has to sign in through `/api/v1/auth/login`. See
+  [Deployment operators](#deployment-operators).
 - **SB-01 (C1) — act** if organization operators hold grants restricted to
   some tenants. An organization-level handler now asks the permission again
   where the act lands: in the organization scope for organization acts (tenant

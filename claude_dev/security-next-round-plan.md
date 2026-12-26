@@ -971,3 +971,22 @@ time. Cause in the test setup, confirmed by experiment: wiremock's `MockServer::
 cooperative budget nearly spent the wake-up waits for the blocked scheduler. Fixed in that file by `29169fb` (test only), 20 of 20 runs
 clean; the group was then run in full on `29169fb`. **Residual:** 96 further `MockServer::start` calls in 26 other files can hang the same way; a shared
 wrapper in `axiam-test-support` would cover them.
+
+### EXECUTED batch S4a (2026-12-26)
+
+- **Notes of the S3 re-check** `ec55330` (#1067), `e039276` (#1076): `PUT /users/{id}` decides inside the write whether the address changed; the
+  source scan also finds user repositories built without the peppers, and the one in `boot.rs` now gets them; three sentences in the guides,
+  both statements about 1.7 checked against tag `v1.7.1`.
+- **H-105** `3666f36` (#1078): only a deployment operator creates an organization, on top of the permission and organization-scope checks. An operator
+  is the bootstrap account or a user ID in `AXIAM__DEPLOYMENT_OPERATORS`, and must still be a usable account. Migration v137 (additive) adds the
+  read-only `bootstrap_lock.admin_user_id`, written by the bootstrap transaction only. A malformed entry stops the start; an unknown or
+  unusable ID is logged as a warning.
+
+**Not anticipated.** A deployment set up before 1.8 holds no trustworthy record of its bootstrap account. Nothing is guessed: until the list is
+set, nobody creates an organization there (upgrade note in `docs/deployment/README.md`).
+**Tests.** Seen failing first: the address race, the source scan, and a foreign organization's `super-admin` (201 instead of 403). Two tests that
+pinned the old rule now list the caller as operator. Executor's run: 2,173 passed, 0 failed, 1 ignored, and 91 more in the affected files.
+**Not checked.** FULL tier (S4 gate); a real SurrealDB server; that RPTs and sessionless exchanged tokens are refused here was read, not tested.
+**Residual.** An operator's token held by a relying party works here as on the rest of the admin API. User administrators of the operator's own
+organization can disable that account or take over its recovery. `GET /organizations` still shows only the caller's own organization; a view
+across organizations would be new API.

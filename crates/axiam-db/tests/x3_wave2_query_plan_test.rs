@@ -215,3 +215,53 @@ async fn a_consent_sweep_page_reads_only_its_key_range() {
     let plan: Vec<Json> = res.take(0).unwrap();
     assert_eq!(operators(&plan), ["SelectProject", "Limit", "RecordIdScan"]);
 }
+
+/// SESSION-SWEEP: a page of either sweep reads a range of record keys and stops
+/// at its limit, whatever the table holds. The selections are the sweep's own.
+#[tokio::test]
+async fn a_session_sweep_page_reads_only_its_key_range() {
+    let db = fresh_db().await;
+    for table in ["session", "session_client"] {
+        let page = axiam_db::repository::session_sweep_page(table, uuid::Uuid::nil());
+        let mut res = db
+            .query(format!("{page} EXPLAIN"))
+            .bind(("limit", 500_i64))
+            .bind(("before", chrono::Utc::now()))
+            .await
+            .unwrap();
+        let plan: Vec<Json> = res.take(0).unwrap();
+        assert_eq!(
+            operators(&plan),
+            ["SelectProject", "Limit", "RecordIdScan"],
+            "{table}: {plan:#?}"
+        );
+    }
+}
+
+/// SESSION-SWEEP: what the sweep looks up for a row is an index read on both
+/// columns, so it does not grow with the tenant's tokens or sessions. That holds
+/// for bound parameters only, hence no variable of a closure or loop in them.
+#[tokio::test]
+async fn the_lookups_of_the_session_sweep_use_both_index_columns() {
+    use axiam_db::repository::{session_sweep_lineage_read, session_sweep_token_reads};
+    let db = fresh_db().await;
+    let mut lookups = session_sweep_token_reads(7).to_vec();
+    lookups.push(session_sweep_lineage_read(7));
+    for lookup in lookups {
+        let mut res = db
+            .query(format!("{lookup} EXPLAIN"))
+            .bind(("before", chrono::Utc::now()))
+            .bind(("tenant_7", "the-tenant"))
+            .bind(("session_7", "the-session"))
+            .bind(("lineage_7", "the-session"))
+            .await
+            .unwrap();
+        let plan: Vec<Json> = res.take(0).unwrap();
+        assert!(
+            serde_json::to_string(&plan)
+                .unwrap()
+                .contains("['the-tenant', 'the-session']"),
+            "{lookup}: {plan:#?}"
+        );
+    }
+}

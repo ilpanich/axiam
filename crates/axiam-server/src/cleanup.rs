@@ -623,25 +623,63 @@ pub const SESSION_SWEEP_GRACE: chrono::TimeDelta = chrono::TimeDelta::hours(24);
 /// Rows one page of the `session_sweep` job reads.
 pub const SESSION_SWEEP_BATCH: u32 = 500;
 
-/// Pages one run of the `session_sweep` job takes from each table: at most
+/// Pages one run of the `session_sweep` job reads of each table: at most
 /// `BATCH * MAX_BATCHES` rows a tick, the next tick going on where this one
 /// stopped, so a backlog neither loads the database at once nor is held up by
 /// the rows that have to stay.
 pub const SESSION_SWEEP_MAX_BATCHES: u32 = 20;
 
-/// Where the `session_sweep` job stopped in `session` and `session_client`;
-/// empty for the start.
+/// How long the `session_sweep` job leaves a table alone once it has read all
+/// of it, so that rows which are live for weeks are not read again every tick.
+pub const SESSION_SWEEP_PAUSE: chrono::TimeDelta = chrono::TimeDelta::hours(6);
+
+/// How long a participation must have had nothing behind it before it goes. A
+/// console refresh deletes the old session row and then writes the new one;
+/// until then the lineage has none, for as long as a slow datastore takes.
+pub const PARTICIPANT_SETTLE: chrono::TimeDelta = chrono::TimeDelta::minutes(10);
+
+/// Pages of participations waiting for [`PARTICIPANT_SETTLE`] at which the job
+/// stops reading more. Three ticks' worth at the default interval, so it bounds
+/// the memory and not the pace.
+const SETTLING_MAX: usize = 3 * SESSION_SWEEP_MAX_BATCHES as usize;
+
+/// Where a sweep that reads a table once in a while stopped, and when it
+/// starts over.
+#[derive(Debug, Default, Clone)]
+struct TablePass {
+    after: Uuid,
+    resting_until: Option<chrono::DateTime<Utc>>,
+}
+
+impl TablePass {
+    fn rests(&self, now: chrono::DateTime<Utc>) -> bool {
+        self.resting_until.is_some_and(|until| now < until)
+    }
+
+    /// Go on after `next`, or rest when the table's end was reached.
+    fn advance(&mut self, next: Option<Uuid>, now: chrono::DateTime<Utc>) {
+        *self = TablePass {
+            after: next.unwrap_or_default(),
+            resting_until: next.is_none().then(|| now + SESSION_SWEEP_PAUSE),
+        };
+    }
+}
+
+/// Where the `session_sweep` job stopped in `session` and `session_client`, and
+/// the participations it found with nothing behind them, a page each, with the
+/// time it did.
 #[derive(Debug, Default, Clone)]
 pub struct SessionSweepCursor {
-    sessions: String,
-    participants: String,
+    sessions: TablePass,
+    participants: TablePass,
+    settling: std::collections::VecDeque<(chrono::DateTime<Utc>, Vec<Uuid>)>,
 }
 
 /// SESSION-SWEEP: delete expired sessions and the participations nothing needs
-/// any more, up to [`SESSION_SWEEP_MAX_BATCHES`] pages of each, and report the
-/// rows removed.
-///
-/// Sessions first: what keeps a participation is its session.
+/// any more, reading up to [`SESSION_SWEEP_MAX_BATCHES`] pages of each table,
+/// and report the rows removed. A participation is deleted by a later run than
+/// the one that found it, [`PARTICIPANT_SETTLE`] apart, if it still has nothing
+/// behind it.
 ///
 /// # Errors
 ///
@@ -656,30 +694,36 @@ pub async fn sweep_sessions<C: Connection>(
     let before = now - SESSION_SWEEP_GRACE;
     let mut removed = 0_u64;
     for _ in 0..SESSION_SWEEP_MAX_BATCHES {
-        if *shutdown.borrow() {
-            return Ok(removed);
-        }
-        let page = repo
-            .sweep_expired(before, &cursor.sessions, SESSION_SWEEP_BATCH)
-            .await?;
-        removed += page.removed;
-        cursor.sessions = page.next.unwrap_or_default();
-        if cursor.sessions.is_empty() {
+        if *shutdown.borrow() || cursor.sessions.rests(now) {
             break;
         }
+        let page = repo
+            .sweep_expired(before, cursor.sessions.after, SESSION_SWEEP_BATCH)
+            .await?;
+        removed += page.removed;
+        cursor.sessions.advance(page.next, now);
+    }
+    while let Some((found, orphaned)) = cursor.settling.front() {
+        if *shutdown.borrow() || now < *found + PARTICIPANT_SETTLE {
+            break;
+        }
+        removed += repo.delete_orphaned_participants(before, orphaned).await?;
+        cursor.settling.pop_front();
     }
     for _ in 0..SESSION_SWEEP_MAX_BATCHES {
-        if *shutdown.borrow() {
+        if *shutdown.borrow()
+            || cursor.participants.rests(now)
+            || cursor.settling.len() >= SETTLING_MAX
+        {
             break;
         }
         let page = repo
-            .sweep_orphaned_participants(before, &cursor.participants, SESSION_SWEEP_BATCH)
+            .find_orphaned_participants(before, cursor.participants.after, SESSION_SWEEP_BATCH)
             .await?;
-        removed += page.removed;
-        cursor.participants = page.next.unwrap_or_default();
-        if cursor.participants.is_empty() {
-            break;
+        if !page.orphaned.is_empty() {
+            cursor.settling.push_back((now, page.orphaned));
         }
+        cursor.participants.advance(page.next, now);
     }
     Ok(removed)
 }

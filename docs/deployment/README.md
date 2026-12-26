@@ -3345,10 +3345,16 @@ interval by every replica) deletes `session` rows **24 hours** past their expiry
 and the `session_client` rows (which clients took part in a session) that
 nothing needs any more. A session stays while an unexpired refresh token of it,
 or of its lineage, is not revoked, or was rotated within those 24 hours; a
-participation stays while its session, its lineage or such a token exists. A run
-reads at most 10 000 rows of each table (20 pages of 500) and the next tick goes
-on where it stopped, so the first runs after an upgrade, which find every session
-that ever expired, work through the backlog over as many ticks as it needs.
+participation stays while its session, its lineage or such a token exists, and
+for 10 minutes after the job first finds none of them, so that a slow console
+refresh, which replaces the session row, does not lose it. A run reads at most
+10 000 rows of each table (20 pages of 500, each a range of record keys, so a
+page costs the same however large the table is) and the next tick goes on where
+it stopped, so the first runs after an upgrade, which find every session that
+ever expired, work through the backlog over as many ticks as it needs. Once a
+table has been read to its end the job leaves it alone for **six hours**. The
+position is kept in memory: every start, and every replica, begins with a pass
+of its own.
 
 #### The refresh-token sweep (`oauth2_refresh_token`)
 

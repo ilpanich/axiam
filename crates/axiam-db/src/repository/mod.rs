@@ -142,7 +142,10 @@ pub use scim_target::{
 pub use scim_token::SurrealScimTokenRepository;
 pub use scope::SurrealScopeRepository;
 pub use service_account::SurrealServiceAccountRepository;
-pub use session::{SessionSweepPage, SurrealSessionRepository};
+pub use session::{
+    OrphanedParticipants, SessionSweepPage, SurrealSessionRepository, session_sweep_lineage_read,
+    session_sweep_page, session_sweep_token_reads,
+};
 pub use session_client::SurrealSessionClientRepository;
 pub use settings::SurrealSettingsRepository;
 pub use ssf_event_buffer::SurrealSsfEventBufferRepository;

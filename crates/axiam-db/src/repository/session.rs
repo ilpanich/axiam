@@ -659,169 +659,285 @@ impl<C: Connection> SurrealSessionRepository<C> {
     }
 }
 
-/// SESSION-SWEEP: whether no refresh token still needs the session or lineage
-/// `$sid`/`$lin` of tenant `$tenant`. A token rotated since `$before` counts:
-/// its successor may be the row a concurrent refresh is writing. One equality
-/// per read, so each is served by `idx_refresh_token_session` or `_lineage`.
-const NO_LIVE_TOKEN: &str = "\
-    array::len((SELECT VALUE id FROM oauth2_refresh_token \
-        WHERE tenant_id = $tenant AND session_id = $sid AND expires_at > time::now() \
-          AND (revoked = false OR rotated_at > $before) LIMIT 1)) = 0 \
-    AND array::len((SELECT VALUE id FROM oauth2_refresh_token \
-        WHERE tenant_id = $tenant AND session_id = $lin AND expires_at > time::now() \
-          AND (revoked = false OR rotated_at > $before) LIMIT 1)) = 0 \
-    AND array::len((SELECT VALUE id FROM oauth2_refresh_token \
-        WHERE tenant_id = $tenant AND lineage_id = $lin AND expires_at > time::now() \
-          AND (revoked = false OR rotated_at > $before) LIMIT 1)) = 0";
+/// The rows one page of a session sweep reads: `$limit` of `table` after the
+/// record key `after` (nil for the start). A range of keys, so a page costs the
+/// same wherever it lies; `due` marks the rows to look at more closely, because
+/// a condition here would make a page read on until enough rows match it.
+#[doc(hidden)]
+pub fn session_sweep_page(table: &str, after: Uuid) -> String {
+    let columns = match table {
+        "session" => "meta::id(id) AS session_id, expires_at < $before AS due",
+        _ => {
+            "session_id, created_at < $before \
+             AND type::record('session', session_id).tenant_id IS NONE AS due"
+        }
+    };
+    format!(
+        "SELECT meta::id(id) AS key, tenant_id, lineage_id, {columns} \
+         FROM {table}:⟨{after}⟩>.. LIMIT $limit"
+    )
+}
 
-/// How long a participation with nothing behind it is watched before it goes.
-/// A console refresh consumes the old session row and then writes the new one;
-/// for that moment the lineage has no row.
-const ORPHAN_SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+/// The reads that decide whether a refresh token still needs the session
+/// `$session_{n}` or the lineage `$lineage_{n}` of tenant `$tenant_{n}`; no
+/// rows from any of them means none does. A token rotated since `$before`
+/// counts: its successor may be the row a concurrent refresh is writing.
+///
+/// Each row gets its own numbered parameters, bound with the query. SurrealDB
+/// 4.0 uses the second column of an index only for a value it knows before the
+/// statement runs: with a variable of a closure or a `FOR` body it reads every
+/// token of the tenant instead, for every row.
+#[doc(hidden)]
+pub fn session_sweep_token_reads(n: usize) -> [String; 3] {
+    [
+        format!("session_id = $session_{n}"),
+        format!("session_id = $lineage_{n}"),
+        format!("lineage_id = $lineage_{n}"),
+    ]
+    .map(|key| {
+        format!(
+            "SELECT VALUE id FROM oauth2_refresh_token \
+             WHERE tenant_id = $tenant_{n} AND {key} AND expires_at > time::now() \
+               AND (revoked = false OR rotated_at > $before) LIMIT 1"
+        )
+    })
+}
 
-/// What one page of a session sweep did.
+/// As [`session_sweep_token_reads`], for a session of the lineage.
+#[doc(hidden)]
+pub fn session_sweep_lineage_read(n: usize) -> String {
+    format!(
+        "SELECT VALUE id FROM session \
+         WHERE tenant_id = $tenant_{n} AND lineage_id = $lineage_{n} LIMIT 1"
+    )
+}
+
+fn no_live_token(n: usize) -> String {
+    session_sweep_token_reads(n)
+        .map(|read| format!("array::len(({read})) = 0"))
+        .join(" AND ")
+}
+
+/// Whether the session and the lineage of row `n` have no session row and no
+/// refresh token left.
+fn nothing_behind(n: usize) -> String {
+    format!(
+        "type::record('session', $session_{n}).tenant_id IS NONE \
+         AND type::record('session', $lineage_{n}).tenant_id IS NONE \
+         AND array::len(({})) = 0 AND {}",
+        session_sweep_lineage_read(n),
+        no_live_token(n)
+    )
+}
+
+/// Rows the sweep decides on in one request, which has a statement for each.
+const SWEEP_CHUNK: usize = 100;
+
+/// What one page of [`SurrealSessionRepository::sweep_expired`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionSweepPage {
     /// Rows deleted.
     pub removed: u64,
-    /// Where the next page starts; `None` when this one reached the end.
-    pub next: Option<String>,
+    /// The last row read, where the next page starts; `None` at the end.
+    pub next: Option<Uuid>,
 }
 
-#[derive(Debug, SurrealValue)]
-struct SweptPage {
-    removed: u64,
-    scanned: u64,
-    #[surreal(default)]
-    last: Option<String>,
-    #[surreal(default)]
-    free: Vec<String>,
+/// What one page of
+/// [`SurrealSessionRepository::find_orphaned_participants`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrphanedParticipants {
+    /// The participations nothing needs at the moment.
+    pub orphaned: Vec<Uuid>,
+    /// The last row read, where the next page starts; `None` at the end.
+    pub next: Option<Uuid>,
 }
 
-impl SweptPage {
-    fn page(self, removed: u64, limit: u32) -> SessionSweepPage {
-        SessionSweepPage {
-            removed,
-            next: self.last.filter(|_| self.scanned >= u64::from(limit)),
-        }
-    }
+/// A `session` or `session_client` row as the sweep reads it.
+#[derive(Debug, Clone, SurrealValue)]
+struct SweptRow {
+    key: String,
+    tenant_id: String,
+    session_id: String,
+    #[surreal(default)]
+    lineage_id: Option<String>,
+    due: bool,
+}
+
+/// The last of `rows`, where the next page starts, unless the page was short.
+fn next_page(rows: &[SweptRow], limit: u32) -> AxiamResult<Option<Uuid>> {
+    rows.last()
+        .filter(|_| rows.len() >= limit as usize)
+        .map(|row| record_key(&row.key))
+        .transpose()
+}
+
+fn record_key(key: &str) -> AxiamResult<Uuid> {
+    Uuid::parse_str(key).map_err(|e| DbError::Migration(format!("invalid UUID: {e}")).into())
 }
 
 impl<C: Connection> SurrealSessionRepository<C> {
-    /// SESSION-SWEEP: delete, of the next `limit` sessions after `after` (empty
-    /// for the start) that expired before `before`, those no refresh token
-    /// still needs. Kept rows are passed over, not retried, so they cannot
-    /// hold up the rest.
+    /// SESSION-SWEEP: read the `limit` sessions after `after` (nil for the
+    /// start) and delete those that expired before `before` and that no refresh
+    /// token still needs.
     ///
     /// An expired session authenticates nothing: every read of it filters on
     /// `expires_at`, so nothing is published and no cache entry is dropped.
     pub async fn sweep_expired(
         &self,
         before: DateTime<Utc>,
-        after: &str,
+        after: Uuid,
         limit: u32,
     ) -> AxiamResult<SessionSweepPage> {
-        let query = format!(
-            "LET $page = (SELECT meta::id(id) AS key, id, tenant_id, lineage_id \
-                 FROM session WHERE expires_at < $before AND meta::id(id) > $after \
-                 ORDER BY key LIMIT $limit); \
-             LET $free = array::filter($page, |$row| {{ \
-                 LET $tenant = $row.tenant_id; \
-                 LET $sid = $row.key; \
-                 LET $lin = $row.lineage_id ?? $row.key; \
-                 RETURN {NO_LIVE_TOKEN}; \
-             }}); \
-             LET $removed = (DELETE $free.id RETURN BEFORE); \
-             RETURN {{ removed: array::len($removed), scanned: array::len($page), \
-                       last: array::last($page).key }}"
-        );
-        let page = self.swept(&query, before, after, limit, Vec::new()).await?;
-        let removed = page.removed;
-        Ok(page.page(removed, limit))
+        let page = self.sweep_page("session", before, after, limit).await?;
+        let due: Vec<_> = page.iter().filter(|row| row.due).cloned().collect();
+        let removed = self
+            .delete_swept("session", before, &due, |n| {
+                format!("expires_at < $before AND {}", no_live_token(n))
+            })
+            .await?;
+        Ok(SessionSweepPage {
+            removed,
+            next: next_page(&page, limit)?,
+        })
     }
 
-    /// SESSION-SWEEP: delete, of the next `limit` `session_client` rows after
-    /// `after` recorded before `before`, those whose session and lineage have no
-    /// session row and no refresh token left. Until then back-channel logout
-    /// still has somebody to tell.
-    pub async fn sweep_orphaned_participants(
+    /// SESSION-SWEEP: read the `limit` `session_client` rows after `after` (nil
+    /// for the start) and name those recorded before `before` whose session and
+    /// lineage have no session row and no refresh token left. Until then
+    /// back-channel logout still has somebody to tell.
+    ///
+    /// Nothing is deleted yet: a console refresh deletes the old session row
+    /// and then writes the new one, and in between the lineage looks finished.
+    /// [`Self::delete_orphaned_participants`] looks again, later.
+    pub async fn find_orphaned_participants(
         &self,
         before: DateTime<Utc>,
-        after: &str,
+        after: Uuid,
         limit: u32,
-    ) -> AxiamResult<SessionSweepPage> {
-        let orphaned = format!(
-            "array::filter($page, |$row| {{ \
-                 LET $tenant = $row.tenant_id; \
-                 LET $sid = $row.session_id; \
-                 LET $lin = $row.lineage_id ?? $row.session_id; \
-                 RETURN type::record('session', $sid).tenant_id IS NONE \
-                     AND type::record('session', $lin).tenant_id IS NONE \
-                     AND array::len((SELECT VALUE id FROM session \
-                             WHERE tenant_id = $tenant AND lineage_id = $lin LIMIT 1)) = 0 \
-                     AND {NO_LIVE_TOKEN}; \
-             }})"
-        );
-        const COLUMNS: &str = "meta::id(id) AS key, id, tenant_id, session_id, lineage_id";
-        let look = format!(
-            "LET $page = (SELECT {COLUMNS} FROM session_client \
-                 WHERE created_at < $before AND meta::id(id) > $after \
-                 ORDER BY key LIMIT $limit); \
-             LET $free = {orphaned}; \
-             RETURN {{ removed: 0, scanned: array::len($page), \
-                       last: array::last($page).key, free: $free.key }}"
-        );
-        let mut page = self.swept(&look, before, after, limit, Vec::new()).await?;
-        let free = std::mem::take(&mut page.free);
-        if free.is_empty() {
-            return Ok(page.page(0, limit));
+    ) -> AxiamResult<OrphanedParticipants> {
+        let page = self
+            .sweep_page("session_client", before, after, limit)
+            .await?;
+        let due: Vec<_> = page.iter().filter(|row| row.due).cloned().collect();
+        let mut orphaned = Vec::new();
+        for rows in due.chunks(SWEEP_CHUNK) {
+            let query: String = (0..rows.len())
+                .map(|n| format!("RETURN {}; ", nothing_behind(n)))
+                .collect();
+            let mut answers = self.swept(&query, before, rows).await?;
+            for (n, row) in rows.iter().enumerate() {
+                let free: Option<bool> = answers.take(n).map_err(DbError::from)?;
+                if free == Some(true) {
+                    orphaned.push(record_key(&row.key)?);
+                }
+            }
         }
-        tokio::time::sleep(ORPHAN_SETTLE).await;
-        let delete = format!(
-            "LET $page = (SELECT {COLUMNS} FROM \
-                 array::map($keys, |$key| type::record('session_client', $key))); \
-             LET $free = {orphaned}; \
-             LET $removed = (DELETE $free.id RETURN BEFORE); \
-             RETURN {{ removed: array::len($removed), scanned: 0 }}"
-        );
-        let removed = self
-            .swept(&delete, before, after, limit, free)
-            .await?
-            .removed;
-        Ok(page.page(removed, limit))
+        Ok(OrphanedParticipants {
+            orphaned,
+            next: next_page(&page, limit)?,
+        })
     }
 
-    /// One of the sweep's queries: three `LET`s and the `RETURN`ed summary,
-    /// replayed if a concurrent write conflicts with it.
+    /// SESSION-SWEEP: delete those of the participations `keys` that still have
+    /// nothing behind them, and report how many. `before` as for
+    /// [`Self::find_orphaned_participants`].
+    pub async fn delete_orphaned_participants(
+        &self,
+        before: DateTime<Utc>,
+        keys: &[Uuid],
+    ) -> AxiamResult<u64> {
+        let keys: Vec<String> = keys.iter().map(Uuid::to_string).collect();
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "SELECT meta::id(id) AS key, tenant_id, session_id, lineage_id, true AS due \
+                 FROM array::map($keys, |$key| type::record('session_client', $key))",
+            )
+            .bind(("keys", keys))
+            .await
+            .map_err(DbError::from)?;
+        let rows: Vec<SweptRow> = result.take(0).map_err(DbError::from)?;
+        self.delete_swept("session_client", before, &rows, nothing_behind)
+            .await
+    }
+
+    async fn sweep_page(
+        &self,
+        table: &str,
+        before: DateTime<Utc>,
+        after: Uuid,
+        limit: u32,
+    ) -> AxiamResult<Vec<SweptRow>> {
+        let mut result = self
+            .db
+            .current()
+            .query(session_sweep_page(table, after))
+            .bind(("before", before))
+            .bind(("limit", limit))
+            .await
+            .map_err(DbError::from)?;
+        Ok(result.take(0).map_err(DbError::from)?)
+    }
+
+    /// Delete those of `rows` for which `condition` (of the row's number) still
+    /// holds, each in the statement that checks it, and report how many.
+    async fn delete_swept(
+        &self,
+        table: &str,
+        before: DateTime<Utc>,
+        rows: &[SweptRow],
+        condition: impl Fn(usize) -> String,
+    ) -> AxiamResult<u64> {
+        let mut removed = 0;
+        for rows in rows.chunks(SWEEP_CHUNK) {
+            let deletes: String = (0..rows.len())
+                .map(|n| {
+                    format!(
+                        "LET $gone_{n} = (DELETE type::record('{table}', $key_{n}) \
+                         WHERE {} RETURN BEFORE); ",
+                        condition(n)
+                    )
+                })
+                .collect();
+            let counts: Vec<String> = (0..rows.len())
+                .map(|n| format!("array::len($gone_{n})"))
+                .collect();
+            let query = format!("{deletes}RETURN math::sum([{}])", counts.join(", "));
+            let mut answers = self.swept(&query, before, rows).await?;
+            let gone: Option<u64> = answers.take(rows.len()).map_err(DbError::from)?;
+            removed += gone.unwrap_or_default();
+        }
+        Ok(removed)
+    }
+
+    /// Run one of the sweep's queries with the parameters of `rows` bound under
+    /// their numbers, replayed if a concurrent write conflicts with it.
     async fn swept(
         &self,
         query: &str,
         before: DateTime<Utc>,
-        after: &str,
-        limit: u32,
-        keys: Vec<String>,
-    ) -> AxiamResult<SweptPage> {
-        let page = retry_on_write_conflict(|| async {
-            let mut result = self
-                .db
-                .current()
-                .query(query)
-                .bind(("before", before))
-                .bind(("after", after.to_owned()))
-                .bind(("limit", limit))
-                .bind(("keys", keys.clone()))
+        rows: &[SweptRow],
+    ) -> AxiamResult<surrealdb::IndexedResults> {
+        let answers = retry_on_write_conflict(|| async {
+            let db = self.db.current();
+            let mut query = db.query(query).bind(("before", before));
+            for (n, row) in rows.iter().enumerate() {
+                let lineage = row.lineage_id.as_ref().unwrap_or(&row.session_id);
+                query = query
+                    .bind((format!("key_{n}"), row.key.clone()))
+                    .bind((format!("tenant_{n}"), row.tenant_id.clone()))
+                    .bind((format!("session_{n}"), row.session_id.clone()))
+                    .bind((format!("lineage_{n}"), lineage.clone()));
+            }
+            query
                 .await
                 .map_err(DbError::from)?
                 .check()
-                .map_err(DbError::from)?;
-            let last = result.num_statements().saturating_sub(1);
-            let rows: Vec<SweptPage> = result.take(last).map_err(DbError::from)?;
-            rows.into_iter()
-                .next()
-                .ok_or_else(|| DbError::Migration("session sweep returned nothing".into()))
+                .map_err(DbError::from)
         })
         .await?;
-        Ok(page)
+        Ok(answers)
     }
 }
 

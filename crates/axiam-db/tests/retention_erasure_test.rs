@@ -373,7 +373,7 @@ async fn erasure_and_admin_delete_keep_the_consent_and_drop_its_address_and_user
     }
 }
 
-/// SESSION-SWEEP: a page takes at most `limit` rows, and a row that has to stay
+/// SESSION-SWEEP: a page reads at most `limit` rows, and a row that has to stay
 /// is passed over rather than read again, so it cannot hold up the rest.
 #[tokio::test]
 async fn the_session_sweep_is_paged_and_kept_rows_do_not_hold_it_up() {
@@ -423,9 +423,9 @@ async fn the_session_sweep_is_paged_and_kept_rows_do_not_hold_it_up() {
     }
 
     let before = Utc::now() - Duration::days(1);
-    let (mut after, mut removed, mut pages) = (String::new(), 0, 0);
+    let (mut after, mut removed, mut pages) = (Uuid::nil(), 0, 0);
     loop {
-        let page = sessions.sweep_expired(before, &after, 2).await.unwrap();
+        let page = sessions.sweep_expired(before, after, 2).await.unwrap();
         assert!(page.removed <= 2);
         removed += page.removed;
         pages += 1;

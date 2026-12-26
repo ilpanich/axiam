@@ -529,6 +529,7 @@ impl Sessions {
 
 #[tokio::test]
 async fn a_tick_removes_expired_sessions_and_keeps_usable_ones() {
+    use axiam_server::cleanup::{PARTICIPANT_SETTLE, SessionSweepCursor, sweep_sessions};
     let (db, tenant_id) = setup().await;
     let s = Sessions {
         db: db.clone(),
@@ -589,22 +590,35 @@ async fn a_tick_removes_expired_sessions_and_keeps_usable_ones() {
     )
     .await;
 
+    let now = Utc::now();
     let health = one_tick(&db).await;
 
     assert_eq!(
         values(&db, "SELECT VALUE token_hash FROM session").await,
         ["just-expired", "lineage", "live", "offline", "rotating"]
     );
-    assert_eq!(
-        values(&db, "SELECT VALUE client_id FROM session_client").await,
-        [
-            "of-live",
-            "of-offline",
-            "orphan-new",
-            "orphan-with-token",
-            "rotated-away"
-        ]
-    );
+    // The participations go by a later run than the one that finds them.
+    let kept = [
+        "of-live",
+        "of-offline",
+        "orphan-new",
+        "orphan-with-token",
+        "rotated-away",
+    ];
+    let participants = || values(&db, "SELECT VALUE client_id FROM session_client");
+    assert_eq!(participants().await.len(), kept.len() + 2);
+    let sessions = axiam_db::SurrealSessionRepository::new(db.clone());
+    let (_stop, stopped) = watch::channel(false);
+    let mut cursor = SessionSweepCursor::default();
+    for (later, removed) in [
+        (chrono::Duration::zero(), 0),
+        (PARTICIPANT_SETTLE - chrono::Duration::seconds(1), 0),
+        (PARTICIPANT_SETTLE, 2),
+    ] {
+        let run = sweep_sessions(&sessions, now + later, &mut cursor, &stopped).await;
+        assert_eq!(run.unwrap(), removed, "{later}");
+    }
+    assert_eq!(participants().await, kept);
     assert_eq!(
         values(&db, "SELECT VALUE sid_hash FROM revoked_session").await,
         ["kept"]
@@ -614,5 +628,98 @@ async fn a_tick_removes_expired_sessions_and_keeps_usable_ones() {
             .snapshot()
             .iter()
             .any(|job| job.name == "session_sweep")
+    );
+}
+
+/// A console refresh deletes the session row and writes its successor in two
+/// steps. However slow the second one is, the lineage's participation is still
+/// there for the logout that follows.
+#[tokio::test]
+async fn a_slow_refresh_keeps_the_participation() {
+    use axiam_server::cleanup::{SessionSweepCursor, sweep_sessions};
+    let (db, tenant_id) = setup().await;
+    let s = Sessions {
+        db: db.clone(),
+        tenant_id,
+    };
+    let sessions = axiam_db::SurrealSessionRepository::new(db.clone());
+    let refreshed = s.session("refreshed", 24).await;
+    s.participant("of-refreshed", refreshed, 3).await;
+    run(&db, "DELETE session").await;
+
+    let (_stop, stopped) = watch::channel(false);
+    let mut cursor = SessionSweepCursor::default();
+    let now = Utc::now();
+    for minutes in [0, 1, 4] {
+        sweep_sessions(
+            &sessions,
+            now + chrono::Duration::minutes(minutes),
+            &mut cursor,
+            &stopped,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            values(&db, "SELECT VALUE client_id FROM session_client").await,
+            ["of-refreshed"],
+            "after {minutes} min"
+        );
+    }
+    s.session("successor", 24).await;
+    run(
+        &db,
+        &format!("UPDATE session SET lineage_id = '{refreshed}'"),
+    )
+    .await;
+    sweep_sessions(
+        &sessions,
+        now + chrono::Duration::hours(1),
+        &mut cursor,
+        &stopped,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        values(&db, "SELECT VALUE client_id FROM session_client").await,
+        ["of-refreshed"]
+    );
+}
+
+/// Once a table has been read to its end it is left alone for a while, so live
+/// rows are not read again at every tick; then the next pass begins.
+#[tokio::test]
+async fn a_session_pass_rests_after_the_whole_table() {
+    use axiam_server::cleanup::{
+        PARTICIPANT_SETTLE, SESSION_SWEEP_PAUSE, SessionSweepCursor, sweep_sessions,
+    };
+    let (db, tenant_id) = setup().await;
+    let s = Sessions {
+        db: db.clone(),
+        tenant_id,
+    };
+    let sessions = axiam_db::SurrealSessionRepository::new(db.clone());
+    let (_stop, stopped) = watch::channel(false);
+    let mut cursor = SessionSweepCursor::default();
+    let now = Utc::now();
+    let mut sweep = async |at| {
+        sweep_sessions(&sessions, at, &mut cursor, &stopped)
+            .await
+            .unwrap()
+    };
+    s.session("live", 24 * 30).await;
+    s.session("first", -48).await;
+    assert_eq!(sweep(now).await, 1);
+
+    s.session("second", -48).await;
+    s.participant("orphan", Uuid::new_v4(), 3).await;
+    let almost = SESSION_SWEEP_PAUSE - chrono::Duration::seconds(1);
+    assert_eq!(sweep(now + almost).await, 0, "it rests");
+    assert_eq!(sweep(now + SESSION_SWEEP_PAUSE).await, 1);
+    // What the pass found is deleted while the tables rest.
+    let settled = now + SESSION_SWEEP_PAUSE + PARTICIPANT_SETTLE;
+    assert_eq!(sweep(settled).await, 1);
+    assert_eq!(
+        values(&db, "SELECT VALUE token_hash FROM session").await,
+        ["live"]
     );
 }

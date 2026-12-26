@@ -2042,6 +2042,7 @@ where
     // could not be read; the periodic re-read compares with it (H-140).
     let mut installed_anchors: Option<String> = None;
     let mut bundle_written = true;
+    let mut boot_disk = crate::mtls_anchors::Disk::default();
     let mut skipped_anchors = Vec::new();
     match anchor_result {
         Ok(anchors) => {
@@ -2086,14 +2087,12 @@ where
                         // from this file, so a volume that refuses it or does
                         // not answer is reported and tried again, no more.
                         let pem = pem.clone();
-                        let written = tokio::time::timeout(
-                            Duration::from_secs(5),
-                            tokio::task::spawn_blocking(move || {
+                        let written = boot_disk
+                            .run("writing the bundle", move || {
                                 crate::mtls_anchors::write_bundle(&path, &pem)
-                            }),
-                        )
-                        .await;
-                        bundle_written = matches!(written, Ok(Ok(Ok(()))));
+                            })
+                            .await;
+                        bundle_written = matches!(written, Ok(Ok(())));
                         if !bundle_written {
                             tracing::error!(
                                 %bundle,
@@ -2128,6 +2127,19 @@ where
     } else {
         crate::mtls_anchors::bundle_path(&tls_config)
     };
+    if let Some(old) = crate::tls::grpc_client_ca()
+        .and_then(|ca| crate::mtls_anchors::grpc_reads_old_default(&tls_config, &ca))
+    {
+        tracing::warn!(
+            grpc_client_ca = %old.display(),
+            bundle = ?tls_config.client_ca_bundle_path,
+            "AXIAM__GRPC_TLS_CLIENT_CA_PATH names the place where the bundle of the flagged CAs \
+             used to be written, and AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH now names \
+             another. The gRPC listener trusts what the old file lists, and un-flagging or \
+             revoking a CA does not change that. Point both at the same file to have the \
+             listener follow the flagged CAs"
+        );
+    }
     // With nothing flagged, whose the file is decides what a gRPC listener on it
     // starts with. Asked here, once, so that the reloader below knows what is
     // left to do about it.
@@ -2168,7 +2180,8 @@ where
         managed_bundle.clone(),
     )
     .with_installed(installed_anchors.clone(), bundle_written)
-    .with_skipped(skipped_anchors);
+    .with_skipped(skipped_anchors)
+    .with_disk(boot_disk);
     if let Some(owner) = &bundle_owner {
         trust_anchor_reload = trust_anchor_reload.with_bundle_owner(owner);
     }

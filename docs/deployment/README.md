@@ -1397,7 +1397,11 @@ password reset included. See
   verified no client certificate, and logged that. It now verifies them against the
   flagged CAs. The manifests and the production compose file set
   `AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH` to a writable volume; carry the
-  setting and the volume over into your own copies.
+  setting and the volume over into your own copies. **If
+  `AXIAM__GRPC_TLS_CLIENT_CA_PATH` names the old place**, `client-ca-bundle.pem`
+  beside `CERT_PATH`, change it to the new one at the same time. Otherwise the gRPC
+  listener treats the old file as your own bundle, and un-flagging or revoking a CA
+  no longer reaches it. A warning at start says so.
 - **S4-AB3, S4-AB4 — check** if the gRPC listener verifies client certificates
   against the bundle AXIAM writes. Un-flagging or revoking the last CA, or its
   expiry, now takes it out of the gRPC listener as well: `required` then refuses
@@ -1408,7 +1412,9 @@ password reset included. See
   never flagged the CA, it loses its trust on gRPC until you flag it or move your
   file to a path of its own; and a file left by 1.7 that lists the CA of a
   **deleted organization** is kept as if it were yours, with a warning at start
-  that names the file: delete it. See
+  that names the file: delete it. Keep a bundle you write by hand at a path of its
+  own. The first time 1.8 replaces a file that does not say AXIAM wrote it, it keeps
+  a copy beside it, `client-ca-bundle.pem.replaced`. See
   [When no CA is flagged](../pki/README.md#when-no-ca-is-flagged).
 
 ### TLS key exchange

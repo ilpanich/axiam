@@ -299,7 +299,9 @@ services:
       AXIAM__SERVER__TLS__CLIENT_AUTH: "${AXIAM_TLS_CLIENT_AUTH:-off}"
       # Where the bundle of the CAs flagged as mTLS trust anchors is written. The
       # default, beside CERT_PATH, is on the read-only mount below. This is the
-      # `tmpfs` below: the server writes the file anew from the database.
+      # `tmpfs` below: the server writes the file anew from the database. If you set
+      # AXIAM__GRPC_TLS_CLIENT_CA_PATH to have the gRPC listener follow the flagged
+      # CAs, it must name this same path; left on the old place, it no longer does.
       AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH: "/var/lib/axiam/tls/client-ca-bundle.pem"
       # P23W5-A7: the audit dead-letter file. An audit row the datastore refuses
       # — a request's, the GDPR export/erasure request records, the erasure sweep's

@@ -239,6 +239,22 @@ impl AnchorSet {
     }
 }
 
+/// The old default place of the bundle, `client-ca-bundle.pem` beside the
+/// server's certificate, when the gRPC listener still reads it though the
+/// bundle is written elsewhere (CD-6).
+///
+/// The listener then trusts what an earlier release last wrote there, and no
+/// un-flag reaches it. `None` also when the operator's own `client_ca_path`
+/// names that file: then it is theirs.
+pub fn grpc_reads_old_default(tls: &TlsConfig, grpc_client_ca: &Path) -> Option<PathBuf> {
+    let now = tls.client_ca_bundle_path.as_deref()?;
+    let old = tls.cert_path.as_deref()?.parent()?;
+    let old = old.join(DEFAULT_BUNDLE_FILENAME);
+    let same = crate::tls::same_file;
+    let theirs = tls.client_ca_path.as_deref().is_some_and(|p| same(p, &old));
+    (same(grpc_client_ca, &old) && !same(now, &old) && !theirs).then_some(old)
+}
+
 /// Decide what to do with the flagged CAs, without touching the filesystem.
 ///
 /// Split from the doing so the decision — especially "does an operator's
@@ -409,14 +425,20 @@ fn fingerprints(text: &str) -> Option<Vec<String>> {
 /// Where a new file cannot be put beside it (a directory that is read-only, a
 /// file mounted by itself) it is written in place.
 ///
+/// A file that does not say it is AXIAM's may be an operator's, whatever the
+/// database makes of it, so it is copied to `<name>.replaced` first (CD-4). One
+/// copy is kept, of the file replaced last.
+///
 /// # Errors
 ///
-/// Any I/O failure of both ways.
+/// Any I/O failure of both ways, or of the copy. Without a copy the file is
+/// left as it is.
 pub fn write_bundle(path: &Path, pem: &str) -> std::io::Result<()> {
     // A symlink stays one: what it names is replaced.
     let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
+    copy_unmarked(&path, dir)?;
     let text = format!("{BUNDLE_MARKER}{pem}");
     let next = dir.join(format!(".client-ca-{}.tmp", uuid::Uuid::new_v4()));
     let replaced = std::fs::write(&next, &text)
@@ -429,6 +451,44 @@ pub fn write_bundle(path: &Path, pem: &str) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&next);
         std::fs::write(&path, &text)
     })
+}
+
+/// Copy the file at `path`, in `dir`, to `<name>.replaced` unless it starts with
+/// [`BUNDLE_MARKER`] or holds nothing.
+fn copy_unmarked(path: &Path, dir: &Path) -> std::io::Result<()> {
+    let failed = |e: std::io::Error| {
+        let why = "the file does not say that AXIAM wrote it, and is left as it is because no \
+                   copy of it could be kept";
+        std::io::Error::new(e.kind(), format!("{why}: {e}"))
+    };
+    let old = match std::fs::read(path) {
+        Ok(old) => old,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(failed(e)),
+    };
+    if old.starts_with(BUNDLE_MARKER.trim_end().as_bytes()) || old.trim_ascii().is_empty() {
+        return Ok(());
+    }
+    let mut copy = path.as_os_str().to_owned();
+    copy.push(".replaced");
+    let copy = PathBuf::from(copy);
+    if std::fs::read(&copy).is_ok_and(|kept| kept == old) {
+        return Ok(());
+    }
+    let next = dir.join(format!(".client-ca-{}.tmp", uuid::Uuid::new_v4()));
+    std::fs::copy(path, &next)
+        .and_then(|_| std::fs::rename(&next, &copy))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&next);
+            failed(e)
+        })?;
+    tracing::warn!(
+        bundle = %path.display(),
+        copy = %copy.display(),
+        "the trust anchor bundle AXIAM is about to replace does not say that AXIAM wrote it; a \
+         copy is kept"
+    );
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -507,32 +567,41 @@ struct InStep {
     /// When the coming expiry of the last usable CA was last logged, and which
     /// CA that was.
     expiry_logged: Option<(String, DateTime<Utc>)>,
-    /// The last file operation, which may still wait for its volume. No other
-    /// is started before it ends: threads would pile up, and a write that
-    /// comes round late would undo a newer one.
-    disk: Option<tokio::task::JoinHandle<()>>,
+    /// The file operations.
+    disk: Disk,
 }
 
-impl InStep {
-    /// Run `work`, which touches files, for [`FILE_TIMEOUT`] at most.
-    async fn on_disk<T: Send + 'static>(
+/// The last file operation, which may still wait for its volume. No other is
+/// started before it ends: threads would pile up, and a write that comes round
+/// late would undo a newer one. Boot hands its own to the reloader.
+#[derive(Debug, Default)]
+pub struct Disk(Option<tokio::task::JoinHandle<()>>);
+
+impl Disk {
+    /// Run `work`, which touches files, for 5 seconds at most.
+    ///
+    /// # Errors
+    ///
+    /// It has not ended by then, it panicked, or it was not started because an
+    /// earlier one has not ended.
+    pub async fn run<T: Send + 'static>(
         &mut self,
         what: &str,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> AxiamResult<T> {
-        if self.disk.as_ref().is_some_and(|last| !last.is_finished()) {
+        if self.0.as_ref().is_some_and(|last| !last.is_finished()) {
             return Err(AxiamError::Internal(format!(
                 "{what} was not tried: an earlier file operation has not ended"
             )));
         }
         let (done, result) = tokio::sync::oneshot::channel();
-        self.disk = Some(tokio::task::spawn_blocking(move || {
+        self.0 = Some(tokio::task::spawn_blocking(move || {
             let _ = done.send(work());
         }));
         let result = tokio::time::timeout(FILE_TIMEOUT, result).await;
         if result.is_ok() {
             // It has ended, though its task may not say so yet.
-            self.disk = None;
+            self.0 = None;
         }
         match result {
             Ok(Ok(result)) => Ok(result),
@@ -607,6 +676,13 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
             installed: pem,
             ..InStep::default()
         });
+        self
+    }
+
+    /// The file operation boot may have given up on (CD-8). Called after
+    /// [`Self::with_installed`].
+    pub fn with_disk(mut self, disk: Disk) -> Self {
+        self.state.get_mut().disk = disk;
         self
     }
 
@@ -745,7 +821,8 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
             let read = {
                 let path = path.to_path_buf();
                 state
-                    .on_disk("reading the trust anchor bundle", move || {
+                    .disk
+                    .run("reading the trust anchor bundle", move || {
                         std::fs::read_to_string(path)
                     })
                     .await
@@ -780,7 +857,8 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
         let listeners = crate::tls::operator_listeners(not_operators);
         if !listeners.is_empty() {
             let read = state
-                .on_disk("reading the operator's client-CA bundles", move || {
+                .disk
+                .run("reading the operator's client-CA bundles", move || {
                     listeners
                         .into_iter()
                         .map(|listener| {
@@ -811,7 +889,8 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
         if let Some(path) = managed.map(Path::to_path_buf) {
             let shown = path.display().to_string();
             let written = state
-                .on_disk("writing the trust anchor bundle", move || {
+                .disk
+                .run("writing the trust anchor bundle", move || {
                     write_bundle(&path, &set.pem)
                 })
                 .await
@@ -1171,9 +1250,9 @@ mod tests {
     /// that follows at once.
     #[tokio::test(flavor = "multi_thread")]
     async fn file_operations_follow_each_other() {
-        let mut state = InStep::default();
+        let mut disk = Disk::default();
         for n in 0..2000 {
-            assert_eq!(state.on_disk("counting", move || n).await.unwrap(), n);
+            assert_eq!(disk.run("counting", move || n).await.unwrap(), n);
         }
     }
 
@@ -1181,15 +1260,65 @@ mod tests {
     /// second operation starts before the first one ends.
     #[tokio::test]
     async fn a_file_operation_that_hangs_is_not_waited_for_or_repeated() {
-        let mut state = InStep::default();
+        let mut disk = Disk::default();
         let (release, held) = std::sync::mpsc::channel::<()>();
-        let hung = state.on_disk("the first", move || held.recv().ok()).await;
+        let hung = disk.run("the first", move || held.recv().ok()).await;
         assert!(hung.unwrap_err().to_string().contains("did not end"));
-        let second = state.on_disk("the second", || ()).await;
+        let second = disk.run("the second", || ()).await;
         assert!(second.unwrap_err().to_string().contains("was not tried"));
         release.send(()).unwrap();
-        state.disk.as_mut().unwrap().await.unwrap();
-        state.on_disk("the third", || ()).await.expect("free again");
+        disk.0.as_mut().unwrap().await.unwrap();
+        disk.run("the third", || ()).await.expect("free again");
+    }
+
+    /// CD-4: a file AXIAM did not mark is copied before it is replaced, one of
+    /// its own is not. One copy, of what was replaced last; without it the file
+    /// stays.
+    #[test]
+    fn a_file_without_the_marker_is_copied_before_it_is_replaced() {
+        let dir = std::env::temp_dir().join(format!("axiam-mtls-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(DEFAULT_BUNDLE_FILENAME);
+        let copy = dir.join(format!("{DEFAULT_BUNDLE_FILENAME}.replaced"));
+        let read = |path: &Path| std::fs::read_to_string(path).unwrap();
+
+        std::fs::write(&path, "\n").unwrap();
+        write_bundle(&path, "first").unwrap();
+        write_bundle(&path, "second").unwrap();
+        assert!(!copy.exists(), "nothing of anybody else's was replaced");
+
+        for own in ["an operator's", "another of theirs"] {
+            std::fs::write(&path, own).unwrap();
+            write_bundle(&path, "third").unwrap();
+            assert_eq!(read(&path), format!("{BUNDLE_MARKER}third"));
+            assert_eq!(read(&copy), own);
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "one copy");
+
+        std::fs::remove_file(&copy).unwrap();
+        std::fs::create_dir_all(copy.join("in-the-way")).unwrap();
+        std::fs::write(&path, "an operator's").unwrap();
+        let refused = write_bundle(&path, "fourth").expect_err("no copy, no write");
+        assert!(refused.to_string().contains("copy"), "{refused}");
+        assert_eq!(read(&path), "an operator's");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "nothing left");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// CD-6: the gRPC listener was left on the old default when the bundle moved.
+    #[test]
+    fn a_grpc_listener_left_on_the_old_default_is_noticed() {
+        let old = Path::new("/etc/axiam/tls/client-ca-bundle.pem");
+        let mut tls = tls_with_cert(Path::new("/etc/axiam/tls"));
+        assert_eq!(grpc_reads_old_default(&tls, old), None, "not moved");
+        let new = PathBuf::from("/var/lib/axiam/tls/client-ca-bundle.pem");
+        tls.client_ca_bundle_path = Some(new.clone());
+        assert_eq!(grpc_reads_old_default(&tls, old).as_deref(), Some(old));
+        assert_eq!(grpc_reads_old_default(&tls, &new), None, "moved along");
+        let own = Path::new("/etc/axiam/own.pem");
+        assert_eq!(grpc_reads_old_default(&tls, own), None);
+        tls.client_ca_path = Some(old.to_path_buf());
+        assert_eq!(grpc_reads_old_default(&tls, old), None, "the operator's");
     }
 
     /// Wave-5 review F4(a): an operator whose `client_ca_path` names the very

@@ -28,8 +28,8 @@ use axiam_core::models::certificate::{KeyAlgorithm, StoreCaCertificate};
 use axiam_core::repository::CaCertificateRepository as _;
 use axiam_db::SurrealCaCertificateRepository;
 use axiam_server::mtls_anchors::{
-    AnchorSet, TrustAnchorAnnouncer, TrustAnchorReload, apply, plan, spawn_trust_anchor_sync,
-    write_bundle,
+    AnchorSet, BUNDLE_MARKER, Disk, TrustAnchorAnnouncer, TrustAnchorReload, apply, plan,
+    spawn_trust_anchor_sync, write_bundle,
 };
 use axiam_server::tls::{
     ClientCaOrigin, GrpcClientAuth, build_grpc_rustls_server_config_with_client_auth,
@@ -313,6 +313,42 @@ async fn a_start_that_is_not_in_step_is_retried_soon() {
     let sync = spawn_trust_anchor_sync(Arc::new(reload), NEVER_BY_ITSELF);
     within(SOON, "read again", || bundle.exists()).await;
     sync.abort();
+}
+
+/// CD-8: boot gave up on writing the bundle. As long as that write may still
+/// come round, no newer one is made that it would undo.
+#[tokio::test]
+async fn a_write_boot_gave_up_on_does_not_undo_a_newer_one() {
+    let _alone = LISTENERS.lock().await;
+    let dir = ScratchDir::new();
+    let db = database().await;
+    let repo = SurrealCaCertificateRepository::new(db.clone());
+    let ca = TestCa::new("CA");
+    store_flagged(&repo, Uuid::new_v4(), &ca).await;
+    let bundle = dir.0.join("bundle.pem");
+
+    let mut disk = Disk::default();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let late = bundle.clone();
+    let written = disk.run("the write of boot", move || {
+        held.recv().ok();
+        write_bundle(&late, "out of date")
+    });
+    assert!(written.await.is_err(), "boot gives up");
+    let reload = TrustAnchorReload::new(repo, Some(bundle.clone()))
+        .with_installed(Some(String::new()), false)
+        .with_disk(disk);
+    assert!(reload.refresh().await.is_err());
+    assert!(!bundle.exists(), "the newer write waits its turn");
+    release.send(()).unwrap();
+    within(SOON, "the late write", || bundle.exists()).await;
+    let expected = format!("{BUNDLE_MARKER}{}", ca.pem);
+    let deadline = tokio::time::Instant::now() + SOON;
+    while reload.refresh().await.is_err() {
+        assert!(tokio::time::Instant::now() < deadline, "never in step");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(std::fs::read_to_string(&bundle).unwrap(), expected);
 }
 
 struct CountingAnnouncer(Arc<AtomicUsize>);

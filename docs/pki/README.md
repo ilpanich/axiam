@@ -1354,11 +1354,15 @@ that AXIAM has on record, flagged or not. When a gRPC listener is configured on
 such a file, the server replaces it, seconds after the start, by one that lists
 nothing. Any other file is taken to be one you wrote
 by hand at that path: the gRPC listener trusts it, the server does not write to it,
-and a warning at start names it. Two limits follow:
+and a warning at start names it. **A bundle you write by hand belongs at a path of
+its own**, because three limits follow:
 
 - If you copied the certificate of a CA that AXIAM holds into that file yourself
-  and never flagged the CA, it is no longer trusted there. Flag it, or put your
-  bundle at a path of its own.
+  and never flagged the CA, it is no longer trusted there. Flag it, or move your
+  bundle.
+- The same happens when somebody imports the CAs your file lists. Any organization
+  may import a public certificate (`ca_certificates:generate`), and once all of them
+  are on record AXIAM takes the file for its own: gRPC no longer trusts it.
 - A file left by 1.7 with the CA of an organization that was deleted before the
   first start of 1.8 looks like one of yours, so that CA stays trusted. Look for the
   warning and delete the file. The same holds when 1.8 recognised the file but could
@@ -1368,6 +1372,11 @@ If the database fails just when the server asks whose the file is, the gRPC list
 does not trust it: at start it trusts nothing, later it keeps the set it has. The
 question is asked again after 5 seconds, then at growing intervals, so a file of
 yours is trusted as soon as the answer is known.
+
+**Before AXIAM replaces a file without its comment line**, whoever wrote it, it keeps
+a copy beside it as `<name>.replaced` and logs that. There is one copy, of the file
+replaced last. If the copy cannot be written, the file is left as it is, which is
+logged at `ERROR` and tried again; what the listeners trust does not depend on it.
 
 **If the flagged CAs cannot be read at start**, a gRPC listener on that bundle starts
 with what the file lists, or with nothing if it cannot be used. The first read that

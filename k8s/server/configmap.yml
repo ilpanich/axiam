@@ -80,7 +80,8 @@ data:
   # it goes to the `client-ca` volume of k8s/server/deployment.yml: change the
   # two together. The listeners take the flagged CAs from the database, not from
   # this file; point AXIAM__GRPC_TLS_CLIENT_CA_PATH at it to have the gRPC
-  # listener follow them as well.
+  # listener follow them as well. If you move the bundle, move that setting along:
+  # left on the old place, the gRPC listener no longer follows the flagged CAs.
   AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH: "/var/lib/axiam/tls/client-ca-bundle.pem"
   # ---------------------------------------------------------------------
   # Rate-limit keying

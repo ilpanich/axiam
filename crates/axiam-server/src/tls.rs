@@ -2266,8 +2266,13 @@ pub fn resolve_grpc_tls(
 /// Whether the environment points the gRPC listener at `bundle`, the file the
 /// flagged CAs are written to.
 pub(crate) fn grpc_listener_reads(bundle: &std::path::Path) -> bool {
-    std::env::var(ENV_GRPC_TLS_CLIENT_CA_PATH)
-        .is_ok_and(|path| !path.trim().is_empty() && same_file(path.as_ref(), bundle))
+    grpc_client_ca().is_some_and(|path| same_file(&path, bundle))
+}
+
+/// The bundle the environment gives the gRPC listener.
+pub(crate) fn grpc_client_ca() -> Option<std::path::PathBuf> {
+    let path = std::env::var(ENV_GRPC_TLS_CLIENT_CA_PATH).ok()?;
+    (!path.trim().is_empty()).then(|| path.into())
 }
 
 /// Decide, from the environment, how the gRPC listener should terminate TLS,

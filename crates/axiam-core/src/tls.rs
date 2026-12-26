@@ -11,19 +11,21 @@
 //!
 //! rustls' `aws-lc-rs` provider, with:
 //!
-//! * **Key exchange** pinned to `X25519MLKEM768`, `X25519`, `secp256r1`,
-//!   `secp384r1`, in that order. As a **client** AXIAM offers the hybrid group
-//!   first; a server without ML-KEM selects a classical group from the same
-//!   list (at worst one `HelloRetryRequest` round trip), so nothing requires
-//!   it. As a **server**, rustls 0.23 picks the first group *in the client's
-//!   preference order* that it supports (`server/hs.rs`,
-//!   `choose_suite_and_kx_group`): the listeners make the hybrid group
-//!   available, and a client that prefers it gets it, while a client that
-//!   prefers X25519 gets X25519 exactly as before. Which is why the SDK
-//!   contract (§6.2) has the clients offer it first. The list is written out
-//!   rather than inherited from
-//!   `aws_lc_rs::default_provider()` so a change to rustls'
-//!   `prefer-post-quantum` feature cannot reorder it unnoticed.
+//! * **Key exchange** pinned to `X25519MLKEM768`, `SecP256r1MLKEM768`,
+//!   `SecP384r1MLKEM1024`, `X25519`, `secp256r1`, `secp384r1`, in that order
+//!   (PQ-1). The two NIST-curve hybrids are for a peer that is limited to those
+//!   curves, which used to end on classical P-256 or P-384. As a **client**
+//!   AXIAM offers `X25519MLKEM768` first; a server without ML-KEM selects a
+//!   classical group from the same list (at worst one `HelloRetryRequest`
+//!   round trip), so nothing requires it. As a **server**, rustls 0.23.49
+//!   ranks every post-quantum group above every classical one, wherever the
+//!   client listed it, and follows the **client's** order among the
+//!   post-quantum ones (`server/hs.rs`, `choose_suite_and_kx_group`, with
+//!   `NamedGroup::rank`); this list only decides what is available. A client
+//!   that lists no hybrid group gets a classical one, which is why the SDK
+//!   contract (§6.2) has the clients offer it. The list is written out rather
+//!   than inherited from `aws_lc_rs::default_provider()` so a change to
+//!   rustls' defaults cannot reorder it unnoticed.
 //! * **Signature verification** pinned to the `aws-lc-rs` set **minus
 //!   ML-DSA** ([`SIGNATURE_VERIFICATION`]): RSA, Ed25519 and ECDSA on P-256,
 //!   P-384 and P-521. P-521 is accepted because AXIAM's PKI issues
@@ -44,8 +46,9 @@
 
 use std::sync::Arc;
 
+use rustls::client::{KeyShareSelection, KeyShareSelector};
 use rustls::crypto::aws_lc_rs;
-use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
+use rustls::crypto::{CryptoProvider, SupportedKxGroup, WebPkiSupportedAlgorithms};
 use rustls::server::ProducesTickets;
 use rustls::{NamedGroup, SignatureScheme};
 use webpki::aws_lc_rs as algs;
@@ -155,6 +158,8 @@ pub fn crypto_provider() -> CryptoProvider {
     CryptoProvider {
         kx_groups: vec![
             aws_lc_rs::kx_group::X25519MLKEM768,
+            aws_lc_rs::kx_group::SECP256R1MLKEM768,
+            aws_lc_rs::kx_group::SECP384R1MLKEM1024,
             aws_lc_rs::kx_group::X25519,
             aws_lc_rs::kx_group::SECP256R1,
             aws_lc_rs::kx_group::SECP384R1,
@@ -162,6 +167,50 @@ pub fn crypto_provider() -> CryptoProvider {
         signature_verification_algorithms: SIGNATURE_VERIFICATION,
         ..aws_lc_rs::default_provider()
     }
+}
+
+/// The key shares a client AXIAM configures itself sends in its first
+/// `ClientHello`: one for the hybrid group and one for the classical group it
+/// lists first. After a handshake with the same server, only one for the group
+/// that server chose.
+///
+/// This is what rustls' own `PostQuantumAndClassical` means to do, but in
+/// 0.23.49 `NamedGroup::post_quantum_secure` does not know
+/// `SecP384r1MLKEM1024`. With [`crypto_provider`]'s order it takes that group
+/// for the classical one: 1.6 KB more in every first `ClientHello`, and a
+/// `HelloRetryRequest` from every server without ML-KEM. Only a caller that
+/// builds the `ClientConfig` can set `kx_selector`; clients that build their
+/// own from the process default (reqwest, lettre, lapin) cannot.
+#[derive(Debug)]
+pub struct HybridAndClassicalShares;
+
+impl KeyShareSelector for HybridAndClassicalShares {
+    fn select_key_shares(
+        &self,
+        hint: Option<usize>,
+        supported: &[&'static dyn SupportedKxGroup],
+    ) -> KeyShareSelection {
+        if let Some(hint) = hint {
+            return KeyShareSelection::new().with(hint);
+        }
+        let first = |hybrid: bool| {
+            supported
+                .iter()
+                .position(|group| is_hybrid(group.name()) == hybrid)
+        };
+        [first(true), first(false)]
+            .into_iter()
+            .flatten()
+            .fold(KeyShareSelection::new(), KeyShareSelection::with)
+    }
+}
+
+/// Whether `group` combines ML-KEM with a classical curve.
+fn is_hybrid(group: NamedGroup) -> bool {
+    matches!(
+        group,
+        NamedGroup::X25519MLKEM768 | NamedGroup::secp256r1MLKEM768 | NamedGroup::secp384r1MLKEM1024
+    )
 }
 
 /// Install [`crypto_provider`] as the process-level rustls default.
@@ -209,11 +258,13 @@ mod tests {
     }
 
     #[test]
-    fn hybrid_group_first_then_classical_fallbacks() {
+    fn hybrid_groups_first_then_classical_fallbacks() {
         assert_eq!(
             names(&crypto_provider()),
             vec![
                 NamedGroup::X25519MLKEM768,
+                NamedGroup::secp256r1MLKEM768,
+                NamedGroup::secp384r1MLKEM1024,
                 NamedGroup::X25519,
                 NamedGroup::secp256r1,
                 NamedGroup::secp384r1,
@@ -223,15 +274,11 @@ mod tests {
     }
 
     #[test]
-    fn same_groups_as_aws_lc_default_pin_keeps_x25519_ahead_of_p384() {
-        // The pin is now doing work: rustls 0.23.48 moved secp384r1 ahead of
-        // X25519 in the aws-lc-rs default. AXIAM keeps X25519 as the first
-        // classical fallback (module docs, CONTRACT §6.2), so the order
-        // differs on purpose while the set of groups must not.
-        let ours = names(&crypto_provider());
-        let theirs = names(&aws_lc_rs::default_provider());
+    fn the_aws_lc_default_still_differs_from_the_pin() {
+        // The pin does work: the aws-lc-rs default lacks the two NIST-curve
+        // hybrids and has secp384r1 ahead of X25519 since rustls 0.23.48.
         assert_eq!(
-            theirs,
+            names(&aws_lc_rs::default_provider()),
             vec![
                 NamedGroup::X25519MLKEM768,
                 NamedGroup::secp384r1,
@@ -240,12 +287,79 @@ mod tests {
             ],
             "rustls changed its default key-exchange order again; re-check the pin"
         );
-        let mut sorted_ours: Vec<u16> = ours.iter().map(|&g| u16::from(g)).collect();
-        let mut sorted_theirs: Vec<u16> = theirs.iter().map(|&g| u16::from(g)).collect();
-        sorted_ours.sort_unstable();
-        sorted_theirs.sort_unstable();
-        assert_eq!(sorted_ours, sorted_theirs, "same groups, different order");
-        assert_eq!(ours[0], theirs[0], "both offer the hybrid group first");
+        // Nothing is offered without a classical half.
+        for group in names(&crypto_provider()) {
+            assert!(
+                !matches!(
+                    group,
+                    NamedGroup::MLKEM512 | NamedGroup::MLKEM768 | NamedGroup::MLKEM1024
+                ),
+                "{group:?}"
+            );
+        }
+    }
+
+    /// The groups of the key shares in the first `ClientHello` of a client on
+    /// [`crypto_provider`], and the length of that message.
+    fn first_client_hello(selector: Option<&'static dyn KeyShareSelector>) -> (Vec<u16>, usize) {
+        let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(crypto_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth();
+        if let Some(selector) = selector {
+            config.kx_selector = selector;
+        }
+        let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+        let mut client = rustls::ClientConnection::new(Arc::new(config), name).unwrap();
+        let mut hello = Vec::new();
+        client.write_tls(&mut hello).unwrap();
+
+        let u16_at = |at: usize| usize::from(u16::from_be_bytes([hello[at], hello[at + 1]]));
+        // Record header (5), handshake header (4), version (2), random (32),
+        // then three length-prefixed vectors, then the extensions.
+        let mut at = 5 + 4 + 2 + 32;
+        at += 1 + usize::from(hello[at]);
+        at += 2 + u16_at(at);
+        at += 1 + usize::from(hello[at]);
+        at += 2;
+        while u16_at(at) != 51 {
+            at += 4 + u16_at(at + 2);
+        }
+        let end = at + 4 + u16_at(at + 2);
+        at += 6;
+        let mut shares = Vec::new();
+        while at < end {
+            shares.push(u16_at(at) as u16);
+            at += 4 + u16_at(at + 2);
+        }
+        (shares, hello.len())
+    }
+
+    /// PQ-1: the longer list costs a client with the selector nothing but the
+    /// code points, while rustls' own choice sends the wrong second share.
+    #[test]
+    fn the_first_client_hello_carries_one_hybrid_and_one_classical_share() {
+        let ids = |groups: [NamedGroup; 2]| groups.map(u16::from).to_vec();
+        let (ours, our_len) = first_client_hello(Some(&HybridAndClassicalShares));
+        assert_eq!(ours, ids([NamedGroup::X25519MLKEM768, NamedGroup::X25519]));
+        let (theirs, their_len) = first_client_hello(None);
+        assert_eq!(
+            theirs,
+            ids([NamedGroup::X25519MLKEM768, NamedGroup::secp384r1MLKEM1024]),
+            "rustls classifies SecP384r1MLKEM1024 now: HybridAndClassicalShares can go"
+        );
+        assert!(our_len < 1_600, "{our_len}");
+        assert!(their_len > our_len + 1_600, "{their_len}");
+    }
+
+    #[test]
+    fn a_known_server_gets_a_share_for_its_group_only() {
+        let supported = crypto_provider().kx_groups;
+        assert_eq!(
+            HybridAndClassicalShares.select_key_shares(Some(4), &supported),
+            KeyShareSelection::new().with(4)
+        );
     }
 
     fn alg_ids(

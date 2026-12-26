@@ -5,11 +5,12 @@
 //! `lift_verified_client_certificate` hook, and dialled by a rustls client
 //! that offers exactly one key-exchange group. What is asserted:
 //!
-//! * a client offering ONLY `X25519MLKEM768` completes the handshake, the
+//! * a client offering ONLY one of the hybrid groups (`X25519MLKEM768`,
+//!   `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`) completes the handshake, the
 //!   connection reports that group, and the device certificate it presented
 //!   reaches the handler verified (chained to the anchor) with the SPKI
 //!   fingerprint device authentication matches on;
-//! * a client offering only X25519 does the same with X25519.
+//! * a client offering only X25519, P-256 or P-384 does the same with it.
 //!
 //! Its own test binary, because the listener installs the process-wide live
 //! client verifier (first build wins) that the hook consults.
@@ -78,7 +79,7 @@ async fn whoami(req: HttpRequest) -> HttpResponse {
 }
 
 #[actix_rt::test]
-async fn the_rest_listener_negotiates_x25519mlkem768_and_keeps_x25519_with_device_mtls() {
+async fn the_rest_listener_negotiates_every_offered_group_with_device_mtls() {
     let pki = pki();
     let dir = tempfile::tempdir().unwrap();
     let write = |name: &str, body: &str| {
@@ -113,7 +114,11 @@ async fn the_rest_listener_negotiates_x25519mlkem768_and_keeps_x25519_with_devic
 
     for (group, expected) in [
         (kx_group::X25519MLKEM768, NamedGroup::X25519MLKEM768),
+        (kx_group::SECP256R1MLKEM768, NamedGroup::secp256r1MLKEM768),
+        (kx_group::SECP384R1MLKEM1024, NamedGroup::secp384r1MLKEM1024),
         (kx_group::X25519, NamedGroup::X25519),
+        (kx_group::SECP256R1, NamedGroup::secp256r1),
+        (kx_group::SECP384R1, NamedGroup::secp384r1),
     ] {
         let mut roots = rustls::RootCertStore::empty();
         roots

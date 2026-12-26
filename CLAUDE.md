@@ -116,8 +116,9 @@ and C++ cover the REST surface (§1–§7, §9–§11, including §6.1 mTLS).
 All eleven are bound by **CONTRACT §6.2 (contract 1.70): post-quantum key exchange** —
 offer `X25519MLKEM768` first on every TLS transport where the stack can, keep X25519
 as fallback, never require it by default, never touch process-global TLS settings,
-expose `post_quantum_kex_available`. The server's listeners support the group, but
-rustls follows the *client's* group preference, so a connection is post-quantum only
+expose `post_quantum_kex_available`. The server's listeners support the group, and
+rustls ranks any post-quantum group the client lists above a classical one (the *client's* order
+decides only among the post-quantum ones), so a connection is post-quantum only
 if the SDK asks. Re-sync `sdks/CONTRACT.md` downstream after changing §6.2, and keep
 its per-SDK posture table filled in.
 

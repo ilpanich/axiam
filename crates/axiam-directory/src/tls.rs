@@ -36,11 +36,13 @@
 //!
 //! The configuration names its provider explicitly rather than reading the
 //! process default: `axiam_core::tls::crypto_provider()`, the one every AXIAM
-//! TLS endpoint uses (aws-lc-rs, `X25519MLKEM768` offered first, then X25519,
-//! P-256, P-384). The workspace links both `ring` and `aws-lc-rs`, so a process
+//! TLS endpoint uses (aws-lc-rs, `X25519MLKEM768` offered first, then the two
+//! NIST-curve hybrids, X25519, P-256, P-384). The workspace links both `ring` and `aws-lc-rs`, so a process
 //! that never installed a default (a test binary, an embedder) would otherwise
-//! panic at the first handshake. The hybrid group is TLS 1.3-only; a directory
-//! that negotiates TLS 1.2 uses a classical group, as before.
+//! panic at the first handshake. The hybrid groups are TLS 1.3-only; a directory
+//! that negotiates TLS 1.2 uses a classical group, as before. The first
+//! `ClientHello` carries an X25519 key share beside the hybrid one, so a
+//! directory without ML-KEM answers without another round trip.
 
 use std::sync::Arc;
 
@@ -78,11 +80,12 @@ pub enum TlsSetupError {
 pub fn client_config(trust_anchors_pem: &[String]) -> Result<Arc<ClientConfig>, TlsSetupError> {
     let roots = root_store(trust_anchors_pem)?;
     let provider = Arc::new(axiam_core::tls::crypto_provider());
-    let config = ClientConfig::builder_with_provider(provider)
+    let mut config = ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
         .map_err(|_| TlsSetupError::Protocol)?
         .with_root_certificates(roots)
         .with_no_client_auth();
+    config.kx_selector = &axiam_core::tls::HybridAndClassicalShares;
     Ok(Arc::new(config))
 }
 
@@ -138,6 +141,60 @@ mod tests {
             .collect();
         assert!(versions.contains(&rustls::ProtocolVersion::TLSv1_3));
         assert!(versions.contains(&rustls::ProtocolVersion::TLSv1_2));
+    }
+
+    /// PQ-1: with the NIST-curve hybrids in the list too, a directory that has
+    /// only X25519 still completes the handshake in one round trip.
+    #[test]
+    fn a_directory_without_ml_kem_needs_no_second_client_hello() {
+        use rustls::crypto::aws_lc_rs;
+        use rustls::{HandshakeKind, NamedGroup};
+
+        let key = KeyPair::generate().unwrap();
+        let cert = CertificateParams::new(vec!["directory.test".to_string()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let provider = rustls::crypto::CryptoProvider {
+            kx_groups: vec![aws_lc_rs::kx_group::X25519],
+            ..aws_lc_rs::default_provider()
+        };
+        let server = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.der().clone()],
+                rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+            )
+            .unwrap();
+        let mut server = rustls::ServerConnection::new(Arc::new(server)).unwrap();
+        let mut client = rustls::ClientConnection::new(
+            client_config(&[cert.pem()]).unwrap(),
+            "directory.test".try_into().unwrap(),
+        )
+        .unwrap();
+        for _ in 0..4 {
+            let mut wire = Vec::new();
+            client.write_tls(&mut wire).unwrap();
+            let mut wire = wire.as_slice();
+            while !wire.is_empty() {
+                server.read_tls(&mut wire).unwrap();
+                server.process_new_packets().unwrap();
+            }
+            let mut wire = Vec::new();
+            server.write_tls(&mut wire).unwrap();
+            let mut wire = wire.as_slice();
+            while !wire.is_empty() {
+                client.read_tls(&mut wire).unwrap();
+                client.process_new_packets().unwrap();
+            }
+        }
+        assert_eq!(
+            client.negotiated_key_exchange_group().unwrap().name(),
+            NamedGroup::X25519
+        );
+        assert_eq!(client.handshake_kind(), Some(HandshakeKind::Full));
     }
 
     #[test]

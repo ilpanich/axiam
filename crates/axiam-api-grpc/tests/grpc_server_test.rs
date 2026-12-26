@@ -484,11 +484,11 @@ async fn the_running_server_refuses_a_message_over_the_cap() {
 }
 
 /// PQ-KEX — over a real socket, through `tls_incoming` and tonic: a client
-/// offering ONLY X25519MLKEM768 completes the gRPC listener's handshake and
-/// is served HTTP/2, and so does a client offering only X25519. The group is
-/// read back from the client's connection, which is what the server agreed to.
+/// offering ONLY one of the three hybrid groups completes the gRPC listener's
+/// handshake and is served HTTP/2, and so does a client offering only X25519,
+/// P-256 or P-384. The group is read back from the client's connection, which is what the server agreed to.
 #[tokio::test]
-async fn the_running_tls_listener_negotiates_x25519mlkem768_and_keeps_x25519() {
+async fn the_running_tls_listener_negotiates_every_offered_group() {
     use rustls::NamedGroup;
     use rustls::crypto::aws_lc_rs::kx_group;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -507,7 +507,11 @@ async fn the_running_tls_listener_negotiates_x25519mlkem768_and_keeps_x25519() {
 
     for (group, expected) in [
         (kx_group::X25519MLKEM768, NamedGroup::X25519MLKEM768),
+        (kx_group::SECP256R1MLKEM768, NamedGroup::secp256r1MLKEM768),
+        (kx_group::SECP384R1MLKEM1024, NamedGroup::secp384r1MLKEM1024),
         (kx_group::X25519, NamedGroup::X25519),
+        (kx_group::SECP256R1, NamedGroup::secp256r1),
+        (kx_group::SECP384R1, NamedGroup::secp384r1),
     ] {
         let mut roots = rustls::RootCertStore::empty();
         roots.add(cert.clone()).unwrap();

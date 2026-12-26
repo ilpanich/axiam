@@ -23,10 +23,11 @@ When `AXIAM__SERVER__TLS__ENABLED=true`, the server builds a rustls
 - **`aws-lc-rs` crypto provider** (since `1.5.0`), selected explicitly through
   `axiam_core::tls::crypto_provider()` rather than taken from the process
   default. Key exchange groups, in order: the hybrid post-quantum
-  `X25519MLKEM768` (ML-KEM-768 + X25519), then X25519, P-256, P-384. rustls
-  picks the first group *in the client's order* that it supports, so a client
-  that offers the hybrid group gets it and one that does not falls back to
-  X25519; nothing requires it. Signatures stay classical: the verification set
+  `X25519MLKEM768` (ML-KEM-768 + X25519), `SecP256r1MLKEM768` and
+  `SecP384r1MLKEM1024` (for peers limited to the NIST curves), then X25519,
+  P-256, P-384. rustls picks any hybrid group the client lists before every
+  classical one, and among the hybrid groups it follows the *client's* order; a
+  client that lists none falls back to X25519, and nothing requires them. Signatures stay classical: the verification set
   is aws-lc-rs' without ML-DSA, i.e. Ed25519, ECDSA P-256/P-384/P-521 and RSA.
 
 ### Native client-certificate auth (mTLS)

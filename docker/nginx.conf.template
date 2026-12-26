@@ -148,8 +148,8 @@ server {
         proxy_ssl_trusted_certificate ${AXIAM_BACKEND_CA};
         proxy_ssl_protocols TLSv1.3;
         # Post-quantum key exchange to the backend (PQ-KEX). axiam-server's
-        # rustls listener supports X25519MLKEM768 but follows the CLIENT's group
-        # preference, so this hop is post-quantum only if nginx asks first.
+        # rustls listener picks X25519MLKEM768 whenever the client lists it, so
+        # this hop is post-quantum only if nginx offers it.
         # OpenSSL 3.5's defaults already do; pinned so a base-image change
         # cannot silently drop it. Requires OpenSSL >= 3.5 (the image runs
         # 3.5.x): an unknown group fails `nginx -t` in EVERY profile, because

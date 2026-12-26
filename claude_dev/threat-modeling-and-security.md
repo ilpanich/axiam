@@ -3579,10 +3579,12 @@ against the pinned upstream image.
   falling back to plaintext.
 - **Post-quantum key exchange where AXIAM terminates or originates TLS.** The
   REST and gRPC listeners and the outbound clients (Vault, identity providers,
-  the broker, LDAP, SMTP) support the hybrid `X25519MLKEM768` group on TLS 1.3
-  through rustls' `aws-lc-rs` provider, next to X25519, P-256 and P-384. The
-  client's preference decides the group, so AXIAM's clients offer it first, and
-  a client without it falls back to X25519; nothing requires it. Contract §6.2
+  the broker, LDAP, SMTP) support the hybrid groups `X25519MLKEM768`,
+  `SecP256r1MLKEM768` and `SecP384r1MLKEM1024` on TLS 1.3
+  through rustls' `aws-lc-rs` provider, before X25519, P-256 and P-384. The
+  listeners pick any hybrid group the client lists before a classical one, in the
+  client's order among the hybrid ones; AXIAM's clients offer `X25519MLKEM768`
+  first, and a client without any falls back to X25519; nothing requires them. Contract §6.2
   (1.70) requires the SDKs to offer it too; all eleven implement it from their
   first release carrying §6.2, with the per-SDK runtime floor recorded in the
   §6.2 posture table, and older SDK releases negotiate X25519. Only key exchange is post-quantum: certificates,

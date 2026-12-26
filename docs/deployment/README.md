@@ -210,14 +210,17 @@ ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1;
 
 Two points, stated plainly:
 
-- **AXIAM's own TLS endpoints support X25519MLKEM768 too — but the client
-  decides.** The native REST listener and the gRPC listener (device mTLS
+- **AXIAM's own TLS endpoints support post-quantum groups too — if the client
+  offers one.** The native REST listener and the gRPC listener (device mTLS
   included) use rustls with the `aws-lc-rs` provider and accept X25519MLKEM768,
-  X25519, P-256 and P-384, TLS 1.3 only. rustls selects the first group *in the
-  client's preference order* that it supports, so a hop is post-quantum only
-  when its client offers the hybrid group first; a client that does not gets
-  X25519 (or P-256/P-384) exactly as before, and nothing can be made to require
-  it. In the high-security profile (`just prod-up-security`) the hop from the
+  SecP256r1MLKEM768, SecP384r1MLKEM1024, X25519, P-256 and P-384, TLS 1.3 only.
+  The two groups on NIST curves are for a client that is limited to those curves
+  and cannot take X25519MLKEM768. rustls prefers **any** post-quantum group the
+  client lists to every classical one, wherever the client lists it; among the
+  post-quantum groups the **client's** order decides. If the client sent no key
+  share for the chosen group, the listener asks for one, which costs one more
+  round trip. A client that lists none of them gets X25519 (or P-256/P-384)
+  exactly as before, and nothing can be made to require them. In the high-security profile (`just prod-up-security`) the hop from the
   frontend's nginx to the server **is post-quantum**: the shipped frontend
   image runs nginx on OpenSSL 3.5 (Alpine 3.24), and `docker/nginx.conf.template`
   pins `proxy_ssl_conf_command Groups X25519MLKEM768:X25519:prime256v1;` in each
@@ -226,16 +229,20 @@ Two points, stated plainly:
   an unknown group makes nginx refuse to start, in every profile, because the
   variable `proxy_pass` makes nginx build that TLS context even for an
   `http://` origin. Devices connecting directly with mTLS get
-  the hybrid group if their TLS stack offers it. The AXIAM SDKs are required to
+  a hybrid group if their TLS stack offers one. The AXIAM SDKs are required to
   offer it first where their runtime can (`sdks/CONTRACT.md` §6.2, contract
   1.70), from each SDK's first release that implements that section; older SDK
   releases negotiate X25519. The per-SDK floor (runtime or TLS-library version,
   per transport) is the §6.2 posture table, and each SDK's
   `post_quantum_kex_available()` reports it at run time. AXIAM's outbound clients — Vault and
   identity providers over HTTPS, the broker over AMQPS, LDAP directories, SMTP —
-  offer X25519MLKEM768 first and fall back to whatever the peer supports; an
-  LDAP directory that negotiates TLS 1.2 is classical, because the hybrid group
-  exists only in TLS 1.3.
+  offer the same six groups, X25519MLKEM768 first, and fall back to whatever the
+  peer supports; an LDAP directory that negotiates TLS 1.2 is classical, because
+  the hybrid groups exist only in TLS 1.3. The first `ClientHello` of these
+  clients is about 3 KB (LDAP: about 1.5 KB), and a server without ML-KEM costs
+  them one more round trip (not LDAP), until the client remembers which group
+  that server chose. The TLS library sends a key share for SecP384r1MLKEM1024
+  where it should send one for X25519.
 - **Post-quantum applies to key exchange only.** Certificates and their
   signatures (including the handshake's `CertificateVerify`), AXIAM's EdDSA
   (Ed25519) access tokens and its X.509 PKI remain classical: no post-quantum
@@ -1348,6 +1355,19 @@ password reset included. See
   until a CA is flagged again, and the next boot in that state refuses to start,
   as before. The gRPC listener is reloaded even when the REST reload fails.
   See [the gRPC listener](#the-grpc-listener-tls-and-client-certificates).
+
+### TLS key exchange
+
+- **PQ-1.** The REST and gRPC listeners accept two more hybrid groups,
+  SecP256r1MLKEM768 and SecP384r1MLKEM1024. X25519MLKEM768 stays the first
+  choice of AXIAM's own clients, and clients without ML-KEM connect as before. A
+  client that already listed one of the new groups next to a classical one, and
+  not X25519MLKEM768, now gets the post-quantum group. AXIAM's outgoing HTTPS,
+  AMQPS and SMTP connections send a first `ClientHello` of about 3 KB instead of
+  about 1.5 KB, and need one more round trip with a server that has no ML-KEM.
+  Check a firewall or an old TLS proxy on the way out that drops large or split
+  `ClientHello` messages. See
+  [the edge](#the-edge-tls-13-and-post-quantum-key-exchange).
 
 ### SCIM
 

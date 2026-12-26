@@ -8,13 +8,15 @@
 //! ASVS-approved, so no manual cipher-suite filtering is required.
 //!
 //! The crypto provider is selected explicitly — `axiam_core::tls::crypto_provider()`,
-//! aws-lc-rs with the hybrid post-quantum `X25519MLKEM768` group offered first
-//! (PQ-KEX) — rather than read from the process default, so
+//! aws-lc-rs with the hybrid post-quantum groups `X25519MLKEM768`,
+//! `SecP256r1MLKEM768` and `SecP384r1MLKEM1024` before the classical ones
+//! (PQ-KEX, PQ-1) — rather than read from the process default, so
 //! `build_rustls_server_config` is self-contained and deterministic regardless
 //! of what other crates in the tree pull in. Since rustls 0.23.49 the server
-//! picks the best-ranked group the client *lists* — post-quantum hybrids first —
-//! and sends a HelloRetryRequest when the client sent no key share for it, so a
-//! client that lists `X25519MLKEM768` anywhere gets it, and a client without
+//! picks the best-ranked group the client *lists* — any post-quantum hybrid
+//! before any classical group, and among the hybrids the one the client lists
+//! first — and sends a HelloRetryRequest when the client sent no key share for
+//! it. A client that lists a hybrid group anywhere gets one, and a client without
 //! ML-KEM negotiates X25519 (or P-256/P-384) as before; certificates,
 //! `CertificateVerify` signatures and the accepted signature set are unchanged.
 
@@ -4768,7 +4770,7 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------
-    // PQ-KEX — hybrid post-quantum key exchange (X25519MLKEM768)
+    // PQ-KEX, PQ-1 — hybrid post-quantum key exchange
     // ---------------------------------------------------------------------
     //
     // Every test below drives the production config builders with a client
@@ -4864,45 +4866,88 @@ mod tests {
         }
     }
 
-    /// A client offering ONLY X25519MLKEM768 completes the REST listener's
-    /// handshake on it.
-    #[test]
-    fn rest_listener_negotiates_x25519mlkem768_with_a_pq_only_client() {
-        let pki = gen_test_pki();
-        let mut server = rest_server(&pki, ClientAuth::Off);
-        let mut client = rustls::Connection::Client(single_group_client(
-            &pki.ca_pem,
-            None,
-            vec![kx_group::X25519MLKEM768],
-            &[b"h2"],
-        ));
-        drive_handshake(&mut client, &mut server).expect("PQ-only handshake");
+    /// The three hybrid groups the listeners support.
+    const HYBRID_GROUPS: [(&dyn rustls::crypto::SupportedKxGroup, NamedGroup); 3] = [
+        (kx_group::X25519MLKEM768, NamedGroup::X25519MLKEM768),
+        (kx_group::SECP256R1MLKEM768, NamedGroup::secp256r1MLKEM768),
+        (kx_group::SECP384R1MLKEM1024, NamedGroup::secp384r1MLKEM1024),
+    ];
+
+    /// The classical groups that stay for clients without ML-KEM.
+    const CLASSICAL_GROUPS: [(&dyn rustls::crypto::SupportedKxGroup, NamedGroup); 3] = [
+        (kx_group::X25519, NamedGroup::X25519),
+        (kx_group::SECP256R1, NamedGroup::secp256r1),
+        (kx_group::SECP384R1, NamedGroup::secp384r1),
+    ];
+
+    /// The group the REST listener ends on with a client that lists `groups`.
+    fn rest_group(
+        pki: &TestPki,
+        groups: Vec<&'static dyn rustls::crypto::SupportedKxGroup>,
+    ) -> NamedGroup {
+        let mut server = rest_server(pki, ClientAuth::Off);
+        let mut client =
+            rustls::Connection::Client(single_group_client(&pki.ca_pem, None, groups, &[b"h2"]));
+        drive_handshake(&mut client, &mut server).expect("handshake");
         assert!(!client.is_handshaking() && !server.is_handshaking());
-        assert_eq!(negotiated(&client, &server), NamedGroup::X25519MLKEM768);
         assert_eq!(
             server.protocol_version(),
             Some(rustls::ProtocolVersion::TLSv1_3)
         );
+        negotiated(&client, &server)
     }
 
-    /// Clients without ML-KEM still connect: X25519 and P-256 only.
+    /// A client offering ONLY one hybrid group completes the REST listener's
+    /// handshake on it, and clients without ML-KEM still connect.
     #[test]
-    fn rest_listener_still_accepts_classical_only_clients() {
+    fn rest_listener_negotiates_every_group_it_is_offered_alone() {
         let pki = gen_test_pki();
-        for (group, expected) in [
-            (kx_group::X25519, NamedGroup::X25519),
-            (kx_group::SECP256R1, NamedGroup::secp256r1),
+        for (group, expected) in HYBRID_GROUPS.into_iter().chain(CLASSICAL_GROUPS) {
+            assert_eq!(rest_group(&pki, vec![group]), expected);
+        }
+    }
+
+    /// PQ-1: a peer limited to the NIST curves used to end on P-256 or P-384.
+    /// It gets a hybrid group even if it lists the classical ones first.
+    #[test]
+    fn a_client_limited_to_nist_curves_gets_a_hybrid_group() {
+        let pki = gen_test_pki();
+        assert_eq!(
+            rest_group(
+                &pki,
+                vec![
+                    kx_group::SECP256R1,
+                    kx_group::SECP384R1,
+                    kx_group::SECP256R1MLKEM768,
+                ],
+            ),
+            NamedGroup::secp256r1MLKEM768
+        );
+        assert_eq!(
+            rest_group(
+                &pki,
+                vec![kx_group::SECP384R1, kx_group::SECP384R1MLKEM1024],
+            ),
+            NamedGroup::secp384r1MLKEM1024
+        );
+    }
+
+    /// PQ-1: among the hybrid groups the client's order decides, not the
+    /// listener's, so a client that lists the strongest one first gets it.
+    #[test]
+    fn the_client_order_decides_among_the_hybrid_groups() {
+        let pki = gen_test_pki();
+        for (listed, expected) in [
+            (
+                vec![kx_group::SECP384R1MLKEM1024, kx_group::X25519MLKEM768],
+                NamedGroup::secp384r1MLKEM1024,
+            ),
+            (
+                vec![kx_group::X25519MLKEM768, kx_group::SECP384R1MLKEM1024],
+                NamedGroup::X25519MLKEM768,
+            ),
         ] {
-            let mut server = rest_server(&pki, ClientAuth::Off);
-            let mut client = rustls::Connection::Client(single_group_client(
-                &pki.ca_pem,
-                None,
-                vec![group],
-                &[b"http/1.1"],
-            ));
-            drive_handshake(&mut client, &mut server).expect("classical handshake");
-            assert!(!client.is_handshaking() && !server.is_handshaking());
-            assert_eq!(negotiated(&client, &server), expected);
+            assert_eq!(rest_group(&pki, listed), expected);
         }
     }
 
@@ -5042,9 +5087,9 @@ mod tests {
         rustls::Connection::Server(rustls::ServerConnection::new(Arc::clone(config)).unwrap())
     }
 
-    /// The gRPC listener, PQ-only and X25519-only, with ALPN `h2`.
+    /// The gRPC listener, each group offered alone, with ALPN `h2`.
     #[test]
-    fn grpc_listener_negotiates_x25519mlkem768_and_keeps_x25519() {
+    fn grpc_listener_negotiates_every_group_it_is_offered_alone() {
         let pki = gen_test_pki();
         let config = Arc::new(
             build_grpc_rustls_server_config(
@@ -5053,10 +5098,7 @@ mod tests {
             )
             .unwrap(),
         );
-        for (group, expected) in [
-            (kx_group::X25519MLKEM768, NamedGroup::X25519MLKEM768),
-            (kx_group::X25519, NamedGroup::X25519),
-        ] {
+        for (group, expected) in HYBRID_GROUPS.into_iter().chain(CLASSICAL_GROUPS) {
             let mut server = grpc_server(&config);
             let mut client = rustls::Connection::Client(single_group_client(
                 &pki.ca_pem,

@@ -132,6 +132,9 @@ applied. These replace every "ask maintainer" mark in sections 4 and 5.
 | LINK-AT-SIGN-IN (proof) | 2026-12-25: any complete local sign-in to the account made after the offer counts, a passkey included |
 | VM-UPGRADE | 2026-12-26 (maintainer request): with the examples and benchmarks, after S5 and the contract bump, the scripts and documents of `infra/axiam-tech-vm` (and runbook §13.2, §13.3) explain and carry out the upgrade of the running 1.7.1 deployment to this round's release: backup first, the new settings, a truthful way back |
 | H-140 (last CA on gRPC) | 2026-12-26: when the last CA is un-flagged or revoked, the gRPC listener follows the REST rule instead of keeping its previous set: under `required` it refuses every client until a CA is flagged again. An operator's own bundle is not affected. Upgrade note; batch S4d |
+| S4-AB1 | 2026-12-26: importing a CA takes exactly one certificate (400 otherwise); from CAs already stored, only the certificate AXIAM shows is trusted. Upgrade note |
+| S4-AB3 | 2026-12-26: a gRPC listener that reads the flagged CAs starts with an empty list and, under `required`, refuses every client until a CA is flagged. An operator's own bundle must still not be empty |
+| S4-AB9 (H-105) | 2026-12-26: creating an organization needs a direct sign-in to AXIAM; OAuth2 and exchanged tokens are refused. Upgrade note |
 | H-152 (design) | 2026-12-25: `token.pre_issue` also fires on console sign-in, refresh and device sign-in; a refresh does not ask `login.post_auth` |
 | Older SDK defects, second list | **Fix this round** (2026-12-24): C++ exceptions leaving libcurl callbacks, C++ reactor nonce and Rust DPoP `jti` kept one second too short, C++ UMA ticket minted when AXIAM is unreachable, C# refresh guard reusing a settled result (contract §9 rule 6(d)), C# policy provider lost when `AddControllers()` or `AddAuthorization()` comes first (keep an application's own provider) |
 | Older C# defects | **Fix this round** (2026-12-24): the policy check takes its user only from an identity AXIAM verified, a policy registered by the application wins, refresh works after the access cookie expired, passkey setup no longer mixes two sessions, and six small ones from the C# review |
@@ -1009,3 +1012,11 @@ followed by the second on REST and gRPC.
 **Not checked.** A real 1.7 replica beside 1.8, a broker outage in the running server, a broker user with restricted permissions, SAML off, FULL tier.
 **Residual.** Open connections stay authenticated until they close. A 1.7 replica follows a change made on 1.8 only when it restarts.
 **Open.** When the *last* CA is un-flagged or revoked, the gRPC listener keeps its previous set (older, documented rule). Decided 2026-12-26: same rule as REST, batch S4d.
+
+### REVIEW of S4a and S4b (2026-12-26)
+
+Independent, diff only (`593860d..1a6062e`), nothing built. H-105 and the signed message hold, and session resumption is really ended. Findings: one
+high (older): an imported CA followed by a second, malformed certificate blocks every change of the trust anchors and the next start, for all
+organizations (AB-1). Three medium: an unwritable bundle file keeps a removed CA trusted (AB-2), the last CA's expiry leads to a server that
+does not start (AB-3, new), a stale bundle file is trusted at start (AB-4). Four low and four notes. All go to batch S4d, except AB-7, AB-10 and
+AB-12, which are accepted and documented.

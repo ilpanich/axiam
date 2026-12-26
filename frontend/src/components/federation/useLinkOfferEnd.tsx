@@ -102,6 +102,7 @@ export function useLinkOfferEnd({
         username={useAuthStore.getState().user?.username ?? ""}
         onContinue={() => goOn(pending)}
         onSwitch={() => void switchAccount()}
+        onRetry={async () => settle(await finishWithLinkOffer(), pending.target)}
         onPassword={async (password) =>
           settle(await finishWithLinkOffer({ current_password: password }), pending.target)
         }

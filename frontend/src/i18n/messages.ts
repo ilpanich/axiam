@@ -189,6 +189,7 @@ const en = {
   linkOfferYourProvider: "your provider",
   linkOfferPasswordPrompt: "Confirm with your password to link {provider} to your account.",
   linkOfferPasswordSubmit: "Link {provider}",
+  linkOfferUnreachable: "{provider} could not be linked just now. Try again, or continue without linking.",
 } as const;
 
 /** Every message the authentication surface can render. */
@@ -324,6 +325,7 @@ const it: Bundle = {
   linkOfferYourProvider: "il tuo provider",
   linkOfferPasswordPrompt: "Conferma con la tua password per collegare {provider} al tuo account.",
   linkOfferPasswordSubmit: "Collega {provider}",
+  linkOfferUnreachable: "Al momento non è stato possibile collegare {provider}. Riprova oppure continua senza collegare.",
 };
 
 /**
@@ -459,6 +461,7 @@ const fr: Bundle = {
   linkOfferYourProvider: "votre fournisseur",
   linkOfferPasswordPrompt: "Confirmez avec votre mot de passe pour associer {provider} à votre compte.",
   linkOfferPasswordSubmit: "Associer {provider}",
+  linkOfferUnreachable: "{provider} n’a pas pu être associé pour le moment. Réessayez ou continuez sans associer.",
 };
 
 /**
@@ -597,6 +600,7 @@ const de: Bundle = {
   linkOfferYourProvider: "Ihrem Anbieter",
   linkOfferPasswordPrompt: "Bestätigen Sie mit Ihrem Passwort, um {provider} mit Ihrem Konto zu verknüpfen.",
   linkOfferPasswordSubmit: "{provider} verknüpfen",
+  linkOfferUnreachable: "{provider} konnte gerade nicht verknüpft werden. Versuchen Sie es erneut oder fahren Sie ohne Verknüpfung fort.",
 };
 
 /**
@@ -731,6 +735,7 @@ const es: Bundle = {
   linkOfferYourProvider: "su proveedor",
   linkOfferPasswordPrompt: "Confirme con su contraseña para vincular {provider} a su cuenta.",
   linkOfferPasswordSubmit: "Vincular {provider}",
+  linkOfferUnreachable: "No se ha podido vincular {provider} en este momento. Inténtelo de nuevo o continúe sin vincular.",
 };
 
 /**

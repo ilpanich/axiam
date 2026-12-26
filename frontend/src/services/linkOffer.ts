@@ -134,6 +134,8 @@ export type LinkOfferResult = { hop?: SsoLoginHop } & (
   /** `error` is the server's sentence about the last password tried. */
   | { kind: "password_required"; providerName?: string; error?: string }
   | { kind: "refused"; message: string; unavailable: boolean; offer: string }
+  /** The server could not be reached or failed; the offer is kept. */
+  | { kind: "retry"; providerName?: string }
 );
 
 /** Whether going on from this result gives the offer up for good. */
@@ -141,6 +143,7 @@ export function declines(result: LinkOfferResult): boolean {
   return (
     result.kind === "step_up_required" ||
     result.kind === "password_required" ||
+    result.kind === "retry" ||
     (result.kind === "refused" && result.unavailable)
   );
 }
@@ -178,6 +181,14 @@ export async function finishWithLinkOffer(proof?: LinkProof): Promise<LinkOfferR
   } catch (err) {
     const status = getApiErrorStatus(err);
     const message = getApiErrorMessage(err);
+    // The offer itself is gone, whatever was sent with it.
+    if (status === 401 && getApiErrorReasonCode(err) === "link_offer_invalid") {
+      return done({ kind: "not_linked", providerName, hop });
+    }
+    // No answer, or a failure of the server: nothing was decided.
+    if (status === undefined || status >= 500) {
+      return { kind: "retry", providerName, hop };
+    }
     // With a password sent and the offer just described, these are about the
     // password: ask again.
     const passwordSent = proof !== undefined && "current_password" in proof;

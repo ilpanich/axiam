@@ -103,9 +103,8 @@ describe("finishWithLinkOffer", () => {
   });
 
   it.each([
-    ["expired", refusal(401), "not_linked"],
+    ["expired", refusal(401, { reason_code: "link_offer_invalid" }), "not_linked"],
     ["refused with a proof error", refusal(400, { error: "validation_error" }), "not_linked"],
-    ["a server error", refusal(500), "not_linked"],
     ["linked elsewhere", refusal(409, { error: "conflict", message: "Taken." }), "refused"],
     ["no way to prove", refusal(403, { error: "step_up_unavailable", message: "No." }), "refused"],
   ])("removes the offer when it is %s", async (_n, err, kind) => {
@@ -113,6 +112,33 @@ describe("finishWithLinkOffer", () => {
     server(err, true);
     await expect(finishWithLinkOffer()).resolves.toMatchObject({ kind, hop: HOP });
     expect(readLinkOffer()).toBeNull();
+  });
+
+  const invalid = refusal(401, { reason_code: "link_offer_invalid" });
+  const password = { current_password: "pw" };
+
+  it("takes link_offer_invalid as the offer being gone, also after a password", async () => {
+    rememberLinkOffer(OFFER, HOP);
+    server(invalid, true);
+    await expect(finishWithLinkOffer(password)).resolves.toMatchObject({ kind: "not_linked" });
+    expect(readLinkOffer()).toBeNull();
+  });
+
+  it.each([
+    ["a server error", refusal(500)],
+    ["an unavailable server", refusal(503)],
+    ["a network error", new Error("Network Error")],
+  ])("keeps the offer after %s, with or without a password", async (_n, err) => {
+    rememberLinkOffer(OFFER, HOP);
+    server(err, true);
+    for (const proof of [undefined, password]) {
+      await expect(finishWithLinkOffer(proof)).resolves.toEqual({
+        kind: "retry",
+        providerName: "GitHub",
+        hop: HOP,
+      });
+    }
+    expect(readLinkOffer()).not.toBeNull();
   });
 
   it("does not call complete when the offer has expired already", async () => {

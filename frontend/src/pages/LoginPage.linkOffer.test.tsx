@@ -483,6 +483,30 @@ describe("LoginPage with a stored link offer", () => {
     expect(readLinkOffer()).not.toBeNull();
   });
 
+  it("stops asking for the password once the offer is gone", async () => {
+    await reachPassword(() =>
+      Promise.reject(refusal(401, { reason_code: "link_offer_invalid", message: "x" })),
+    );
+    await confirmWith(PASSWORD);
+    expect(await screen.findByText(/GitHub was not linked/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Password")).toBeNull();
+    expect(readLinkOffer()).toBeNull();
+  });
+
+  it("offers to try again after a server failure", async () => {
+    await reachPassword(
+      () => Promise.reject(refusal(503)),
+      () => Promise.resolve(linked),
+    );
+    await confirmWith(PASSWORD);
+    expect(await screen.findByText(/GitHub could not be linked just now/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue without linking" })).toBeInTheDocument();
+    expect(readLinkOffer()).not.toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(HOP.returnTo));
+    expect(completions()[2][1]).toEqual({ offer: OFFER });
+  });
+
   it.each([
     ["it", /Conferma con la tua password per collegare GitHub/, "Collega GitHub"],
     ["fr", /Confirmez avec votre mot de passe pour associer GitHub/, "Associer GitHub"],

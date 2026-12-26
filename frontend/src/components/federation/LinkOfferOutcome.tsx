@@ -21,6 +21,7 @@ export function LinkOfferOutcome({
   onContinue,
   onSwitch,
   onPassword,
+  onRetry,
 }: {
   result: PendingLinkOfferResult;
   locale: Locale;
@@ -28,6 +29,7 @@ export function LinkOfferOutcome({
   onContinue: () => void;
   onSwitch: () => void;
   onPassword: (password: string) => Promise<void>;
+  onRetry: () => Promise<void>;
 }) {
   const m = messagesFor(locale);
   const [startError, setStartError] = useState<string | null>(null);
@@ -62,6 +64,10 @@ export function LinkOfferOutcome({
     });
   } else if (result.kind === "password_required") {
     message = format(m.linkOfferPasswordPrompt, {
+      provider: result.providerName ?? m.linkOfferYourProvider,
+    });
+  } else if (result.kind === "retry") {
+    message = format(m.linkOfferUnreachable, {
       provider: result.providerName ?? m.linkOfferYourProvider,
     });
   } else {
@@ -124,6 +130,19 @@ export function LinkOfferOutcome({
       )}
       <div className="flex flex-wrap gap-2">
         {result.kind === "step_up_required" && confirmation.buttons({ kind: "offer" })}
+        {result.kind === "retry" && (
+          <Button
+            type="button"
+            size="sm"
+            disabled={sending}
+            onClick={() => {
+              setSending(true);
+              void onRetry().finally(() => setSending(false));
+            }}
+          >
+            {m.linkOfferRetry}
+          </Button>
+        )}
         {result.kind === "other_account" ? (
           <>
             <Button type="button" size="sm" onClick={onContinue}>

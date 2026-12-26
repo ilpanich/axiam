@@ -924,3 +924,167 @@ async fn the_replay_recipe_does_not_bring_an_erased_person_back() {
     let record = row("gdpr.user_pseudonymized");
     assert_eq!(record["actor_id"], json!(erased.to_string()));
 }
+
+/// A replayed line of an erased person is what the erasure's scrub leaves of the
+/// same row, for every member the scrub knows: each row is written to the trail
+/// and scrubbed, dead-lettered and replayed, and the two must be equal.
+#[actix_web::test]
+async fn a_replayed_line_equals_the_row_the_erasure_scrubbed() {
+    use axiam_core::repository::ErasureProofRepository as _;
+
+    if !std::process::Command::new("jq")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "jq is required to check the replay recipe in CI"
+        );
+        eprintln!("jq not installed: replay recipe not checked");
+        return;
+    }
+
+    let f = setup().await;
+    let (erased, admin) = (Uuid::new_v4(), Uuid::new_v4());
+    let id = erased.to_string();
+    let refused = |side: &str, other: &str| {
+        json!({
+            "rule": "H6",
+            side: { "role": "net-admin", "user": id },
+            other: { "assignments": "none" },
+        })
+    };
+    let grantee = json!({ "grantee": { "kind": "user", "id": id }, "note": "kept" });
+    let rows = [
+        (
+            "own",
+            erased,
+            Some(erased),
+            json!({
+                "email": "a@example.com", "username": "a", "name": "A", "display_name": "A",
+                "phone": "1", "forwarded_for_claimed": "198.51.100.7", "note": "kept",
+            }),
+        ),
+        ("on-them", admin, Some(erased), json!({ "email": "kept" })),
+        ("network_role.assigned", admin, None, grantee.clone()),
+        ("network_role.unassigned", erased, None, grantee),
+        (
+            "network_role.assign_refused",
+            admin,
+            None,
+            refused("after", "before"),
+        ),
+        (
+            "network_role.unassign_refused",
+            erased,
+            None,
+            refused("before", "after"),
+        ),
+        // Both sides at once; and the same members under another action, which
+        // the scrub leaves alone.
+        (
+            "network_role.assign_refused",
+            admin,
+            Some(admin),
+            json!({ "before": { "user": id }, "after": { "user": id } }),
+        ),
+        (
+            "network_role.grant_refused",
+            admin,
+            None,
+            refused("after", "before"),
+        ),
+        // Not the erased person.
+        (
+            "network_role.unassign_refused",
+            admin,
+            Some(admin),
+            json!({ "before": { "user": admin.to_string() }, "after": "none" }),
+        ),
+    ]
+    .map(
+        |(action, actor_id, resource_id, metadata)| CreateAuditLogEntry {
+            tenant_id: f.tenant_id,
+            actor_id,
+            actor_type: ActorType::User,
+            action: action.into(),
+            resource_id,
+            outcome: AuditOutcome::Denied,
+            ip_address: Some("203.0.113.9".into()),
+            metadata: Some(metadata),
+            organization_id: None,
+        },
+    );
+
+    let audit = SurrealAuditLogRepository::new(f.db.clone());
+    for row in &rows {
+        audit.append(row.clone()).await.unwrap();
+    }
+    audit
+        .pseudonymize_actor(f.tenant_id, erased, "pseudonym-1")
+        .await
+        .unwrap();
+    let trail = || async {
+        let mut response =
+            f.db.query(
+                "SELECT meta::id(id) AS id, action, actor_id, resource_id, ip_address, outcome, \
+                 metadata FROM audit_log WHERE tenant_id = $tenant ORDER BY id",
+            )
+            .bind(("tenant", f.tenant_id.to_string()))
+            .await
+            .unwrap();
+        let rows: Vec<serde_json::Value> = response.take(0).unwrap();
+        rows
+    };
+    let scrubbed = trail().await;
+    assert_eq!(scrubbed.len(), rows.len());
+
+    axiam_db::SurrealErasureProofRepository::new(f.db.clone())
+        .create(axiam_core::models::gdpr::CreateErasureProof {
+            pseudonym: "pseudonym-1".into(),
+            tenant_id: f.tenant_id,
+            user_id: erased,
+            erased_at: chrono::Utc::now(),
+        })
+        .await
+        .unwrap();
+    let file = dead_letter_file("recipe-equal");
+    // The bare form, so that the replayed row has nothing the first lacks.
+    let lines: String = rows
+        .iter()
+        .map(|row| serde_json::to_string(row).unwrap() + "\n")
+        .collect();
+    std::fs::write(&file, lines).unwrap();
+    let out = std::process::Command::new("jq")
+        .arg("-r")
+        .arg(replay_filter_from_docs())
+        .arg(&file)
+        .output()
+        .expect("run jq");
+    let _ = std::fs::remove_file(&file);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for statement in String::from_utf8(out.stdout).unwrap().lines() {
+        f.db.query(statement)
+            .await
+            .expect("the recipe's statement runs")
+            .check()
+            .expect("accepted by the audit_log schema");
+    }
+
+    let known: Vec<_> = scrubbed.iter().map(|r| r["id"].clone()).collect();
+    let mut replayed = trail().await;
+    replayed.retain(|r| !known.contains(&r["id"]));
+    assert_eq!(replayed.len(), scrubbed.len());
+    let content = |mut row: serde_json::Value| {
+        row.as_object_mut().unwrap().remove("id");
+        row
+    };
+    for (scrubbed, replayed) in scrubbed.into_iter().zip(replayed) {
+        assert_eq!(content(replayed), content(scrubbed));
+    }
+}

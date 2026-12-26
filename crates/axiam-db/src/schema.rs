@@ -708,6 +708,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "scim_external_id_index",
         sql: SCHEMA_V135,
     },
+    Migration {
+        version: 136,
+        name: "erasure_proof_user_index",
+        sql: SCHEMA_V136,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -6484,9 +6489,27 @@ DEFINE INDEX IF NOT EXISTS idx_group_tenant_scim_external_id ON TABLE group \
     FIELDS tenant_id, metadata.scim.externalId;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v136 — an index for the erasure record by account (H-073)
+// -----------------------------------------------------------------------
+//
+// Additive DDL only: one index. The documented replay of the audit dead-letter
+// file looks each line's people up by account alone, because a line can lie in
+// another tenant than the account, and v15's index starts with the tenant.
+const SCHEMA_V136: &str = "\
+DEFINE INDEX IF NOT EXISTS idx_erasure_proof_user ON TABLE erasure_proof FIELDS user_id;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// H-073 — v136 adds one index and touches nothing else.
+    #[test]
+    fn v136_is_additive() {
+        assert!(is_additive(SCHEMA_V136));
+        assert!(!SCHEMA_V136.contains("UNIQUE"));
+    }
 
     /// SCIM-SEARCH — v135 adds two indexes, neither of them unique.
     #[test]
@@ -9013,8 +9036,9 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&135),
-            "v135 is the newest migration (SCIM-SEARCH: two indexes, additive); \
+            Some(&136),
+            "v136 is the newest migration (H-073: one index on `erasure_proof`, additive); \
+             v135 was (SCIM-SEARCH: two indexes, additive); \
              v134 was (S2 review N4: the optional \
              `user.directory_withdrawn_at`, additive); v133 was (H-009: the `oauth2_login_hop` table, additive); \
              v132 was (H-137: it writes `user.federation_provisioned_at` \

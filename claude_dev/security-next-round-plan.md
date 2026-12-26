@@ -1099,3 +1099,16 @@ queue deleted while the server runs is not declared again before the next start.
 **Found, not repaired here.** The ignored test `webhook_consumer_retries_then_dlqs_and_audits_end_to_end` fails against a real broker, because it reads the signed
 message as plain JSON. Planned with S5b.
 **Not checked.** A volume that hangs at a real start; a 1.7 replica beside a 1.8 one; a real compose or Kubernetes start.
+
+### EXECUTED batch S4h, and the S4 gate (2026-12-26)
+
+- **CD-11, CD-12, CD-13** `2808644` (Refs #1084, #1085), found by the re-check of S4f and S4g. The client-CA bundle at the managed path is read once: the text
+  whose owner was decided is the text the gRPC listener gets. An I/O error other than "not found" means that the owner is unknown, so the file is not used and
+  the sync tries again. The copy of a replaced file holds the bytes that were judged, under `<name>.replaced-<12 hex of their SHA-256>` (this replaces the
+  single `<name>.replaced` of S4g), so two replicas on one volume cannot overwrite the only copy. Each new test failed on the unfixed code.
+- **Not anticipated.** Copies are never removed; the docs tell operators to delete those they do not need. A managed file that stays unreadable no longer stops
+  the start when nothing is flagged: gRPC refuses every client under `required`, and an error is logged at each try.
+- **S4 gate: closed.** FULL tier over ten crates on `d12404f`: 6,924 passed, 0 failed, 28 ignored; clippy and fmt clean. After it, for S4h: the library tests of
+  the seven affected crates and the eight mTLS and gRPC test binaries of `axiam-server`, all green.
+- **Not checked.** Two real server processes on one volume, and I/O errors of a real network volume (simulated with pipes and constructed errors). The browser
+  suite last ran before S4; it is repeated at the end of S5.

@@ -956,3 +956,18 @@ variables on compound indexes may have the slow path too; not searched, listed f
 **Checked with the published 1.7.1 image** on one datastore, versions run in turn: setting on, 1.7.1 signs in and resets; setting off, both
 answer 500 and the reset link is spent; turned on late, the next sign-in on 1.8 repairs the account.
 **Not checked.** Both versions serving at once; whether anything besides password hashes prevents a rollback.
+
+### RE-CHECK of S3f and S3g, and S3 GATE (2026-12-26)
+
+Independent re-check of `1888483..3035033`, diff only: every finding closed, nothing new above note level. Four notes go to the start of S4: the
+administrator's address change over REST compares before the write (sibling of L6), the source scan misses writers without a pepper, two
+sentences in the guides. The reviewer had also written the review of S3c.
+
+> **S3 GATE CLOSED (2026-12-26, state `3035033`, one group on `29169fb`).** FULL tier over the S3 crates (core, db, auth, authz, directory,
+> scim, api-grpc, api-rest, server): 6,502 passed, 0 failed, 15 ignored; clippy with `-D warnings` and fmt clean.
+
+One api-rest group first ran into its time limit: `reauthentication_refuses_an_auth_time_from_before_the_start` hung after its assertions, every
+time. Cause in the test setup, confirmed by experiment: wiremock's `MockServer::drop` blocks the thread on a tokio lock, and with the task's
+cooperative budget nearly spent the wake-up waits for the blocked scheduler. Fixed in that file by `29169fb` (test only), 20 of 20 runs
+clean; the group was then run in full on `29169fb`. **Residual:** 96 further `MockServer::start` calls in 26 other files can hang the same way; a shared
+wrapper in `axiam-test-support` would cover them.

@@ -167,7 +167,7 @@ a browser; `409` when the user already has that provider linked.
 
 ## Mails
 
-Three built-in templates, overridable per tenant like every other mail:
+Three built-in templates. AXIAM has no way yet to store a tenant's own version of them:
 `federation_linked` (subject "*{{provider_name}} was linked to your
 {{tenant_name}} account*"; also `{{external_account}}`, the provider account
 linked), `federation_unlinked` ("*{{provider_name}} was unlinked from your

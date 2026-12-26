@@ -1152,3 +1152,16 @@ of six crates and the affected integration binaries, 0 failed; clippy and fmt cl
 **Residual.** "After the offer" compares the clocks of two replicas. Whoever accepts an offer in a browser where another person's provider account is signed in links that
 account; the description before the sign-in and the mail to the owner are the safeguards. 15 tests in `federation_test` fail in a build without SAML, at `c92ee7f` too:
 they call SAML routes without the feature gate, and CI does not run them.
+
+### EXECUTED batch S5e (2026-12-26): mail after a password change (PWD-NOTICE)
+
+- **Server** `28637a7` (#1093): one mail to the account's verified address after a change while signed in, a reset by mail, the lock through the "this wasn't me" link, a reviewer's
+  unlock, and a SCIM `PATCH` with a password. It names when, how and the linked providers. A failed mail, or one not queued within five seconds, is logged and the change stands.
+- **Admin UI, LINK-AT-SIGN-IN**: five cases in which the page dropped or lost an offer that was still valid.
+
+**Tests.** With the mail switched off, the eight tests that expect it failed. A source-scanning test pins the list of password writers; one written in an unknown way escapes it.
+Executor's run: 0 failed in the affected lib tests and binaries, clippy and fmt clean. Admin UI: vitest 2,789 passed, seven mocked browser tests passed.
+**Not checked.** A real broker or SMTP server; the mail when revoking the sessions fails after the write (read, not tested).
+**Residual.** (1) No route stores a tenant's own mail template, although the resolver reads one, and the schema refuses five of the newer kinds. Widening that list is an `OVERWRITE` and
+belongs to a feature that edits templates; the guide that promised it is corrected. (2) SCIM may set a password and an address in one `PATCH`: neither the old address nor
+the unverified new one gets the notice. (3) `docs/api/asyncapi.yml` lists five of eleven mail types, in the wrong case; goes to the contract bump.

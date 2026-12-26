@@ -1332,22 +1332,117 @@ async fn the_token_is_in_no_log_audit_or_offer_row() {
 }
 
 // ---------------------------------------------------------------------------
-// SAML
+// Providers that post their answer to this server
 // ---------------------------------------------------------------------------
+
+const ISSUER: &str = "https://iam.example.com";
+
+/// A deployment a provider can post to.
+async fn https_world() -> World {
+    let mut w = world().await;
+    w.auth.oauth2_issuer_url = ISSUER.into();
+    w
+}
+
+/// The provider's cross-site form POST: no cookie. Answers the status and the
+/// query parameters the browser takes to the page.
+async fn post_form(
+    app: &impl TestApp,
+    uri: &str,
+    fields: &[(&str, &str)],
+) -> (u16, std::collections::HashMap<String, String>) {
+    let request = test::TestRequest::post()
+        .peer_addr(next_peer())
+        .uri(uri)
+        .set_form(fields)
+        .to_request();
+    let response = test::call_service(app, request).await;
+    let status = response.status().as_u16();
+    assert_eq!(response.response().cookies_0_18().count(), 0);
+    if status != 303 {
+        return (status, Default::default());
+    }
+    let header = |name: &str| response.headers().get(name).unwrap().to_str().unwrap();
+    assert_eq!(header("cache-control"), "no-store");
+    assert_eq!(header("referrer-policy"), "no-referrer");
+    let target = url::Url::parse(header("location")).unwrap();
+    assert!(target.as_str().starts_with(SPA_CALLBACK), "{target}");
+    (status, target.query_pairs().into_owned().collect())
+}
+
+/// Sign in with Apple comes back to the page with the offer in the address,
+/// and is completed as every other. An address without an offer comes back
+/// too, and nothing is stored for a page that is not this deployment's.
+#[actix_rt::test]
+async fn sign_in_with_apple_returns_to_the_page_with_the_offer() {
+    const FORM: &str = "/api/v1/auth/federation/oidc/callback/form";
+    let w = https_world().await;
+    let admin = w.user(w.tenant_id, "admin", None).await;
+    let idp = Idp::start().await;
+    let app = app!(w);
+    let apple = create_apple(&app, &w.token(admin, w.tenant_id), &idp).await;
+    let alice = w.user(w.tenant_id, "alice", None).await;
+    let made_up = UpdateUser {
+        email: Some("u-1@federated.local".into()),
+        ..Default::default()
+    };
+    let bob = w.user(w.tenant_id, "bob", None).await;
+    set_user(&w, bob, made_up).await;
+
+    let back = async |sub: &str, email: &str, before: &str| {
+        let (started, jar) = begin(&app, &w, w.tenant_id, &apple, "oidc").await;
+        let nonce = query_param(started["authorize_url"].as_str().unwrap(), "nonce");
+        let code = format!("ap{}", Uuid::new_v4().simple());
+        idp.answer_code_with(&code, sub, &nonce, json!({ "email": email }))
+            .await;
+        if !before.is_empty() {
+            run(&w, before).await;
+        }
+        let state = started["state"].as_str().unwrap().to_owned();
+        let user = r#"{"name":{"firstName":"Alice","lastName":"Example"}}"#;
+        let fields = [("state", state.as_str()), ("code", &code), ("user", user)];
+        let (status, returned) = post_form(&app, FORM, &fields).await;
+        (status, returned, state, jar)
+    };
+
+    let (status, returned, state, jar) = back("apple-1", "alice@example.com", "").await;
+    assert_eq!(status, 303);
+    assert_eq!(returned["error"], "account_exists");
+    assert_eq!(returned["state"], state);
+    assert_eq!(returned.len(), 3, "{returned:?}");
+    let offer = &returned["axiam_link_offer"];
+    let described = post(&app, OFFER, &jar, json!({ "offer": offer })).await;
+    assert_eq!(described.status, 200, "{}", described.body);
+    assert_eq!(described.body["provider_kind"], "apple");
+    assert_eq!(described.body["external_name"], "Alice Example");
+    let jar = sign_in(&app, &w, &jar, "alice", PASSWORD).await;
+    let answer = complete(&app, &jar, offer, json!({})).await;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(w.links_of(alice).await, 1);
+    let (status, returned, ..) = back("apple-1", "alice@example.com", "").await;
+    assert_eq!(status, 303);
+    assert!(returned.contains_key("axiam_handoff"), "{returned:?}");
+
+    let (status, returned, state, _) = back("apple-2", "u-1@federated.local", "").await;
+    assert_eq!(status, 303);
+    assert_eq!(returned["error"], "account_exists");
+    assert_eq!(returned["state"], state);
+    assert_eq!(returned.len(), 2, "{returned:?}");
+
+    // A row that names a page elsewhere sends nobody and nothing there.
+    let elsewhere = "UPDATE federation_login_state \
+                     SET redirect_uri = 'https://elsewhere.example.net/callback'";
+    let (status, ..) = back("apple-3", "alice@example.com", elsewhere).await;
+    assert_ne!(status, 303);
+    assert_eq!(rows(&w, "federation_link_offer").await, 0);
+}
 
 #[cfg(feature = "saml")]
 mod saml {
     use super::saml_world::*;
     use super::*;
 
-    const ISSUER: &str = "https://iam.example.com";
     const FORM: &str = "/api/v1/auth/federation/saml/acs/form";
-
-    async fn https_world() -> World {
-        let mut w = world().await;
-        w.auth.oauth2_issuer_url = ISSUER.into();
-        w
-    }
 
     /// A SAML sign-in of alice, up to the provider's signed answer: the state,
     /// the response and the browser's jar.
@@ -1399,6 +1494,37 @@ mod saml {
         let (answer, _) = sign_in_with_corp(TRANSIENT).await;
         assert_eq!(answer.status, 409, "{}", answer.body);
         assert!(answer.body.get("link_offer").is_none(), "{}", answer.body);
+        assert_eq!(rows(&w, "federation_link_offer").await, 0);
+    }
+
+    /// The answer as a real provider posts it, from its own site.
+    #[actix_rt::test]
+    async fn a_saml_form_return_goes_back_to_the_page_with_the_offer() {
+        let w = https_world().await;
+        let app = saml_app!(w, &[POST]);
+        let corp = create_saml(&w).await;
+        let alice = w.user(w.tenant_id, "alice", None).await;
+        let back = async |format: &str| {
+            let (state, response, jar) = answered(&app, &w, &corp, format).await;
+            let fields = [("SAMLResponse", response.as_str()), ("RelayState", &state)];
+            let (status, returned) = post_form(&app, FORM, &fields).await;
+            assert_eq!(status, 303);
+            assert_eq!(returned["state"], state);
+            (returned, jar)
+        };
+        let (returned, jar) = back(PERSISTENT).await;
+        assert_eq!(returned["error"], "account_exists");
+        let jar = sign_in(&app, &w, &jar, "alice", PASSWORD).await;
+        let answer = complete(&app, &jar, &returned["axiam_link_offer"], json!({})).await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        assert_eq!(w.links_of(alice).await, 1);
+        let (returned, _) = back(PERSISTENT).await;
+        assert!(returned.contains_key("axiam_handoff"), "{returned:?}");
+
+        run(&w, "DELETE federation_link").await;
+        let (returned, _) = back(TRANSIENT).await;
+        assert_eq!(returned["error"], "account_exists");
+        assert_eq!(returned.len(), 2, "{returned:?}");
         assert_eq!(rows(&w, "federation_link_offer").await, 0);
     }
 }

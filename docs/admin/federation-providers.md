@@ -38,7 +38,9 @@ created and nobody is signed in: an address alone never joins two accounts. The
 sign-in answers `409` with "This account is not linked to this identity
 provider. Sign in with your password and link it from your profile, or ask your
 administrator." and, for a browser, an **offer**: the person signs in to the
-existing account, and the provider is linked then. The answer is produced only
+existing account, and the provider is linked then. SAML providers and Sign in
+with Apple post their answer to AXIAM itself; for them the browser returns to
+the callback page with `error=account_exists` and the offer. The answer is produced only
 after the provider has authenticated the caller and reported the email. It is
 the same whatever the state or kind of the account, and tells nothing else
 about it.

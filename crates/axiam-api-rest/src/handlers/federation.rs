@@ -32,7 +32,7 @@ use crate::extractors::auth::{AuthenticatedUser, ConsoleSignIn};
 use crate::extractors::client_info::client_ip;
 use crate::state::AppState;
 
-use super::federation_link_offer::{LinkOfferConflictResponse, refuse_with_offer};
+use super::federation_link_offer::{Door, LinkOfferConflictResponse, refuse_with_offer};
 
 /// Audit action: a SAML federation config was set to accept SHA-1-signed IdP
 /// responses (#531, D-3) — at creation, or by an update that turned it on.
@@ -3039,7 +3039,7 @@ pub async fn oidc_callback_public<C: Connection + Clone>(
     {
         Ok(result) => result,
         Err(e) => {
-            return refuse_with_offer(&state, &http_req, &login_state, e).await;
+            return refuse_with_offer(&state, &http_req, &login_state, e, Door::Json).await;
         }
     };
 
@@ -3301,7 +3301,7 @@ pub async fn saml_acs_public<C: Connection + Clone>(
     {
         Ok(result) => result,
         Err(e) => {
-            return refuse_with_offer(&state, &http_req, &login_state, e).await;
+            return refuse_with_offer(&state, &http_req, &login_state, e, Door::Json).await;
         }
     };
 

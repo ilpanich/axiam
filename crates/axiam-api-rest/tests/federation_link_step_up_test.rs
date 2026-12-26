@@ -909,24 +909,6 @@ mod form_return {
 
     // -- Sign in with Apple --------------------------------------------------
 
-    async fn create_apple(app: &impl TestApp, admin: &str, idp: &Idp) -> String {
-        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
-        let body = json!({
-            "provider": "Apple",
-            "provider_kind": "apple",
-            "protocol": "OidcConnect",
-            "metadata_url": format!("{}/.well-known/openid-configuration", idp.issuer()),
-            "client_id": WEB_CLIENT_ID,
-            "client_secret": key.serialize_pem(),
-            "apple_team_id": "TEAM123456",
-            "apple_key_id": "KEY1234567",
-        });
-        let r = req("POST", "/api/v1/federation-configs", admin, "", Some(body));
-        let (status, created, _) = call(app, r).await;
-        assert_eq!(status, 201, "{created}");
-        created["id"].as_str().unwrap().to_owned()
-    }
-
     const APPLE_FORM: &str = "/api/v1/auth/federation/oidc/callback/form";
 
     #[actix_rt::test]

@@ -1026,6 +1026,8 @@ async fn count_in_tenant(db: &Surreal<TestDb>, query: &str, tenant_id: Uuid) -> 
 struct CallbackOutcome {
     status: u16,
     body: serde_json::Value,
+    /// Where a cross-site return sends the browser.
+    location: Option<String>,
     sets_session: bool,
     /// Users other than the administrator the fixture creates.
     users: u64,
@@ -1059,6 +1061,10 @@ async fn outcome_of(
     seen: &GateLog,
 ) -> CallbackOutcome {
     let status = resp.status().as_u16();
+    let location = resp
+        .headers()
+        .get("location")
+        .map(|v| v.to_str().unwrap().to_owned());
     let sets_session = resp
         .response()
         .cookies_0_18()
@@ -1068,6 +1074,7 @@ async fn outcome_of(
     CallbackOutcome {
         status,
         body,
+        location,
         sets_session,
         users: count_in_tenant(
             db,
@@ -1783,9 +1790,17 @@ async fn pc1_a_mutation_onto_a_held_address_is_a_conflict() {
             event_gate::patching("user.pre_create", &[("email", "admin@example.com")]),
         )
         .await;
-        assert_eq!(out.status, 409, "{door}: {}", out.body);
         // Not the address the provider vouched for: nothing to offer.
-        assert!(out.body.get("link_offer").is_none(), "{door}");
+        if door == "apple form_post" {
+            // LINK-AT-SIGN-IN: the browser goes back to its page.
+            assert_eq!(out.status, 303, "{door}: {}", out.body);
+            let location = out.location.unwrap();
+            assert!(location.contains("error=account_exists"), "{location}");
+            assert!(!location.contains("axiam_link_offer"), "{location}");
+        } else {
+            assert_eq!(out.status, 409, "{door}: {}", out.body);
+            assert!(out.body.get("link_offer").is_none(), "{door}");
+        }
         assert_eq!((out.users, out.federation_links), (0, 0), "{door}");
         assert!(!out.sets_session, "{door}");
     }

@@ -3,7 +3,8 @@
 //! Everything an unauthenticated browser touches during a federated login that
 //! is not already in [`super::federation`]: which providers to render, the
 //! OAuth2 variant's two halves, the two cross-site form-POST returns, and the
-//! handoff exchange those returns need.
+//! handoff exchange those returns need. What a callback answers when the address
+//! already has an account is in [`super::federation_link_offer`].
 //!
 //! It is a separate module from `federation.rs` because the two have different
 //! audiences. `federation.rs` is the tenant-admin CRUD surface, gated on
@@ -34,7 +35,7 @@ use super::federation::{
     SsoLoginSuccessResponse, random_base64url, sso_login_post_auth, sso_new_account_gate,
     validate_redirect_uri, validation_err,
 };
-use super::federation_link_offer::{LinkOfferConflictResponse, refuse_with_offer};
+use super::federation_link_offer::{Door, LinkOfferConflictResponse, refuse_with_offer};
 
 /// How long a federation login state row lives.
 ///
@@ -54,6 +55,10 @@ const SPA_SSO_CALLBACK_PATH: &str = "/auth/sso/callback";
 
 /// Query parameter carrying a handoff code back into the SPA.
 const HANDOFF_QUERY_PARAM: &str = "axiam_handoff";
+
+/// Query parameter carrying a link offer into the SPA on a cross-site return
+/// (LINK-AT-SIGN-IN), beside `error=account_exists`.
+const LINK_OFFER_QUERY_PARAM: &str = "axiam_link_offer";
 
 /// Query parameter carrying the sign-in's own `state` back into the SPA on a
 /// cross-site return (#835, D-N29).
@@ -1130,7 +1135,7 @@ pub async fn oauth2_callback_public<C: Connection + Clone>(
     {
         Ok(result) => result,
         Err(e) => {
-            return refuse_with_offer(&state, &http_req, &login_state, e).await;
+            return refuse_with_offer(&state, &http_req, &login_state, e, Door::Json).await;
         }
     };
     let upstream_auth_time = require_fresh_upstream(
@@ -1200,9 +1205,10 @@ pub struct OidcFormCallbackForm {
         with `state`, `code`, and optionally Apple's `user`",
         content_type = "application/x-www-form-urlencoded"),
     responses(
-        (status = 303, description = "Redirect to the SPA with a single-use handoff code; for \
-         a step-up at a linked provider, to its redirect URI with `state` and `code`, or with \
-         `state` and `error`"),
+        (status = 303, description = "Redirect to the SPA with a single-use handoff code; with \
+         `error=account_exists`, `state` and, when the provider can be linked to the existing \
+         account, `axiam_link_offer`; for a step-up at a linked provider, to its redirect URI \
+         with `state` and `code`, or with `state` and `error`"),
         (status = 401, description = "State not found or expired"),
     )
 )]
@@ -1248,7 +1254,7 @@ pub async fn oidc_form_callback_public<C: Connection + Clone>(
     let extra = f.user.as_deref().and_then(parse_apple_user_field);
 
     let service = oidc_service(&state)?;
-    let result = service
+    let result = match service
         .handle_callback_for(
             &resolved.config,
             login_state.tenant_id,
@@ -1260,7 +1266,15 @@ pub async fn oidc_form_callback_public<C: Connection + Clone>(
             &sso_new_account_gate(&state, &http_req),
         )
         .await
-        .map_err(AxiamError::from)?;
+    {
+        Ok(result) => result,
+        Err(e) => {
+            let door = Door::Form {
+                start_state: &f.state,
+            };
+            return refuse_with_offer(&state, &http_req, &login_state, e, door).await;
+        }
+    };
 
     let upstream_auth_time =
         super::federation::verified_upstream_auth_time(&resolved.config, result.upstream_auth_time);
@@ -1351,9 +1365,10 @@ pub struct SamlAcsForm {
         with `SAMLResponse` and `RelayState`",
         content_type = "application/x-www-form-urlencoded"),
     responses(
-        (status = 303, description = "Redirect to the SPA with a single-use handoff code; for \
-         a step-up at a linked provider, to its redirect URI with `state` and `code`, or with \
-         `state` and `error`"),
+        (status = 303, description = "Redirect to the SPA with a single-use handoff code; with \
+         `error=account_exists`, `state` and, when the provider can be linked to the existing \
+         account, `axiam_link_offer`; for a step-up at a linked provider, to its redirect URI \
+         with `state` and `code`, or with `state` and `error`"),
         (status = 401, description = "RelayState not found or expired"),
     )
 )]
@@ -1393,7 +1408,7 @@ pub async fn saml_acs_form_public<C: Connection + Clone>(
     let resolved =
         resolve_config_for_login(&state, workspace, login_state.federation_config_id).await?;
 
-    let callback_result = state
+    let callback_result = match state
         .federation
         .saml_federation_service
         .handle_saml_response_for(
@@ -1410,7 +1425,15 @@ pub async fn saml_acs_form_public<C: Connection + Clone>(
             &sso_new_account_gate(&state, &http_req),
         )
         .await
-        .map_err(AxiamError::from)?;
+    {
+        Ok(result) => result,
+        Err(e) => {
+            let door = Door::Form {
+                start_state: relay_state,
+            };
+            return refuse_with_offer(&state, &http_req, &login_state, e, door).await;
+        }
+    };
 
     // X7.2 — the assertion's `AuthnInstant`, carried for the same reason.
     let upstream_auth_time = super::federation::verified_upstream_auth_time(
@@ -1600,6 +1623,23 @@ pub(crate) fn redirect_with_code<C: Connection + Clone>(
 ) -> Result<HttpResponse, AxiamApiError> {
     require_deployment_spa_origin(state, redirect_uri)?;
     let target = spa_return_target(redirect_uri, &[("code", code)], start_state)?;
+    Ok(see_other(target))
+}
+
+/// Send the browser back to the SPA because the address already has an account,
+/// with the offer to link the provider to it, if one was made
+/// ([`super::federation_link_offer`]). The exit of [`redirect_with_error`],
+/// under the same rules.
+pub(crate) fn redirect_with_link_offer<C: Connection + Clone>(
+    state: &AppState<C>,
+    redirect_uri: &str,
+    offer: Option<&str>,
+    start_state: &str,
+) -> Result<HttpResponse, AxiamApiError> {
+    require_deployment_spa_origin(state, redirect_uri)?;
+    let mut pairs = vec![("error", "account_exists")];
+    pairs.extend(offer.map(|offer| (LINK_OFFER_QUERY_PARAM, offer)));
+    let target = spa_return_target(redirect_uri, &pairs, start_state)?;
     Ok(see_other(target))
 }
 

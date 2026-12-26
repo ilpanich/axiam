@@ -1345,7 +1345,10 @@ password reset included. See
   already has an account, AXIAM now asks them to sign in to that account and
   then links the provider. Accounts are still never joined by address alone.
   Applications with their own callback page keep the `409`; they can offer the
-  same with its new member `link_offer`. See
+  same with its new member `link_offer`. For SAML and Apple the browser now
+  returns to the callback page with `error=account_exists` instead of showing a
+  JSON error; an application with its own callback page should show a message for
+  it. See
   [linking during a sign-in](../api/federation-account-linking.md#4-during-a-sign-in).
 
 ### OAuth2, UMA and token exchange

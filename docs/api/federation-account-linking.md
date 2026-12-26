@@ -191,6 +191,17 @@ refused with `409`. At the browser callbacks (`/api/v1/auth/federation/oidc/call
 { "error": "conflict", "message": "…", "link_offer": "…" }
 ```
 
+SAML providers and Sign in with Apple post to AXIAM from their own site
+(`/saml/acs/form`, `/oidc/callback/form`). The browser is then sent (`303`) to the
+sign-in's `redirect_uri` with `error=account_exists`, the sign-in's `state` and
+`axiam_link_offer`. Check `state` against the pending sign-in before using the
+offer, and remove the parameters from the address bar. This URL reaches access
+logs, as one with `axiam_handoff` does; the offer in it is of no use without the
+browser's `HttpOnly` cookie and a session of the account.
+
+When no offer can be made, the `409` has no `link_offer` and the URL no
+`axiam_link_offer`.
+
 A client that does not know `link_offer` shows the message as before. One that
 does lets the person sign in to the existing account by the ordinary sign-in
 routes, and then completes the offer. Every request must come from the browser

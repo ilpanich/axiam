@@ -71,8 +71,9 @@ use super::federation_account_links::{
 };
 use super::federation_link_step_up::require_link_step_up;
 use super::federation_login::{
-    EffectiveProvider, browser_binding_for_start, require_browser_binding,
-    resolve_config_for_login, workspace_for_tenant,
+    EffectiveProvider, browser_binding_for_start, redirect_with_link_offer,
+    require_browser_binding, require_deployment_spa_origin, resolve_config_for_login,
+    workspace_for_tenant,
 };
 
 /// Audit action: a refused provider sign-in was answered with a link offer.
@@ -198,6 +199,15 @@ impl std::fmt::Debug for CompleteLinkOfferRequest {
 // Making an offer
 // ---------------------------------------------------------------------------
 
+/// How a browser callback answers the page that waits for it.
+pub(crate) enum Door<'a> {
+    /// The page itself posted: JSON.
+    Json,
+    /// The provider posted from its own site: a redirect to the page, with the
+    /// sign-in's `state`.
+    Form { start_state: &'a str },
+}
+
 /// The answer to a sign-in that `error` ended. When the address belongs to an
 /// account the provider is not linked to, it carries a link offer; every other
 /// error is answered as it always was.
@@ -206,19 +216,30 @@ pub(crate) async fn refuse_with_offer<C: Connection + Clone>(
     http_req: &HttpRequest,
     login_state: &FederationLoginState,
     mut error: FederationError,
+    door: Door<'_>,
 ) -> Result<HttpResponse, AxiamApiError> {
     let FederationError::ProvisioningConflict { candidate, .. } = &mut error else {
         return Err(AxiamError::from(error).into());
     };
     let candidate = candidate.take();
     let refusal = AxiamError::from(error);
+    if let Door::Form { .. } = door {
+        // Before anything is stored for a page the browser is not sent to.
+        require_deployment_spa_origin(state, &login_state.redirect_uri)?;
+    }
     let offer = match candidate {
         Some(candidate) => make_offer(state, http_req, login_state, *candidate).await,
         None => None,
     };
-    match offer {
-        None => Err(refusal.into()),
-        Some(offer) => Ok(HttpResponse::Conflict()
+    match (door, offer) {
+        (Door::Form { start_state }, offer) => redirect_with_link_offer(
+            state,
+            &login_state.redirect_uri,
+            offer.as_deref(),
+            start_state,
+        ),
+        (Door::Json, None) => Err(refusal.into()),
+        (Door::Json, Some(offer)) => Ok(HttpResponse::Conflict()
             .insert_header((CACHE_CONTROL, "no-store"))
             .json(LinkOfferConflictResponse {
                 error: "conflict".into(),

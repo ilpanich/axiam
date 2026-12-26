@@ -518,6 +518,32 @@ where
     created["id"].as_str().unwrap().to_owned()
 }
 
+/// Create Sign in with Apple, which posts its answer to this server.
+pub async fn create_apple<S>(app: &S, admin: &str, idp: &Idp) -> String
+where
+    S: actix_web::dev::Service<
+            actix_http::Request,
+            Response = actix_web::dev::ServiceResponse,
+            Error = actix_web::Error,
+        >,
+{
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let body = json!({
+        "provider": "Apple",
+        "provider_kind": "apple",
+        "protocol": "OidcConnect",
+        "metadata_url": format!("{}/.well-known/openid-configuration", idp.issuer()),
+        "client_id": WEB_CLIENT_ID,
+        "client_secret": key.serialize_pem(),
+        "apple_team_id": "TEAM123456",
+        "apple_key_id": "KEY1234567",
+    });
+    let r = req("POST", "/api/v1/federation-configs", admin, "", Some(body));
+    let (status, created, _) = call(app, r).await;
+    assert_eq!(status, 201, "{created}");
+    created["id"].as_str().unwrap().to_owned()
+}
+
 pub fn query_param(url: &str, name: &str) -> String {
     url::Url::parse(url)
         .unwrap()

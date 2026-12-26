@@ -7,6 +7,7 @@ import {
   Check,
   ShieldQuestion,
 } from "lucide-react";
+import { clearLinkOffer } from "@/services/linkOffer";
 import { useAuthStore } from "@/stores/auth";
 import { useCanActOnOrganization } from "@/lib/grantReach";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -200,6 +201,7 @@ export function Topbar({ onMenuClick }: TopbarProps) {
       // alive server-side expires on its own.
     }
     queryClientInstance.clear();
+    clearLinkOffer();
     clearAuth();
     const params = new URLSearchParams({
       tenant: targetSlug,
@@ -217,6 +219,7 @@ export function Topbar({ onMenuClick }: TopbarProps) {
       // Ignore errors — still clear local state
     }
     queryClientInstance.clear();
+    clearLinkOffer();
     clearAuth();
     navigate("/login");
   };

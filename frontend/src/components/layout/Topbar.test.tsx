@@ -315,6 +315,8 @@ describe("Topbar", () => {
 
   it("logs out successfully: posts to logout, clears query cache and auth, navigates to /login", async () => {
     apiMock.post.mockResolvedValue(res({}));
+    // A link offer does not outlive the sign-out.
+    sessionStorage.setItem("axiam.sso.link-offer", "{}");
     renderTopbar(vi.fn(), {
       routes: [
         {
@@ -337,6 +339,7 @@ describe("Topbar", () => {
     await waitFor(() => expect(apiMock.post).toHaveBeenCalledWith("/api/v1/auth/logout"));
     await waitFor(() => expect(screen.getByText("Login screen")).toBeInTheDocument());
     expect(useAuthStore.getState().isAuthenticated).toBe(false);
+    expect(sessionStorage.getItem("axiam.sso.link-offer")).toBeNull();
   });
 
   // ─── Pending sign-in requests (CIBA, D-74, #566) ────────────────────────────

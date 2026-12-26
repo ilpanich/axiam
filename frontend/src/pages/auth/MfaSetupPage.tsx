@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { TotpSetupPanel, type TotpSetupPanelData } from "@/components/auth/TotpSetupPanel";
 import { getApiErrorMessage, getApiErrorStatus } from "@/lib/apiError";
 import { resumeLoginHop } from "@/lib/returnTo";
+import { useLinkOfferEnd } from "@/components/federation/useLinkOfferEnd";
 
 // ---------------------------------------------------------------------------
 // API error response type
@@ -50,6 +51,7 @@ export function MfaSetupPage() {
   // is a third side of that check and gets no exemption (see `@/lib/returnTo`'s
   // header comment for why both of the other two check independently).
   const returnTo = searchParams.get("return_to");
+  const linkOfferEnd = useLinkOfferEnd();
 
   const [state, setState] = useState<PageState>(setupToken ? "loading" : "no-token");
   const [setupData, setSetupData] = useState<TotpSetupPanelData | null>(null);
@@ -127,8 +129,10 @@ export function MfaSetupPage() {
       }
     }
     // M-4 (R-D): resume the login hop this forced setup interrupted, the
-    // same tail LoginPage's completeSignIn runs on an ordinary sign-in.
-    resumeLoginHop(returnTo, navigate);
+    // same tail LoginPage's completeSignIn runs on an ordinary sign-in. A
+    // stored link offer is redeemed first, and only with a session.
+    if (hydrated) await linkOfferEnd.finish(returnTo);
+    else resumeLoginHop(returnTo, navigate);
   };
 
   const handleConfirm = async (totpCode: string) => {
@@ -214,6 +218,8 @@ export function MfaSetupPage() {
       setIsWebauthnPending(false);
     }
   };
+
+  if (linkOfferEnd.view) return linkOfferEnd.view;
 
   if (state === "no-token" || state === "enroll-error") {
     return (

@@ -57,6 +57,11 @@ const EXEMPT = new Set<string>([
   // regenerated in the contract-bump task. Remove both entries then.
   "/api/v1/users/me/federation-links/step-up/start",
   "/api/v1/users/me/federation-links/step-up/complete",
+  // LINK-AT-SIGN-IN: likewise built by the server half later. Remove these when
+  // `sdks/openapi.json` is regenerated.
+  "/api/v1/auth/federation/link-offer",
+  "/api/v1/auth/federation/link-offer/decline",
+  "/api/v1/users/me/federation-links/offer/complete",
 ]);
 
 function sourceFiles(dir: string): string[] {

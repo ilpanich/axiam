@@ -3,6 +3,7 @@ import { useLocation } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, CheckCircle2, Link2, Loader2, Unlink } from "lucide-react";
 
+import { useStepUpConfirm } from "@/components/federation/useStepUpConfirm";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -15,11 +16,9 @@ import {
   parseStepUpAction,
   peekInvitation,
   rememberPendingLink,
-  rememberPendingStepUp,
   type FirstPassword,
   type LinkableProvider,
   type LinkedProvider,
-  type StepUpAction,
 } from "@/services/federationLinks";
 import { ssoCallbackUrl } from "@/services/ssoLogin";
 import { useResendVerification } from "./useResendVerification";
@@ -82,7 +81,6 @@ export function LinkedProvidersSection() {
   const links = data?.links ?? [];
   // A server without the step-up sends nothing, which is the password form.
   const stepUp = data?.step_up ?? "password";
-  const proofLinks = links.filter((l) => l.can_step_up);
   const linkedConfigIds = new Set(links.map((l) => l.federation_config_id));
   const linkable = (data?.providers ?? []).filter(
     (p) => p.linkable_in_browser && !linkedConfigIds.has(p.id),
@@ -100,36 +98,15 @@ export function LinkedProvidersSection() {
     }
   };
 
-  const stepUpMutation = useMutation({
-    mutationFn: async (vars: { proof: LinkedProvider; action: StepUpAction }) => {
-      const started = await federationLinksService.startStepUp({
-        link_id: vars.proof.id,
-        redirect_uri: ssoCallbackUrl(),
-      });
-      const stored = rememberPendingStepUp({
-        state: started.state,
-        proofLinkId: vars.proof.id,
-        action: vars.action,
-      });
-      // Without the record nothing could resume, so do not leave.
-      return stored ? started.authorize_url : null;
-    },
-    onSuccess: (authorizeUrl) => {
-      if (authorizeUrl) {
-        window.location.assign(authorizeUrl);
-      } else {
-        setStepUpError(
-          "Your browser is blocking this site's storage, which is needed to finish after you sign in again.",
-        );
-      }
-    },
-    onError: (err: unknown, vars) => {
+  const confirmation = useStepUpConfirm({
+    links,
+    onStart: () => setStepUpError(null),
+    onError: (message, err) => {
       refreshOnStepUpRefusal(err);
-      setStepUpError(
-        getApiErrorMessage(err, `Could not start confirming with ${vars.proof.provider_name}.`),
-      );
+      setStepUpError(message);
     },
   });
+  const confirmButtons = confirmation.buttons;
 
   const startMutation = useMutation({
     mutationFn: (provider: LinkableProvider) => {
@@ -212,24 +189,6 @@ export function LinkedProvidersSection() {
     setUnlinkError(null);
     setStepUpError(null);
   };
-
-  /** One "Confirm with …" button per linked provider that can prove a sign-in. */
-  const confirmButtons = (action: StepUpAction) =>
-    proofLinks.map((proof, i) => (
-      <Button
-        key={proof.id}
-        type="button"
-        size="sm"
-        autoFocus={i === 0}
-        disabled={stepUpMutation.isPending}
-        onClick={() => {
-          setStepUpError(null);
-          stepUpMutation.mutate({ proof, action });
-        }}
-      >
-        Confirm with {proof.provider_name}
-      </Button>
-    ));
 
   return (
     <section className="glass-card p-6" aria-label="Linked sign-in providers">
@@ -417,7 +376,7 @@ export function LinkedProvidersSection() {
                   size="sm"
                   variant="outline"
                   onClick={() => setLinkingId(null)}
-                  disabled={stepUpMutation.isPending}
+                  disabled={confirmation.isPending}
                 >
                   Cancel
                 </Button>

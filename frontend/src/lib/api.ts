@@ -89,6 +89,9 @@ const SKIP_REFRESH = [
   "/api/v1/auth/refresh",
   "/api/v1/auth/login",
   "/api/v1/auth/logout",
+  // A link offer's 401 means the offer is gone, not that the session aged out.
+  "/api/v1/auth/federation/link-offer",
+  "/api/v1/users/me/federation-links/offer/complete",
   "/api/v1/auth/webauthn/authenticate/start",
   "/api/v1/auth/webauthn/authenticate/finish",
 ];

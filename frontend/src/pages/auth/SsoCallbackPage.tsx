@@ -9,7 +9,11 @@ import {
   withReachableTenantSelected,
 } from "@/lib/fetchCurrentUser";
 import { getApiErrorMessage, getApiErrorStatus } from "@/lib/apiError";
-import { resumeLoginHop } from "@/lib/returnTo";
+import { useLinkOfferEnd } from "@/components/federation/useLinkOfferEnd";
+import {
+  parseOfferToken,
+  rememberLinkOffer,
+} from "@/services/linkOffer";
 import {
   HANDOFF_QUERY_PARAM,
   clearAutoRedirect,
@@ -72,6 +76,7 @@ export function SsoCallbackPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { setUser } = useAuthStore();
+  const linkOfferEnd = useLinkOfferEnd({ navigateOptions: { replace: true } });
   const [error, setError] = useState<string | null>(null);
   // The hop this sign-in was started from, for the failure link. State rather
   // than a ref so the link renders with it; set once, from the pending record.
@@ -96,6 +101,12 @@ export function SsoCallbackPage() {
     if (started.current) return;
     started.current = true;
 
+    // A link offer is a token: out of the address bar before anything else,
+    // whatever this arrival turns out to be.
+    if (searchParams.has(LINK_OFFER_PARAM)) {
+      window.history.replaceState(null, "", window.location.pathname);
+    }
+
     // H-134 — a step-up started from Profile. The pending action is removed by
     // this read, so a reload or a second arrival cannot run it again.
     const pendingStepUp = takePendingStepUp(searchParams.get("state"));
@@ -105,7 +116,9 @@ export function SsoCallbackPage() {
         setIsLinkArrival(true);
         setIsStepUp(true);
         const outcome = await finishStepUp(pendingStepUp, searchParams);
-        if (outcome.kind === "link") {
+        if (outcome.kind === "offer") {
+          linkOfferEnd.settle(outcome.result, null);
+        } else if (outcome.kind === "link") {
           window.location.assign(outcome.authorizeUrl);
         } else if (outcome.kind === "unlinked") {
           navigate("/profile", {
@@ -184,9 +197,28 @@ export function SsoCallbackPage() {
       const clean = () =>
         window.history.replaceState(null, "", window.location.pathname);
 
+      /**
+       * Keep the offer for after the sign-in, and go to the sign-in page with
+       * the hop (never `idp`). `false` when there is no offer to keep.
+       */
+      const offerLink = (raw: unknown) => {
+        const offer = parseOfferToken(raw);
+        if (!offer || !rememberLinkOffer(offer, hop, pending?.displayName)) return false;
+        navigate(loginHopRetryPath(hop), { replace: true });
+        return true;
+      };
+
       const idpError = searchParams.get("error");
       if (idpError) {
         clean();
+        // SAML and Apple return cross-site with the offer in the URL. It is
+        // used only when this arrival is the answer to a sign-in started here.
+        if (idpError === "account_exists") {
+          const mine = !!pending?.state && pending.state === searchParams.get("state");
+          if (mine && offerLink(searchParams.get(LINK_OFFER_PARAM))) return;
+          setError(notLinkedMessage(providerName));
+          return;
+        }
         setError(errorMessageFor(idpError, providerName));
         return;
       }
@@ -215,6 +247,7 @@ export function SsoCallbackPage() {
           return;
         }
       } catch (err) {
+        if (getApiErrorStatus(err) === 409 && offerLink(linkOfferOf(err))) return;
         setError(completionMessage(err, providerName));
         return;
       }
@@ -230,15 +263,16 @@ export function SsoCallbackPage() {
       setUser(await withReachableTenantSelected(hydrated));
       // Resume the authorization request this sign-in was for, if there was
       // one; the dashboard otherwise. `resumeLoginHop` re-validates the value.
-      resumeLoginHop(hop?.returnTo, (path) =>
-        navigate(path, { replace: true }),
-      );
+      // A stored link offer is redeemed first.
+      await linkOfferEnd.finish(hop?.returnTo ?? null);
     };
 
     void finish();
     // Deliberately once per mount: every value read here is single-use.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  if (linkOfferEnd.view) return linkOfferEnd.view;
 
   if (!error) {
     return (
@@ -317,6 +351,20 @@ function errorMessageFor(code: string, providerName: string): string {
   }
 }
 
+/** The query parameter a cross-site return carries a link offer in. */
+const LINK_OFFER_PARAM = "axiam_link_offer";
+
+/** The offer a `409` from a completion call may carry. */
+function linkOfferOf(err: unknown): unknown {
+  return (err as { response?: { data?: { link_offer?: unknown } } } | null)?.response?.data
+    ?.link_offer;
+}
+
+/** A provider identity whose address belongs to an account without the link. */
+function notLinkedMessage(providerName: string): string {
+  return `This account is not linked to ${providerName}. Sign in with your password and link it from your profile, or ask your administrator.`;
+}
+
 const NOTHING_PENDING =
   "Nothing in this tab is waiting for this answer, so nothing was done. Check your profile and start again if the change is missing.";
 
@@ -326,7 +374,7 @@ function completionMessage(err: unknown, providerName: string): string {
     // The provider vouched for an email that already belongs to a local
     // account which is not linked to it. Not a generic failure: the person has
     // a way forward, and it is not "try again".
-    return `This account is not linked to ${providerName}. Sign in with your password and link it from your profile, or ask your administrator.`;
+    return notLinkedMessage(providerName);
   }
   if (getApiErrorStatus(err) === 401) {
     // The single-use state or handoff row was missing or expired — which is

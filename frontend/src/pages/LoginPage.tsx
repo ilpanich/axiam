@@ -20,7 +20,7 @@ import {
 } from "@/lib/fetchCurrentUser";
 import { KeyRound, ChevronRight, Loader2, AlertCircle, Fingerprint } from "lucide-react";
 import { getApiErrorCode, getApiErrorMessage, getApiErrorStatus } from "@/lib/apiError";
-import { resumeLoginHop, sanitizeReturnTo } from "@/lib/returnTo";
+import { sanitizeReturnTo } from "@/lib/returnTo";
 import {
   ACR_MULTI_FACTOR,
   clearReauthAttempts,
@@ -53,6 +53,15 @@ import {
   type PublicFederationProvider,
 } from "@/services/ssoLogin";
 import { ProviderSignInButton } from "@/components/providers/ProviderSignInButton";
+import { LinkOfferPanel } from "@/components/federation/LinkOfferPanel";
+import { useLinkOfferEnd } from "@/components/federation/useLinkOfferEnd";
+import {
+  clearLinkOffer,
+  linkOfferProviderHint,
+  linkOfferService,
+  readLinkOffer,
+  type LinkOfferInfo,
+} from "@/services/linkOffer";
 
 type LoginStep = "org-tenant" | "credentials" | "mfa";
 
@@ -401,6 +410,19 @@ export function LoginPage() {
   const [providersLoading, setProvidersLoading] = useState(false);
   const [ssoBusyId, setSsoBusyId] = useState<string | null>(null);
 
+  // ─── Linking at sign-in (LINK-AT-SIGN-IN) ─────────────────────────────────
+  //
+  // A provider sign-in that met an existing account left an offer for this tab.
+  // The page says what would be linked before it asks for anything, and signs
+  // in by its ordinary routes; `linkOfferEnd` redeems the offer afterwards.
+  const [storedOffer] = useState(readLinkOffer);
+  const [offerStatus, setOfferStatus] = useState<"none" | "loading" | "failed" | "shown">(
+    storedOffer ? "loading" : "none",
+  );
+  const [offerInfo, setOfferInfo] = useState<LinkOfferInfo | null>(null);
+  const offerRequested = useRef(false);
+  const linkOfferEnd = useLinkOfferEnd({ locale });
+
   /**
    * Shared tail of every successful sign-in, whatever proved the identity.
    *
@@ -427,8 +449,9 @@ export function LoginPage() {
     // W3 — resume the authorization request this sign-in was for, if there was
     // one, the dashboard otherwise. `resumeLoginHop` re-validates `returnTo`
     // itself rather than trusting the state above — see its own doc comment —
-    // and is shared with `MfaSetupPage`'s equivalent tail (M-4).
-    resumeLoginHop(returnTo, navigate);
+    // and is shared with `MfaSetupPage`'s equivalent tail (M-4). A stored link
+    // offer is redeemed first.
+    await linkOfferEnd.finish(returnTo);
   };
 
   /**
@@ -502,6 +525,8 @@ export function LoginPage() {
     if (step !== "credentials" || !passkeySupported || conditionalStarted.current) {
       return;
     }
+    // Nothing may sign in before a stored link offer has been shown.
+    if (offerStatus === "loading" || offerStatus === "failed") return;
     let cancelled = false;
     void (async () => {
       if (!(await isConditionalMediationAvailable()) || cancelled) return;
@@ -515,7 +540,7 @@ export function LoginPage() {
     // slugs, neither of which changes within a step, and re-running this effect
     // would start a second ceremony that aborts the first.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [step, passkeySupported]);
+  }, [step, passkeySupported, offerStatus]);
 
   /**
    * Fetch the sign-in buttons for a workspace.
@@ -540,6 +565,56 @@ export function LoginPage() {
     } finally {
       setProvidersLoading(false);
     }
+  };
+
+  const loadOffer = async (offer: string) => {
+    setOfferStatus("loading");
+    try {
+      const info = await linkOfferService.describe(offer);
+      const workspace = { orgSlug: info.org_slug, tenantSlug: info.tenant_slug ?? "" };
+      setOrgTenantData(workspace);
+      setUsername(info.email);
+      setStep("credentials");
+      setOfferInfo(info);
+      setOfferStatus("shown");
+      void loadProviders(workspace.orgSlug, workspace.tenantSlug);
+    } catch (err) {
+      if (getApiErrorStatus(err) === 401) {
+        clearLinkOffer();
+        setError(
+          format(m.linkOfferExpired, {
+            provider: linkOfferProviderHint() ?? m.linkOfferYourProvider,
+          }),
+        );
+        setOfferStatus("none");
+      } else {
+        // Nothing is asked for until the offer can be shown.
+        setOfferStatus("failed");
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!storedOffer || offerRequested.current) return;
+    offerRequested.current = true;
+    void loadOffer(storedOffer.offer);
+    // Once per mount: the offer is read from storage when the page is opened.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const declineOffer = () => {
+    if (storedOffer) {
+      // Best effort: the row expires by itself.
+      void linkOfferService.decline(storedOffer.offer).catch(() => undefined);
+    }
+    clearLinkOffer();
+    setOfferInfo(null);
+    setOfferStatus("none");
+    // The person chose this page; do not then leave it by ourselves.
+    setAutoCancelled(true);
+    setUsername(loginHint ?? "");
+    setError(null);
+    document.getElementById(step === "mfa" ? "totp-code" : "username")?.focus();
   };
 
   /**
@@ -631,7 +706,17 @@ export function LoginPage() {
       ? (providers.find((p) => p.id.toLowerCase() === idpHint) ?? null)
       : null;
   const autoProvider =
-    !autoSuppressed && !autoCancelled && !freshAuthRequired ? hintedProvider : null;
+    !autoSuppressed && !autoCancelled && !freshAuthRequired && offerStatus === "none"
+      ? hintedProvider
+      : null;
+  // The provider just used cannot sign in to the existing account yet.
+  const offeredProviders = offerInfo
+    ? (providers ?? []).filter(
+        (p) =>
+          p.display_name !== offerInfo.provider_name ||
+          p.provider_kind !== offerInfo.provider_kind,
+      )
+    : (providers ?? []);
   // On a re-authentication hop the hinted provider is highlighted, not started.
   const suggestedProviderId = freshAuthRequired ? (hintedProvider?.id ?? null) : null;
   const autoPending = autoProvider !== null && !loopBlocked;
@@ -899,6 +984,39 @@ export function LoginPage() {
           </div>
         )}
 
+        {offerStatus === "loading" && (
+          <div role="status" className="flex flex-col items-center gap-3 py-8">
+            <Loader2
+              size={28}
+              className="animate-spin motion-reduce:animate-none text-primary"
+              aria-hidden="true"
+            />
+            <p className="text-sm text-muted-foreground">{m.linkOfferLoading}</p>
+          </div>
+        )}
+        {offerStatus === "failed" && (
+          <div className="space-y-3">
+            <p role="alert" className="text-sm text-destructive">
+              {m.linkOfferLoadFailed}
+            </p>
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                autoFocus
+                onClick={() => storedOffer && void loadOffer(storedOffer.offer)}
+              >
+                {m.linkOfferRetry}
+              </Button>
+              <Button type="button" variant="outline" onClick={declineOffer}>
+                {m.linkOfferContinueWithout}
+              </Button>
+            </div>
+          </div>
+        )}
+        {!loopBlocked && offerInfo && step !== "org-tenant" && (
+          <LinkOfferPanel info={offerInfo} m={m} compact={step === "mfa"} onDecline={declineOffer} />
+        )}
+
         {/* W3: reauthentication notice (?reauth=1) */}
         {!loopBlocked && reauthNotice && (
           <div
@@ -960,7 +1078,8 @@ export function LoginPage() {
         )}
 
         {/* Step 1: Org + Tenant */}
-        {!loopBlocked && !autoPending && step === "org-tenant" && (
+        {!loopBlocked && !autoPending && step === "org-tenant" &&
+          (offerStatus === "none" || offerStatus === "shown") && (
           <form onSubmit={handleOrgTenantSubmit}>
             <fieldset>
               <legend className="text-lg font-semibold text-foreground mb-1">
@@ -1028,7 +1147,8 @@ export function LoginPage() {
         )}
 
         {/* Step 2: Credentials */}
-        {!loopBlocked && !autoPending && step === "credentials" && (
+        {!loopBlocked && !autoPending && step === "credentials" &&
+          offerStatus !== "loading" && offerStatus !== "failed" && (
           <form onSubmit={handleCredentialsSubmit}>
             <div className="mb-6">
               <h2 className="text-lg font-semibold text-foreground mb-1">
@@ -1058,7 +1178,7 @@ export function LoginPage() {
                   // list. Harmless where unsupported -- browsers ignore
                   // autocomplete tokens they do not know.
                   autoComplete={passkeySupported ? "username webauthn" : "username"}
-                  autoFocus
+                  autoFocus={!offerInfo}
                   required
                 />
               </div>
@@ -1095,17 +1215,20 @@ export function LoginPage() {
             </div>
 
             <div className="flex gap-3 mt-6">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  setStep("org-tenant");
-                  setError(null);
-                }}
-                className="flex-1"
-              >
-                {m.backAction}
-              </Button>
+              {/* With an offer the workspace is the offer's: no way back. */}
+              {!offerInfo && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    setStep("org-tenant");
+                    setError(null);
+                  }}
+                  className="flex-1"
+                >
+                  {m.backAction}
+                </Button>
+              )}
               {/*
                 RFC 6749 §4.1.2.1 / OIDC Core §3.1.2.6 — refusing is a protocol
                 outcome and needs somewhere to be expressed.
@@ -1150,6 +1273,8 @@ export function LoginPage() {
                     />
                     {m.signingIn}
                   </>
+                ) : offerInfo ? (
+                  format(m.linkOfferSubmit, { provider: offerInfo.provider_name })
                 ) : (
                   m.signInAction
                 )}
@@ -1174,7 +1299,7 @@ export function LoginPage() {
                 <div className="h-10 w-full animate-pulse rounded-md bg-white/5" />
               </div>
             )}
-            {!providersLoading && providers && providers.length > 0 && (
+            {!providersLoading && offeredProviders.length > 0 && (
               <div className="mt-6">
                 <div className="flex items-center gap-3 my-5" aria-hidden="true">
                   <span className="h-px flex-1 bg-border" />
@@ -1184,7 +1309,7 @@ export function LoginPage() {
                   <span className="h-px flex-1 bg-border" />
                 </div>
                 <ul className="space-y-2 list-none p-0 m-0">
-                  {providers.map((p) => (
+                  {offeredProviders.map((p) => (
                     <li key={p.id}>
                       <ProviderSignInButton
                         provider={p}
@@ -1350,6 +1475,8 @@ export function LoginPage() {
   // class="">` that was always there would be markup no client sees today, and
   // invariant 4 for this wave is that a client on the `ignore` lane — which is
   // forwarded no `display` at all — renders the page byte for byte as before.
+  if (linkOfferEnd.view) return linkOfferEnd.view;
+
   return (
     <PublicLayout>
       {layoutClass ? <div className={layoutClass}>{content}</div> : content}

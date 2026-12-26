@@ -12,7 +12,10 @@ vi.mock("react-router", async (importOriginal) => {
 });
 
 import { DashboardPage } from "./DashboardPage";
-import { renderWithProviders } from "@/test/renderWithProviders";
+import { makeClient, renderWithProviders } from "@/test/renderWithProviders";
+import { render } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router";
 import { useAuthStore } from "@/stores/auth";
 
 const auditItems = [
@@ -163,5 +166,34 @@ describe("DashboardPage", () => {
     apiMock.get.mockReturnValue(new Promise(() => {}));
     renderWithProviders(<DashboardPage />);
     expect(screen.getAllByLabelText("Loading").length).toBeGreaterThan(0);
+  });
+});
+
+describe("DashboardPage — after linking at sign-in", () => {
+  function at(state: unknown) {
+    render(
+      <QueryClientProvider client={makeClient()}>
+        <MemoryRouter initialEntries={[{ pathname: "/dashboard", state }]}>
+          <DashboardPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  }
+
+  it("says which provider was linked", () => {
+    at({ linkedNotice: { provider: "GitHub", locale: "en" } });
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "GitHub is now linked to your account. You can remove it in your profile.",
+    );
+  });
+
+  it("says it in the sign-in's language, and nothing without a notice", () => {
+    at({ linkedNotice: { provider: "GitHub", locale: "de" } });
+    expect(screen.getByRole("status")).toHaveTextContent(/GitHub ist jetzt/);
+  });
+
+  it("is silent otherwise", () => {
+    at(null);
+    expect(screen.queryByText(/is now linked/)).toBeNull();
   });
 });

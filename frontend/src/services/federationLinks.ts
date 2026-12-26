@@ -218,7 +218,9 @@ export function takePendingLink(state: string | null): PendingLink | null {
 /** What a step-up was started for: the kind of action and ids, nothing secret. */
 export type StepUpAction =
   | { kind: "link"; federationConfigId: string }
-  | { kind: "unlink"; linkId: string };
+  | { kind: "unlink"; linkId: string }
+  /** Linking at sign-in (LINK-AT-SIGN-IN): the offer is stored on its own. */
+  | { kind: "offer" };
 
 export interface PendingStepUp {
   state: string;
@@ -238,6 +240,7 @@ export function parseStepUpAction(raw: unknown): StepUpAction | null {
   if (a.kind === "link" && isId(a.federationConfigId)) {
     return { kind: "link", federationConfigId: a.federationConfigId };
   }
+  if (a.kind === "offer") return { kind: "offer" };
   if (a.kind === "unlink" && isId(a.linkId)) {
     return { kind: "unlink", linkId: a.linkId };
   }

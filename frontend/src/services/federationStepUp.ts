@@ -7,6 +7,8 @@ import {
   type MyFederationLinks,
   type PendingStepUp,
 } from "@/services/federationLinks";
+import { finishWithLinkOffer, readLinkOffer, type LinkOfferResult } from "@/services/linkOffer";
+import { messagesFor, format, resolveLocale } from "@/i18n";
 import { ssoCallbackUrl } from "@/services/ssoLogin";
 
 /**
@@ -18,6 +20,7 @@ export type StepUpOutcome =
   /** A link was started: leave for the provider being linked. */
   | { kind: "link"; authorizeUrl: string }
   | { kind: "unlinked"; providerName: string }
+  | { kind: "offer"; result: LinkOfferResult }
   | { kind: "failed"; message: string; canRetry: boolean };
 
 /** The `reason_code`s of `step_up_unavailable`, in our words. */
@@ -60,6 +63,39 @@ function failureMessage(err: unknown): string {
   return getApiErrorMessage(err, "The change could not be made. Start again from your profile.");
 }
 
+/**
+ * The step-up started for a link offer. A failure is the offer's own "confirm
+ * again or continue" step, so the sign-in already made is never held back.
+ */
+async function confirmOffer(
+  state: string,
+  params: URLSearchParams,
+  listing: MyFederationLinks,
+  proofName: string,
+): Promise<LinkOfferResult> {
+  const hop = readLinkOffer()?.hop;
+  const m = messagesFor(resolveLocale(hop?.uiLocale));
+  const again = (message: string, canRetry: boolean): LinkOfferResult => ({
+    kind: "step_up_required",
+    message,
+    proofLinks: canRetry ? listing.links : [],
+    hop,
+  });
+  const failed = format(m.linkOfferConfirmFailed, { provider: proofName });
+
+  const code = params.get("code");
+  if (params.get("error") || !code) return again(failed, true);
+  try {
+    const { step_up_token } = await federationLinksService.completeStepUp(state, code);
+    return await finishWithLinkOffer({ step_up_token });
+  } catch (err) {
+    return again(
+      getApiErrorCode(err) === "authentication_failed" ? failed : getApiErrorMessage(err, failed),
+      getApiErrorReasonCode(err) === "sign_in_too_old",
+    );
+  }
+}
+
 export async function finishStepUp(
   pending: PendingStepUp,
   params: URLSearchParams,
@@ -71,6 +107,10 @@ export async function finishStepUp(
     .catch(() => ({ links: [], providers: [] }));
   const linkName = (id: string) => listing.links.find((l) => l.id === id)?.provider_name;
   const proofName = linkName(proofLinkId) ?? "Your identity provider";
+
+  if (action.kind === "offer") {
+    return { kind: "offer", result: await confirmOffer(state, params, listing, proofName) };
+  }
 
   const error = params.get("error");
   if (error) {

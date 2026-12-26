@@ -431,7 +431,10 @@ pub async fn update<C: Connection + Clone>(
     //    mark the address unverified so it cannot be used until re-verified.
     let effective_status = if self_update { None } else { req.status };
 
-    // Load the current email to detect email changes on self-update.
+    // Load the current email to detect email changes on self-update. The write
+    // comes later, so an address somebody else changes in between can be written
+    // back without the password (S4-AB12). It then ends unverified and gets no
+    // reset mail, so nobody gains the account by it.
     let email_changed_for_self = if self_update {
         if let Some(ref new_email) = req.email {
             let current = state.user_repo.get_by_id(scope, target_id).await?;

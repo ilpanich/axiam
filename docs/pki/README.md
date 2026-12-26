@@ -1427,7 +1427,10 @@ Properties worth knowing:
   the client-certificate check, so when a CA leaves the trust store both
   listeners forget every session opened before, and offer no new one for 30
   seconds. The next connection of each client is a full handshake. A change that
-  only adds a CA ends nothing.
+  only adds a CA ends nothing. The listeners serve every organization, so an
+  administrator of one who keeps flagging and un-flagging a CA keeps resumption
+  off for all of them. That costs CPU time and latency and nothing else, and each
+  change is in the audit log.
 - **A set that cannot be installed changes nothing.** The replacement is parsed
   and the verifier fully built before anything is swapped, so a malformed bundle
   of your own leaves the listener verifying exactly as it was. The flag is still saved, the

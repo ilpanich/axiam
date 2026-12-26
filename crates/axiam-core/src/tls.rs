@@ -13,11 +13,13 @@
 //!
 //! * **Key exchange** pinned to `X25519MLKEM768`, `SecP256r1MLKEM768`,
 //!   `SecP384r1MLKEM1024`, `X25519`, `secp256r1`, `secp384r1`, in that order
-//!   (PQ-1). The two NIST-curve hybrids are for a peer that is limited to those
-//!   curves, which used to end on classical P-256 or P-384. As a **client**
+//!   (PQ-1); outgoing connections have `SecP384r1MLKEM1024` behind `X25519`
+//!   ([`outbound_crypto_provider`]). The two NIST-curve hybrids are for a peer
+//!   that is limited to those curves, which used to end on classical P-256 or
+//!   P-384. As a **client**
 //!   AXIAM offers `X25519MLKEM768` first; a server without ML-KEM selects a
-//!   classical group from the same list (at worst one `HelloRetryRequest`
-//!   round trip), so nothing requires it. As a **server**, rustls 0.23.49
+//!   classical group from the same list (without a `HelloRetryRequest` when it
+//!   has X25519), so nothing requires it. As a **server**, rustls 0.23.49
 //!   ranks every post-quantum group above every classical one, wherever the
 //!   client listed it, and follows the **client's** order among the
 //!   post-quantum ones (`server/hs.rs`, `choose_suite_and_kx_group`, with
@@ -46,9 +48,8 @@
 
 use std::sync::Arc;
 
-use rustls::client::{KeyShareSelection, KeyShareSelector};
 use rustls::crypto::aws_lc_rs;
-use rustls::crypto::{CryptoProvider, SupportedKxGroup, WebPkiSupportedAlgorithms};
+use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
 use rustls::server::ProducesTickets;
 use rustls::{NamedGroup, SignatureScheme};
 use webpki::aws_lc_rs as algs;
@@ -169,56 +170,50 @@ pub fn crypto_provider() -> CryptoProvider {
     }
 }
 
-/// The provider for AXIAM's own **outgoing** connections: [`crypto_provider`],
-/// or, with `prefer_strongest`, the same groups with `SecP384r1MLKEM1024` moved
-/// to the front (PQ-1, `AXIAM__OUTBOUND_TLS__PREFER_STRONGEST_KEX`).
+/// The provider for AXIAM's own **outgoing** connections: [`crypto_provider`]
+/// with `SecP384r1MLKEM1024` behind `X25519`, or, with `prefer_strongest`, at
+/// the front (PQ-1, `AXIAM__OUTBOUND_TLS__PREFER_STRONGEST_KEX`).
 ///
 /// A preference, never a requirement: every group stays offered. The listeners
 /// use [`crypto_provider`] and do not know the setting.
-pub fn outbound_crypto_provider(prefer_strongest: bool) -> CryptoProvider {
-    let mut provider = crypto_provider();
-    if prefer_strongest {
-        // Stable, so the others keep their order.
-        provider
-            .kx_groups
-            .sort_by_key(|group| group.name() != NamedGroup::secp384r1MLKEM1024);
-    }
-    provider
-}
-
-/// The key shares a client AXIAM configures itself sends in its first
-/// `ClientHello`: one for the hybrid group and one for the classical group it
-/// lists first. After a handshake with the same server, only one for the group
-/// that server chose.
 ///
-/// This is what rustls' own `PostQuantumAndClassical` means to do, but in
-/// 0.23.49 `NamedGroup::post_quantum_secure` does not know
-/// `SecP384r1MLKEM1024`. With [`crypto_provider`]'s order it takes that group
-/// for the classical one: 1.6 KB more in every first `ClientHello`, and a
-/// `HelloRetryRequest` from every server without ML-KEM. Only a caller that
-/// builds the `ClientConfig` can set `kx_selector`; clients that build their
-/// own from the process default (reqwest, lettre, lapin) cannot.
-#[derive(Debug)]
-pub struct HybridAndClassicalShares;
-
-impl KeyShareSelector for HybridAndClassicalShares {
-    fn select_key_shares(
-        &self,
-        hint: Option<usize>,
-        supported: &[&'static dyn SupportedKxGroup],
-    ) -> KeyShareSelection {
-        if let Some(hint) = hint {
-            return KeyShareSelection::new().with(hint);
-        }
-        let first = |hybrid: bool| {
-            supported
-                .iter()
-                .position(|group| is_hybrid(group.name()) == hybrid)
-        };
-        [first(true), first(false)]
-            .into_iter()
-            .flatten()
-            .fold(KeyShareSelection::new(), KeyShareSelection::with)
+/// # Why behind `X25519`
+///
+/// A rustls client sends a key share for the first group that
+/// `NamedGroup::post_quantum_secure` knows as post-quantum and one for the
+/// first that it does not, and in 0.23.49 it does not know
+/// `SecP384r1MLKEM1024`. Ahead of `X25519`, that group took the second share:
+/// 1.6 KB more in the first `ClientHello`, and a `HelloRetryRequest` from every
+/// server without ML-KEM. reqwest, lettre and lapin build their own
+/// `ClientConfig`, so the order is the only thing AXIAM can set for them.
+///
+/// The price: a server whose only hybrid group is `SecP384r1MLKEM1024` finds no
+/// share for it. rustls and Go ask for one; OpenSSL 3.5 takes `X25519` if it
+/// has that too.
+pub fn outbound_crypto_provider(prefer_strongest: bool) -> CryptoProvider {
+    use aws_lc_rs::kx_group::*;
+    let kx_groups = if prefer_strongest {
+        vec![
+            SECP384R1MLKEM1024,
+            X25519MLKEM768,
+            SECP256R1MLKEM768,
+            X25519,
+            SECP256R1,
+            SECP384R1,
+        ]
+    } else {
+        vec![
+            X25519MLKEM768,
+            SECP256R1MLKEM768,
+            X25519,
+            SECP384R1MLKEM1024,
+            SECP256R1,
+            SECP384R1,
+        ]
+    };
+    CryptoProvider {
+        kx_groups,
+        ..crypto_provider()
     }
 }
 
@@ -230,7 +225,8 @@ fn is_hybrid(group: NamedGroup) -> bool {
     )
 }
 
-/// Install [`crypto_provider`] as the process-level rustls default.
+/// Install [`outbound_crypto_provider`], with its default order, as the
+/// process-level rustls default.
 ///
 /// The workspace links both `ring` and `aws-lc-rs` into rustls, so rustls will
 /// not choose a default on its own, and any code that asks for one (tonic,
@@ -305,7 +301,14 @@ mod tests {
     fn the_strongest_group_moves_first_only_when_asked_for() {
         assert_eq!(
             names(&outbound_crypto_provider(false)),
-            names(&crypto_provider())
+            vec![
+                NamedGroup::X25519MLKEM768,
+                NamedGroup::secp256r1MLKEM768,
+                NamedGroup::X25519,
+                NamedGroup::secp384r1MLKEM1024,
+                NamedGroup::secp256r1,
+                NamedGroup::secp384r1,
+            ]
         );
         assert_eq!(
             names(&outbound_crypto_provider(true)),
@@ -346,17 +349,16 @@ mod tests {
         }
     }
 
-    /// The groups of the key shares in the first `ClientHello` of a client on
-    /// [`crypto_provider`], and the length of that message.
-    fn first_client_hello(selector: Option<&'static dyn KeyShareSelector>) -> (Vec<u16>, usize) {
-        let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(crypto_provider()))
+    /// The groups of the key shares in the first `ClientHello` of an outgoing
+    /// connection, and the length of that message. rustls chooses the shares, as
+    /// it does for every client AXIAM has.
+    fn first_client_hello(prefer_strongest: bool) -> (Vec<u16>, usize) {
+        let provider = Arc::new(outbound_crypto_provider(prefer_strongest));
+        let config = rustls::ClientConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])
             .unwrap()
             .with_root_certificates(rustls::RootCertStore::empty())
             .with_no_client_auth();
-        if let Some(selector) = selector {
-            config.kx_selector = selector;
-        }
         let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
         let mut client = rustls::ClientConnection::new(Arc::new(config), name).unwrap();
         let mut hello = Vec::new();
@@ -383,30 +385,23 @@ mod tests {
         (shares, hello.len())
     }
 
-    /// PQ-1: the longer list costs a client with the selector nothing but the
-    /// code points, while rustls' own choice sends the wrong second share.
+    /// PQ-1: the default order costs only the code points of the longer list.
     #[test]
-    fn the_first_client_hello_carries_one_hybrid_and_one_classical_share() {
+    fn the_default_client_hello_carries_one_hybrid_and_one_classical_share() {
         let ids = |groups: [NamedGroup; 2]| groups.map(u16::from).to_vec();
-        let (ours, our_len) = first_client_hello(Some(&HybridAndClassicalShares));
-        assert_eq!(ours, ids([NamedGroup::X25519MLKEM768, NamedGroup::X25519]));
-        let (theirs, their_len) = first_client_hello(None);
+        let (shares, len) = first_client_hello(false);
         assert_eq!(
-            theirs,
-            ids([NamedGroup::X25519MLKEM768, NamedGroup::secp384r1MLKEM1024]),
-            "rustls classifies SecP384r1MLKEM1024 now: HybridAndClassicalShares can go"
+            shares,
+            ids([NamedGroup::X25519MLKEM768, NamedGroup::X25519])
         );
-        assert!(our_len < 1_600, "{our_len}");
-        assert!(their_len > our_len + 1_600, "{their_len}");
-    }
+        assert!(len < 1_600, "{len}");
 
-    #[test]
-    fn a_known_server_gets_a_share_for_its_group_only() {
-        let supported = crypto_provider().kx_groups;
+        let (shares, len) = first_client_hello(true);
         assert_eq!(
-            HybridAndClassicalShares.select_key_shares(Some(4), &supported),
-            KeyShareSelection::new().with(4)
+            shares,
+            ids([NamedGroup::secp384r1MLKEM1024, NamedGroup::X25519MLKEM768])
         );
+        assert!((3_000..3_300).contains(&len), "{len}");
     }
 
     fn alg_ids(

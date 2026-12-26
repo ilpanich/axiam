@@ -7,19 +7,31 @@
 //! client is the one that asks Vault for the secrets, long before anything
 //! listens, so a Vault address that points at a bare socket is enough.
 //!
-//! The last two install the preference in this process, as `main` does, and
-//! look at the other clients and at the listeners.
+//! The others look at the clients the binary tests do not reach, at the listeners,
+//! and at what different servers make of the two orders.
 
 use std::io::Read;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::process::{Command, Output, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rustls::NamedGroup;
+use rustls::crypto::aws_lc_rs::{self, kx_group};
+use rustls::crypto::{CryptoProvider, SupportedKxGroup};
+use rustls::{HandshakeKind, NamedGroup};
 
 const PREFER_STRONGEST: &str = "AXIAM__OUTBOUND_TLS__PREFER_STRONGEST_KEX";
 
 const DEFAULT_ORDER: [NamedGroup; 6] = [
+    NamedGroup::X25519MLKEM768,
+    NamedGroup::secp256r1MLKEM768,
+    NamedGroup::X25519,
+    NamedGroup::secp384r1MLKEM1024,
+    NamedGroup::secp256r1,
+    NamedGroup::secp384r1,
+];
+
+const LISTENER_ORDER: [NamedGroup; 6] = [
     NamedGroup::X25519MLKEM768,
     NamedGroup::secp256r1MLKEM768,
     NamedGroup::secp384r1MLKEM1024,
@@ -252,7 +264,7 @@ async fn the_broker_mail_and_datastore_clients_follow_the_setting() {
     }
 }
 
-/// Both listeners keep the default order whatever the process default is.
+/// Both listeners keep their own order whatever the process default is.
 #[test]
 fn the_listeners_do_not_change_with_the_setting() {
     axiam_core::tls::install_outbound_default(true);
@@ -282,6 +294,111 @@ fn the_listeners_do_not_change_with_the_setting() {
             .iter()
             .map(|group| group.name())
             .collect();
-        assert_eq!(groups, DEFAULT_ORDER, "{name}");
+        assert_eq!(groups, LISTENER_ORDER, "{name}");
+    }
+}
+
+/// The group and the kind of the first handshake between an outgoing client and
+/// a rustls server that has only `server_groups`.
+fn handshake(
+    prefer_strongest: bool,
+    server_groups: &[&'static dyn SupportedKxGroup],
+) -> (NamedGroup, HandshakeKind) {
+    let key = rcgen::KeyPair::generate().unwrap();
+    let cert = rcgen::CertificateParams::new(vec!["localhost".to_string()])
+        .unwrap()
+        .self_signed(&key)
+        .unwrap();
+    let server = rustls::ServerConfig::builder_with_provider(Arc::new(CryptoProvider {
+        kx_groups: server_groups.to_vec(),
+        ..aws_lc_rs::default_provider()
+    }))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![cert.der().clone()],
+        rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+    )
+    .unwrap();
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(cert.der().clone()).unwrap();
+    let provider = axiam_core::tls::outbound_crypto_provider(prefer_strongest);
+    let client = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+
+    let mut server = rustls::ServerConnection::new(Arc::new(server)).unwrap();
+    let mut client =
+        rustls::ClientConnection::new(Arc::new(client), "localhost".try_into().unwrap()).unwrap();
+    while client.is_handshaking() || server.is_handshaking() {
+        let mut wire = Vec::new();
+        client.write_tls(&mut wire).unwrap();
+        let mut wire = wire.as_slice();
+        while !wire.is_empty() {
+            server.read_tls(&mut wire).unwrap();
+            server.process_new_packets().unwrap();
+        }
+        let mut wire = Vec::new();
+        server.write_tls(&mut wire).unwrap();
+        let mut wire = wire.as_slice();
+        while !wire.is_empty() {
+            client.read_tls(&mut wire).unwrap();
+            client.process_new_packets().unwrap();
+        }
+    }
+    (
+        client.negotiated_key_exchange_group().unwrap().name(),
+        client.handshake_kind().unwrap(),
+    )
+}
+
+/// PQ-1: with the default order a server without ML-KEM answers the first
+/// `ClientHello`. The extra round trip is left for a server whose only hybrid
+/// group is SecP384r1MLKEM1024, which still gets it when it prefers hybrid
+/// groups as rustls does. (OpenSSL 3.5 takes X25519, which it has a share for.)
+#[test]
+fn by_default_a_server_without_ml_kem_costs_no_extra_round_trip() {
+    for (server_groups, expected) in [
+        (
+            vec![kx_group::X25519],
+            (NamedGroup::X25519, HandshakeKind::Full),
+        ),
+        (
+            vec![kx_group::X25519MLKEM768, kx_group::X25519],
+            (NamedGroup::X25519MLKEM768, HandshakeKind::Full),
+        ),
+        (
+            vec![kx_group::X25519, kx_group::SECP384R1MLKEM1024],
+            (
+                NamedGroup::secp384r1MLKEM1024,
+                HandshakeKind::FullWithHelloRetryRequest,
+            ),
+        ),
+    ] {
+        assert_eq!(handshake(false, &server_groups), expected);
+    }
+}
+
+/// What the opt-in costs: the extra round trip with a server without ML-KEM.
+#[test]
+fn preferring_the_strongest_costs_a_round_trip_without_ml_kem_only() {
+    for (server_groups, expected) in [
+        (
+            vec![kx_group::X25519],
+            (NamedGroup::X25519, HandshakeKind::FullWithHelloRetryRequest),
+        ),
+        (
+            vec![kx_group::X25519MLKEM768, kx_group::X25519],
+            (NamedGroup::X25519MLKEM768, HandshakeKind::Full),
+        ),
+        (
+            vec![kx_group::X25519, kx_group::SECP384R1MLKEM1024],
+            (NamedGroup::secp384r1MLKEM1024, HandshakeKind::Full),
+        ),
+    ] {
+        assert_eq!(handshake(true, &server_groups), expected);
     }
 }

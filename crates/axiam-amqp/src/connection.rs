@@ -113,9 +113,9 @@ fn build_tls_config(config: &AmqpConfig) -> Result<OwnedTLSConfig, AmqpError> {
 /// `connect_timeout_ms` bound in [`AmqpManager::connect`] exists so that shape
 /// of fault is at least reported, whatever causes it next time.
 ///
-/// The provider is `axiam_core::tls::crypto_provider()` — the one both
-/// listeners use, and the one `axiam-server` installs unless
-/// `AXIAM__OUTBOUND_TLS__PREFER_STRONGEST_KEX` changes its order — so the broker link offers
+/// The provider is `axiam_core::tls::outbound_crypto_provider()` with its
+/// default order — the one `axiam-server` installs too, unless
+/// `AXIAM__OUTBOUND_TLS__PREFER_STRONGEST_KEX` changes the order — so the broker link offers
 /// the hybrid `X25519MLKEM768` group first and falls back to X25519 (PQ-KEX).
 /// Idempotent — `false` means someone (usually that `main()`) got there first,
 /// which is the intended outcome and not a problem.

@@ -17,7 +17,7 @@
 //! with "no gRPC connection, you must call connect first".
 //!
 //! `axiam-server`'s `main()` fixes this by installing
-//! `axiam_core::tls::crypto_provider()` as the process default at startup. This test mirrors that install and then drives the
+//! `axiam_core::tls::outbound_crypto_provider()` as the process default at startup. This test mirrors that install and then drives the
 //! previously-panicking path — `rustls::ServerConfig::builder()`, which
 //! resolves the process-default provider — proving it now builds cleanly.
 

@@ -21,7 +21,7 @@ hex = { workspace = true }
 lapin = { workspace = true }
 # A6: not for building a TLS config — lapin does that — but to check the
 # process-level `CryptoProvider` the `amqps://` handshake resolves. The provider
-# itself is `axiam_core::tls::crypto_provider()` (PQ-KEX); see
+# itself is `axiam_core::tls::outbound_crypto_provider()` (PQ-KEX); see
 # `connection::ensure_crypto_provider`.
 rustls = { workspace = true }
 serde = { workspace = true }

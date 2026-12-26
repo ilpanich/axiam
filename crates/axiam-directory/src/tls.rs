@@ -37,13 +37,13 @@
 //! The configuration names its provider explicitly rather than reading the
 //! process default: `axiam_core::tls::outbound_crypto_provider()`, the one every
 //! outgoing AXIAM connection uses (aws-lc-rs, `X25519MLKEM768` offered first
-//! unless the deployment prefers `SecP384r1MLKEM1024`, then the other hybrids,
-//! X25519, P-256, P-384). The workspace links both `ring` and `aws-lc-rs`, so a
+//! unless the deployment prefers `SecP384r1MLKEM1024`). The workspace links both `ring` and `aws-lc-rs`, so a
 //! process that never installed a default (a test binary, an embedder) would
 //! otherwise panic at the first handshake. The hybrid groups are TLS 1.3-only; a
 //! directory that negotiates TLS 1.2 uses a classical group, as before. The
 //! first `ClientHello` carries an X25519 key share beside the hybrid one, so a
-//! directory without ML-KEM answers without another round trip.
+//! directory without ML-KEM answers without another round trip, unless the
+//! deployment prefers `SecP384r1MLKEM1024`.
 
 use std::sync::Arc;
 
@@ -87,12 +87,11 @@ pub fn client_config(
     let provider = Arc::new(axiam_core::tls::outbound_crypto_provider(
         prefer_strongest_kex,
     ));
-    let mut config = ClientConfig::builder_with_provider(provider)
+    let config = ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
         .map_err(|_| TlsSetupError::Protocol)?
         .with_root_certificates(roots)
         .with_no_client_auth();
-    config.kx_selector = &axiam_core::tls::HybridAndClassicalShares;
     Ok(Arc::new(config))
 }
 

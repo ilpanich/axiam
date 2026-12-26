@@ -3581,7 +3581,9 @@ against the pinned upstream image.
   REST and gRPC listeners and the outbound clients (Vault, identity providers,
   the broker, LDAP, SMTP) support the hybrid groups `X25519MLKEM768`,
   `SecP256r1MLKEM768` and `SecP384r1MLKEM1024` on TLS 1.3
-  through rustls' `aws-lc-rs` provider, before X25519, P-256 and P-384. The
+  through rustls' `aws-lc-rs` provider, before X25519, P-256 and P-384 (the
+  outbound clients list `SecP384r1MLKEM1024` behind X25519, so an OpenSSL 3.5
+  peer with no other hybrid group can choose X25519). The
   listeners pick any hybrid group the client lists before a classical one, in the
   client's order among the hybrid ones; AXIAM's clients offer `X25519MLKEM768`
   first, and a client without any falls back to X25519; nothing requires them. Contract §6.2

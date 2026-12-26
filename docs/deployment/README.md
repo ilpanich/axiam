@@ -236,13 +236,20 @@ Two points, stated plainly:
   per transport) is the §6.2 posture table, and each SDK's
   `post_quantum_kex_available()` reports it at run time. AXIAM's outbound clients — Vault and
   identity providers over HTTPS, the broker over AMQPS, LDAP directories, SMTP —
-  offer the same six groups, X25519MLKEM768 first, and fall back to whatever the
-  peer supports; an LDAP directory that negotiates TLS 1.2 is classical, because
-  the hybrid groups exist only in TLS 1.3. The first `ClientHello` of these
-  clients is about 3 KB (LDAP: about 1.5 KB), and a server without ML-KEM costs
-  them one more round trip (not LDAP), until the client remembers which group
-  that server chose. The TLS library sends a key share for SecP384r1MLKEM1024
-  where it should send one for X25519.
+  offer the same six groups in the order X25519MLKEM768, SecP256r1MLKEM768,
+  X25519, SecP384r1MLKEM1024, P-256, P-384, and fall back to whatever the peer
+  supports; an LDAP directory that negotiates TLS 1.2 is classical, because the
+  hybrid groups exist only in TLS 1.3. The first `ClientHello` of these clients
+  carries key shares for X25519MLKEM768 and X25519 and is about 1.5 KB, so a
+  server with X25519MLKEM768, or with X25519 and no post-quantum group, answers
+  it without another round trip.
+  A server whose **only** post-quantum group is SecP384r1MLKEM1024 has no key
+  share to use. A rustls or Go server asks for one, which costs one more round
+  trip, and the connection is post-quantum. An OpenSSL 3.5 server that also has
+  X25519 takes X25519 instead, and the connection is **classical**; to avoid it,
+  put a `/` between the two in that server's group list
+  (`SecP384r1MLKEM1024/X25519`), or let AXIAM offer the larger group first
+  ([Outgoing connections](#outgoing-connections-prefer-the-strongest-key-exchange)).
 - **Post-quantum applies to key exchange only.** Certificates and their
   signatures (including the handshake's `CertificateVerify`), AXIAM's EdDSA
   (Ed25519) access tokens and its X.509 PKI remain classical: no post-quantum
@@ -1407,11 +1414,10 @@ password reset included. See
   SecP256r1MLKEM768 and SecP384r1MLKEM1024. X25519MLKEM768 stays the first
   choice of AXIAM's own clients, and clients without ML-KEM connect as before. A
   client that already listed one of the new groups next to a classical one, and
-  not X25519MLKEM768, now gets the post-quantum group. AXIAM's outgoing HTTPS,
-  AMQPS and SMTP connections send a first `ClientHello` of about 3 KB instead of
-  about 1.5 KB, and need one more round trip with a server that has no ML-KEM.
-  Check a firewall or an old TLS proxy on the way out that drops large or split
-  `ClientHello` messages. See
+  not X25519MLKEM768, now gets the post-quantum group. AXIAM's outgoing
+  connections offer the two groups too, SecP384r1MLKEM1024 behind X25519; their
+  first `ClientHello` keeps its key shares (X25519MLKEM768 and X25519) and its
+  size of about 1.5 KB. See
   [the edge](#the-edge-tls-13-and-post-quantum-key-exchange). New and off by
   default: `AXIAM__OUTBOUND_TLS__PREFER_STRONGEST_KEX`, see
   [Outgoing connections](#outgoing-connections-prefer-the-strongest-key-exchange).
@@ -2664,8 +2670,14 @@ first group still gets another one.
   setting. `axiam-server healthcheck` ignores the setting too, and offers
   classical groups only; it probes the server on the same host. The frontend's
   nginx and your TLS edge have settings of their own.
-- **What it costs.** ML-KEM-1024 keys are larger, and a peer without
-  SecP384r1MLKEM1024 may need one more round trip.
+- **When it matters.** Without it, a server on OpenSSL 3.5 that has
+  SecP384r1MLKEM1024 and X25519, but not X25519MLKEM768, can choose X25519, which
+  is classical ([the edge](#the-edge-tls-13-and-post-quantum-key-exchange)).
+- **What it costs.** The first `ClientHello` grows from about 1.5 KB to about
+  3 KB, because ML-KEM-1024 keys are larger, and carries key shares for the two
+  first groups only. A server without ML-KEM needs one more round trip, until
+  the client remembers which group that server chose. Check a firewall or an old TLS proxy on the way out that drops large or
+  split `ClientHello` messages.
 - **Who reads it.** The server, once at start. A value that is not a boolean, an
   empty one included, **stops the start**. A server that has the setting on says
   so in its log.

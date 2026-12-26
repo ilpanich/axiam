@@ -94,8 +94,9 @@ export interface CaCertificate {
    * authenticated by the TLS layer itself. The signing key is not copied and
    * stays with its custodian.
    *
-   * Takes effect at the next server start: rustls builds its client trust store
-   * once, when the listener is constructed.
+   * Takes effect on the running listeners. Where the operator configured a
+   * client-CA bundle of their own, that bundle decides instead; the response's
+   * `message` says so.
    */
   mtls_trust_anchor?: boolean;
   /**
@@ -537,10 +538,10 @@ export const caCertService = {
    * Read `restart_required` from the response rather than assuming it. This
    * comment used to say it was "always true", which stopped being so once the
    * listener learned to reload its anchor set: `ca_certificates.rs` returns
-   * `false` when the live listener accepted the new set — the ordinary case on
-   * a TLS deployment — and `true` only when there was no listener to reload
-   * into (plaintext, or `client_auth = off`), where the flag is merely stored
-   * and applies at the next start. Surface whichever the server actually said,
+   * `false` when the live listener was reloaded — the ordinary case on a TLS
+   * deployment — and `true` when there was no listener to reload into
+   * (plaintext), where the flag is merely stored and applies at the next start,
+   * or when the reload failed. Surface whichever the server actually said,
    * rather than letting the toggle imply it took effect when it did not.
    */
   setMtlsTrustAnchor: (
@@ -590,7 +591,7 @@ export interface MigrateCustodyResponse {
 export interface MtlsTrustAnchorResponse {
   ca_certificate_id: string;
   mtls_trust_anchor: boolean;
-  /** Always true — see `caCertService.setMtlsTrustAnchor`. */
+  /** See `caCertService.setMtlsTrustAnchor`. */
   restart_required: boolean;
   message: string;
 }

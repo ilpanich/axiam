@@ -1306,6 +1306,10 @@ to (`client-ca-bundle.pem` beside `CERT_PATH`, or `CLIENT_CA_BUNDLE_PATH`):
 whether the path is yours is decided from your configuration before boot
 touches anything, and a file you named is never written — boot logs a warning
 that the flagged CAs are not trusted, and every reload re-reads your file.
+The response to the flag change says so too: its `message` names
+`CLIENT_CA_PATH` as what decides, and `trusted_anchors` counts the CAs in your
+bundle. To stop trusting a CA there, take it out of the bundle; un-flagging it is
+not enough.
 
 Under `CLIENT_AUTH=required`, un-flagging the last CA when the listener reads
 the flagged-CA bundle **fails closed**: the listener keeps requesting a client
@@ -1362,9 +1366,8 @@ Properties worth knowing:
   the listener verifying exactly as it was. The flag is still saved, the
   response says that it could not be applied (`restart_required: true`), and the
   server tries again by itself.
-- **`restart_required` is now usually `false`.** It is `true` only when there
-  was no listener to reload into: a plaintext deployment, or one whose operator
-  set `client_auth = off`. The response also carries `trusted_anchors`, the
+- **`restart_required` is usually `false`.** It is `true` when there was no
+  listener to reload into (a plaintext deployment), or when the reload failed. The response also carries `trusted_anchors`, the
   number of CAs the listener now trusts.
 
 ### Every replica follows

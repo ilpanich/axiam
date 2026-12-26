@@ -1029,3 +1029,145 @@ async fn a_ca_revocation_vault_refuses_still_stands_and_is_audited() {
     );
     vault.verify().await;
 }
+
+// ---------------------------------------------------------------------------
+// H-142: what the flag-CA response says
+// ---------------------------------------------------------------------------
+
+/// A listener that reports what a reload found, and whose bundle it reads.
+struct Listener {
+    outcome: fn() -> axiam_core::error::AxiamResult<Option<usize>>,
+    operator_bundle: bool,
+}
+
+impl axiam_api_rest::TrustAnchorReloader for Listener {
+    fn reload<'a>(
+        &'a self,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = axiam_core::error::AxiamResult<Option<usize>>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move { (self.outcome)() })
+    }
+
+    fn reads_operator_bundle(&self) -> bool {
+        self.operator_bundle
+    }
+}
+
+/// Flag an imported CA and un-flag it again on a server with this listener;
+/// the two answers.
+async fn flag_and_unflag(listener: Listener) -> [serde_json::Value; 2] {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let auth = test_auth_config();
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let listener: Arc<dyn axiam_api_rest::TrustAnchorReloader> = Arc::new(listener);
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(auth.clone()))
+            .app_data(web::Data::new({
+                let mut state = AppState::for_test(db.clone(), auth.clone());
+                state.pki.trust_anchor_reloader = Some(listener);
+                state
+            }))
+            .app_data(web::Data::new(
+                Arc::new(AllowAllAuthzChecker) as Arc<dyn AuthzChecker>
+            ))
+            .configure(|cfg| register_api_v1_routes::<TestDb>(cfg, &RateLimitConfig::default())),
+    )
+    .await;
+    let (_, cert_pem) = external_ca("Device Root");
+    let (status, ca) = post_import(
+        &app,
+        org_id,
+        &token,
+        serde_json::json!({ "public_cert_pem": cert_pem }),
+    )
+    .await;
+    assert_eq!(status, 201, "{ca}");
+
+    let mut answers = Vec::new();
+    for enabled in [true, false] {
+        let req = test::TestRequest::put()
+            .uri(&format!(
+                "/api/v1/organizations/{org_id}/ca-certificates/{}/mtls-trust-anchor",
+                ca["id"].as_str().unwrap()
+            ))
+            .insert_header(("Authorization", format!("Bearer {token}")))
+            .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+            .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+            .set_json(serde_json::json!({ "enabled": enabled }))
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        assert_eq!(resp.status().as_u16(), 200);
+        let body: serde_json::Value = test::read_body_json(resp).await;
+        assert_eq!(body["mtls_trust_anchor"], enabled, "{body}");
+        answers.push(body);
+    }
+    answers.try_into().unwrap()
+}
+
+fn message(answer: &serde_json::Value) -> &str {
+    answer["message"].as_str().unwrap()
+}
+
+/// Under an operator's own `client_ca_path` the reload succeeds and changes
+/// nothing about this CA. The response said the CA was now in the trust store,
+/// or no longer in it.
+#[actix_web::test]
+async fn the_flag_response_does_not_claim_an_effect_under_an_operators_bundle() {
+    for outcome in [
+        (|| Ok(Some(2))) as fn() -> axiam_core::error::AxiamResult<Option<usize>>,
+        || Err(axiam_core::error::AxiamError::Internal("unreadable".into())),
+    ] {
+        let [flagged, unflagged] = flag_and_unflag(Listener {
+            outcome,
+            operator_bundle: true,
+        })
+        .await;
+        for answer in [&flagged, &unflagged] {
+            assert!(
+                message(answer).contains("AXIAM__SERVER__TLS__CLIENT_CA_PATH"),
+                "names what decides instead: {answer}"
+            );
+        }
+        for claim in ["is now in", "will be added", "is trusted"] {
+            assert!(!message(&flagged).contains(claim), "{flagged}");
+        }
+        for claim in ["no longer in", "will be removed", "no longer authenticate"] {
+            assert!(!message(&unflagged).contains(claim), "{unflagged}");
+        }
+    }
+}
+
+/// Where the flagged CAs are what the listener trusts, the response says that
+/// the change holds here and that the other replicas follow.
+#[actix_web::test]
+async fn the_flag_response_says_where_the_change_holds() {
+    let [flagged, unflagged] = flag_and_unflag(Listener {
+        outcome: || Ok(Some(1)),
+        operator_bundle: false,
+    })
+    .await;
+    assert!(message(&flagged).contains("now in"), "{flagged}");
+    assert!(message(&unflagged).contains("no longer in"), "{unflagged}");
+    for answer in [&flagged, &unflagged] {
+        assert_eq!(answer["restart_required"], false);
+        assert!(message(answer).contains("other replicas"), "{answer}");
+    }
+
+    // A reload that failed is tried again; it does not wait for a restart.
+    let [flagged, unflagged] = flag_and_unflag(Listener {
+        outcome: || Err(axiam_core::error::AxiamError::Internal("disk full".into())),
+        operator_bundle: false,
+    })
+    .await;
+    for answer in [&flagged, &unflagged] {
+        assert!(message(answer).contains("could not be applied"), "{answer}");
+        assert!(!message(answer).contains("next starts"), "{answer}");
+    }
+}

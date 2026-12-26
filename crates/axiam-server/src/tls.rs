@@ -355,6 +355,14 @@ pub(crate) fn has_reloadable_verifier() -> bool {
             .any(|source| source.verifier.strong_count() > 0)
 }
 
+/// Whether the REST listener trusts a bundle the operator curated, so that
+/// the flagged CAs do not reach it (H-142).
+pub(crate) fn rest_listener_reads_operator_bundle() -> bool {
+    LIVE_VERIFIER
+        .get()
+        .is_some_and(|live| live.operator_bundle.is_some())
+}
+
 /// Who chose the REST listener's `client_ca_path` (wave-5 review F4(a)).
 ///
 /// Decided from the configuration **before** `mtls_anchors::apply` runs,

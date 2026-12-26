@@ -89,4 +89,11 @@ pub trait TrustAnchorReloader: Send + Sync {
                 + 'a,
         >,
     >;
+
+    /// Whether the HTTPS listener trusts a bundle the operator configured
+    /// (`client_ca_path`) instead of the flagged CAs. A reload then reads that
+    /// bundle again, and a flag has no effect on the listener (H-142).
+    fn reads_operator_bundle(&self) -> bool {
+        false
+    }
 }

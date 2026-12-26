@@ -484,6 +484,10 @@ impl<C: surrealdb::Connection> axiam_api_rest::TrustAnchorReloader for TrustAnch
             outcome
         })
     }
+
+    fn reads_operator_bundle(&self) -> bool {
+        crate::tls::rest_listener_reads_operator_bundle()
+    }
 }
 
 /// What boot installed from `anchors`, for [`TrustAnchorReload::with_installed`].

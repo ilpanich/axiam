@@ -263,12 +263,30 @@ const BINDING_COOKIE: &str = "__Host-axiam_fed_bind";
 const WELL_FORMED: &str = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE";
 
 struct Idp {
-    server: MockServer,
+    /// Read through `server()`; an `Option` only so that `drop` can move it.
+    server: Option<MockServer>,
     keys: TestKeys,
     client_id: &'static str,
 }
 
+// `MockServer::drop` verifies inside `block_on`, which hangs for ever if this
+// task's tokio budget is nearly spent; a new thread has no budget to spend.
+impl Drop for Idp {
+    fn drop(&mut self) {
+        let server = self.server.take();
+        if let Err(unmet) = std::thread::spawn(move || drop(server)).join()
+            && !std::thread::panicking()
+        {
+            std::panic::resume_unwind(unmet);
+        }
+    }
+}
+
 impl Idp {
+    fn server(&self) -> &MockServer {
+        self.server.as_ref().expect("taken only by `drop`")
+    }
+
     async fn start() -> Self {
         let server = MockServer::start().await;
         let keys = TestKeys::generate("mock-idp-kid");
@@ -289,7 +307,7 @@ impl Idp {
             .mount(&server)
             .await;
         Self {
-            server,
+            server: Some(server),
             keys,
             client_id: "mock-idp-client",
         }
@@ -301,7 +319,7 @@ impl Idp {
         let now = now_secs();
         let mut claims = json!({
             "sub": "fed-bind-subject",
-            "iss": self.server.uri(),
+            "iss": self.server().uri(),
             "aud": self.client_id,
             "exp": now + 3600,
             "iat": now,
@@ -322,7 +340,7 @@ impl Idp {
             })))
             .up_to_n_times(expect.max(1))
             .expect(expect)
-            .mount(&self.server)
+            .mount(self.server())
             .await;
     }
 }
@@ -353,7 +371,7 @@ macro_rules! fixture {
             .set_json(json!({
                 "provider": "MockIdP",
                 "protocol": "OidcConnect",
-                "metadata_url": format!("{}/.well-known/openid-configuration", $idp.server.uri()),
+                "metadata_url": format!("{}/.well-known/openid-configuration", $idp.server().uri()),
                 "client_id": $idp.client_id,
                 "client_secret": "mock-idp-secret",
             }))
@@ -549,11 +567,6 @@ async fn a_callback_from_a_browser_that_did_not_start_it_is_refused_before_the_e
     let (status, body) = callback(&app, &other.state, None).await;
     assert_eq!(status, 401, "{body}");
     assert!(body.contains("not started in this browser"), "{body}");
-
-    // Verify here, not only in `MockServer`'s `Drop`. That `Drop` calls
-    // `block_on`, and with this task's tokio budget spent the lock it awaits
-    // wakes through a runtime the `block_on` is holding: the test hangs forever.
-    idp.server.verify().await;
 }
 
 /// A row with no binding — the authenticated account-linking path writes one

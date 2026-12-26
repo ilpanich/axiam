@@ -541,7 +541,7 @@ export const caCertService = {
    * `false` when the live listener was reloaded — the ordinary case on a TLS
    * deployment — and `true` when there was no listener to reload into
    * (plaintext), where the flag is merely stored and applies at the next start,
-   * or when the reload failed. Surface whichever the server actually said,
+   * or when the reload of a listener failed. Surface whichever the server actually said,
    * rather than letting the toggle imply it took effect when it did not.
    */
   setMtlsTrustAnchor: (

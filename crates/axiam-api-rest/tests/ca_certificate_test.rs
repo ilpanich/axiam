@@ -1,6 +1,9 @@
 //! Integration tests for CA certificate management endpoints.
 
 use actix_web::{App, test, web};
+use axiam_api_rest::ListenerAnchors::{
+    self, Flagged, FlaggedNotApplied, Operator, OperatorNotRead,
+};
 use axiam_api_rest::RateLimitConfig;
 use axiam_api_rest::authz::{AllowAllAuthzChecker, AuthzChecker};
 use axiam_api_rest::register_api_v1_routes;
@@ -1035,37 +1038,43 @@ async fn a_ca_revocation_vault_refuses_still_stands_and_is_audited() {
 // ---------------------------------------------------------------------------
 
 /// A listener that reports what a reload found, and whose bundle it reads.
-struct Listener {
-    outcome: fn() -> axiam_core::error::AxiamResult<Option<usize>>,
-    operator_bundle: bool,
-}
+struct Listener(axiam_api_rest::TrustAnchorsReloaded);
 
 impl axiam_api_rest::TrustAnchorReloader for Listener {
     fn reload<'a>(
         &'a self,
     ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<Output = axiam_core::error::AxiamResult<Option<usize>>>
-                + Send
-                + 'a,
-        >,
+        Box<dyn std::future::Future<Output = axiam_api_rest::TrustAnchorsReloaded> + Send + 'a>,
     > {
-        Box::pin(async move { (self.outcome)() })
-    }
-
-    fn reads_operator_bundle(&self) -> bool {
-        self.operator_bundle
+        Box::pin(async move { self.0.clone() })
     }
 }
 
-/// Flag an imported CA and un-flag it again on a server with this listener;
+/// Flag an imported CA and un-flag it again on a server with these listeners;
 /// the two answers.
-async fn flag_and_unflag(listener: Listener) -> [serde_json::Value; 2] {
+async fn flag_and_unflag(
+    https: Option<ListenerAnchors>,
+    grpc: Option<ListenerAnchors>,
+) -> [serde_json::Value; 2] {
+    flag_and_unflag_after(https, grpc, "").await
+}
+
+/// The same after `change` was made to the CA's row.
+async fn flag_and_unflag_after(
+    https: Option<ListenerAnchors>,
+    grpc: Option<ListenerAnchors>,
+    change: &str,
+) -> [serde_json::Value; 2] {
     let (db, org_id, tenant_id) = setup_db().await;
     let user_id = create_admin_user(&db, tenant_id).await;
     let auth = test_auth_config();
     let token = mint_token(&auth, user_id, tenant_id, org_id);
-    let listener: Arc<dyn axiam_api_rest::TrustAnchorReloader> = Arc::new(listener);
+    let listener: Arc<dyn axiam_api_rest::TrustAnchorReloader> =
+        Arc::new(Listener(axiam_api_rest::TrustAnchorsReloaded {
+            https,
+            grpc,
+            unusable: Vec::new(),
+        }));
     let app = test::init_service(
         App::new()
             .app_data(web::Data::new(auth.clone()))
@@ -1089,6 +1098,11 @@ async fn flag_and_unflag(listener: Listener) -> [serde_json::Value; 2] {
     )
     .await;
     assert_eq!(status, 201, "{ca}");
+
+    if !change.is_empty() {
+        let change = format!("UPDATE ca_certificate SET {change}");
+        db.query(change).await.unwrap().check().unwrap();
+    }
 
     let mut answers = Vec::new();
     for enabled in [true, false] {
@@ -1120,15 +1134,8 @@ fn message(answer: &serde_json::Value) -> &str {
 /// or no longer in it.
 #[actix_web::test]
 async fn the_flag_response_does_not_claim_an_effect_under_an_operators_bundle() {
-    for outcome in [
-        (|| Ok(Some(2))) as fn() -> axiam_core::error::AxiamResult<Option<usize>>,
-        || Err(axiam_core::error::AxiamError::Internal("unreadable".into())),
-    ] {
-        let [flagged, unflagged] = flag_and_unflag(Listener {
-            outcome,
-            operator_bundle: true,
-        })
-        .await;
+    for https in [Operator(2), OperatorNotRead] {
+        let [flagged, unflagged] = flag_and_unflag(Some(https), None).await;
         for answer in [&flagged, &unflagged] {
             assert!(
                 message(answer).contains("AXIAM__SERVER__TLS__CLIENT_CA_PATH"),
@@ -1148,26 +1155,82 @@ async fn the_flag_response_does_not_claim_an_effect_under_an_operators_bundle() 
 /// the change holds here and that the other replicas follow.
 #[actix_web::test]
 async fn the_flag_response_says_where_the_change_holds() {
-    let [flagged, unflagged] = flag_and_unflag(Listener {
-        outcome: || Ok(Some(1)),
-        operator_bundle: false,
-    })
-    .await;
-    assert!(message(&flagged).contains("now in"), "{flagged}");
-    assert!(message(&unflagged).contains("no longer in"), "{unflagged}");
-    for answer in [&flagged, &unflagged] {
-        assert_eq!(answer["restart_required"], false);
-        assert!(message(answer).contains("other replicas"), "{answer}");
+    for grpc in [None, Some(Flagged(1))] {
+        let [flagged, unflagged] = flag_and_unflag(Some(Flagged(1)), grpc).await;
+        assert!(message(&flagged).contains("now in"), "{flagged}");
+        assert!(message(&unflagged).contains("no longer in"), "{unflagged}");
+        for answer in [&flagged, &unflagged] {
+            assert_eq!(answer["restart_required"], false);
+            assert_eq!(answer["trusted_anchors"], 1);
+            assert!(message(answer).contains("other replicas"), "{answer}");
+            assert_eq!(message(answer).contains("gRPC"), grpc.is_some(), "{answer}");
+        }
     }
 
     // A reload that failed is tried again; it does not wait for a restart.
-    let [flagged, unflagged] = flag_and_unflag(Listener {
-        outcome: || Err(axiam_core::error::AxiamError::Internal("disk full".into())),
-        operator_bundle: false,
-    })
-    .await;
+    let [flagged, unflagged] = flag_and_unflag(Some(FlaggedNotApplied), None).await;
     for answer in [&flagged, &unflagged] {
         assert!(message(answer).contains("could not be applied"), "{answer}");
         assert!(!message(answer).contains("next starts"), "{answer}");
+        assert_eq!(answer["restart_required"], true);
+    }
+}
+
+/// S4-AB6: the HTTPS listener follows the change and the gRPC listener does
+/// not. The response spoke for both.
+#[actix_web::test]
+async fn the_flag_response_names_a_grpc_listener_that_kept_its_set() {
+    let [flagged, unflagged] = flag_and_unflag(Some(Flagged(1)), Some(FlaggedNotApplied)).await;
+    for answer in [&flagged, &unflagged] {
+        let behind = "could not be applied to the running gRPC listener, which still trusts";
+        assert!(message(answer).contains(behind), "{answer}");
+        assert!(message(answer).contains("server's HTTPS listener"));
+        assert_eq!(answer["restart_required"], true);
+        assert_eq!(answer["trusted_anchors"], 1);
+    }
+}
+
+/// S4-AB6: one listener reads the operator's bundle and the other follows the
+/// flagged CAs. The response spoke of the HTTPS listener only.
+#[actix_web::test]
+async fn the_flag_response_tells_the_two_listeners_apart() {
+    let [flagged, unflagged] = flag_and_unflag(Some(Operator(4)), Some(Flagged(1))).await;
+    assert!(message(&flagged).contains("trust store of this server's gRPC listener"));
+    assert!(message(&unflagged).contains("no longer in the mTLS client trust store of this"));
+    for answer in [&flagged, &unflagged] {
+        assert!(message(answer).contains("HTTPS listener trusts: it reads"));
+        assert!(message(answer).contains("AXIAM__SERVER__TLS__CLIENT_CA_PATH"));
+        assert_eq!(answer["trusted_anchors"], 4);
+        assert_eq!(answer["restart_required"], false);
+    }
+    let [flagged, _] = flag_and_unflag(Some(Flagged(1)), Some(Operator(4))).await;
+    assert!(message(&flagged).contains("AXIAM__GRPC_TLS_CLIENT_CA_PATH"));
+}
+
+/// S4-AB6: a server without a listener that verifies clients, whatever became
+/// of the read, does not speak of one that keeps its CAs.
+#[actix_web::test]
+async fn the_flag_response_without_a_listener_does_not_speak_of_one() {
+    let [flagged, unflagged] = flag_and_unflag(None, None).await;
+    for answer in [&flagged, &unflagged] {
+        assert_eq!(answer["restart_required"], true);
+        assert!(answer.get("trusted_anchors").is_none());
+        assert!(!message(answer).contains("running"), "{answer}");
+    }
+    assert!(message(&flagged).contains("next starts"), "{flagged}");
+}
+
+/// S4-AB6: a CA that is revoked or has expired can be flagged, and is trusted
+/// by nothing. The response said that it was.
+#[actix_web::test]
+async fn the_flag_response_for_a_ca_out_of_force_does_not_claim_trust() {
+    for (change, reason) in [
+        ("status = 'Revoked'", "is revoked"),
+        ("not_after = time::now() - 1d", "has expired"),
+    ] {
+        let [flagged, _] = flag_and_unflag_after(Some(Flagged(0)), Some(Flagged(0)), change).await;
+        assert!(message(&flagged).contains(reason), "{flagged}");
+        assert!(message(&flagged).contains("is not in the mTLS client trust store"));
+        assert!(!message(&flagged).contains("now in"), "{flagged}");
     }
 }

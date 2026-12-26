@@ -82,6 +82,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axiam_api_rest::TrustAnchorsReloaded;
 use axiam_api_rest::config::{ClientAuth, TlsConfig};
 use axiam_core::error::{AxiamError, AxiamResult};
 use chrono::{DateTime, Utc};
@@ -621,6 +622,16 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
         }
     }
 
+    /// The flagged CAs the last read could not use.
+    fn skipped_ids(&self) -> Vec<String> {
+        self.skipped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|ca| ca.id.clone())
+            .collect()
+    }
+
     /// Tell the other replicas after each change made on this one.
     pub fn with_announcer(mut self, announcer: Arc<dyn TrustAnchorAnnouncer>) -> Self {
         self.announcer = Some(announcer);
@@ -803,22 +814,23 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
 }
 
 impl<C: surrealdb::Connection> axiam_api_rest::TrustAnchorReloader for TrustAnchorReload<C> {
-    fn reload<'a>(
-        &'a self,
-    ) -> Pin<Box<dyn Future<Output = AxiamResult<Option<usize>>> + Send + 'a>> {
+    fn reload<'a>(&'a self) -> Pin<Box<dyn Future<Output = TrustAnchorsReloaded> + Send + 'a>> {
         Box::pin(async move {
-            let outcome = self.bring_in_step(false).await.and_then(|reloaded| {
-                reloaded.unwrap_or_default().applied().map_err(|e| {
-                    AxiamError::Internal(format!(
-                        "failed to install the trust anchors on the listener: {e}"
-                    ))
-                })
-            });
-            if outcome.is_err() {
-                // The row is written; do not leave this replica behind it
-                // until somebody changes a flag again.
-                self.wake.notify_one();
-            }
+            let mut outcome = match self.bring_in_step(false).await {
+                Ok(reloaded) => reloaded.unwrap_or_default().outcome(),
+                Err(error) => {
+                    tracing::error!(
+                        %error,
+                        "the flagged mTLS trust anchors could not be read; every listener keeps \
+                         what it has, and the read is tried again"
+                    );
+                    // The row is written; do not leave this replica behind it
+                    // until somebody changes a flag again.
+                    self.wake.notify_one();
+                    crate::tls::ListenersReloaded::none(self.bundle_path.as_deref()).outcome()
+                }
+            };
+            outcome.unusable = self.skipped_ids();
             // The others are told whatever happened here: the change is in the
             // database. In the background, so a broker that does not answer
             // does not hold the administrator's request.
@@ -835,10 +847,6 @@ impl<C: surrealdb::Connection> axiam_api_rest::TrustAnchorReloader for TrustAnch
             }
             outcome
         })
-    }
-
-    fn reads_operator_bundle(&self) -> bool {
-        crate::tls::rest_listener_reads_operator_bundle()
     }
 }
 

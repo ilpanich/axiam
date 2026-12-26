@@ -12,6 +12,7 @@ mod mtls_fingerprint;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use axiam_api_rest::ListenerAnchors::{Flagged, FlaggedNotApplied, OperatorNotRead};
 use axiam_api_rest::TrustAnchorReloader as _;
 use axiam_api_rest::config::{ClientAuth, TlsConfig};
 use axiam_core::ca_keys::CaKeyCustody;
@@ -181,14 +182,14 @@ async fn a_ca_that_cannot_be_used_holds_back_no_other() {
     let (good, removed) = (TestCa::new("Good"), TestCa::new("Removed"));
     cas.flag(&good).await;
     let removed_id = cas.flag(&removed).await;
-    reload.reload().await.expect("reload");
+    assert!(reload.reload().await.complete(), "reload");
     assert_eq!((on.trust(&good), on.trust(&removed)), (BOTH, BOTH));
 
     let mixed = TestCa::new("Followed by a broken block");
     cas.flag_text(&mixed, format!("{}{BROKEN_BLOCK}", mixed.pem))
         .await;
     let absent = TestCa::new("Not in its own text");
-    cas.flag_text(&absent, BROKEN_BLOCK.into()).await;
+    let absent_id = cas.flag_text(&absent, BROKEN_BLOCK.into()).await;
     let undecodable = cas.flag(&TestCa::new("Undecodable")).await;
     cas.db
         .query(
@@ -201,7 +202,13 @@ async fn a_ca_that_cannot_be_used_holds_back_no_other() {
         .check()
         .unwrap();
     cas.repo.revoke(cas.org, removed_id).await.unwrap();
-    reload.reload().await.expect("the other CAs are installed");
+    let reloaded = reload.reload().await;
+    assert!(reloaded.complete(), "the other CAs are installed");
+    let mut unusable = reloaded.unusable;
+    unusable.sort();
+    let mut expected = [absent_id, undecodable].map(|id| id.to_string());
+    expected.sort();
+    assert_eq!(unusable, expected, "the administrator is told");
     assert_eq!(on.trust(&removed), NEITHER, "revoked");
     assert_eq!(on.trust(&good), BOTH);
     assert_eq!(on.trust(&mixed), BOTH, "its recorded certificate is usable");
@@ -216,7 +223,7 @@ async fn only_the_certificate_a_ca_is_recorded_as_is_trusted() {
     let (recorded, hidden) = (TestCa::new("Recorded"), TestCa::new("Hidden"));
     cas.flag_text(&recorded, format!("{}{}", recorded.pem, hidden.pem))
         .await;
-    cas.reloader(&on.bundle).reload().await.expect("reload");
+    assert!(cas.reloader(&on.bundle).reload().await.complete(), "reload");
     assert_eq!(on.trust(&recorded), BOTH);
     assert_eq!(on.trust(&hidden), NEITHER);
     assert!(
@@ -240,7 +247,7 @@ async fn a_bundle_that_cannot_be_written_does_not_keep_a_removed_ca_trusted() {
     let (kept, removed) = (TestCa::new("Kept"), TestCa::new("Removed"));
     cas.flag(&kept).await;
     let removed_id = cas.flag(&removed).await;
-    cas.reloader(&on.bundle).reload().await.expect("reload");
+    assert!(cas.reloader(&on.bundle).reload().await.complete(), "reload");
     assert_eq!(on.trust(&removed), BOTH);
 
     // The directory's name is now that of a file.
@@ -254,7 +261,7 @@ async fn a_bundle_that_cannot_be_written_does_not_keep_a_removed_ca_trusted() {
     std::fs::remove_file(dir).unwrap();
     std::fs::rename(&away, dir).unwrap();
     assert_eq!(trusted, (NEITHER, BOTH), "un-flagged");
-    assert!(changed.is_ok(), "the listeners follow: {changed:?}");
+    assert!(changed.complete(), "the listeners follow: {changed:?}");
 
     // Once the volume is back the bundle follows as well.
     let reload = cas.reloader(&on.bundle);
@@ -278,7 +285,7 @@ async fn the_last_ca_leaves_the_grpc_listener_too() {
     let reload = cas.reloader(&on.bundle);
     let last = TestCa::new("The last one");
     let id = cas.flag(&last).await;
-    reload.reload().await.expect("reload");
+    assert!(reload.reload().await.complete(), "reload");
     assert_eq!(on.trust(&last), BOTH);
     let known = client(
         &on.server_ca.pem,
@@ -287,7 +294,7 @@ async fn the_last_ca_leaves_the_grpc_listener_too() {
     assert!(connect(&on.grpc, &known).is_ok());
 
     cas.set_flag(id, false).await;
-    reload.reload().await.expect("reload");
+    assert!(reload.reload().await.complete(), "reload");
     assert_eq!(on.trust(&last), NEITHER);
     assert!(
         connect(&on.grpc, &known).is_err(),
@@ -295,7 +302,7 @@ async fn the_last_ca_leaves_the_grpc_listener_too() {
     );
 
     cas.set_flag(id, true).await;
-    reload.reload().await.expect("reload");
+    assert!(reload.reload().await.complete(), "reload");
     assert_eq!(on.trust(&last), BOTH);
 }
 
@@ -311,4 +318,42 @@ async fn a_reload_with_nothing_flagged_keeps_an_operators_file() {
     let path = dir.write("client-ca-bundle.pem", &own);
     let _ = cas.reloader(&path).reload().await;
     assert_eq!(std::fs::read_to_string(&path).unwrap(), own);
+}
+
+// ---------------------------------------------------------------------------
+// S4-AB6: what the administrator is told
+// ---------------------------------------------------------------------------
+
+/// The answer is given listener by listener, also when the read fails.
+#[tokio::test]
+async fn a_reload_answers_for_each_listener() {
+    let on = listeners().await;
+    let cas = Cas::new().await;
+    cas.flag(&TestCa::new("Flagged")).await;
+    let done = cas.reloader(&on.bundle).reload().await;
+    assert_eq!(
+        (done.https, done.grpc),
+        (Some(Flagged(1)), Some(Flagged(1)))
+    );
+
+    // The gRPC listener's bundle is one of the operator's when the server
+    // writes its own elsewhere.
+    let elsewhere = ScratchDir::new().write("client-ca-bundle.pem", "");
+    std::fs::write(&on.bundle, "").unwrap();
+    let reload = cas.reloader(&elsewhere).reload().await;
+    assert_eq!(
+        (reload.https, reload.grpc),
+        (Some(Flagged(1)), Some(OperatorNotRead))
+    );
+    assert!(!reload.complete());
+
+    cas.db
+        .query("DEFINE FIELD outage ON ca_certificate COMPUTED { THROW 'away' }")
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    let away = cas.reloader(&on.bundle).reload().await;
+    let kept = Some(FlaggedNotApplied);
+    assert_eq!((away.https, away.grpc), (kept, kept));
 }

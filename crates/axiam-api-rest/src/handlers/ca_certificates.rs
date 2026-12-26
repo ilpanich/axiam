@@ -608,13 +608,12 @@ pub(crate) async fn reload_anchors_if_changed<C: Connection + Clone>(
     if matches!((&before, &after), (Some(b), Some(a)) if b == a) {
         return;
     }
-    if let Err(error) = reloader.reload().await {
+    if !reloader.reload().await.complete() {
         tracing::error!(
             organization_id = %org_id,
-            %error,
             context,
-            "the mTLS trust store could not be reloaded; the listener keeps a revoked or \
-             deleted anchor until the reload, which is tried again, succeeds"
+            "the mTLS trust store could not be reloaded on every listener; one keeps a revoked \
+             or deleted anchor until the reload, which is tried again, succeeds"
         );
     }
 }
@@ -728,14 +727,15 @@ pub struct MtlsTrustAnchorResponse {
     pub mtls_trust_anchor: bool,
     /// Whether the change still needs a restart to take effect.
     ///
-    /// `false` when the live listener was reloaded — the ordinary case on a
+    /// `false` when the live listeners were reloaded — the ordinary case on a
     /// TLS deployment. `true` when there was no listener to reload into
     /// (plaintext), where the flag is stored and applies at the next start, or
-    /// when the reload failed, which the server tries again by itself.
+    /// when the reload of a listener, HTTPS or gRPC, failed, which the server
+    /// tries again by itself.
     pub restart_required: bool,
-    /// How many CAs the listener now trusts for client authentication, when it
-    /// was reloaded: those of the operator's own bundle where it reads one.
-    /// `None` when nothing was reloaded.
+    /// How many CAs the HTTPS listener (without one, the gRPC listener) now
+    /// trusts for client authentication, when it was reloaded: those of the
+    /// operator's own bundle where it reads one. `None` when it was not.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trusted_anchors: Option<usize>,
     /// A sentence an operator can act on, rather than a bare boolean.
@@ -754,13 +754,16 @@ pub struct MtlsTrustAnchorResponse {
 ///
 /// Where the operator configured `CLIENT_CA_PATH`, the flag is stored and the
 /// listener reads that bundle again: a CA is trusted there if the bundle holds
-/// it, flagged or not. `message` says so.
+/// it, flagged or not. A CA that is revoked or has expired can be flagged, and
+/// is trusted by no listener. `message` says so, and names each listener, HTTPS
+/// and gRPC, that a change did not reach.
 ///
 /// With `CLIENT_AUTH=required`, un-flagging the last CA leaves the listener
-/// refusing every client, and the server does not start again until a CA is
-/// flagged or `CLIENT_AUTH` is changed.
+/// refusing every client. For the HTTPS listener, the server then does not start
+/// again until a CA is flagged or `CLIENT_AUTH` is changed; for the gRPC
+/// listener it does.
 ///
-/// The change applies to the **running listener**. rustls consults its client
+/// The change applies to the **running listeners**. rustls consults its client
 /// certificate verifier per handshake rather than only at construction, so a
 /// verifier that delegates to a swappable anchor set can be updated in place;
 /// see `axiam_server::tls::ReloadableClientCertVerifier`. Connections already
@@ -770,7 +773,7 @@ pub struct MtlsTrustAnchorResponse {
 /// again, and does so by itself every minute (`AXIAM__SERVER__TLS__TRUST_ANCHOR_RELOAD_INTERVAL_SECS`).
 ///
 /// `restart_required` is therefore `false` on a TLS deployment, and `true` only
-/// when there is no listener to reload into or the reload failed.
+/// when there is no listener to reload into or the reload of one failed.
 #[utoipa::path(
     put,
     path = "/api/v1/organizations/{org_id}/ca-certificates/{id}/mtls-trust-anchor",
@@ -781,9 +784,9 @@ pub struct MtlsTrustAnchorResponse {
         ("id" = Uuid, Path, description = "CA certificate ID"),
     ),
     responses(
-        (status = 200, description = "Flag updated. `message` says what that changed: \
-            nothing on a listener whose trust bundle the operator configured \
-            (`AXIAM__SERVER__TLS__CLIENT_CA_PATH`)",
+        (status = 200, description = "Flag updated. `message` says what that changed on the \
+            HTTPS and the gRPC listener: nothing on one whose trust bundle the operator \
+            configured, nor for a CA that is revoked or has expired",
          body = MtlsTrustAnchorResponse),
         (status = 403, description = "Different organization"),
         (status = 404, description = "CA certificate not found"),
@@ -832,88 +835,17 @@ pub async fn set_mtls_trust_anchor<C: Connection + Clone>(
     // so a reload failure must not roll it back. What it must do is *say so*,
     // rather than reporting success for a change that did not take effect —
     // that is the difference between "restart to apply" and "applied".
-    let reload = match state.pki.trust_anchor_reloader.as_ref() {
+    let reloaded = match state.pki.trust_anchor_reloader.as_ref() {
         Some(reloader) => reloader.reload().await,
-        None => Ok(None),
+        None => crate::TrustAnchorsReloaded::default(),
     };
-
-    enum Applied {
-        Now,
-        NoListener,
-        Failed,
-    }
-    let (restart_required, trusted_anchors, outcome) = match reload {
-        Ok(Some(count)) => (false, Some(count), Applied::Now),
-        Ok(None) => (true, None, Applied::NoListener),
-        Err(e) => {
-            // The anchor set on the listener is unchanged — the replacement is
-            // built completely before anything is swapped — so the deployment
-            // is still verifying clients exactly as it was a moment ago.
-            tracing::error!(
-                ca_certificate_id = %updated.id,
-                error = %e,
-                "trust anchor flag saved but the live reload failed; the listener \
-                 is unchanged and the reload is tried again"
-            );
-            (true, None, Applied::Failed)
-        }
-    };
-
-    let operator_bundle = state
-        .pki
-        .trust_anchor_reloader
-        .as_ref()
-        .is_some_and(|reloader| reloader.reads_operator_bundle());
-    let trusted = trusted_anchors.unwrap_or_default();
-    let message = match (updated.mtls_trust_anchor, outcome) {
-        // H-142: the flag decides nothing for a listener that reads the
-        // operator's own bundle, whether or not the re-read succeeded.
-        (true, _) if operator_bundle => {
-            "The flag is saved, but it does not change what this server's HTTPS listener \
-             trusts: the listener reads the bundle configured in \
-             AXIAM__SERVER__TLS__CLIENT_CA_PATH. Certificates this CA issued are \
-             accepted there only if that bundle holds the CA."
-                .to_string()
-        }
-        (false, _) if operator_bundle => {
-            "The flag is removed, but it does not change what this server's HTTPS \
-             listener trusts: the listener reads the bundle configured in \
-             AXIAM__SERVER__TLS__CLIENT_CA_PATH. If that bundle holds this CA, \
-             certificates it issued are still accepted until you take it out of the \
-             bundle and change a flag or restart."
-                .to_string()
-        }
-        (true, Applied::Now) => format!(
-            "This CA is now in the mTLS client trust store. Clients presenting a \
-             certificate it issued are verified by TLS itself, on connections \
-             opened from now on; other replicas follow shortly. {trusted} CA(s) are \
-             trusted."
-        ),
-        (false, Applied::Now) => format!(
-            "This CA is no longer in the mTLS client trust store. Certificates it \
-             issued no longer authenticate a client on connections opened from \
-             now on; other replicas follow shortly, and established connections keep \
-             the verifier they handshook with. {trusted} CA(s) remain trusted."
-        ),
-        (_, Applied::Failed) => "The change is saved, but it could not be applied to the running \
-             listener, which keeps the CAs it trusted before. The server tries again by \
-             itself; its log says why it failed."
-            .to_string(),
-        (true, Applied::NoListener) => "This CA will be added to the mTLS client trust store when \
-             the server next starts with a listener that verifies clients. Clients \
-             presenting a certificate it issued will then be verified by TLS itself."
-            .to_string(),
-        (false, Applied::NoListener) => "This CA will be removed from the mTLS client trust store \
-             when the server next starts. Certificates it issued will no longer \
-             authenticate a client."
-            .to_string(),
-    };
+    let message = reloaded.message(&updated, chrono::Utc::now());
 
     Ok(HttpResponse::Ok().json(MtlsTrustAnchorResponse {
         ca_certificate_id: updated.id,
         mtls_trust_anchor: updated.mtls_trust_anchor,
-        restart_required,
-        trusted_anchors,
+        restart_required: reloaded.restart_required(),
+        trusted_anchors: reloaded.trusted_anchors(),
         message,
     }))
 }

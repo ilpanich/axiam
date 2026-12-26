@@ -714,13 +714,13 @@ impl RouteFixture {
     /// test needs is flagged.
     async fn listen(&self) -> RouteListener {
         let bundle = self.dir.join("client-ca-bundle.pem");
-        TrustAnchorReload::new(
+        let reloaded = TrustAnchorReload::new(
             SurrealCaCertificateRepository::new(self.db.clone()),
             Some(bundle.clone()),
         )
         .reload()
-        .await
-        .expect("write and install the anchor bundle");
+        .await;
+        assert!(reloaded.complete(), "write and install the anchor bundle");
 
         let server_ca = ExternalCa::new("Route Listener CA");
         let (server_leaf, server_key) = server_ca.sign(

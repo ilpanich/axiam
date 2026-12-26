@@ -24,7 +24,7 @@ mod mtls_fingerprint;
 
 use std::path::PathBuf;
 
-use axiam_api_rest::TrustAnchorReloader as _;
+use axiam_api_rest::{TrustAnchorReloader as _, TrustAnchorsReloaded};
 use axiam_core::ca_keys::CaKeyCustody;
 use axiam_core::models::certificate::{KeyAlgorithm, StoreCaCertificate};
 use axiam_core::repository::CaCertificateRepository as _;
@@ -124,7 +124,7 @@ async fn reload_writes_the_bundle_from_the_database() {
 
     // `None` = no listener in this process, so there was nothing to install
     // into. The write still happened, which is the assertion that matters.
-    assert_eq!(reloader.reload().await.expect("reload must succeed"), None);
+    assert_eq!(reloader.reload().await, TrustAnchorsReloaded::default());
     assert_eq!(
         std::fs::read_to_string(&path).unwrap(),
         format!("{BUNDLE_MARKER}{anchor_a}")
@@ -153,14 +153,14 @@ async fn reload_rebuilds_the_whole_set_rather_than_appending() {
         Some(path.clone()),
     );
 
-    reloader.reload().await.expect("first reload");
+    assert!(reloader.reload().await.complete(), "first reload");
     assert_eq!(
         std::fs::read_to_string(&path).unwrap(),
         format!("{BUNDLE_MARKER}{anchor_a}")
     );
 
     store_ca(&repo, org, &anchor_b, true).await;
-    reloader.reload().await.expect("second reload");
+    assert!(reloader.reload().await.complete(), "second reload");
 
     let written = std::fs::read_to_string(&path).unwrap();
     assert!(written.contains(&anchor_a), "got {written:?}");
@@ -189,13 +189,13 @@ async fn reload_after_the_last_anchor_is_unflagged_empties_the_bundle() {
         Some(path.clone()),
     );
 
-    reloader.reload().await.expect("first reload");
+    assert!(reloader.reload().await.complete(), "first reload");
     assert!(!std::fs::read_to_string(&path).unwrap().is_empty());
 
     repo.set_mtls_trust_anchor(org, id, false)
         .await
         .expect("unflag");
-    reloader.reload().await.expect("second reload");
+    assert!(reloader.reload().await.complete(), "second reload");
     assert_eq!(
         std::fs::read_to_string(&path).unwrap(),
         BUNDLE_MARKER,
@@ -217,7 +217,7 @@ async fn an_unflagged_ca_is_not_written_to_the_bundle() {
     let dir = ScratchDir::new();
     let path = dir.join("client-ca.pem");
     let reloader = TrustAnchorReload::new(repo, Some(path.clone()));
-    reloader.reload().await.expect("reload must succeed");
+    assert!(reloader.reload().await.complete(), "reload must succeed");
 
     let written = std::fs::read_to_string(&path).unwrap();
     assert_eq!(
@@ -241,7 +241,7 @@ async fn reload_without_a_bundle_path_writes_nothing_and_still_succeeds() {
     store_ca(&repo, Uuid::new_v4(), &anchor_a, true).await;
 
     let reloader = TrustAnchorReload::new(repo, None);
-    assert_eq!(reloader.reload().await.expect("reload must succeed"), None);
+    assert_eq!(reloader.reload().await, TrustAnchorsReloaded::default());
 }
 
 /// Anchors cross organization boundaries by design.
@@ -262,7 +262,7 @@ async fn the_bundle_spans_organizations() {
     let dir = ScratchDir::new();
     let path = dir.join("client-ca.pem");
     let reloader = TrustAnchorReload::new(repo, Some(path.clone()));
-    reloader.reload().await.expect("reload must succeed");
+    assert!(reloader.reload().await.complete(), "reload must succeed");
 
     let written = std::fs::read_to_string(&path).unwrap();
     assert!(written.contains(&org_one), "got {written:?}");

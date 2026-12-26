@@ -1434,8 +1434,12 @@ Properties worth knowing:
   response says that it could not be applied (`restart_required: true`), and the
   server tries again by itself.
 - **`restart_required` is usually `false`.** It is `true` when there was no
-  listener to reload into (a plaintext deployment), or when the reload failed. The response also carries `trusted_anchors`, the
-  number of CAs the listener now trusts.
+  listener to reload into (a plaintext deployment), or when the reload of one of
+  the listeners failed. The response also carries `trusted_anchors`, the number of
+  CAs the HTTPS listener now trusts (without one, the gRPC listener), and a
+  `message` that names the listeners the change reached and those it did not. A CA
+  that is revoked or has expired can be flagged; the message then says that it is
+  not trusted.
 
 ### Every replica follows
 
@@ -1490,9 +1494,10 @@ curl -X PUT \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"enabled":true}'
 # → {"restart_required":false, "trusted_anchors":1,
-#    "message":"This CA is now in the mTLS client trust store. Clients
-#    presenting a certificate it issued are verified by TLS itself, on
-#    connections opened from now on. 1 CA(s) are trusted."}
+#    "message":"This CA is now in the mTLS client trust store of this
+#    server's HTTPS listener. Clients presenting a certificate it issued are
+#    verified by TLS itself, on connections opened from now on; other replicas
+#    follow shortly. 1 CA(s) are trusted."}
 
 # 3. Give the bundle a place the server can write to. It defaults to the
 #    directory of CERT_PATH, which is often a read-only mount; the Kubernetes

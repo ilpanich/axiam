@@ -27,6 +27,7 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 
 use axiam_api_rest::config::{ClientAuth, TlsConfig};
+use axiam_api_rest::{ListenerAnchors, TrustAnchorsReloaded};
 use axiam_core::models::certificate::CertTrust;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -615,6 +616,35 @@ impl ListenersReloaded {
         !self.left_behind
     }
 
+    /// What an administrator is told.
+    pub(crate) fn outcome(&self) -> TrustAnchorsReloaded {
+        let of = |reload: &ListenerReload, follows| match reload {
+            ListenerReload::Flagged(count) => ListenerAnchors::Flagged(*count),
+            ListenerReload::Operator(count) => ListenerAnchors::Operator(*count),
+            ListenerReload::Failed(_) if follows => ListenerAnchors::FlaggedNotApplied,
+            ListenerReload::Failed(_) => ListenerAnchors::OperatorNotRead,
+        };
+        let rest_follows = !rest_listener_reads_operator_bundle();
+        TrustAnchorsReloaded {
+            https: self.rest.as_ref().map(|rest| of(rest, rest_follows)),
+            grpc: self.grpc.as_ref().map(|grpc| of(grpc, self.grpc_follows)),
+            unusable: Vec::new(),
+        }
+    }
+
+    /// No listener was reloaded: the flagged CAs could not be read.
+    pub(crate) fn none(managed: Option<&std::path::Path>) -> Self {
+        let kept = || ListenerReload::Failed("the flagged CAs could not be read".to_owned());
+        let mut grpc = grpc_sources();
+        grpc.retain(|source| source.verifier.strong_count() > 0);
+        Self {
+            rest: LIVE_VERIFIER.get().map(|_| kept()),
+            grpc_follows: grpc.iter().any(|source| source.follows(managed)),
+            grpc: grpc.first().map(|_| kept()),
+            left_behind: true,
+        }
+    }
+
     /// Install what was read of an operator's bundle, and note how it went.
     pub(crate) fn add_operator(
         &mut self,
@@ -633,6 +663,13 @@ impl ListenersReloaded {
     }
 
     fn note_rest(&mut self, reloaded: io::Result<ListenerReload>) {
+        if let Err(e) = &reloaded {
+            tracing::error!(
+                error = %e,
+                "the HTTPS listener's client trust anchors were NOT reloaded; it keeps its \
+                 previous set"
+            );
+        }
         self.left_behind |= reloaded.is_err();
         self.rest = Some(reloaded.unwrap_or_else(|e| ListenerReload::Failed(e.to_string())));
     }

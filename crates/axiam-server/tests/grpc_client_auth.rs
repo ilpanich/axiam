@@ -892,7 +892,10 @@ async fn a_reloaded_anchor_is_honoured_on_the_grpc_listener() {
         SurrealCaCertificateRepository::new(db.clone()),
         Some(dir.0.join("client-ca-bundle.pem")),
     );
-    reloader.reload().await.expect("the boot bundle is written");
+    assert!(
+        reloader.reload().await.complete(),
+        "the boot bundle is written"
+    );
 
     let config = server_config(&pki, &dir, |_| {
         GrpcClientAuth::required(dir.0.join("client-ca-bundle.pem"))
@@ -910,7 +913,7 @@ async fn a_reloaded_anchor_is_honoured_on_the_grpc_listener() {
 
     store_flagged_ca(&repo, organization, &pki.b.pem).await;
     assert_eq!(
-        reloader.reload().await.expect("the reload succeeds"),
+        reloader.reload().await.trusted_anchors(),
         Some(2),
         "the reload reports the gRPC listener's anchors as applied, not `restart`"
     );

@@ -340,13 +340,16 @@ async fn only_a_change_made_here_is_announced() {
     here.refresh().await.expect("refresh");
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(sent.load(Ordering::SeqCst), 0, "following is silent");
-    here.reload().await.expect("the change does not fail");
+    assert!(here.reload().await.complete(), "the change does not fail");
     within(SOON, "announced", || sent.load(Ordering::SeqCst) == 1).await;
 
     // The bundle cannot be written below a file. That does not fail the change
     // either (S4-AB2), and a refresh reports it until it is written.
     let blocked = reloader(dir.write("a-file", "x").join("bundle.pem"));
-    blocked.reload().await.expect("the change does not fail");
+    assert!(
+        blocked.reload().await.complete(),
+        "the change does not fail"
+    );
     assert!(blocked.refresh().await.is_err());
     within(SOON, "announced all the same", || {
         sent.load(Ordering::SeqCst) == 2

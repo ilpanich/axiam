@@ -405,7 +405,7 @@ export const INTEGRATE_PAGES: DocPage[] = [
           "`CLIENT_AUTH` is not one of the three words — including `optional_self_signed`, which exists for RFC 8705 self-signed OAuth2 clients, whose token endpoint is not served on this listener;",
           "`CLIENT_AUTH` is `optional` or `required` but `CLIENT_CA_PATH` is unset;",
           "`CLIENT_CA_PATH` is set but `CLIENT_AUTH` is `off`;",
-          "the bundle is unreadable, unparsable or empty;",
+          "a bundle of your own is unreadable, unparsable or empty (a listener on the bundle AXIAM writes starts without a flagged CA, and refuses every client under `required`);",
           "either client-auth variable is set while the listener is **plaintext** (neither certificate variable set, or only one of them). A listener with no handshake cannot ask for a certificate, and serving cleartext on a port its operator believes is mutually authenticated is the worst outcome available.",
         ],
       },

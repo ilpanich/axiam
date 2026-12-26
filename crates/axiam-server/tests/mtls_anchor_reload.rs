@@ -29,7 +29,7 @@ use axiam_core::ca_keys::CaKeyCustody;
 use axiam_core::models::certificate::{KeyAlgorithm, StoreCaCertificate};
 use axiam_core::repository::CaCertificateRepository as _;
 use axiam_db::{SurrealCaCertificateRepository, run_migrations};
-use axiam_server::mtls_anchors::TrustAnchorReload;
+use axiam_server::mtls_anchors::{BUNDLE_MARKER, TrustAnchorReload};
 use chrono::{Duration, Utc};
 use mtls_fingerprint::fingerprint;
 use surrealdb::Surreal;
@@ -125,7 +125,10 @@ async fn reload_writes_the_bundle_from_the_database() {
     // `None` = no listener in this process, so there was nothing to install
     // into. The write still happened, which is the assertion that matters.
     assert_eq!(reloader.reload().await.expect("reload must succeed"), None);
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), anchor_a);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        format!("{BUNDLE_MARKER}{anchor_a}")
+    );
 }
 
 /// The set is re-read, not appended to.
@@ -151,7 +154,10 @@ async fn reload_rebuilds_the_whole_set_rather_than_appending() {
     );
 
     reloader.reload().await.expect("first reload");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), anchor_a);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        format!("{BUNDLE_MARKER}{anchor_a}")
+    );
 
     store_ca(&repo, org, &anchor_b, true).await;
     reloader.reload().await.expect("second reload");
@@ -192,7 +198,7 @@ async fn reload_after_the_last_anchor_is_unflagged_empties_the_bundle() {
     reloader.reload().await.expect("second reload");
     assert_eq!(
         std::fs::read_to_string(&path).unwrap(),
-        "",
+        BUNDLE_MARKER,
         "an emptied set must empty the file, not leave the old anchors on disk"
     );
 }
@@ -214,7 +220,11 @@ async fn an_unflagged_ca_is_not_written_to_the_bundle() {
     reloader.reload().await.expect("reload must succeed");
 
     let written = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(written, flagged, "got {written:?}");
+    assert_eq!(
+        written,
+        format!("{BUNDLE_MARKER}{flagged}"),
+        "got {written:?}"
+    );
 }
 
 /// A deployment with nowhere to write still reloads.

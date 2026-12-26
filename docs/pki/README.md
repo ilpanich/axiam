@@ -1252,14 +1252,14 @@ AXIAM then, **immediately and without a restart**:
 1. collects every flagged CA that is `Active` and unexpired, across all
    organizations (there is one TLS listener per process, presenting one trust
    store);
-2. writes their **public** certificates as a single PEM bundle to
+2. installs that set on the running listener, which asks for a certificate from
+   then on (`CLIENT_AUTH=optional`, unless you set it);
+3. writes their **public** certificates as a single PEM bundle to
    `AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH` — defaulting to
-   `client-ca-bundle.pem` beside `AXIAM__SERVER__TLS__CERT_PATH`;
-3. sets `CLIENT_AUTH=optional` and points `CLIENT_CA_PATH` at that bundle;
-4. installs the new anchor set on the running listener.
+   `client-ca-bundle.pem` beside `AXIAM__SERVER__TLS__CERT_PATH`.
 
-The same three steps run at every boot, from the same bundle, so a restart
-reaches exactly the same state by the same path.
+Every start reads the same set from the database, so a restart reaches the same
+state.
 
 `optional`, never `required`: a server that suddenly refuses every client
 without a certificate would lock every browser out of the admin UI the moment
@@ -1326,6 +1326,45 @@ that state the server does not come up until a CA is flagged or `CLIENT_AUTH`
 is changed. Earlier releases let a flag change replace your bundle, drop
 `required` to "no certificate requested", or keep the un-flagged CA trusted
 until the next restart (audit lead N19, wave-5 review).
+
+### When no CA is flagged
+
+The last CA can be un-flagged, revoked, or simply expire. Whether any is flagged is
+decided from the database, not from the bundle file. "Follows the flagged CAs"
+below means a REST listener without a `CLIENT_CA_PATH` of yours, and a gRPC
+listener whose `AXIAM__GRPC_TLS_CLIENT_CA_PATH` is the bundle AXIAM writes.
+
+| Listener | At start | While running |
+|---|---|---|
+| REST, follows the flagged CAs, `required` | the server refuses to start | refuses every client |
+| REST, follows the flagged CAs, `off` in your configuration | starts, asks for no certificate | asks for no certificate |
+| gRPC, follows the flagged CAs, `required` | **starts, refuses every client**, logs it | refuses every client |
+| gRPC, follows the flagged CAs, `optional` | starts, asks for no certificate, so a certificate-bound token is refused | the same |
+| Either, on a bundle of your own that is empty or unreadable | the server refuses to start | keeps its previous set |
+
+A gRPC listener under `required` with nothing flagged does not stop the server
+(since 1.8), because flagging a CA needs the running server. The first CA flagged
+is trusted without a restart.
+
+**A bundle file that lists CAs while none is flagged.** AXIAM starts every bundle it
+writes with a comment line, `# Written by AXIAM from the CAs flagged as mTLS trust
+anchors.` Such a file is out of date and is not trusted. A file without that line,
+as 1.7 wrote it, counts as AXIAM's too when every certificate in it belongs to a CA
+that AXIAM has on record, flagged or not. Any other file is taken to be one you wrote
+by hand at that path: the gRPC listener trusts it, the server does not write to it,
+and a warning at start names it. Two limits follow:
+
+- If you copied the certificate of a CA that AXIAM holds into that file yourself
+  and never flagged the CA, it is no longer trusted there. Flag it, or put your
+  bundle at a path of its own.
+- A file left by 1.7 with the CA of an organization that has since been deleted
+  looks like one of yours, so that CA stays trusted. Look for the warning and
+  delete the file.
+
+**If the database cannot be read at start**, a gRPC listener on that bundle starts
+with what the file lists, or with nothing if it cannot be used. The first read that
+works, tried again within seconds, brings it in step: the flagged CAs, or, when none
+is flagged, the table above.
 
 ### What is trusted of a flagged CA
 
@@ -1412,10 +1451,12 @@ Each replica also re-reads the database every
 `AXIAM__SERVER__TLS__TRUST_ANCHOR_RELOAD_INTERVAL_SECS` seconds (default 60),
 and whenever it reconnects to the broker. That is what brings a change whose
 message was lost, and the only way in a deployment without a broker. The
-interval is therefore the longest an un-flagged or revoked CA stays trusted on
-another replica while the database can be read. It cannot be turned off; values
-outside 5 to 3600 are brought into that range with a warning in the log. A CA that
-expires leaves the trust store by the same read.
+interval, plus the seconds the read itself takes, is therefore the longest an
+un-flagged or revoked CA stays trusted for new connections on another replica
+while the database can be read. It cannot be turned off; values outside 5 to 3600
+are brought into that range with a warning in the log. A CA that expires leaves the
+trust store by the same read. From 30 days before the *last* flagged CA expires,
+that read logs a warning once a day.
 
 - **A read that fails changes nothing.** The listeners keep the set they have,
   the failure is logged at `ERROR`, and the read is tried again after 5 seconds,
@@ -1424,12 +1465,8 @@ expires leaves the trust store by the same read.
 - **A replica in which nothing changed does nothing.** It compares what it read
   with what it installed, so files are written, and an operator's own
   `CLIENT_CA_PATH` bundle is read again, only after a flag change, as before.
-- **The gRPC listener does not take an empty bundle.** When the *last* CA is
-  un-flagged, a gRPC listener that reads the flagged-CA bundle keeps the
-  previous set and logs an error on every read, until another CA is flagged or
-  it is restarted. It refuses to start on an empty bundle. To stop it trusting
-  the last CA, restart it with `AXIAM__GRPC_TLS_CLIENT_AUTH=off` and no
-  `AXIAM__GRPC_TLS_CLIENT_CA_PATH`, or with a bundle of your own.
+- **The last CA leaves both listeners.** See
+  [When no CA is flagged](#when-no-ca-is-flagged).
 
 A replica of a release before 1.8 neither sends nor receives the message. While
 both run side by side, a change made on the older one reaches the newer by the

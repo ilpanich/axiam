@@ -703,16 +703,9 @@ fn install_flagged_on_grpc(
         let Some(verifier) = source.verifier.upgrade() else {
             continue;
         };
+        // The empty set too (H-140): the listener is then as the REST one is.
         let installed = flagged_anchors(pem)
-            .and_then(|anchors| {
-                if anchors.is_empty() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "no CA is flagged as an mTLS trust anchor",
-                    ));
-                }
-                verifier.replace(anchors, &source.provider)
-            })
+            .and_then(|anchors| verifier.replace(anchors, &source.provider))
             .map(ListenerReload::Flagged);
         reloaded.note_grpc(installed, &source.ca_path.display().to_string(), true);
     }
@@ -1489,8 +1482,9 @@ impl ReloadableClientCertVerifier {
     /// nobody until anchors are installed again. [`Anchors::None`] would relax
     /// `required` to "anyone may connect", and keeping the installed set (the
     /// N19 behaviour) would keep trusting the CA that was just un-flagged.
-    /// Boot never reaches this state: it refuses to start under `required`
-    /// with no anchors.
+    /// The REST listener never starts in this state: boot refuses `required`
+    /// with no anchors. A gRPC listener that follows the flagged CAs does
+    /// (H-140), so that a CA can be flagged.
     ///
     /// # Errors
     ///
@@ -2043,10 +2037,15 @@ pub struct GrpcClientAuth {
 /// What a gRPC listener that follows the flagged CAs starts with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FlaggedStart {
-    /// This set, read from the database.
+    /// This set, read from the database. Empty when no CA is flagged: the
+    /// listener starts all the same and, under `required`, refuses every client
+    /// until one is (H-140).
     Set(String),
-    /// The bundle file.
+    /// The bundle file, which must hold a CA: an operator wrote it by hand.
     File,
+    /// The bundle file, or the empty set if it cannot be used: the database
+    /// could not be read. The first read that works installs its set.
+    FileOrEmpty,
 }
 
 impl GrpcClientAuth {
@@ -2217,6 +2216,13 @@ pub fn resolve_grpc_tls(
     }))
 }
 
+/// Whether the environment points the gRPC listener at `bundle`, the file the
+/// flagged CAs are written to.
+pub(crate) fn grpc_listener_reads(bundle: &std::path::Path) -> bool {
+    std::env::var(ENV_GRPC_TLS_CLIENT_CA_PATH)
+        .is_ok_and(|path| !path.trim().is_empty() && same_file(path.as_ref(), bundle))
+}
+
 /// Decide, from the environment, how the gRPC listener should terminate TLS,
 /// and build the configuration for it.
 ///
@@ -2263,15 +2269,18 @@ pub fn resolve_grpc_tls(
 /// believes is TLS, and would say so only in a log line nobody greps until the
 /// incident. The same holds for one that fell back to *not verifying clients*.
 ///
-/// `managed` is the file the flagged CAs are written to and what a listener
-/// pointed at it starts with ([`FlaggedStart`]).
+/// `managed` is given when the listener reads the file the flagged CAs are
+/// written to ([`grpc_listener_reads`]): that file, and what to start with.
 pub fn grpc_tls_from_env(
     managed: Option<(&std::path::Path, FlaggedStart)>,
 ) -> Option<Arc<ServerConfig>> {
     let mut settings = resolve_grpc_tls(|name| std::env::var(name).ok())
         .unwrap_or_else(|e| panic!("invalid gRPC TLS configuration: {e}"))?;
-    if let (Some(ca), Some((bundle, start))) = (settings.client_auth.ca_path(), managed)
-        && same_file(ca, bundle)
+    if let Some((bundle, start)) = managed
+        && settings
+            .client_auth
+            .ca_path()
+            .is_some_and(|ca| same_file(ca, bundle))
     {
         settings.client_auth = settings.client_auth.following_flagged_cas(start);
     }
@@ -2394,9 +2403,9 @@ pub fn build_grpc_rustls_server_config(
 ///
 /// Everything [`build_grpc_rustls_server_config`] refuses, plus an anchor
 /// bundle that is unreadable, does not parse, or holds no certificate. An
-/// empty bundle is refused rather than treated as "no anchors": under
-/// `required` that would be a listener that verifies nobody while its operator
-/// believes it verifies everybody.
+/// empty bundle of the operator's is refused rather than treated as "no
+/// anchors": it is a mistake to be told of. What a listener that follows the
+/// flagged CAs starts with is [`FlaggedStart`].
 pub fn build_grpc_rustls_server_config_with_client_auth(
     cert_path: &std::path::Path,
     key_path: &std::path::Path,
@@ -2423,6 +2432,14 @@ pub fn build_grpc_rustls_server_config_with_client_auth(
             let verifier = Arc::new(ReloadableClientCertVerifier::empty(client_auth.mode()));
             let count = verifier.replace(grpc_start_anchors(ca_path, client_auth)?, &provider)?;
             tracing::info!(anchors = count, "gRPC client trust anchors loaded");
+            if count == 0 {
+                tracing::warn!(
+                    client_auth = ?client_auth.mode(),
+                    "no CA is flagged as an mTLS trust anchor: the gRPC listener refuses every \
+                     client under `required` and asks for no certificate under `optional`, until \
+                     a CA is flagged"
+                );
+            }
             register_grpc_verifier(&verifier, ca_path, &provider, client_auth.flagged.is_some());
             sessions = Some(Arc::clone(&verifier.sessions));
             builder.with_client_cert_verifier(verifier as Arc<dyn ClientCertVerifier>)
@@ -2449,6 +2466,16 @@ fn grpc_start_anchors(
     match &client_auth.flagged {
         Some(FlaggedStart::Set(pem)) => flagged_anchors(pem),
         Some(FlaggedStart::File) | None => read_grpc_client_ca_roots(ca_path),
+        Some(FlaggedStart::FileOrEmpty) => {
+            Ok(read_grpc_client_ca_roots(ca_path).unwrap_or_else(|e| {
+                tracing::error!(
+                    error = %e,
+                    "neither the database nor the bundle gives the gRPC listener its client \
+                     trust anchors; it starts without any"
+                );
+                ClientAnchors::default()
+            }))
+        }
     }
 }
 

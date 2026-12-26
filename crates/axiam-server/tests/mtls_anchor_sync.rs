@@ -248,29 +248,21 @@ async fn a_change_made_on_another_replica_reaches_both_listeners() {
     assert!(both_accept(&b));
 
     // --- A legitimately empty set -------------------------------------------
-    // REST stops asking for a certificate, as on the replica that served the
-    // change. The gRPC listener refuses an empty bundle and keeps its set, as
-    // documented: it would not boot on one either.
+    // On both listeners: REST stops asking for a certificate, and the gRPC
+    // listener, `required`, refuses every client. The next flagged CA is
+    // trusted by both.
     elsewhere
         .set_mtls_trust_anchor(org, b_id, false)
         .await
         .unwrap();
-    within(SOON, "the last CA un-flagged", || !accepts(&rest, &b)).await;
+    within(SOON, "the last CA un-flagged", || both_refuse(&b)).await;
     assert_eq!(count(&bundle), 0);
-    assert!(
-        accepts(&grpc, &b),
-        "documented: the gRPC listener keeps its set"
-    );
-
-    // It is tried again, so the next flagged CA replaces what was kept.
     elsewhere
         .set_mtls_trust_anchor(org, c_id, true)
         .await
         .unwrap();
-    within(SOON, "gRPC follows again", || {
-        both_accept(&c) && both_refuse(&b)
-    })
-    .await;
+    within(SOON, "a CA flagged again", || both_accept(&c)).await;
+    assert!(both_refuse(&b));
     sync.abort();
     assert_eq!(tls.client_auth, ClientAuth::Optional);
 }

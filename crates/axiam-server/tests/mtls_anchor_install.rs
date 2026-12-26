@@ -18,7 +18,7 @@ use axiam_core::ca_keys::CaKeyCustody;
 use axiam_core::models::certificate::{KeyAlgorithm, StoreCaCertificate};
 use axiam_core::repository::CaCertificateRepository as _;
 use axiam_db::SurrealCaCertificateRepository;
-use axiam_server::mtls_anchors::TrustAnchorReload;
+use axiam_server::mtls_anchors::{BUNDLE_MARKER, TrustAnchorReload};
 use axiam_server::tls::{
     ClientCaOrigin, GrpcClientAuth, build_grpc_rustls_server_config_with_client_auth,
     build_rustls_server_config_with_origin,
@@ -259,5 +259,56 @@ async fn a_bundle_that_cannot_be_written_does_not_keep_a_removed_ca_trusted() {
     // Once the volume is back the bundle follows as well.
     let reload = cas.reloader(&on.bundle);
     reload.refresh().await.expect("refresh");
-    assert_eq!(std::fs::read_to_string(&on.bundle).unwrap(), kept.pem);
+    assert_eq!(
+        std::fs::read_to_string(&on.bundle).unwrap(),
+        format!("{BUNDLE_MARKER}{}", kept.pem)
+    );
+}
+
+// ---------------------------------------------------------------------------
+// H-140 / S4-AB3 / S4-AB4: the last CA
+// ---------------------------------------------------------------------------
+
+/// Un-flagging the last CA empties the gRPC listener too, sessions included,
+/// and the next flagged CA brings it back without a restart.
+#[tokio::test]
+async fn the_last_ca_leaves_the_grpc_listener_too() {
+    let on = listeners().await;
+    let cas = Cas::new().await;
+    let reload = cas.reloader(&on.bundle);
+    let last = TestCa::new("The last one");
+    let id = cas.flag(&last).await;
+    reload.reload().await.expect("reload");
+    assert_eq!(on.trust(&last), BOTH);
+    let known = client(
+        &on.server_ca.pem,
+        &last.leaf(SanType::URI("spiffe://axiam/device".try_into().unwrap())),
+    );
+    assert!(connect(&on.grpc, &known).is_ok());
+
+    cas.set_flag(id, false).await;
+    reload.reload().await.expect("reload");
+    assert_eq!(on.trust(&last), NEITHER);
+    assert!(
+        connect(&on.grpc, &known).is_err(),
+        "required: refused, also when it offers its earlier session"
+    );
+
+    cas.set_flag(id, true).await;
+    reload.reload().await.expect("reload");
+    assert_eq!(on.trust(&last), BOTH);
+}
+
+/// Nothing is flagged and nothing was: a reload somebody asked for leaves the
+/// bundle an operator wrote by hand at that path alone, as the periodic one
+/// does.
+#[tokio::test]
+async fn a_reload_with_nothing_flagged_keeps_an_operators_file() {
+    let _on = listeners().await;
+    let cas = Cas::new().await;
+    let dir = ScratchDir::new();
+    let own = TestCa::new("The operator's").pem;
+    let path = dir.write("client-ca-bundle.pem", &own);
+    let _ = cas.reloader(&path).reload().await;
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), own);
 }

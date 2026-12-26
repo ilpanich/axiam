@@ -3132,14 +3132,55 @@ where
     // Panics on a set-but-unreadable path: T-233 rests on "a typo is a failed
     // boot", because the alternative is a port an operator believes is TLS
     // quietly serving plaintext.
-    let grpc_tls = match crate::tls::grpc_tls_from_env(managed_bundle.as_deref().map(|bundle| {
-        // S4-AB2: the set boot read, not the file it may have failed to write.
-        let start = match &installed_anchors {
-            Some(pem) if !pem.is_empty() => crate::tls::FlaggedStart::Set(pem.clone()),
-            _ => crate::tls::FlaggedStart::File,
-        };
-        (bundle, start)
-    })) {
+    let grpc_start = match managed_bundle.as_deref() {
+        Some(bundle) if crate::tls::grpc_listener_reads(bundle) => {
+            let start = match &installed_anchors {
+                // S4-AB2: the set boot read, not the file it may have failed to
+                // write.
+                Some(pem) if !pem.is_empty() => crate::tls::FlaggedStart::Set(pem.clone()),
+                // H-140, S4-AB4: nothing is flagged, so a bundle of AXIAM's is
+                // out of date if it lists a CA. Only an operator's own counts.
+                Some(_) => {
+                    let owner = crate::mtls_anchors::BundleOwner::of(
+                        std::fs::read_to_string(bundle),
+                        &SurrealCaCertificateRepository::new(pool.handle_for_repo()),
+                    )
+                    .await;
+                    match owner {
+                        crate::mtls_anchors::BundleOwner::Axiam { lists_cas } => {
+                            if lists_cas {
+                                tracing::warn!(
+                                    bundle = %bundle.display(),
+                                    "no CA is flagged as an mTLS trust anchor, but the bundle \
+                                     AXIAM wrote still lists some; they are NOT trusted"
+                                );
+                            }
+                            crate::tls::FlaggedStart::Set(String::new())
+                        }
+                        crate::mtls_anchors::BundleOwner::Operator => {
+                            tracing::warn!(
+                                bundle = %bundle.display(),
+                                "no CA is flagged as an mTLS trust anchor; the gRPC listener \
+                                 trusts the CAs in this file, which AXIAM did not write as far \
+                                 as it can tell. Flagging a CA replaces the file. To keep it, \
+                                 name another file in AXIAM__GRPC_TLS_CLIENT_CA_PATH; to have \
+                                 the listener follow the flagged CAs, delete it"
+                            );
+                            crate::tls::FlaggedStart::File
+                        }
+                        crate::mtls_anchors::BundleOwner::Unknown(error) => {
+                            tracing::error!(%error, "could not tell whose the bundle is");
+                            crate::tls::FlaggedStart::FileOrEmpty
+                        }
+                    }
+                }
+                None => crate::tls::FlaggedStart::FileOrEmpty,
+            };
+            Some((bundle, start))
+        }
+        _ => None,
+    };
+    let grpc_tls = match crate::tls::grpc_tls_from_env(grpc_start) {
         Some(config) => {
             // The seam that lets an ACME renewal take effect without a
             // restart. Called on BOTH listeners' paths since R-1 — either can

@@ -63,6 +63,14 @@
 //! ([`spawn_trust_anchor_sync`]), so a lost message or a deployment without a
 //! broker converges too.
 //!
+//! # The last CA
+//!
+//! No CA flagged means no client certificate is trusted, on either listener:
+//! under `required` every client is refused, under the optional modes no
+//! certificate is asked for. Whether any is flagged is decided from the database
+//! alone. The one file that still counts then is an operator's own at the
+//! bundle path ([`BundleOwner`]).
+//!
 //! Connections already established keep the verifier they handshook with. That
 //! is correct rather than a limitation: a certificate accepted a moment ago
 //! does not become invalid mid-connection, and ending a session that is already
@@ -76,6 +84,7 @@ use std::time::Duration;
 
 use axiam_api_rest::config::{ClientAuth, TlsConfig};
 use axiam_core::error::{AxiamError, AxiamResult};
+use chrono::{DateTime, Utc};
 use tokio::sync::{Mutex, Notify};
 
 /// The bundle filename used when only [`TlsConfig::cert_path`] is known.
@@ -182,6 +191,8 @@ pub struct AnchorSet {
     pub count: usize,
     /// The flagged CAs that are not among them.
     pub skipped: Vec<SkippedCa>,
+    /// The CA among them that expires last, and when.
+    pub last_to_expire: Option<(String, DateTime<Utc>)>,
 }
 
 impl AnchorSet {
@@ -201,6 +212,9 @@ impl AnchorSet {
                 Ok(pem) => {
                     set.pem.push_str(&pem);
                     set.count += 1;
+                    if !matches!(set.last_to_expire, Some((_, last)) if last >= ca.not_after) {
+                        set.last_to_expire = Some((ca.id.to_string(), ca.not_after));
+                    }
                 }
                 Err(reason) => set.skipped.push(SkippedCa {
                     id: ca.id.to_string(),
@@ -301,8 +315,93 @@ pub fn apply(tls: &mut TlsConfig, plan: &AnchorPlan) -> Option<PathBuf> {
     Some(path.clone())
 }
 
-/// Write `pem` to `path`, creating its directory and replacing the file in one
-/// step, so that no reader sees half of it. Blocks.
+/// The first line of every bundle AXIAM writes, by which it knows the file as
+/// its own. PEM readers skip it.
+pub const BUNDLE_MARKER: &str =
+    "# Written by AXIAM from the CAs flagged as mTLS trust anchors. Edits are lost.\n";
+
+/// Whose the file at the bundle path is.
+///
+/// Asked only when no CA is flagged. A bundle that lists CAs is then either one
+/// of AXIAM's that is out of date, and not to be trusted against the database,
+/// or one an operator wrote by hand at that path for the gRPC listener, which
+/// earlier releases allowed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BundleOwner {
+    /// AXIAM's, or there is none. `lists_cas` when it still lists some.
+    Axiam {
+        /// Whether the file holds a certificate.
+        lists_cas: bool,
+    },
+    /// The operator's, or a file that cannot be read.
+    Operator,
+    /// Unknown: the database, which decides, could not be read.
+    Unknown(String),
+}
+
+impl BundleOwner {
+    /// Whose `file` is, as read from the bundle path.
+    ///
+    /// AXIAM's when it starts with [`BUNDLE_MARKER`]. Releases before 1.8 wrote
+    /// no such line; a file without it is AXIAM's when it is empty, or when
+    /// every certificate in it belongs to a CA on record, flagged or not. One
+    /// unknown certificate, or anything that is no certificate, makes it the
+    /// operator's.
+    pub async fn of<C: surrealdb::Connection>(
+        file: std::io::Result<String>,
+        ca_repo: &axiam_db::SurrealCaCertificateRepository<C>,
+    ) -> Self {
+        let text = match file {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(_) => return Self::Operator,
+        };
+        let lists_cas = text.contains("-----BEGIN");
+        if text.starts_with(BUNDLE_MARKER.trim_end()) || text.trim().is_empty() {
+            return Self::Axiam { lists_cas };
+        }
+        let listed = match fingerprints(&text) {
+            Some(listed) if !listed.is_empty() => listed,
+            _ => return Self::Operator,
+        };
+        let read = tokio::time::timeout(READ_TIMEOUT, ca_repo.texts_by_fingerprints(&listed)).await;
+        let on_record = match read {
+            Ok(Ok(rows)) => rows,
+            Ok(Err(e)) => return Self::Unknown(e.to_string()),
+            Err(_) => return Self::Unknown("reading the CAs timed out".to_string()),
+        };
+        // Such a release wrote the whole text of a CA, in which there may be
+        // further certificates (S4-AB1).
+        let known: std::collections::HashSet<String> = on_record
+            .into_iter()
+            .flat_map(|(fingerprint, text)| {
+                let mut all = fingerprints(&text).unwrap_or_default();
+                all.push(fingerprint);
+                all
+            })
+            .collect();
+        if listed.iter().all(|fingerprint| known.contains(fingerprint)) {
+            Self::Axiam { lists_cas }
+        } else {
+            Self::Operator
+        }
+    }
+}
+
+/// The SHA-256 of every certificate in `text`, `None` when some of it does not
+/// parse.
+fn fingerprints(text: &str) -> Option<Vec<String>> {
+    use rustls::pki_types::CertificateDer;
+    use rustls::pki_types::pem::PemObject as _;
+    use sha2::Digest as _;
+    CertificateDer::pem_slice_iter(text.as_bytes())
+        .map(|cert| Some(hex::encode(sha2::Sha256::digest(cert.ok()?))))
+        .collect()
+}
+
+/// Write the certificates `pem` to `path`, below [`BUNDLE_MARKER`], creating its
+/// directory and replacing the file in one step, so that no reader sees half of
+/// it. Blocks.
 ///
 /// The file is not secret (these are the certificates the server names to every
 /// client), so it gets the process umask, or the mode of the file it replaces.
@@ -317,8 +416,9 @@ pub fn write_bundle(path: &Path, pem: &str) -> std::io::Result<()> {
     let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
+    let text = format!("{BUNDLE_MARKER}{pem}");
     let next = dir.join(format!(".client-ca-{}.tmp", uuid::Uuid::new_v4()));
-    let replaced = std::fs::write(&next, pem)
+    let replaced = std::fs::write(&next, &text)
         .and_then(|()| match std::fs::metadata(&path) {
             Ok(old) => std::fs::set_permissions(&next, old.permissions()),
             Err(_) => Ok(()),
@@ -326,7 +426,7 @@ pub fn write_bundle(path: &Path, pem: &str) -> std::io::Result<()> {
         .and_then(|()| std::fs::rename(&next, &path));
     replaced.or_else(|_| {
         let _ = std::fs::remove_file(&next);
-        std::fs::write(&path, pem)
+        std::fs::write(&path, &text)
     })
 }
 
@@ -373,6 +473,21 @@ impl TrustAnchorAnnouncer for axiam_amqp::TrustAnchorReloadPublisher {
     }
 }
 
+/// How long before the last flagged CA expires the server starts to say so.
+const EXPIRY_NOTICE: chrono::Duration = chrono::Duration::days(30);
+
+/// Whether to log that `ca`, the last flagged one to expire, does so at
+/// `not_after`: within [`EXPIRY_NOTICE`], once a day at most.
+fn expiry_is_due(
+    ca: &str,
+    not_after: DateTime<Utc>,
+    logged: Option<&(String, DateTime<Utc>)>,
+    now: DateTime<Utc>,
+) -> bool {
+    not_after - now <= EXPIRY_NOTICE
+        && !matches!(logged, Some((of, at)) if of == ca && now - *at < chrono::Duration::days(1))
+}
+
 /// How far this process has followed the database.
 #[derive(Debug, Default)]
 struct InStep {
@@ -383,6 +498,12 @@ struct InStep {
     /// listener took it, the operator's bundles were read again and the bundle
     /// was written. Tried again until it is.
     complete: bool,
+    /// A set that was not empty has been installed, so the bundle is AXIAM's
+    /// whoever wrote it before.
+    owns_bundle: bool,
+    /// When the coming expiry of the last usable CA was last logged, and which
+    /// CA that was.
+    expiry_logged: Option<(String, DateTime<Utc>)>,
     /// The last file operation, which may still wait for its volume. No other
     /// is started before it ends: threads would pile up, and a write that
     /// comes round late would undo a newer one.
@@ -456,7 +577,7 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
             state: Mutex::new(InStep {
                 installed: Some(String::new()),
                 complete: true,
-                disk: None,
+                ..InStep::default()
             }),
             skipped: std::sync::Mutex::new(Vec::new()),
             announcer: None,
@@ -470,13 +591,13 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
     ///
     /// What a refresh finds is compared with this. In particular a deployment
     /// that never flagged a CA has nothing installed and nothing in the
-    /// database, so its files are never touched: a bundle an operator wrote for
-    /// the gRPC listener at the default path is not emptied.
+    /// database, so a refresh touches none of its files.
     pub fn with_installed(mut self, pem: Option<String>, written: bool) -> Self {
         self.state = Mutex::new(InStep {
             complete: written && pem.is_some(),
+            owns_bundle: pem.as_ref().is_some_and(|pem| !pem.is_empty()),
             installed: pem,
-            disk: None,
+            ..InStep::default()
         });
         self
     }
@@ -551,6 +672,20 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
             })??;
         let set = AnchorSet::of(rows);
         self.note_skipped(&set);
+        if let Some((ca, not_after)) = &set.last_to_expire {
+            let now = Utc::now();
+            if expiry_is_due(ca, *not_after, state.expiry_logged.as_ref(), now) {
+                tracing::warn!(
+                    ca_id = %ca,
+                    %not_after,
+                    "every CA flagged as an mTLS trust anchor expires within 30 days, this one \
+                     last. After that no client certificate is accepted, and under \
+                     client_auth = required the REST listener does not start again. Flag its \
+                     successor before"
+                );
+                state.expiry_logged = Some((ca.clone(), now));
+            }
+        }
         let changed = state.installed.as_deref() != Some(set.pem.as_str());
         if only_if_changed && !changed && state.complete {
             return Ok(None);
@@ -560,13 +695,45 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
         // anything waits for a volume (S4-AB2). A process that dies before the
         // bundle is written is not behind it either, since boot builds the
         // listeners from the database too.
-        let managed = self.bundle_path.as_deref();
+        let mut left_over = Vec::new();
+        let mut managed = self.bundle_path.as_deref();
+        if set.count > 0 {
+            state.owns_bundle = true;
+        } else if let Some(path) = managed
+            && !state.owns_bundle
+        {
+            // Nothing is flagged, nor was since the start. The file may be an
+            // operator's, whose gRPC listener keeps it: reading it again below
+            // is all that is done with it.
+            let read = {
+                let path = path.to_path_buf();
+                state
+                    .on_disk("reading the trust anchor bundle", move || {
+                        std::fs::read_to_string(path)
+                    })
+                    .await
+            };
+            let owner = match read {
+                Ok(file) => BundleOwner::of(file, &self.ca_repo).await,
+                Err(error) => BundleOwner::Unknown(error.to_string()),
+            };
+            match owner {
+                BundleOwner::Axiam { .. } => {}
+                BundleOwner::Operator => managed = None,
+                BundleOwner::Unknown(error) => {
+                    managed = None;
+                    left_over.push(format!(
+                        "whose the bundle {} is could not be told: {error}",
+                        path.display()
+                    ));
+                }
+            }
+        }
         // Also when this future is dropped half way.
         state.complete = false;
         let mut reloaded = crate::tls::install_flagged(&set.pem, managed);
         state.installed = Some(set.pem.clone());
 
-        let mut left_over = Vec::new();
         let listeners = crate::tls::operator_listeners(managed);
         if !listeners.is_empty() {
             let read = state
@@ -598,7 +765,7 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
             left_over.push("a listener kept its previous trust anchors".to_string());
         }
 
-        if let Some(path) = self.bundle_path.clone() {
+        if let Some(path) = managed.map(Path::to_path_buf) {
             let shown = path.display().to_string();
             let written = state
                 .on_disk("writing the trust anchor bundle", move || {
@@ -719,7 +886,7 @@ mod tests {
     use super::*;
     use axiam_core::ca_keys::CaKeyCustody;
     use axiam_core::models::certificate::{CaCertificate, CertificateStatus, KeyAlgorithm};
-    use chrono::{Duration, Utc};
+    use chrono::Duration;
     use uuid::Uuid;
 
     /// The PEM of a CA of its own.
@@ -940,7 +1107,10 @@ mod tests {
         let link = dir.join("link.pem");
         std::os::unix::fs::symlink(&path, &link).unwrap();
         write_bundle(&link, "second").unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "second");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("{BUNDLE_MARKER}second")
+        );
         assert_eq!(
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o640
@@ -996,6 +1166,28 @@ mod tests {
         assert_eq!(tls.client_auth, ClientAuth::Required);
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// From 30 days before the last CA expires, once a day, and again at once
+    /// for another CA.
+    #[test]
+    fn the_coming_expiry_is_logged_once_a_day() {
+        let now = Utc::now();
+        let due = |days, logged: Option<(&str, i64)>| {
+            let logged = logged.map(|(ca, hours)| (ca.to_owned(), now - Duration::hours(hours)));
+            expiry_is_due("a", now + Duration::days(days), logged.as_ref(), now)
+        };
+        assert!(!due(31, None));
+        assert!(due(30, None) && due(1, None));
+        assert!(!due(29, Some(("a", 23))));
+        assert!(due(29, Some(("a", 24))));
+        assert!(due(29, Some(("b", 1))));
+
+        let (a, b) = (ca_pem("A"), ca_pem("B"));
+        let (mut first, second) = (row(&a, fingerprint(&a)), row(&b, fingerprint(&b)));
+        first.not_after = now + Duration::days(9);
+        let expected = (second.id.to_string(), second.not_after);
+        assert_eq!(set(vec![first, second]).last_to_expire, Some(expected));
     }
 
     #[test]

@@ -1368,6 +1368,18 @@ password reset included. See
   flagged CAs. The manifests and the production compose file set
   `AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH` to a writable volume; carry the
   setting and the volume over into your own copies.
+- **S4-AB3, S4-AB4 — check** if the gRPC listener verifies client certificates
+  against the bundle AXIAM writes. Un-flagging or revoking the last CA, or its
+  expiry, now takes it out of the gRPC listener as well: `required` then refuses
+  every client, `optional` asks for no certificate. The server also starts in that
+  state, where it refused before; REST under `required` still refuses. A bundle
+  AXIAM wrote is no longer trusted when no CA is flagged. Two things to look at:
+  if you **copied the certificate of a CA AXIAM holds into that file by hand** and
+  never flagged the CA, it loses its trust on gRPC until you flag it or move your
+  file to a path of its own; and a file left by 1.7 that lists the CA of a
+  **deleted organization** is kept as if it were yours, with a warning at start
+  that names the file: delete it. See
+  [When no CA is flagged](../pki/README.md#when-no-ca-is-flagged).
 
 ### TLS key exchange
 
@@ -2680,7 +2692,9 @@ self-signed OAuth2 clients, and the token endpoint they use is not served here.
 - `CLIENT_AUTH` is not one of the three words;
 - `CLIENT_AUTH` is `optional` or `required` but `CLIENT_CA_PATH` is unset;
 - `CLIENT_CA_PATH` is set but `CLIENT_AUTH` is `off`;
-- the bundle is unreadable, unparsable or empty;
+- a bundle of your own is unreadable, unparsable or empty (a listener on the
+  bundle AXIAM writes starts without a flagged CA; see
+  [When no CA is flagged](../pki/README.md#when-no-ca-is-flagged));
 - either client-auth variable is set while the listener is **plaintext**
   (neither certificate variable set, or only one of them).
 

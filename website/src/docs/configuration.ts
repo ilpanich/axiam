@@ -136,7 +136,7 @@ export const CONFIGURATION_PAGES: DocPage[] = [
           ],
           [
             "AXIAM__GRPC_TLS_CLIENT_CA_PATH",
-            "PEM bundle the gRPC listener verifies client certificates against. Required unless the policy is `off`, and refused when it is. Point it at the REST listener's trust-anchor bundle and flagging a CA reloads both listeners without a restart; an empty or unreadable bundle of your own refuses to boot, and on a reload keeps the previous anchors.",
+            "PEM bundle the gRPC listener verifies client certificates against. Required unless the policy is `off`, and refused when it is. Point it at the REST listener's trust-anchor bundle and flagging a CA reloads both listeners without a restart; with no CA flagged that listener starts and, under `required`, refuses every client. An empty or unreadable bundle of your own refuses to boot, and on a reload keeps the previous anchors.",
             "/etc/axiam/tls/client-ca-bundle.pem",
           ],
           [

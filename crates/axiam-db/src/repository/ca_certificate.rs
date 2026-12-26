@@ -382,6 +382,42 @@ impl<C: Connection> SurrealCaCertificateRepository<C> {
         Ok(read)
     }
 
+    /// The stored text of every CA recorded with one of `fingerprints`, in any
+    /// organization and whatever its status.
+    ///
+    /// Two columns only, so a row that does not decode is found as well.
+    ///
+    /// # Errors
+    ///
+    /// The database could not be read.
+    pub async fn texts_by_fingerprints(
+        &self,
+        fingerprints: &[String],
+    ) -> AxiamResult<Vec<(String, String)>> {
+        #[derive(SurrealValue)]
+        struct Row {
+            fingerprint: String,
+            public_cert_pem: String,
+        }
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "SELECT fingerprint, public_cert_pem FROM ca_certificate \
+                 WHERE fingerprint IN $fingerprints",
+            )
+            .bind(("fingerprints", fingerprints.to_vec()))
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(|e| DbError::Migration(e.to_string()))?;
+        let rows: Vec<Row> = result.take(0).map_err(DbError::from)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| (row.fingerprint, row.public_cert_pem))
+            .collect())
+    }
+
     /// Every stored CA whose text holds more than one PEM block, which no
     /// import accepts any more (S4-AB1). At most 100 are named.
     ///

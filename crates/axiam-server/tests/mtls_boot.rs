@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axiam_api_rest::HealthChecker;
+use axiam_api_rest::config::ClientAuth;
 use axiam_api_rest::health::AlwaysHealthy;
 use axiam_auth::config::AuthConfig;
 use axiam_core::ca_keys::CaKeyCustody;
@@ -20,6 +21,7 @@ use axiam_core::models::certificate::{KeyAlgorithm, StoreCaCertificate};
 use axiam_core::repository::CaCertificateRepository as _;
 use axiam_db::{DbPool, SurrealCaCertificateRepository};
 use axiam_server::boot::{AppConfig, ServeOptions, serve};
+use axiam_server::mtls_anchors::BUNDLE_MARKER;
 use chrono::Utc;
 use mtls_common::{ScratchDir, TestCa, client};
 use mtls_fingerprint::fingerprint;
@@ -126,6 +128,13 @@ impl Server {
     }
 
     async fn store(&self, ca: &TestCa, flagged: bool) -> Uuid {
+        let id = self.store_text(ca, ca.pem.clone()).await;
+        self.flag(id, flagged).await;
+        id
+    }
+
+    /// Store a CA recorded as `ca`, whose stored text is `pem`.
+    async fn store_text(&self, ca: &TestCa, pem: String) -> Uuid {
         let id = Uuid::new_v4();
         self.cas
             .create(StoreCaCertificate {
@@ -134,7 +143,7 @@ impl Server {
                 tenant_id: None,
                 parent_ca_id: None,
                 subject: "CN=Device CA".into(),
-                public_cert_pem: ca.pem.clone(),
+                public_cert_pem: pem,
                 chain_pem: None,
                 fingerprint: fingerprint(&ca.pem),
                 key_algorithm: KeyAlgorithm::Ed25519,
@@ -146,7 +155,6 @@ impl Server {
             })
             .await
             .expect("store the CA");
-        self.flag(id, flagged).await;
         id
     }
 
@@ -257,6 +265,168 @@ fn a_bundle_that_cannot_be_written_does_not_switch_verification_off() {
             assert!(server.rest_serves(&flagged).await && server.grpc_serves(&flagged).await);
             assert!(!server.rest_serves(&stranger).await, "REST verifies");
             assert!(!server.grpc_serves(&stranger).await, "gRPC verifies");
+        },
+    );
+}
+
+/// The file the flagged CAs are written to, beside the server's certificate.
+const BUNDLE: &str = "client-ca-bundle.pem";
+
+/// Wait until `condition` holds; the database is read again every 5 seconds.
+async fn eventually<F: Future<Output = bool>>(what: &str, condition: impl Fn() -> F) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while !condition().await {
+        assert!(tokio::time::Instant::now() < deadline, "never: {what}");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// H-140: nothing is flagged. The server starts, REST answers, gRPC refuses
+/// every client; and the first CA flagged is trusted without a restart.
+#[test]
+fn a_server_without_a_flagged_ca_starts_and_refuses_every_grpc_client() {
+    in_a_process(
+        "a_server_without_a_flagged_ca_starts_and_refuses_every_grpc_client",
+        "required",
+        BUNDLE,
+        |mut server| async move {
+            let ca = TestCa::new("Flagged later");
+            let id = server.store(&ca, false).await;
+            server.start().await.expect("the server starts");
+            assert!(server.rest_serves(&ca).await);
+            assert!(!server.grpc_serves(&ca).await, "nothing is flagged");
+            server.flag(id, true).await;
+            let trusted = async || server.grpc_serves(&ca).await;
+            eventually("the flagged CA is trusted", trusted).await;
+        },
+    );
+}
+
+/// The same under `optional`: no certificate is asked for, so a client is
+/// served, certificate or not.
+#[test]
+fn an_optional_grpc_listener_without_a_flagged_ca_asks_for_no_certificate() {
+    in_a_process(
+        "an_optional_grpc_listener_without_a_flagged_ca_asks_for_no_certificate",
+        "optional",
+        BUNDLE,
+        |mut server| async move {
+            server.start().await.expect("the server starts");
+            assert!(server.grpc_serves(&TestCa::new("Anybody")).await);
+        },
+    );
+}
+
+/// S4-AB4: the last CA was un-flagged while the bundle could not be written,
+/// or by a release that kept it. A bundle of AXIAM's, with its first line or,
+/// from 1.7, without it, is not trusted against the database.
+#[test]
+fn a_stale_bundle_of_axiams_is_not_trusted() {
+    in_a_process(
+        "a_stale_bundle_of_axiams_is_not_trusted",
+        "required",
+        BUNDLE,
+        |mut server| async move {
+            // As 1.7 wrote it: a CA imported with a second certificate in its
+            // text, all of it.
+            let (stale, hidden) = (TestCa::new("Un-flagged"), TestCa::new("Hidden"));
+            let text = format!("{}{}", stale.pem, hidden.pem);
+            server.store_text(&stale, text.clone()).await;
+            server.dir.write(BUNDLE, &text);
+            server.start().await.expect("the server starts");
+            assert!(!server.grpc_serves(&stale).await && !server.grpc_serves(&hidden).await);
+        },
+    );
+}
+
+/// The same with the first line AXIAM writes, whatever the file holds: also a
+/// CA whose organization has been deleted.
+#[test]
+fn a_marked_bundle_is_not_trusted_against_the_database() {
+    in_a_process(
+        "a_marked_bundle_is_not_trusted_against_the_database",
+        "required",
+        BUNDLE,
+        |mut server| async move {
+            let deleted = TestCa::new("Of a deleted organization");
+            server
+                .dir
+                .write(BUNDLE, &format!("{BUNDLE_MARKER}{}", deleted.pem));
+            server.start().await.expect("the server starts");
+            assert!(!server.grpc_serves(&deleted).await);
+        },
+    );
+}
+
+/// A bundle an operator wrote by hand at that path, which 1.7 allowed: its CA
+/// is on no record. It is kept, as long as nothing is flagged.
+#[test]
+fn an_operators_bundle_at_the_managed_path_is_kept() {
+    in_a_process(
+        "an_operators_bundle_at_the_managed_path_is_kept",
+        "required",
+        BUNDLE,
+        |mut server| async move {
+            let (own, stranger) = (TestCa::new("The operator's"), TestCa::new("Stranger"));
+            server.dir.write(BUNDLE, &own.pem);
+            server.start().await.expect("the server starts");
+            assert!(server.grpc_serves(&own).await);
+            assert!(!server.grpc_serves(&stranger).await);
+        },
+    );
+}
+
+/// The database cannot be read at start: the file is used. (The outage is a
+/// field that fails for every row read, so one must be flagged.) The first read that
+/// works puts the listener in step, here with nothing flagged.
+#[test]
+fn a_bundle_used_during_an_outage_gives_way_to_the_database() {
+    in_a_process(
+        "a_bundle_used_during_an_outage_gives_way_to_the_database",
+        "required",
+        BUNDLE,
+        |mut server| async move {
+            let ca = TestCa::new("Un-flagged");
+            server.store(&ca, true).await;
+            server.dir.write(BUNDLE, &ca.pem);
+            let outage = "DEFINE FIELD outage ON ca_certificate COMPUTED { THROW 'away' }";
+            server.db.query(outage).await.unwrap().check().unwrap();
+            server.start().await.expect("the server starts");
+            assert!(server.grpc_serves(&ca).await, "the file is used");
+            let over = "BEGIN; REMOVE FIELD outage ON ca_certificate; \
+                        UPDATE ca_certificate SET mtls_trust_anchor = false; COMMIT;";
+            server.db.query(over).await.unwrap().check().unwrap();
+            let refused = async || !server.grpc_serves(&ca).await;
+            eventually("nothing is flagged", refused).await;
+        },
+    );
+}
+
+/// An operator's own bundle must hold a CA, as before.
+#[test]
+fn an_empty_bundle_of_the_operators_own_refuses_to_start() {
+    in_a_process(
+        "an_empty_bundle_of_the_operators_own_refuses_to_start",
+        "required",
+        "own.pem",
+        |mut server| async move {
+            server.dir.write("own.pem", "");
+            server.start().await.expect_err("nothing to verify against");
+        },
+    );
+}
+
+/// The REST listener's rule is unchanged: `required` without a flagged CA or a
+/// bundle of the operator's refuses to start.
+#[test]
+fn a_required_rest_listener_without_a_ca_refuses_to_start() {
+    in_a_process(
+        "a_required_rest_listener_without_a_ca_refuses_to_start",
+        "optional",
+        BUNDLE,
+        |mut server| async move {
+            server.config.server.tls.client_auth = ClientAuth::Required;
+            server.start().await.expect_err("nothing to verify against");
         },
     );
 }

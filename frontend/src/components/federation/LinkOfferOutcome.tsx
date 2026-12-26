@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from "react";
 
 import { useStepUpConfirm } from "@/components/federation/useStepUpConfirm";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { format, messagesFor, type Locale } from "@/i18n";
-import { type LinkOfferResult } from "@/services/linkOffer";
+import { declines, type LinkOfferResult } from "@/services/linkOffer";
 
 /** The results a person has to act on after a completed sign-in. */
 export type PendingLinkOfferResult = Exclude<LinkOfferResult, { kind: "none" | "linked" }>;
@@ -18,17 +20,23 @@ export function LinkOfferOutcome({
   username,
   onContinue,
   onSwitch,
+  onPassword,
 }: {
   result: PendingLinkOfferResult;
   locale: Locale;
   username: string;
   onContinue: () => void;
   onSwitch: () => void;
+  onPassword: (password: string) => Promise<void>;
 }) {
   const m = messagesFor(locale);
   const [startError, setStartError] = useState<string | null>(null);
+  // Component state only, and cleared as soon as it is sent.
+  const [password, setPassword] = useState("");
+  const [sending, setSending] = useState(false);
   const alertRef = useRef<HTMLDivElement>(null);
-  useEffect(() => alertRef.current?.focus(), []);
+  const passwordErrorRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => (passwordErrorRef.current ?? alertRef.current)?.focus(), [result]);
 
   const confirmation = useStepUpConfirm({
     links: result.kind === "step_up_required" ? result.proofLinks : [],
@@ -52,12 +60,15 @@ export function LinkOfferOutcome({
       email: result.email,
       provider: result.providerName,
     });
+  } else if (result.kind === "password_required") {
+    message = format(m.linkOfferPasswordPrompt, {
+      provider: result.providerName ?? m.linkOfferYourProvider,
+    });
   } else {
     message = result.message;
   }
 
-  const without =
-    result.kind === "step_up_required" || (result.kind === "refused" && result.unavailable);
+  const without = declines(result);
 
   return (
     <div className="space-y-4">
@@ -69,6 +80,43 @@ export function LinkOfferOutcome({
       >
         {message}
       </div>
+      {result.kind === "password_required" && (
+        <form
+          className="space-y-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const sent = password;
+            if (!sent) return;
+            setPassword("");
+            setSending(true);
+            void onPassword(sent).finally(() => setSending(false));
+          }}
+        >
+          {result.error && !sending && (
+            <p
+              ref={passwordErrorRef}
+              tabIndex={-1}
+              role="alert"
+              className="text-sm text-destructive"
+            >
+              {result.error}
+            </p>
+          )}
+          <Label htmlFor="link_offer_password">{m.passwordLabel}</Label>
+          <Input
+            id="link_offer_password"
+            type="password"
+            autoComplete="current-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+          <Button type="submit" size="sm" disabled={sending || !password}>
+            {format(m.linkOfferPasswordSubmit, {
+              provider: result.providerName ?? m.linkOfferYourProvider,
+            })}
+          </Button>
+        </form>
+      )}
       {startError && (
         <p role="alert" className="text-sm text-destructive">
           {startError}

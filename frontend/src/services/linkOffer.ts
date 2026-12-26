@@ -32,6 +32,8 @@ export interface LinkOfferInfo {
   external_account: string;
   external_name?: string;
   email: string;
+  /** The provider just used; an older server does not send it. */
+  federation_config_id?: string;
   org_slug: string;
   tenant_slug?: string;
   expires_in_secs: number;
@@ -103,9 +105,14 @@ export const linkOfferService = {
       .post<LinkOfferInfo>("/api/v1/auth/federation/link-offer", { offer })
       .then((r) => r.data),
 
+  /** `keepalive`, so that leaving the page right after does not cancel it. */
   decline: (offer: string): Promise<void> =>
     api
-      .post("/api/v1/auth/federation/link-offer/decline", { offer })
+      .post(
+        "/api/v1/auth/federation/link-offer/decline",
+        { offer },
+        { adapter: "fetch", fetchOptions: { keepalive: true } },
+      )
       .then(() => undefined),
 
   complete: (offer: string, proof?: LinkProof): Promise<LinkResult> =>
@@ -124,8 +131,19 @@ export type LinkOfferResult = { hop?: SsoLoginHop } & (
   | { kind: "not_linked"; providerName?: string }
   | { kind: "other_account"; providerName: string; email: string }
   | { kind: "step_up_required"; message: string; proofLinks: LinkedProvider[] }
-  | { kind: "refused"; message: string; unavailable: boolean }
+  /** `error` is the server's sentence about the last password tried. */
+  | { kind: "password_required"; providerName?: string; error?: string }
+  | { kind: "refused"; message: string; unavailable: boolean; offer: string }
 );
+
+/** Whether going on from this result gives the offer up for good. */
+export function declines(result: LinkOfferResult): boolean {
+  return (
+    result.kind === "step_up_required" ||
+    result.kind === "password_required" ||
+    (result.kind === "refused" && result.unavailable)
+  );
+}
 
 /**
  * Redeem the stored offer with the session that now exists. Never throws: a
@@ -160,6 +178,12 @@ export async function finishWithLinkOffer(proof?: LinkProof): Promise<LinkOfferR
   } catch (err) {
     const status = getApiErrorStatus(err);
     const message = getApiErrorMessage(err);
+    // With a password sent and the offer just described, these are about the
+    // password: ask again.
+    const passwordSent = proof !== undefined && "current_password" in proof;
+    if (passwordSent && (status === 400 || status === 401 || status === 429)) {
+      return { kind: "password_required", providerName, error: message, hop };
+    }
     if (status === 409 && getApiErrorReasonCode(err) === "signed_in_to_another_account" && info) {
       return {
         kind: "other_account",
@@ -169,14 +193,17 @@ export async function finishWithLinkOffer(proof?: LinkProof): Promise<LinkOfferR
       };
     }
     if (status === 403 && getApiErrorCode(err) === "step_up_required") {
+      if (getApiErrorReasonCode(err) === "current_password") {
+        return { kind: "password_required", providerName, hop };
+      }
       const listing = await federationLinksService.listMine().catch(() => ({ links: [] }));
       return { kind: "step_up_required", message, proofLinks: listing.links, hop };
     }
     if (status === 403 && getApiErrorCode(err) === "step_up_unavailable") {
-      return done({ kind: "refused", message, unavailable: true, hop });
+      return done({ kind: "refused", message, unavailable: true, offer, hop });
     }
     if (status === 409) {
-      return done({ kind: "refused", message, unavailable: false, hop });
+      return done({ kind: "refused", message, unavailable: false, offer, hop });
     }
     return done({ kind: "not_linked", providerName, hop });
   }

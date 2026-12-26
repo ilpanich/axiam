@@ -46,6 +46,7 @@ import {
 } from "@/test/linkOfferFixtures";
 
 const PASSWORD = `pw-${crypto.randomUUID()}`;
+const KEEPALIVE = { adapter: "fetch", fetchOptions: { keepalive: true } };
 const assign = vi.fn();
 const providers = [
   { id: "p1", provider_kind: "github", display_name: "GitHub", protocol: "OAuth2" },
@@ -220,7 +221,7 @@ describe("LoginPage with a stored link offer", () => {
     await panel();
     await userEvent.click(screen.getByRole("button", { name: "Do not link GitHub" }));
     expect(screen.queryByRole("region", { name: "You already have an account" })).toBeNull();
-    expect(apiMock.post).toHaveBeenCalledWith(`${OFFER_URL}/decline`, { offer: OFFER });
+    expect(apiMock.post).toHaveBeenCalledWith(`${OFFER_URL}/decline`, { offer: OFFER }, KEEPALIVE);
     expect(readLinkOffer()).toBeNull();
     expect(screen.getByLabelText("Username or email")).toHaveValue("");
     expect(screen.getByLabelText("Username or email")).toHaveFocus();
@@ -396,6 +397,119 @@ describe("LoginPage with a stored link offer", () => {
     expect(
       await screen.findByText("Could not start confirming with Okta."),
     ).toBeInTheDocument();
+  });
+
+  const passwordNeeded = refusal(403, {
+    error: "step_up_required",
+    reason_code: "current_password",
+    message: "x",
+  });
+  const completions = () => apiMock.post.mock.calls.filter(([u]) => u === COMPLETE_URL);
+
+  /** complete: asks for the password, then answers with `answers` in turn. */
+  async function reachPassword(...answers: (() => Promise<unknown>)[]) {
+    let n = 0;
+    server({
+      [COMPLETE_URL]: () => (n++ === 0 ? Promise.reject(passwordNeeded) : answers[n - 2]()),
+    });
+    rememberLinkOffer(OFFER, HOP);
+    open();
+    await panel();
+    await signIn();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Confirm with your password to link GitHub to your account.",
+    );
+  }
+
+  async function confirmWith(value: string) {
+    await userEvent.type(screen.getByLabelText("Password"), value);
+    await userEvent.click(screen.getByRole("button", { name: "Link GitHub" }));
+  }
+
+  it("asks for the account's password and links with it", async () => {
+    await reachPassword(() => Promise.resolve(linked));
+    expect(screen.getByRole("button", { name: "Link GitHub" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /Confirm with/ })).toBeNull();
+    await confirmWith(PASSWORD);
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(HOP.returnTo));
+    expect(completions()[1][1]).toEqual({ offer: OFFER, current_password: PASSWORD });
+    expect(storedText()).not.toContain(PASSWORD);
+    expect(readLinkOffer()).toBeNull();
+  });
+
+  it("shows the server's message for a wrong password and keeps the offer and field", async () => {
+    await reachPassword(
+      () => Promise.reject(refusal(401, { message: "Wrong password." })),
+      () => Promise.resolve(linked),
+    );
+    await confirmWith("wrong");
+    const error = await screen.findByText("Wrong password.");
+    expect(error).toHaveFocus();
+    expect(screen.getByLabelText("Password")).toHaveValue("");
+    expect(readLinkOffer()).not.toBeNull();
+    await confirmWith(PASSWORD);
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(HOP.returnTo));
+  });
+
+  it("declines, without waiting, when going on without the link", async () => {
+    await reachPassword();
+    apiMock.post.mockImplementation(() => new Promise(() => undefined));
+    await userEvent.click(screen.getByRole("button", { name: "Continue without linking" }));
+    expect(assign).toHaveBeenCalledWith(HOP.returnTo);
+    expect(apiMock.post).toHaveBeenCalledWith(`${OFFER_URL}/decline`, { offer: OFFER }, KEEPALIVE);
+    expect(readLinkOffer()).toBeNull();
+  });
+
+  it("declines when nothing can confirm the link and the person goes on", async () => {
+    server({
+      [COMPLETE_URL]: () =>
+        Promise.reject(refusal(403, { error: "step_up_unavailable", message: "No way." })),
+    });
+    rememberLinkOffer(OFFER, HOP);
+    open();
+    await panel();
+    await signIn();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Continue without linking" }),
+    );
+    expect(apiMock.post).toHaveBeenCalledWith(`${OFFER_URL}/decline`, { offer: OFFER }, KEEPALIVE);
+    expect(assign).toHaveBeenCalledWith(HOP.returnTo);
+  });
+
+  it("asks again, with the server's message, when password attempts are limited", async () => {
+    await reachPassword(() => Promise.reject(refusal(429, { message: "Too many attempts." })));
+    await confirmWith(PASSWORD);
+    expect(await screen.findByText("Too many attempts.")).toBeInTheDocument();
+    expect(readLinkOffer()).not.toBeNull();
+  });
+
+  it.each([
+    ["it", /Conferma con la tua password per collegare GitHub/, "Collega GitHub"],
+    ["fr", /Confirmez avec votre mot de passe pour associer GitHub/, "Associer GitHub"],
+    ["de", /Bestätigen Sie mit Ihrem Passwort, um GitHub/, "GitHub verknüpfen"],
+    ["es", /Confirme con su contraseña para vincular GitHub/, "Vincular GitHub"],
+  ] as const)("asks for the password in %s", async (locale, prompt, button) => {
+    server({ [COMPLETE_URL]: () => Promise.reject(passwordNeeded) });
+    rememberLinkOffer(OFFER, undefined);
+    open(`/login?ui_locale=${locale}`);
+    await screen.findByRole("region");
+    await userEvent.type(document.getElementById("password")!, PASSWORD);
+    await userEvent.click(document.getElementById("login-credentials-submit")!);
+    expect(await screen.findByRole("alert")).toHaveTextContent(prompt);
+    expect(screen.getByRole("button", { name: button })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["by its configuration id", { federation_config_id: "p2" }, /GitHub/, /Okta/],
+    ["by name and kind without one", {}, /Okta/, /GitHub/],
+  ])("leaves out the provider just used %s", async (_n, extra, shown, hidden) => {
+    server({ [OFFER_URL]: () => Promise.resolve(res({ ...offerInfo, ...extra })) });
+    rememberLinkOffer(OFFER, undefined);
+    open();
+    await panel();
+    const list = await screen.findByRole("list");
+    expect(list).toHaveTextContent(shown);
+    expect(list).not.toHaveTextContent(hidden);
   });
 
   it("redeems the offer once, whatever signs in", async () => {

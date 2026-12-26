@@ -22,6 +22,8 @@ interface Scenario {
   mfa?: boolean;
   /** The sign-in is to another account than the offer's. */
   otherAccount?: boolean;
+  /** Complete first asks for the account's password. */
+  askPassword?: boolean;
 }
 
 /** Mock the deployment; returns the API requests made and the URLs loaded. */
@@ -107,6 +109,12 @@ async function mockServer(page: Page, baseURL: string, scenario: Scenario) {
             409,
           );
         }
+        if (scenario.askPassword && !request.postDataJSON().current_password) {
+          return json(
+            { error: "step_up_required", reason_code: "current_password", message: "x" },
+            403,
+          );
+        }
         return json({ link: { id: "l1", provider_name: provider }, already_linked: false });
       }
       return json({ items: [], total: 0 });
@@ -180,13 +188,21 @@ test.describe("Linking at sign-in", () => {
     ]);
   });
 
-  test("SAML form return, then password", async ({ page, baseURL }) => {
-    const requests = await mockServer(page, baseURL!, { protocol: "Saml" });
+  test("SAML form return, then password and its confirmation", async ({ page, baseURL }) => {
+    const requests = await mockServer(page, baseURL!, { protocol: "Saml", askPassword: true });
     await reachOffer(page, /Sign in with Corp SAML/);
     await page.getByLabel("Password").fill("a-password");
     await page.getByRole("button", { name: "Sign in and link Corp SAML" }).click();
+
+    await expect(page.getByRole("alert")).toContainText("Confirm with your password to link Corp SAML");
+    await expectAccessible(page);
+    await page.getByLabel("Password").fill("a-password");
+    await page.getByRole("button", { name: "Link Corp SAML" }).click();
     await expect(page.getByRole("heading", { name: "Back at the application" })).toBeVisible();
-    expect(requests.filter((r) => r.path === COMPLETE_PATH)).toHaveLength(1);
+    expect(requests.filter((r) => r.path === COMPLETE_PATH).map((r) => r.body)).toEqual([
+      { offer: OFFER },
+      { offer: OFFER, current_password: "a-password" },
+    ]);
   });
 
   test('"Do not link" leaves an ordinary sign-in with the request kept', async ({

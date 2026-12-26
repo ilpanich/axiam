@@ -187,6 +187,8 @@ const en = {
   linkOfferStorageBlocked: "Your browser is blocking this site's storage, which is needed to finish after you sign in again.",
   linkOfferConfirmFailed: "{provider} could not confirm your sign-in, so nothing was linked.",
   linkOfferYourProvider: "your provider",
+  linkOfferPasswordPrompt: "Confirm with your password to link {provider} to your account.",
+  linkOfferPasswordSubmit: "Link {provider}",
 } as const;
 
 /** Every message the authentication surface can render. */
@@ -320,6 +322,8 @@ const it: Bundle = {
   linkOfferStorageBlocked: "Il browser blocca l'archiviazione di questo sito, necessaria per completare dopo il nuovo accesso.",
   linkOfferConfirmFailed: "{provider} non ha potuto confermare l'accesso, quindi nulla è stato collegato.",
   linkOfferYourProvider: "il tuo provider",
+  linkOfferPasswordPrompt: "Conferma con la tua password per collegare {provider} al tuo account.",
+  linkOfferPasswordSubmit: "Collega {provider}",
 };
 
 /**
@@ -453,6 +457,8 @@ const fr: Bundle = {
   linkOfferStorageBlocked: "Votre navigateur bloque le stockage de ce site, nécessaire pour terminer après la nouvelle connexion.",
   linkOfferConfirmFailed: "{provider} n'a pas pu confirmer votre connexion, rien n'a donc été associé.",
   linkOfferYourProvider: "votre fournisseur",
+  linkOfferPasswordPrompt: "Confirmez avec votre mot de passe pour associer {provider} à votre compte.",
+  linkOfferPasswordSubmit: "Associer {provider}",
 };
 
 /**
@@ -589,6 +595,8 @@ const de: Bundle = {
   linkOfferStorageBlocked: "Ihr Browser blockiert den Speicher dieser Website, der zum Abschließen nach der erneuten Anmeldung nötig ist.",
   linkOfferConfirmFailed: "{provider} konnte Ihre Anmeldung nicht bestätigen, daher wurde nichts verknüpft.",
   linkOfferYourProvider: "Ihrem Anbieter",
+  linkOfferPasswordPrompt: "Bestätigen Sie mit Ihrem Passwort, um {provider} mit Ihrem Konto zu verknüpfen.",
+  linkOfferPasswordSubmit: "{provider} verknüpfen",
 };
 
 /**
@@ -721,6 +729,8 @@ const es: Bundle = {
   linkOfferStorageBlocked: "Su navegador bloquea el almacenamiento de este sitio, necesario para terminar después de volver a iniciar sesión.",
   linkOfferConfirmFailed: "{provider} no pudo confirmar su inicio de sesión, así que no se vinculó nada.",
   linkOfferYourProvider: "su proveedor",
+  linkOfferPasswordPrompt: "Confirme con su contraseña para vincular {provider} a su cuenta.",
+  linkOfferPasswordSubmit: "Vincular {provider}",
 };
 
 /**

@@ -711,10 +711,11 @@ export function LoginPage() {
       : null;
   // The provider just used cannot sign in to the existing account yet.
   const offeredProviders = offerInfo
-    ? (providers ?? []).filter(
-        (p) =>
-          p.display_name !== offerInfo.provider_name ||
-          p.provider_kind !== offerInfo.provider_kind,
+    ? (providers ?? []).filter((p) =>
+        offerInfo.federation_config_id
+          ? p.id !== offerInfo.federation_config_id
+          : p.display_name !== offerInfo.provider_name ||
+            p.provider_kind !== offerInfo.provider_kind,
       )
     : (providers ?? []);
   // On a re-authentication hop the hinted provider is highlighted, not started.

@@ -12,7 +12,9 @@ import { queryClient } from "@/lib/queryClient";
 import { resumeLoginHop } from "@/lib/returnTo";
 import {
   clearLinkOffer,
+  declines,
   finishWithLinkOffer,
+  linkOfferService,
   readLinkOffer,
   type LinkOfferResult,
 } from "@/services/linkOffer";
@@ -67,6 +69,16 @@ export function useLinkOfferEnd({
     settle(await finishWithLinkOffer(), returnTo);
   };
 
+  const goOn = ({ result, target }: NonNullable<typeof pending>) => {
+    const offer = result.kind === "refused" ? result.offer : readLinkOffer()?.offer;
+    // Best effort and not awaited: the person is not kept waiting for it.
+    if (offer && declines(result)) {
+      void linkOfferService.decline(offer).catch(() => undefined);
+    }
+    clearLinkOffer();
+    go(target);
+  };
+
   /** Sign out and go back to the sign-in page, keeping the offer. */
   const switchAccount = async () => {
     try {
@@ -88,11 +100,11 @@ export function useLinkOfferEnd({
         result={pending.result}
         locale={localeOf(pending.result)}
         username={useAuthStore.getState().user?.username ?? ""}
-        onContinue={() => {
-          clearLinkOffer();
-          go(pending.target);
-        }}
+        onContinue={() => goOn(pending)}
         onSwitch={() => void switchAccount()}
+        onPassword={async (password) =>
+          settle(await finishWithLinkOffer({ current_password: password }), pending.target)
+        }
       />
     </PublicLayout>
   ) : null;

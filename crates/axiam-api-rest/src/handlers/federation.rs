@@ -1719,7 +1719,8 @@ pub async fn delete<C: Connection + Clone>(
         (status = 400, description = "Missing step-up or invalid request"),
         (status = 401, description = "Wrong current password, or provider not available"),
         (status = 403, description = "Not a console sign-in, or the account has no password \
-         of its own"),
+         of its own (`step_up_required` or `step_up_unavailable`): this operation takes no \
+         step-up token, `/api/v1/users/me/federation-links/start` does"),
     ),
     security(("bearer" = []))
 )]
@@ -1741,10 +1742,11 @@ pub async fn oidc_authorize<C: Connection + Clone>(
     super::federation_login::require_deployment_spa_origin(&state, &req.redirect_uri)?;
     // Linking adds a way into the account: the current password first, before
     // anything is stored or any provider is contacted (U-2b, H1).
-    super::federation_account_links::require_link_step_up(
+    super::federation_link_step_up::require_link_step_up(
         &state,
         &user,
         req.current_password.as_deref(),
+        None,
         "link a sign-in provider",
     )
     .await?;
@@ -1822,6 +1824,7 @@ pub async fn oidc_callback<C: Connection + Clone>(
         &user,
         &req.state,
         Some(req.config_id),
+        None,
     )
     .await?;
     let (link, _already, _config) = super::federation_account_links::complete_browser_link(
@@ -2046,7 +2049,8 @@ pub struct SamlMetadataQuery {
         (status = 400, description = "Missing step-up or invalid request"),
         (status = 401, description = "Wrong current password"),
         (status = 403, description = "Not a console sign-in, or the account has no password \
-         of its own"),
+         of its own (`step_up_required` or `step_up_unavailable`): this operation takes no \
+         step-up token, `/api/v1/users/me/federation-links/start` does"),
         (status = 404, description = "No such provider is available to the caller's tenant, \
          its own or inherited from the organization"),
     ),
@@ -2063,10 +2067,11 @@ pub async fn saml_authn_request<C: Connection + Clone>(
     if req.acs_url.is_empty() {
         return Err(validation_err("acs_url must not be empty"));
     }
-    super::federation_account_links::require_link_step_up(
+    super::federation_link_step_up::require_link_step_up(
         &state,
         &user,
         req.current_password.as_deref(),
+        None,
         "link a sign-in provider",
     )
     .await?;
@@ -2112,6 +2117,9 @@ pub async fn saml_authn_request<C: Connection + Clone>(
             browser_binding_hash: None,
             reauthenticate_after: Some(Utc::now()),
             link_user_id: Some(user.user_id),
+            purpose: None,
+            step_up_link_id: None,
+            lineage_id: None,
         })
         .await?;
 
@@ -2186,6 +2194,7 @@ pub async fn saml_acs<C: Connection + Clone>(
         &user,
         &saml_link_state_key(&in_response_to),
         Some(req.config_id),
+        None,
     )
     .await?;
     let acs_url = row.idp_redirect_uri.clone().unwrap_or_default();
@@ -2928,6 +2937,9 @@ pub async fn oidc_start_public<C: Connection + Clone>(
             // recognisably an upstream session that was reused.
             reauthenticate_after: b.reauthenticate.then(chrono::Utc::now),
             link_user_id: None,
+            purpose: None,
+            step_up_link_id: None,
+            lineage_id: None,
         })
         .await?;
 
@@ -3166,6 +3178,9 @@ pub async fn saml_login_public<C: Connection + Clone>(
             browser_binding_hash: Some(binding.hash),
             reauthenticate_after: b.reauthenticate.then(chrono::Utc::now),
             link_user_id: None,
+            purpose: None,
+            step_up_link_id: None,
+            lineage_id: None,
         })
         .await?;
 

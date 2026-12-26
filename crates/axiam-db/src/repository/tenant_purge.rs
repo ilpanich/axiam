@@ -410,6 +410,8 @@ pub const TENANT_PURGE_ORDER: &[PurgeStep] = &[
     PurgeStep::by_tenant("federation_link", IdentityLinks),
     // U-2b (schema v127): administrators' invitations to link a provider.
     PurgeStep::by_tenant("federation_link_invitation", IdentityLinks),
+    // H-134 (schema v138): proven sign-ins that confirm a change to the links.
+    PurgeStep::by_tenant("federation_link_step_up", IdentityLinks),
     // (b2) Stored credential material.
     PurgeStep::by_tenant("webauthn_credential", Credentials),
     PurgeStep::by_tenant("opaque_credential", Credentials),

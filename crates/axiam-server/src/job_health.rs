@@ -51,6 +51,8 @@ pub const SWEEP_JOBS: &[&str] = &[
     "ssf_step_up",
     // H-009: the login-hop record's ten-minute expiry.
     "oauth2_login_hop",
+    // H-134: the five-minute proofs of a sign-in at a linked provider.
+    "federation_link_step_up",
     // G-7 (T23.7.1): the CIBA pending-request store's expiry.
     "ciba_request",
     // #753: refresh-token rows past their expiry plus the replay-detection

@@ -1055,6 +1055,9 @@ impl<C: Connection + Clone> AppState<C> {
                 ),
                 federation_link_invitation_repo:
                     axiam_db::SurrealFederationLinkInvitationRepository::new(db.clone()),
+                federation_link_step_up_repo: axiam_db::SurrealFederationLinkStepUpRepository::new(
+                    db.clone(),
+                ),
                 oidc_federation_service: None,
                 #[cfg(feature = "saml")]
                 // R101W2-01: signature verification under the same gate as

@@ -1148,7 +1148,7 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
             )
             // U-2b — linking a federated identity to the caller's own account.
             // Registered before `/users/{user_id}` for the reason the resend
-            // route above gives. The three that reach a provider or verify a
+            // route above gives. The ones that reach a provider or verify a
             // token carry the authenticated federation routes' limiter
             // (principal-keyed, with the address backstop); the list and the
             // unlink are ordinary self-service reads and writes.
@@ -1173,6 +1173,18 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
                     .wrap(build_principal_governor(rate_limit_cfg.end_session_per_min))
                     .wrap(build_federation_flow_backstop(rate_limit_cfg.end_session_per_min))
                     .route(web::post().to(handlers::federation_account_links::native_link::<C>)),
+            )
+            .service(
+                web::resource("/users/me/federation-links/step-up/start")
+                    .wrap(build_principal_governor(rate_limit_cfg.end_session_per_min))
+                    .wrap(build_federation_flow_backstop(rate_limit_cfg.end_session_per_min))
+                    .route(web::post().to(handlers::federation_link_step_up::start_step_up::<C>)),
+            )
+            .service(
+                web::resource("/users/me/federation-links/step-up/complete")
+                    .wrap(build_principal_governor(rate_limit_cfg.end_session_per_min))
+                    .wrap(build_federation_flow_backstop(rate_limit_cfg.end_session_per_min))
+                    .route(web::post().to(handlers::federation_link_step_up::complete_step_up::<C>)),
             )
             .service(
                 web::resource("/users/me/federation-links/{link_id}")

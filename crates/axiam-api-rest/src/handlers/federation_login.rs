@@ -1057,6 +1057,9 @@ pub async fn oauth2_start_public<C: Connection + Clone>(
             // instant, so `check_fresh` has nothing to compare on this path.
             reauthenticate_after: b.reauthenticate.then(chrono::Utc::now),
             link_user_id: None,
+            purpose: None,
+            step_up_link_id: None,
+            lineage_id: None,
         })
         .await?;
 
@@ -1446,7 +1449,7 @@ pub(crate) async fn consume_login_state<C: Connection + Clone>(
     // consumed (burned) and refused, as an unknown state is: whoever holds a
     // link's `state` and `code` must not be able to sign in with them, nor
     // spend another account's link here.
-    if row.link_user_id.is_some() {
+    if row.link_user_id.is_some() || row.purpose.is_some() {
         warn!("refused to complete a sign-in with an account-linking state row (U-2b)");
         return Err(AxiamApiError(AxiamError::AuthenticationFailed {
             reason: "state not found or expired".into(),

@@ -42,7 +42,8 @@ struct ErrorBody {
     resource_id: Option<String>,
     /// A closed, machine-readable sub-code beside `error`, for the routes
     /// that document one: today the network routes' `409`
-    /// (`sdks/CONTRACT.md` §36.4; `handlers::network::NetworkConflictReason`).
+    /// (`sdks/CONTRACT.md` §36.4; `handlers::network::NetworkConflictReason`)
+    /// and the `403` `step_up_unavailable` of the provider links.
     /// `message` stays for a human and is never the thing to branch on.
     /// Omitted from the JSON body otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -94,6 +95,8 @@ impl actix_web::ResponseError for AxiamApiError {
             AxiamError::AuthorizationDenied { .. }
             | AxiamError::OpaqueRequired
             | AxiamError::MfaEnforced
+            | AxiamError::StepUpRequired
+            | AxiamError::StepUpUnavailable { .. }
             | AxiamError::TenantSuspended => StatusCode::FORBIDDEN,
             AxiamError::Validation { .. } | AxiamError::TenantContext => StatusCode::BAD_REQUEST,
             AxiamError::PasswordPolicy { .. } => StatusCode::UNPROCESSABLE_ENTITY,
@@ -142,6 +145,10 @@ impl AxiamApiError {
             // against. A client switches on this to name the administrator
             // rather than to say "forbidden" (T-267).
             AxiamError::MfaEnforced => "mfa_enforced",
+            // H-134: confirm the change by a new sign-in at a linked provider,
+            // or learn that this cannot be done and what else can.
+            AxiamError::StepUpRequired => "step_up_required",
+            AxiamError::StepUpUnavailable { .. } => "step_up_unavailable",
             // SA-13 (N16, D-3): the caller's credential is genuine and its
             // tenant is suspended. Distinct from `authentication_failed` (a
             // client would send its user to reset a password that works) and
@@ -179,6 +186,8 @@ impl AxiamApiError {
             | AxiamError::AuthorizationDenied { .. }
             | AxiamError::OpaqueRequired
             | AxiamError::MfaEnforced
+            | AxiamError::StepUpRequired
+            | AxiamError::StepUpUnavailable { .. }
             | AxiamError::TenantSuspended
             | AxiamError::OrganizationTenantNotSuspendable
             | AxiamError::Validation { .. }
@@ -212,6 +221,11 @@ impl AxiamApiError {
                 ..
             } => (action.clone(), resource_id.clone()),
             _ => (None, None),
+        };
+
+        let reason_code = match &self.0 {
+            AxiamError::StepUpUnavailable { reason_code, .. } => Some(*reason_code),
+            _ => reason_code,
         };
 
         let mut builder = HttpResponse::build(self.status_code());

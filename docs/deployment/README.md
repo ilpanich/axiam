@@ -1317,7 +1317,14 @@ password reset included. See
   value without `client_secret` in the same request. Re-supply the secret with
   the move.
 
-- **H-134.** *Forgot password* now also works for accounts whose providers are
+- **H-134.** People who signed up through an OpenID Connect provider can add or
+  remove a provider after signing in there again, if the provider says when they
+  signed in. For GitHub, Facebook and other plain OAuth2 providers this is not
+  possible: those people set a password first, with *Forgot password*, after
+  verifying their address. Clients of the linking operations get
+  `step_up_required` or `step_up_unavailable` instead of `authorization_denied`
+  as the `error` of that `403`.
+  *Forgot password* now also works for accounts whose providers are
   all plain OAuth2 (GitHub, Facebook or another provider set up as `OAuth2`),
   with or without a password of their own, once AXIAM's own mail has verified
   the address; until now it silently sent nothing. Accounts with an OpenID

@@ -2377,6 +2377,9 @@ async fn oidc_callback_public_fails_when_service_not_configured_but_state_exists
             browser_binding_hash: Some(fixed_binding().1),
             reauthenticate_after: None,
             link_user_id: None,
+            purpose: None,
+            step_up_link_id: None,
+            lineage_id: None,
         })
         .await
         .unwrap();
@@ -3403,6 +3406,9 @@ async fn r101_02_the_saml_acs_gives_up_on_a_held_crypto_gate_and_reads_like_an_i
                     browser_binding_hash: Some(fixed_binding().1),
                     reauthenticate_after: None,
                     link_user_id: None,
+                    purpose: None,
+                    step_up_link_id: None,
+                    lineage_id: None,
                 })
                 .await
                 .expect("seed federation_login_state");

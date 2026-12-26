@@ -720,3 +720,76 @@ where
     assert_eq!(status, 200, "sign-in callback: {body}");
     w.user_id_by_email(&format!("{sub}@idp.example")).await
 }
+
+impl World {
+    /// An account a provider created, without a password of its own and
+    /// without a link.
+    pub async fn federated_user(&self, name: &str) -> Uuid {
+        let id = self.user(self.tenant_id, name, None).await;
+        SurrealUserRepository::new(self.db.clone())
+            .mark_federation_provisioned(self.tenant_id, id)
+            .await
+            .unwrap();
+        id
+    }
+
+    /// Link `sub` at the provider to the account, as a sign-in would have.
+    pub async fn add_link(&self, user_id: Uuid, config_id: &str, sub: &str) -> Uuid {
+        SurrealFederationLinkRepository::new(self.db.clone())
+            .create(CreateFederationLink {
+                tenant_id: self.tenant_id,
+                user_id,
+                federation_config_id: config_id.parse().unwrap(),
+                external_subject: sub.into(),
+                external_email: None,
+            })
+            .await
+            .unwrap()
+            .id
+    }
+
+    /// The person followed AXIAM's own verification mail.
+    pub async fn verify_email(&self, user_id: Uuid) {
+        SurrealUserRepository::new(self.db.clone())
+            .update(
+                self.tenant_id,
+                user_id,
+                UpdateUser {
+                    email_verified_at: Some(Some(chrono::Utc::now())),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    /// The account's password is set by "Forgot password", end to end.
+    pub async fn reset_password<S>(&self, app: &S, email: &str, password: &str)
+    where
+        S: actix_web::dev::Service<
+                actix_http::Request,
+                Response = actix_web::dev::ServiceResponse,
+                Error = actix_web::Error,
+            >,
+    {
+        let body = json!({ "tenant_id": self.tenant_id, "email": email });
+        let (status, ..) = call(app, req("POST", "/api/v1/auth/reset", "", "", Some(body))).await;
+        assert_eq!(status, 200);
+        // The mail follows the answer.
+        for _ in 0..500 {
+            if !self.mail.of_type("password_reset").is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let mails = self.mail.of_type("password_reset");
+        let body = json!({
+            "tenant_id": self.tenant_id,
+            "token": mails.last().expect("a reset mail").template_context["token"],
+            "new_password": password,
+        });
+        let r = req("POST", "/api/v1/auth/reset/confirm", "", "", Some(body));
+        let (status, body, _) = call(app, r).await;
+        assert_eq!(status, 200, "{body}");
+    }
+}

@@ -3562,6 +3562,48 @@ pub trait FederationLinkInvitationRepository: Send + Sync {
     ) -> impl Future<Output = AxiamResult<FederationLinkInvitation>> + Send;
 }
 
+/// A proven new sign-in at a linked provider, about to be stored (H-134).
+///
+/// It belongs to one account, one session (by lineage) and the link it was
+/// proven with. Only hashes are stored.
+#[derive(Debug, Clone)]
+pub struct CreateFederationLinkStepUp {
+    pub tenant_id: Uuid,
+    pub user_id: Uuid,
+    pub lineage_id: Uuid,
+    pub federation_link_id: Uuid,
+    /// Lowercase hex SHA-256 of the step-up token.
+    pub token_hash: String,
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Storage for the step-up of an account without a password of its own
+/// (H-134).
+pub trait FederationLinkStepUpRepository: Send + Sync {
+    /// Store a proof whose token was just handed out.
+    fn create(
+        &self,
+        input: CreateFederationLinkStepUp,
+    ) -> impl Future<Output = AxiamResult<()>> + Send;
+
+    /// Spend a token: in one statement, mark the unspent, unexpired proof with
+    /// this hash as spent, if it is this account's and this session's and the
+    /// link it was proven with is still the account's.
+    ///
+    /// Answers whether it was; two concurrent spends of one token cannot both
+    /// succeed.
+    fn spend(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        lineage_id: Uuid,
+        token_hash: &str,
+    ) -> impl Future<Output = AxiamResult<bool>> + Send;
+
+    /// Remove proofs past their expiry. Returns how many.
+    fn cleanup_expired(&self) -> impl Future<Output = AxiamResult<u64>> + Send;
+}
+
 // ---------------------------------------------------------------------------
 // Federation Login State (D-24) — first-time SSO state + nonce correlation
 // ---------------------------------------------------------------------------
@@ -3646,7 +3688,24 @@ pub struct FederationLoginState {
     /// never be spent as a link. `None` — every sign-in, and every row
     /// written before v127.
     pub link_user_id: Option<uuid::Uuid>,
+    /// H-134 — what a link row is for when it is not a browser link
+    /// (schema v138): [`LOGIN_STATE_LINK_STEP_UP`].
+    ///
+    /// Each completion takes only rows of its own purpose, so a `state` of one
+    /// flow is never spent in another. `None` — a sign-in or a browser link,
+    /// and every row written before v138.
+    pub purpose: Option<String>,
+    /// H-134 — the existing link a step-up proves a new sign-in for
+    /// (schema v138).
+    pub step_up_link_id: Option<uuid::Uuid>,
+    /// H-134 — the session that started a row with a [`Self::purpose`], by its
+    /// lineage, so that a refresh in between changes nothing (schema v138).
+    pub lineage_id: Option<uuid::Uuid>,
 }
+
+/// [`FederationLoginState::purpose`]: a new sign-in at a provider the account
+/// is already linked to, which confirms a change to its links (H-134).
+pub const LOGIN_STATE_LINK_STEP_UP: &str = "link_step_up";
 
 impl FederationLoginState {
     /// The `redirect_uri` to echo at the token endpoint.

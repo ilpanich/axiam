@@ -23,8 +23,8 @@ and OAuth2 providers. SAML providers cannot be linked this way.
    into the account. For a directory (LDAP / Active Directory) account it is
    the directory password, checked by a bind to the directory. An account a
    provider created, which never set a password of its own, must
-   [set one first](#an-account-without-a-password-of-its-own) — it cannot link
-   or unlink until it has.
+   confirm by a [new sign-in at a provider it already has, or set a password
+   first](#an-account-without-a-password-of-its-own).
 2. The browser goes to the provider and comes back to the same
    `/auth/sso/callback` URL a sign-in uses — nothing new to register at the
    provider.
@@ -46,8 +46,21 @@ when a provider creates it and cannot be changed by its owner.
 
 ## An account without a password of its own
 
-An account a provider created has no password until its owner sets one. Whether
-the owner can do that alone depends on the protocol of the linked providers:
+An account a provider created has no password until its owner sets one. Its
+owner confirms a link or an unlink by **signing in again at a provider that is
+already linked**. AXIAM asks that provider to authenticate the person anew and
+accepts the answer only if it names the linked account and says that the sign-in
+happened after the question. The confirmation works once, for five minutes, in
+the session that asked for it, and it links nothing by itself.
+
+| Linked provider | New sign-in |
+|---|---|
+| OpenID Connect | yes, if the provider returns `auth_time`. AXIAM asks for it (`max_age=0`); one that leaves it out, or answers from an earlier sign-in, is refused |
+| plain OAuth2 (GitHub, Facebook or another provider set up as `OAuth2`) | no: it never says when the person signed in |
+| Sign in with Apple, SAML | no |
+
+If no linked provider can do this, the account needs a password. Whether its
+owner can set one alone depends on the protocol of the linked providers too:
 
 | Linked providers | First password |
 |---|---|
@@ -117,6 +130,9 @@ a browser; `409` when the user already has that provider linked.
 | `federation.identity_linked` | a link was made (browser, native, the legacy authenticated pair, or the signed-in SAML ACS); `metadata.external_account` names the provider account |
 | `federation.identity_link_refused` | a link was refused: identity owned by another account, state of another account, refused native ID token |
 | `federation.identity_unlinked` | the person removed a link, or an administrator did (`by_administrator: true`) |
+| `federation.link_step_up_started` | an account without a password started a new sign-in at the linked provider `federation_link_id` |
+| `federation.link_step_up_completed` | the provider confirmed it |
+| `federation.link_step_up_refused` | it did not (`reason_code`: `provider_cannot_prove_sign_in`, `sign_in_time_missing`, `sign_in_too_old`, `another_identity`), or another session came back (`another_session`) |
 | `federation.link_invitation_sent` | an administrator sent an invitation |
 | `federation.link_invitation_accepted` | the invited account started the link with it |
 

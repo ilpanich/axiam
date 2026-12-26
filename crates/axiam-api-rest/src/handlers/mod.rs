@@ -16,6 +16,7 @@ pub mod email_config;
 pub mod email_verification;
 pub mod federation;
 pub mod federation_account_links;
+pub mod federation_link_step_up;
 pub mod federation_login;
 pub mod gdpr;
 pub mod groups;

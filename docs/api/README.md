@@ -247,7 +247,8 @@ error tables, nonce rules, replay semantics and the audit record are in
 
 A signed-in person links a provider identity to their **own** existing account:
 in a browser (`/api/v1/users/me/federation-links/start` and `/complete`, current
-password first, state bound to their session), from a native app with a
+password first, or for an account without one a new sign-in at a linked provider
+(`/step-up/start` and `/step-up/complete`); state bound to their session), from a native app with a
 provider ID token (`/api/v1/users/me/federation-links/native`), or after an
 administrator's mailed invitation
 (`POST /api/v1/users/{user_id}/federation-link-invitations`). Details, status

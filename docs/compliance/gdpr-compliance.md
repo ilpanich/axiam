@@ -113,7 +113,7 @@ tenant or organization, not to an individual data subject), or (c)
 short-lived security/token material deliberately excluded by design
 (`oauth2_refresh_token`, `oauth2_auth_code`, `password_reset_token`,
 `email_verification_token`, `password_history`, `saml_replay`,
-`federation_login_state`, `account_deletion`, `export_job`,
+`federation_login_state`, `federation_link_step_up`, `account_deletion`, `export_job`,
 `erasure_proof`) — consistent with the same "no live credential/token
 material in the export" principle already applied to sessions and WebAuthn
 above. "Short-lived" describes the token, not the row, and the row names the

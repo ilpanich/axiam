@@ -108,6 +108,24 @@ pub enum AxiamError {
     )]
     MfaEnforced,
 
+    /// An account without a password of its own must confirm this change by a
+    /// new sign-in at a provider it is already linked to (H-134). `403`,
+    /// `step_up_required` on the wire: the caller can do it and try again.
+    #[error(
+        "Sign in again at a provider that is already linked to this account to confirm this change."
+    )]
+    StepUpRequired,
+
+    /// The confirmation [`Self::StepUpRequired`] asks for is not to be had:
+    /// the provider cannot prove a new sign-in, or did not (H-134). `403`,
+    /// `step_up_unavailable` on the wire, with `reason_code` beside it;
+    /// `message` says what the person can do instead.
+    #[error("{message}")]
+    StepUpUnavailable {
+        reason_code: &'static str,
+        message: String,
+    },
+
     /// The principal's tenant is suspended (`TenantStatus::Suspended`), so it
     /// is refused sign-in, token issuance, refresh and API requests (SA-13,
     /// N16, D-3).

@@ -116,6 +116,41 @@ pub fn check_fresh(
     Ok(())
 }
 
+/// What a provider's answer says about a new sign-in ([`judge`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignInProof {
+    /// The person signed in at the provider after the start.
+    Proven,
+    /// The provider stated no usable time.
+    Missing,
+    /// The provider stated a time before the start.
+    TooOld,
+}
+
+/// Whether the provider **proved** that the person signed in after
+/// `not_before` (H-134).
+///
+/// [`check_fresh`] lets an absent instant pass, because a sign-in is worth
+/// something without one. Here the new sign-in is the whole of the proof, so
+/// an absent instant proves nothing, and neither does one further ahead of
+/// `now` than the clock-skew leeway: a provider whose clock runs ahead dates
+/// an old session after the start. `auth_time` is the provider's own value,
+/// before it is bounded by the verification moment.
+#[must_use]
+pub fn judge(
+    not_before: DateTime<Utc>,
+    auth_time: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> SignInProof {
+    let leeway = Duration::seconds(crate::oidc::CLOCK_SKEW_LEEWAY_SECS as i64);
+    match auth_time {
+        None => SignInProof::Missing,
+        Some(at) if at.signed_duration_since(now) > leeway => SignInProof::Missing,
+        Some(_) if check_fresh(Some(not_before), auth_time).is_err() => SignInProof::TooOld,
+        Some(_) => SignInProof::Proven,
+    }
+}
+
 /// The instant to record for a sign-in that [`check_fresh`] accepted.
 ///
 /// A re-authentication happened after the sign-in was started, whatever the
@@ -222,6 +257,28 @@ mod tests {
                 not_before: start,
             })
         );
+    }
+
+    #[test]
+    fn a_proof_needs_an_instant_between_the_start_and_now() {
+        let start = Utc::now();
+        let now = start + Duration::seconds(30);
+        let at = |secs| judge(start, Some(start + Duration::seconds(secs)), now);
+        assert_eq!(judge(start, None, now), SignInProof::Missing);
+        for (secs, expected) in [
+            (-3600, SignInProof::TooOld),
+            (-61, SignInProof::TooOld),
+            (-60, SignInProof::Proven),
+            (-59, SignInProof::Proven),
+            (20, SignInProof::Proven),
+            (90, SignInProof::Proven),
+            (91, SignInProof::Missing),
+        ] {
+            assert_eq!(at(secs), expected, "{secs} s after the start");
+        }
+        for edge in [DateTime::<Utc>::MAX_UTC, DateTime::<Utc>::MIN_UTC] {
+            assert_ne!(judge(start, Some(edge), now), SignInProof::Proven);
+        }
     }
 
     /// The instant is the provider's: none may overflow (S1 gate B F14).

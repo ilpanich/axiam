@@ -1459,6 +1459,8 @@ where
     let federation_login_state_repo =
         SurrealFederationLoginStateRepository::new(pool.handle_for_repo());
     let sso_handoff_code_repo = SurrealSsoHandoffCodeRepository::new(pool.handle_for_repo());
+    let federation_link_step_up_repo =
+        axiam_db::SurrealFederationLinkStepUpRepository::new(pool.handle_for_repo());
     // T23.2.3 — pending SAML AuthnRequests (schema v73). Built in every build:
     // the table exists whether or not SAML is compiled in, and the sweep below
     // keeps it bounded either way.
@@ -3455,6 +3457,8 @@ where
     )
     // H-009: the login hops nobody came back from.
     .with_login_hops(login_hop_repo.clone())
+    // H-134: the proven sign-ins no change was made with.
+    .with_link_step_ups(federation_link_step_up_repo.clone())
     // G-7 (T23.7.1): the CIBA pending-request expiry.
     .with_ciba(Arc::new(ciba_request_repo.clone()))
     // #638: the shared rate-limit table's stale buckets.
@@ -3697,6 +3701,8 @@ where
             // U-2b — administrators' invitations to link a provider.
             federation_link_invitation_repo:
                 axiam_db::SurrealFederationLinkInvitationRepository::new(db_handle.clone()),
+            // H-134 — proven sign-ins that confirm a change to the links.
+            federation_link_step_up_repo,
             oidc_federation_service: oidc_federation_service.clone(),
             #[cfg(feature = "saml")]
             saml_federation_service: saml_federation_service.clone(),

@@ -14,12 +14,18 @@ minted for an OAuth2 client is refused) in the caller's own principal tenant.
 GET  /api/v1/users/me/federation-links
 POST /api/v1/users/me/federation-links/start
 POST /api/v1/users/me/federation-links/complete
+POST /api/v1/users/me/federation-links/step-up/start
+POST /api/v1/users/me/federation-links/step-up/complete
 DELETE /api/v1/users/me/federation-links/{link_id}
 ```
 
 `GET` returns `{ "links": [...], "providers": [...] }`: the caller's links and
 the providers they could link (`linkable_in_browser`,
-`linkable_with_native_token`).
+`linkable_with_native_token`). `step_up` says how the account confirms a change
+to its links: `password`, `provider` (a new sign-in at a link whose
+`can_step_up` is `true`, see [below](#step-up-at-a-linked-provider)) or
+`unavailable`. With `unavailable`, `first_password` says how it can get a
+password: `reset_mail`, `verify_email_first` or `administrator`.
 
 `start` body:
 
@@ -28,15 +34,20 @@ the providers they could link (`linkable_in_browser`,
   "federation_config_id": "…",
   "redirect_uri": "https://console.example/auth/sso/callback",
   "current_password": "…",
+  "step_up_token": "…",
   "invitation_token": "…"
 }
 ```
 
+`current_password` or `step_up_token`, not both.
+
 - `current_password` is checked before anything is stored or any provider is
   contacted: `400` when missing, `401` when wrong. A directory account's is
   verified by a bind to its directory (no exemption). An account provisioned
-  by a federated sign-in that never set a password of its own gets `403`: it
-  must set one first. `POST /api/v1/auth/reset` mails it a link only when every
+  by a federated sign-in that never set a password of its own sends a
+  `step_up_token` instead, or gets `403` `step_up_required` or
+  `step_up_unavailable`; an account with a password that sends the token gets
+  `400`. `POST /api/v1/auth/reset` mails it a link only when every
   linked provider is plain OAuth2 and AXIAM has verified the address; see
   [the administrator guide](../admin/federation-account-linking.md#an-account-without-a-password-of-its-own).
 - `404` for a provider that is not available to the caller's tenant, `400` for
@@ -68,11 +79,39 @@ subject masked to the last four characters); show it before saying "linked".
 A sign-in completion (`/api/v1/auth/federation/oidc/callback`,
 `/oauth2/callback`) refuses a link state, and `complete` refuses a sign-in state.
 
-`DELETE` takes `{ "current_password": "…" }` (the same step-up as `start`:
-`400` missing, `401` wrong, `403` no password of its own) and mails the account
+`DELETE` takes `{ "current_password": "…" }` or `{ "step_up_token": "…" }` (the
+same step-up as `start`) and mails the account
 holder. It answers `404` for a link that is not the caller's and `409` when it
 is the account's last way in (no chosen password, no other link, no directory
 binding, no passkey); both are checked before the password.
+
+### Step-up at a linked provider
+
+An account without a password of its own confirms a change by signing in again
+at a provider it is **already linked to**.
+
+`step-up/start` takes `{ "link_id": "…", "redirect_uri": "…" }` and answers like
+`start` (`authorize_url`, `state`, `expires_in_secs`, the binding cookie).
+`step-up/complete` takes `{ "state": "…", "code": "…" }` from the same browser
+and session and answers `{ "step_up_token": "…", "expires_in_secs": 300 }`. The
+token takes the place of `current_password` on **one** `start`, `native` or
+`DELETE`. It belongs to the session (a refresh keeps it) and to the link it was
+proven with; `401` when it is unknown, spent or expired.
+
+The provider must return the linked identity (`401` otherwise) and an
+`auth_time` after the start, with sixty seconds of clock difference forgiven.
+There is no fallback: a refusal is `403` with `error: "step_up_unavailable"`, a
+`message` for the person, and a `reason_code`:
+
+| `reason_code` | When | Try again? |
+|---|---|---|
+| `provider_cannot_prove_sign_in` | the link (or, without a token, every link) has `can_step_up: false`; nothing was sent to the provider | no |
+| `sign_in_time_missing` | the provider returned no usable time | no |
+| `sign_in_too_old` | the provider answered from an earlier sign-in | after signing out there |
+
+`403` `step_up_required`, without a `reason_code`, means that a linked provider
+can confirm the change. The state of a step-up is refused by `complete` and by
+every sign-in, and the other way round.
 
 ## 2. Administrator invitation
 
@@ -97,6 +136,8 @@ POST /api/v1/users/me/federation-links/native
 { "provider": "google", "id_token": "…", "nonce": "…", "current_password": "…" }
 ```
 
+`step_up_token` in place of `current_password`, as above.
+
 For an app that signs in with Google, Apple or Facebook Limited Login: the ID
 token is verified exactly as for [native sign-in](native-sign-in.md) — the
 provider's trust must list the app's client IDs, the audience is matched by
@@ -107,6 +148,9 @@ The rules of the browser link (step-up first, `409`, idempotency, audit, mail)
 apply unchanged.
 
 ## The legacy authenticated pair
+
+This pair and the SAML one below take a password only: an account without one
+gets the `403` above.
 
 `POST /api/v1/federation/oidc/authorize` and `/callback` (authenticated) used to
 provision or link the **provider's** account regardless of who called them. They

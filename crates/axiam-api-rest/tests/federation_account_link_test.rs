@@ -22,6 +22,9 @@
 mod link_world;
 use link_world::*;
 
+/// The password an account without one sets by reset mail.
+const FIRST_PASSWORD: &str = "FirstStr0ngPassword77"; // gitleaks:allow
+
 // ---------------------------------------------------------------------------
 // The gap: the authenticated pair ignored the caller
 // ---------------------------------------------------------------------------
@@ -364,9 +367,9 @@ async fn linking_the_same_identity_again_is_idempotent() {
 // ---------------------------------------------------------------------------
 
 /// The last-way-in rule, and the step-up in front of every unlink (review
-/// L3). A federated-only account (no password of its own) cannot pass the
-/// step-up at all: it is told to set a password first, and once it has, it
-/// unlinks with that password.
+/// L3). An account of plain OAuth2 providers without a password of its own
+/// cannot pass the step-up: it is told to set a password first (H-134), and
+/// once it has, with "Forgot password", it unlinks with that password.
 #[actix_rt::test]
 async fn unlinking_the_last_way_in_is_refused_and_otherwise_allowed() {
     let w = world().await;
@@ -379,7 +382,7 @@ async fn unlinking_the_last_way_in_is_refused_and_otherwise_allowed() {
     let token = w.token(jit, w.tenant_id);
     let idp = Idp::start().await;
     let app = app!(w);
-    let config_id = create_provider(&app, &w, &token, &idp, false).await;
+    let config_id = create_oauth2_provider(&app, &token, &idp, "GitHub").await;
     let repo = SurrealFederationLinkRepository::new(w.db.clone());
     let only = repo
         .create(CreateFederationLink {
@@ -413,21 +416,15 @@ async fn unlinking_the_last_way_in_is_refused_and_otherwise_allowed() {
         status, 403,
         "no password of its own: the step-up cannot be passed: {body}"
     );
+    assert_eq!(body["error"], "step_up_unavailable");
+    assert_eq!(body["reason_code"], "provider_cannot_prove_sign_in");
     assert_eq!(w.links_of(jit).await, 2);
 
-    // Once the account sets a password (here written as a reset would), it
-    // passes the step-up with it.
-    SurrealUserRepository::new(w.db.clone())
-        .update(
-            w.tenant_id,
-            jit,
-            UpdateUser {
-                password_hash: Some(axiam_auth::password::hash_password(PASSWORD, None).unwrap()),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
+    // Once the account has set a password, it passes the step-up with it.
+    w.verify_email(jit).await;
+    w.reset_password(&app, "jit@example.com", FIRST_PASSWORD)
+        .await;
+    let with_password = Some(json!({ "current_password": FIRST_PASSWORD }));
     let (status, body, _) = call(&app, req("DELETE", &uri, &token, "", with_password)).await;
     assert_eq!(status, 204, "another link remains: {body}");
     assert_eq!(w.links_of(jit).await, 1);
@@ -968,8 +965,9 @@ async fn a_directory_account_links_only_after_a_directory_bind() {
 }
 
 /// An account with no password of its own (provisioned by a federated
-/// sign-in, never set one) cannot pass the link step-up: it is refused with a
-/// `403` that says to set a password first, never let through.
+/// sign-in, never set one) cannot pass the link step-up with a password: it is
+/// refused with a `403` that says to sign in again at the linked provider
+/// (H-134), never let through.
 #[actix_rt::test]
 async fn an_account_without_a_password_of_its_own_cannot_link() {
     let w = world().await;
@@ -993,9 +991,11 @@ async fn an_account_without_a_password_of_its_own_cannot_link() {
         body["message"]
             .as_str()
             .unwrap_or_default()
-            .contains("password"),
+            .contains("Sign in again at a provider"),
         "says what to do: {body}"
     );
+    assert_eq!(body["error"], "step_up_required");
+    assert!(body.get("reason_code").is_none(), "{body}");
 }
 
 // --- M2: the provider is asked to show the account; the result names it ----
@@ -1492,6 +1492,9 @@ mod saml_link {
                 browser_binding_hash: None,
                 reauthenticate_after: None,
                 link_user_id: Some(user),
+                purpose: None,
+                step_up_link_id: None,
+                lineage_id: None,
             })
             .await
             .unwrap();

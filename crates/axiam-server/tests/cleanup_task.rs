@@ -116,6 +116,9 @@ async fn cleanup_sweeps_expired_federation_login_state_rows() {
         browser_binding_hash: None,
         reauthenticate_after: None,
         link_user_id: None,
+        purpose: None,
+        step_up_link_id: None,
+        lineage_id: None,
     };
     let fresh_row = axiam_core::repository::FederationLoginState {
         state: "state-fresh".into(),
@@ -130,6 +133,9 @@ async fn cleanup_sweeps_expired_federation_login_state_rows() {
         browser_binding_hash: None,
         reauthenticate_after: None,
         link_user_id: None,
+        purpose: None,
+        step_up_link_id: None,
+        lineage_id: None,
     };
 
     repo.insert(&expired_row).await.expect("insert expired");
@@ -140,6 +146,27 @@ async fn cleanup_sweeps_expired_federation_login_state_rows() {
 
     let swept2 = repo.cleanup_expired().await.expect("cleanup again");
     assert_eq!(swept2, 0, "no more expired rows");
+}
+
+/// H-134: proofs of a new sign-in at a linked provider past their five minutes.
+#[tokio::test]
+async fn cleanup_sweeps_expired_link_step_ups() {
+    use axiam_core::repository::{CreateFederationLinkStepUp, FederationLinkStepUpRepository};
+    let repo = axiam_db::SurrealFederationLinkStepUpRepository::new(setup_db().await);
+    for (token, seconds) in [("expired", -2), ("fresh", 300)] {
+        repo.create(CreateFederationLinkStepUp {
+            tenant_id: Uuid::new_v4(),
+            user_id: Uuid::new_v4(),
+            lineage_id: Uuid::new_v4(),
+            federation_link_id: Uuid::new_v4(),
+            token_hash: token.into(),
+            expires_at: Utc::now() + chrono::Duration::seconds(seconds),
+        })
+        .await
+        .unwrap();
+    }
+    assert_eq!(repo.cleanup_expired().await.unwrap(), 1);
+    assert_eq!(repo.cleanup_expired().await.unwrap(), 0);
 }
 
 // ---------------------------------------------------------------------------

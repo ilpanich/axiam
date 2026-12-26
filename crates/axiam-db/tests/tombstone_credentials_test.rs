@@ -233,9 +233,9 @@ async fn plant_late_credentials(db: &Surreal<TestDb>, tenant_id: Uuid, user_id: 
         CreateWebauthnCredential, WebauthnCredentialType,
     };
     use axiam_core::repository::{
-        EmailVerificationTokenRepository, FederationLinkRepository, PasswordResetTokenRepository,
-        RefreshTokenRepository, SessionRepository, SsoHandoffCode, SsoHandoffCodeRepository,
-        WebauthnCredentialRepository,
+        CreateFederationLinkStepUp, EmailVerificationTokenRepository, FederationLinkRepository,
+        FederationLinkStepUpRepository, PasswordResetTokenRepository, RefreshTokenRepository,
+        SessionRepository, SsoHandoffCode, SsoHandoffCodeRepository, WebauthnCredentialRepository,
     };
     use chrono::{Duration, Utc};
     let hex = || format!("{:064x}", Uuid::new_v4().as_u128());
@@ -329,11 +329,24 @@ async fn plant_late_credentials(db: &Surreal<TestDb>, tenant_id: Uuid, user_id: 
         })
         .await
         .unwrap();
+    // H-134: and a proof of a new sign-in at a linked provider.
+    axiam_db::SurrealFederationLinkStepUpRepository::new(db.clone())
+        .create(CreateFederationLinkStepUp {
+            tenant_id,
+            user_id,
+            lineage_id: Uuid::new_v4(),
+            federation_link_id: Uuid::new_v4(),
+            token_hash: hex(),
+            expires_at: Utc::now() + Duration::minutes(5),
+        })
+        .await
+        .unwrap();
 }
 
 /// What is left of [`plant_late_credentials`]: (reset links, verification
-/// links, sessions, live refresh tokens, handoff codes, passkeys, links).
-async fn late_credentials_left(db: &Surreal<TestDb>, tenant_id: Uuid, user_id: Uuid) -> [u64; 7] {
+/// links, sessions, live refresh tokens, handoff codes, passkeys, links,
+/// link step-ups).
+async fn late_credentials_left(db: &Surreal<TestDb>, tenant_id: Uuid, user_id: Uuid) -> [u64; 8] {
     [
         rows_of(db, "password_reset_token", tenant_id, user_id, "").await,
         rows_of(db, "email_verification_token", tenant_id, user_id, "").await,
@@ -349,6 +362,7 @@ async fn late_credentials_left(db: &Surreal<TestDb>, tenant_id: Uuid, user_id: U
         rows_of(db, "sso_handoff_code", tenant_id, user_id, "").await,
         rows_of(db, "webauthn_credential", tenant_id, user_id, "").await,
         rows_of(db, "federation_link", tenant_id, user_id, "").await,
+        rows_of(db, "federation_link_step_up", tenant_id, user_id, "").await,
     ]
 }
 
@@ -376,14 +390,14 @@ async fn m2c_l3_the_tombstone_and_the_anonymization_remove_late_credentials() {
     let after_delete = late_credentials_left(&db, tenant_id, deleted).await;
     let after_erasure = late_credentials_left(&db, tenant_id, erased).await;
     eprintln!(
-        "m2c/l3 observed (reset, verify, session, refresh, handoff, passkey, link): \
+        "m2c/l3 observed (reset, verify, session, refresh, handoff, passkey, link, step-up): \
          delete {after_delete:?}, anonymize {after_erasure:?}"
     );
-    assert_eq!(after_delete, [0; 7], "left by the tombstone");
-    assert_eq!(after_erasure, [0; 7], "left by the anonymization");
+    assert_eq!(after_delete, [0; 8], "left by the tombstone");
+    assert_eq!(after_erasure, [0; 8], "left by the anonymization");
     assert_eq!(
         late_credentials_left(&db, tenant_id, bystander).await,
-        [1; 7],
+        [1; 8],
         "another account's rows are untouched"
     );
 }

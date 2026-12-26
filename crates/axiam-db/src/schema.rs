@@ -718,6 +718,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "bootstrap_admin_user",
         sql: SCHEMA_V137,
     },
+    Migration {
+        version: 138,
+        name: "federation_link_step_up",
+        sql: SCHEMA_V138,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -6517,9 +6522,68 @@ const SCHEMA_V137: &str = "\
 DEFINE FIELD IF NOT EXISTS admin_user_id ON TABLE bootstrap_lock TYPE option<string> READONLY;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v138 — confirming a change to the provider links at a linked provider
+// (H-134)
+// -----------------------------------------------------------------------
+//
+// Additive DDL only, nothing backfilled:
+//
+// * `federation_login_state.purpose`, `.step_up_link_id`, `.lineage_id` — a
+//   state row that starts such a confirmation: what it is for, the link it is
+//   proven with and the session that asked. `NONE` on every other row.
+// * `federation_link_step_up` — a proven new sign-in, spent once by the change
+//   it confirms: the account, the session's lineage, the link, and SHA-256
+//   hashes only. A provider that returns by a cross-site form (SAML, Apple)
+//   leaves the row with `return_code_hash`, `state_hash` and
+//   `browser_binding_hash` first; the token follows when the browser that
+//   started it comes back. It names a person, so it leaves with the account
+//   (the two erasure paths) and with the tenant (`TENANT_PURGE_ORDER`); rows
+//   past `expires_at` are swept.
+const SCHEMA_V138: &str = "\
+DEFINE FIELD IF NOT EXISTS purpose ON TABLE federation_login_state TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS step_up_link_id ON TABLE federation_login_state TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS lineage_id ON TABLE federation_login_state TYPE option<string>;
+DEFINE TABLE IF NOT EXISTS federation_link_step_up SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS tenant_id ON TABLE federation_link_step_up TYPE string;
+DEFINE FIELD IF NOT EXISTS user_id ON TABLE federation_link_step_up TYPE string;
+DEFINE FIELD IF NOT EXISTS lineage_id ON TABLE federation_link_step_up TYPE string;
+DEFINE FIELD IF NOT EXISTS federation_link_id ON TABLE federation_link_step_up TYPE string;
+DEFINE FIELD IF NOT EXISTS token_hash ON TABLE federation_link_step_up TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS return_code_hash ON TABLE federation_link_step_up TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS state_hash ON TABLE federation_link_step_up TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS browser_binding_hash ON TABLE federation_link_step_up
+    TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS return_code_expires_at ON TABLE federation_link_step_up
+    TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS spent_at ON TABLE federation_link_step_up TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS expires_at ON TABLE federation_link_step_up TYPE datetime;
+DEFINE FIELD IF NOT EXISTS created_at ON TABLE federation_link_step_up TYPE datetime
+    DEFAULT time::now();
+DEFINE INDEX IF NOT EXISTS idx_fed_link_step_up_token ON TABLE federation_link_step_up
+    COLUMNS token_hash;
+DEFINE INDEX IF NOT EXISTS idx_fed_link_step_up_state ON TABLE federation_link_step_up
+    COLUMNS state_hash;
+DEFINE INDEX IF NOT EXISTS idx_fed_link_step_up_expires ON TABLE federation_link_step_up
+    COLUMNS expires_at;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// H-134 — v138 adds a table and three optional fields and touches
+    /// nothing else.
+    #[test]
+    fn v138_is_additive() {
+        assert!(is_additive(SCHEMA_V138));
+        assert!(!SCHEMA_V138.contains("UNIQUE"));
+        for statement in SCHEMA_V138.split(';') {
+            if statement.contains("ON TABLE federation_login_state") {
+                assert!(statement.contains("option<string>"), "{statement}");
+            }
+        }
+    }
 
     /// H-105 — v137 adds one optional field and touches nothing else.
     #[test]
@@ -9060,8 +9124,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&137),
-            "v137 is the newest migration (H-105: the optional `bootstrap_lock.admin_user_id`, \
+            Some(&138),
+            "v138 is the newest migration (H-134: the `federation_link_step_up` table and three \
+             optional fields on `federation_login_state`, additive, no backfill); \
+             v137 was (H-105: the optional `bootstrap_lock.admin_user_id`, \
              additive, no backfill); \
              v136 was (H-073: one index on `erasure_proof`, additive); \
              v135 was (SCIM-SEARCH: two indexes, additive); \

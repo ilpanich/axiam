@@ -33,6 +33,9 @@ fn fresh_row() -> FederationLoginState {
         browser_binding_hash: None,
         reauthenticate_after: None,
         link_user_id: None,
+        purpose: None,
+        step_up_link_id: None,
+        lineage_id: None,
     }
 }
 
@@ -168,4 +171,23 @@ async fn duplicate_state_returns_already_exists() {
         matches!(err, AxiamError::AlreadyExists { .. }),
         "expected AlreadyExists, got: {err:?}"
     );
+}
+
+/// H-134 — a row's purpose, the link it steps up at and the session that
+/// started it come back as they were written.
+#[tokio::test]
+async fn a_step_up_row_keeps_its_purpose_link_and_session() {
+    let repo = SurrealFederationLoginStateRepository::new(setup().await);
+    let row = FederationLoginState {
+        link_user_id: Some(Uuid::new_v4()),
+        purpose: Some(axiam_core::repository::LOGIN_STATE_LINK_STEP_UP.into()),
+        step_up_link_id: Some(Uuid::new_v4()),
+        lineage_id: Some(Uuid::new_v4()),
+        ..fresh_row()
+    };
+    repo.insert(&row).await.unwrap();
+    let read = repo.consume_by_state(&row.state).await.unwrap().unwrap();
+    assert_eq!(read.purpose, row.purpose);
+    assert_eq!(read.step_up_link_id, row.step_up_link_id);
+    assert_eq!(read.lineage_id, row.lineage_id);
 }

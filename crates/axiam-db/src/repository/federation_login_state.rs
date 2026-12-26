@@ -50,6 +50,23 @@ struct FederationLoginStateRow {
     /// on every sign-in row and every pre-v127 row.
     #[surreal(default)]
     link_user_id: Option<String>,
+    /// H-134 — the row's purpose, the link it steps up at and the session that
+    /// started it (schema v138). `None` on a sign-in, a browser link and every
+    /// pre-v138 row.
+    #[surreal(default)]
+    purpose: Option<String>,
+    #[surreal(default)]
+    step_up_link_id: Option<String>,
+    #[surreal(default)]
+    lineage_id: Option<String>,
+}
+
+/// An optional id column of a state row.
+fn optional_id(value: Option<&str>, column: &str) -> AxiamResult<Option<Uuid>> {
+    value
+        .map(Uuid::parse_str)
+        .transpose()
+        .map_err(|_| AxiamError::Database(format!("invalid {column} in state row")))
 }
 
 // ---------------------------------------------------------------------------
@@ -89,7 +106,10 @@ impl<C: Connection> FederationLoginStateRepository for SurrealFederationLoginSta
                  idp_redirect_uri = $idp_redirect_uri, \
                  browser_binding_hash = $browser_binding_hash, \
                  reauthenticate_after = $reauthenticate_after, \
-                 link_user_id = $link_user_id",
+                 link_user_id = $link_user_id, \
+                 purpose = $purpose, \
+                 step_up_link_id = $step_up_link_id, \
+                 lineage_id = $lineage_id",
             )
             .bind(("id", row_id))
             .bind(("state", row.state.clone()))
@@ -104,6 +124,12 @@ impl<C: Connection> FederationLoginStateRepository for SurrealFederationLoginSta
             .bind(("browser_binding_hash", row.browser_binding_hash.clone()))
             .bind(("reauthenticate_after", row.reauthenticate_after))
             .bind(("link_user_id", row.link_user_id.map(|u| u.to_string())))
+            .bind(("purpose", row.purpose.clone()))
+            .bind((
+                "step_up_link_id",
+                row.step_up_link_id.map(|l| l.to_string()),
+            ))
+            .bind(("lineage_id", row.lineage_id.map(|l| l.to_string())))
             .await
             .map_err(DbError::from)?;
 
@@ -130,7 +156,8 @@ impl<C: Connection> FederationLoginStateRepository for SurrealFederationLoginSta
                                redirect_uri, expires_at, request_id, \
                                code_verifier, idp_redirect_uri, \
                                browser_binding_hash, reauthenticate_after, \
-                               link_user_id \
+                               link_user_id, purpose, step_up_link_id, \
+                               lineage_id \
                              FROM federation_login_state \
                              WHERE state = $state LIMIT 1); \
                  DELETE federation_login_state WHERE state = $state; \
@@ -154,14 +181,10 @@ impl<C: Connection> FederationLoginStateRepository for SurrealFederationLoginSta
                 let federation_config_id = Uuid::parse_str(&row.federation_config_id)
                     .map_err(|_| AxiamError::Database("invalid config_id in state row".into()))?;
 
-                let link_user_id = row
-                    .link_user_id
-                    .as_deref()
-                    .map(Uuid::parse_str)
-                    .transpose()
-                    .map_err(|_| {
-                        AxiamError::Database("invalid link_user_id in state row".into())
-                    })?;
+                let link_user_id = optional_id(row.link_user_id.as_deref(), "link_user_id")?;
+                let step_up_link_id =
+                    optional_id(row.step_up_link_id.as_deref(), "step_up_link_id")?;
+                let lineage_id = optional_id(row.lineage_id.as_deref(), "lineage_id")?;
                 let state_obj = FederationLoginState {
                     state: row.state,
                     nonce: row.nonce,
@@ -175,6 +198,9 @@ impl<C: Connection> FederationLoginStateRepository for SurrealFederationLoginSta
                     browser_binding_hash: row.browser_binding_hash,
                     reauthenticate_after: row.reauthenticate_after,
                     link_user_id,
+                    purpose: row.purpose,
+                    step_up_link_id,
+                    lineage_id,
                 };
 
                 // Check expiry in Rust — row was deleted; returning None here

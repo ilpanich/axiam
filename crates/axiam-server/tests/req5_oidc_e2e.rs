@@ -759,6 +759,9 @@ async fn oidc_linking_ignores_client_supplied_nonce() {
             browser_binding_hash: None,
             reauthenticate_after: None,
             link_user_id: None,
+            purpose: None,
+            step_up_link_id: None,
+            lineage_id: None,
         })
         .await
         .expect("insert login state (simulates oidc_authorize)");
@@ -831,6 +834,9 @@ async fn oidc_linking_ignores_client_supplied_nonce() {
             browser_binding_hash: None,
             reauthenticate_after: None,
             link_user_id: None,
+            purpose: None,
+            step_up_link_id: None,
+            lineage_id: None,
         })
         .await
         .expect("insert login state 2");

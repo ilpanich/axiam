@@ -191,6 +191,9 @@ pub struct CleanupTask<C: Connection> {
     /// H-009: the login-hop records, whose ten-minute expiry the
     /// `oauth2_login_hop` sweep removes. `None` runs no sweep.
     login_hop_repo: Option<axiam_db::SurrealLoginHopRepository<C>>,
+    /// H-134: the proven sign-ins at a linked provider, whose expiry the
+    /// `federation_link_step_up` sweep removes. `None` runs no sweep.
+    link_step_up_repo: Option<axiam_db::SurrealFederationLinkStepUpRepository<C>>,
     /// G-5 (D-52): tells SSF receivers an account was purged (the account as it
     /// was before the erasure). `None` — the default — tells nobody.
     ssf_sink: Option<Arc<dyn SsfSystemAccountSink>>,
@@ -3557,6 +3560,7 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             ssf_buffer_repo: None,
             ssf_step_up_repo: None,
             login_hop_repo: None,
+            link_step_up_repo: None,
             ssf_sink: None,
             subject_flush: None,
             scim_reconciliation: None,
@@ -3669,6 +3673,17 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
     #[must_use]
     pub fn with_login_hops(mut self, repo: axiam_db::SurrealLoginHopRepository<C>) -> Self {
         self.login_hop_repo = Some(repo);
+        self
+    }
+
+    /// Run the link step-up sweep (H-134). A builder step, as
+    /// [`Self::with_login_hops`] is one.
+    #[must_use]
+    pub fn with_link_step_ups(
+        mut self,
+        repo: axiam_db::SurrealFederationLinkStepUpRepository<C>,
+    ) -> Self {
+        self.link_step_up_repo = Some(repo);
         self
     }
 
@@ -4059,6 +4074,18 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
         if self.stop_requested() {
             return;
         }
+        // H-134: proven sign-ins past their five minutes, spent or not. A size
+        // bound: spending one checks the expiry itself.
+        Self::record(
+            &self.job_health,
+            "federation_link_step_up",
+            self.sweep_link_step_ups().await,
+            tracing::Level::DEBUG,
+        );
+
+        if self.stop_requested() {
+            return;
+        }
         // G-7 (T23.7.1): CIBA requests past their expiry are
         // marked `expired`, and deleted ten minutes later (a client
         // still polling is told `expired_token` meanwhile). DEBUG:
@@ -4387,6 +4414,16 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
     async fn sweep_login_hops(&self) -> Result<u64, AxiamError> {
         use axiam_core::repository::LoginHopRepository as _;
         let Some(repo) = &self.login_hop_repo else {
+            return Ok(0);
+        };
+        repo.cleanup_expired().await
+    }
+
+    /// Remove proven sign-ins at a linked provider past their expiry (H-134).
+    /// `Ok(0)` without the repository.
+    async fn sweep_link_step_ups(&self) -> Result<u64, AxiamError> {
+        use axiam_core::repository::FederationLinkStepUpRepository as _;
+        let Some(repo) = &self.link_step_up_repo else {
             return Ok(0);
         };
         repo.cleanup_expired().await

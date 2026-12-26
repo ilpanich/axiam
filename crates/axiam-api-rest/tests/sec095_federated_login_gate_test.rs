@@ -816,6 +816,9 @@ mod saml {
                 ))),
                 reauthenticate_after: None,
                 link_user_id: None,
+                purpose: None,
+                step_up_link_id: None,
+                lineage_id: None,
             })
             .await
             .expect("seed federation_login_state");
@@ -972,6 +975,9 @@ mod saml {
                 ))),
                 reauthenticate_after: None,
                 link_user_id: None,
+                purpose: None,
+                step_up_link_id: None,
+                lineage_id: None,
             })
             .await
             .expect("seed federation_login_state");

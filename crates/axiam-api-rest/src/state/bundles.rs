@@ -291,6 +291,9 @@ pub struct FederationState<C: Connection + Clone> {
     pub external_token_replay_repo: axiam_db::SurrealExternalTokenReplayRepository<C>,
     /// U-2b — administrators' invitations to link a provider to an account.
     pub federation_link_invitation_repo: axiam_db::SurrealFederationLinkInvitationRepository<C>,
+    /// H-134 — proven sign-ins at a linked provider, which confirm a change to
+    /// the links of an account without a password of its own.
+    pub federation_link_step_up_repo: axiam_db::SurrealFederationLinkStepUpRepository<C>,
     /// `None` when `AXIAM__AUTH__FEDERATION_ENCRYPTION_KEY` is unset — the
     /// OIDC federation encryption key is baked into `OidcFederationService`
     /// at construction, so absence is resolved once at startup rather than

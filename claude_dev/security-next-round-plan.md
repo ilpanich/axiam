@@ -131,6 +131,7 @@ applied. These replace every "ask maintainer" mark in sections 4 and 5.
 | LINK-AT-SIGN-IN (SAML, Apple) | 2026-12-25: for this one case their return answers with a redirect to the sign-in page (`error=account_exists` and the offer) instead of the `409` JSON; upgrade note |
 | LINK-AT-SIGN-IN (proof) | 2026-12-25: any complete local sign-in to the account made after the offer counts, a passkey included |
 | VM-UPGRADE | 2026-12-26 (maintainer request): with the examples and benchmarks, after S5 and the contract bump, the scripts and documents of `infra/axiam-tech-vm` (and runbook §13.2, §13.3) explain and carry out the upgrade of the running 1.7.1 deployment to this round's release: backup first, the new settings, a truthful way back |
+| H-140 (last CA on gRPC) | 2026-12-26: when the last CA is un-flagged or revoked, the gRPC listener follows the REST rule instead of keeping its previous set: under `required` it refuses every client until a CA is flagged again. An operator's own bundle is not affected. Upgrade note; batch S4d |
 | H-152 (design) | 2026-12-25: `token.pre_issue` also fires on console sign-in, refresh and device sign-in; a refresh does not ask `login.post_auth` |
 | Older SDK defects, second list | **Fix this round** (2026-12-24): C++ exceptions leaving libcurl callbacks, C++ reactor nonce and Rust DPoP `jti` kept one second too short, C++ UMA ticket minted when AXIAM is unreachable, C# refresh guard reusing a settled result (contract §9 rule 6(d)), C# policy provider lost when `AddControllers()` or `AddAuthorization()` comes first (keep an application's own provider) |
 | Older C# defects | **Fix this round** (2026-12-24): the policy check takes its user only from an identity AXIAM verified, a policy registered by the application wins, refresh works after the access cookie expired, passkey setup no longer mixes two sessions, and six small ones from the C# review |
@@ -1007,4 +1008,4 @@ the touched crates before it. Two real server processes with one database and on
 followed by the second on REST and gRPC.
 **Not checked.** A real 1.7 replica beside 1.8, a broker outage in the running server, a broker user with restricted permissions, SAML off, FULL tier.
 **Residual.** Open connections stay authenticated until they close. A 1.7 replica follows a change made on 1.8 only when it restarts.
-**Open.** When the *last* CA is un-flagged or revoked, the gRPC listener keeps its previous set (older, documented rule): asked the maintainer.
+**Open.** When the *last* CA is un-flagged or revoked, the gRPC listener keeps its previous set (older, documented rule). Decided 2026-12-26: same rule as REST, batch S4d.

@@ -82,8 +82,8 @@ use super::federation_link_step_up::{
     step_up_of,
 };
 use super::federation_login::{
-    EffectiveProvider, browser_binding_for_start, effective_providers, oidc_service,
-    require_browser_binding, require_deployment_spa_origin, resolve_config_for_login,
+    EffectiveProvider, browser_binding_for_start, effective_providers, idp_redirect_uri_for,
+    oidc_service, require_browser_binding, require_deployment_spa_origin, resolve_config_for_login,
     workspace_for_tenant,
 };
 
@@ -712,6 +712,9 @@ pub(crate) async fn start_browser_flow<C: Connection + Clone>(
     step_up: Option<StepUpTarget>,
 ) -> Result<StartedLink, AxiamApiError> {
     let service = oidc_service(state)?;
+    // Apple posts its answer to this server (a step-up only; see
+    // `linkable_in_browser`); every other provider sends the browser back.
+    let (sent_redirect_uri, idp_redirect_uri) = idp_redirect_uri_for(state, config, redirect_uri)?;
     let nonce = random_base64url();
     let pkce = axiam_federation::pkce::generate();
     let authorize_url = match config.protocol {
@@ -719,7 +722,7 @@ pub(crate) async fn start_browser_flow<C: Connection + Clone>(
             service
                 .build_oauth2_authorization_url(
                     config,
-                    redirect_uri,
+                    &sent_redirect_uri,
                     &state_value,
                     &pkce.challenge,
                     true,
@@ -730,7 +733,7 @@ pub(crate) async fn start_browser_flow<C: Connection + Clone>(
             service
                 .build_authorization_url_for(
                     config,
-                    redirect_uri,
+                    &sent_redirect_uri,
                     &state_value,
                     &nonce,
                     Some(pkce.challenge.as_str()),
@@ -759,7 +762,7 @@ pub(crate) async fn start_browser_flow<C: Connection + Clone>(
             expires_at: Utc::now() + chrono::Duration::minutes(LINK_STATE_TTL_MINUTES),
             request_id: String::new(),
             code_verifier: Some(pkce.verifier),
-            idp_redirect_uri: None,
+            idp_redirect_uri,
             browser_binding_hash,
             reauthenticate_after: Some(Utc::now()),
             link_user_id: Some(user.user_id),

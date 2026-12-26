@@ -1317,8 +1317,8 @@ password reset included. See
   value without `client_secret` in the same request. Re-supply the secret with
   the move.
 
-- **H-134.** People who signed up through an OpenID Connect provider can add or
-  remove a provider after signing in there again, if the provider says when they
+- **H-134.** People who signed up through an OpenID Connect or SAML provider can
+  add or remove a provider after signing in there again, if the provider says when they
   signed in. For GitHub, Facebook and other plain OAuth2 providers this is not
   possible: those people set a password first, with *Forgot password*, after
   verifying their address. Clients of the linking operations get
@@ -1329,8 +1329,8 @@ password reset included. See
   with or without a password of their own, once AXIAM's own mail has verified
   the address; until now it silently sent nothing. Accounts with an OpenID
   Connect or SAML provider, and directory accounts, get no reset mail, as
-  before. **Act** if your organization relies on such a provider as its only
-  way in: its people can now also set an AXIAM password, so removing somebody at
+  before. **Act** if your organization relies on a plain OAuth2 provider as its
+  only way in: its people can now also set an AXIAM password, so removing somebody at
   the provider is not enough; disable the AXIAM account. See
   [an account without a password of its own](../admin/federation-account-linking.md#an-account-without-a-password-of-its-own).
 

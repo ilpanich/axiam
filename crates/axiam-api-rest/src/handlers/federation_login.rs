@@ -18,8 +18,8 @@ use axiam_core::error::AxiamError;
 use axiam_core::models::federation::{FederationConfig, FederationProtocol};
 use axiam_core::repository::{
     FederationConfigRepository, FederationLoginState, FederationLoginStateRepository,
-    OrganizationRepository, SSO_HANDOFF_TTL_SECS, SsoHandoffCode, SsoHandoffCodeRepository,
-    TenantRepository, UserRepository,
+    LOGIN_STATE_LINK_STEP_UP, OrganizationRepository, SSO_HANDOFF_TTL_SECS, SsoHandoffCode,
+    SsoHandoffCodeRepository, TenantRepository, UserRepository,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -1191,7 +1191,9 @@ pub struct OidcFormCallbackForm {
         with `state`, `code`, and optionally Apple's `user`",
         content_type = "application/x-www-form-urlencoded"),
     responses(
-        (status = 303, description = "Redirect to the SPA with a single-use handoff code"),
+        (status = 303, description = "Redirect to the SPA with a single-use handoff code; for \
+         a step-up at a linked provider, to its redirect URI with `state` and `code`, or with \
+         `state` and `error`"),
         (status = 401, description = "State not found or expired"),
     )
 )]
@@ -1207,7 +1209,7 @@ pub async fn oidc_form_callback_public<C: Connection + Clone>(
 
     // The state row is consumed whatever the outcome. A cancelled sign-in must
     // not leave a live state row behind for someone else to complete.
-    let login_state = consume_login_state(&state, &f.state).await?;
+    let login_state = consume_form_state(&state, &f.state).await?;
 
     if let Some(err) = f.error.as_deref().filter(|e| !e.is_empty()) {
         // The user cancelled, or the provider refused. Route them back to the
@@ -1222,6 +1224,13 @@ pub async fn oidc_form_callback_public<C: Connection + Clone>(
         .as_deref()
         .filter(|c| !c.is_empty())
         .ok_or_else(|| validation_err("code must not be empty"))?;
+
+    // H-134 — not a sign-in: nothing below, which provisions and hands a
+    // session over, is for it.
+    if login_state.purpose.is_some() {
+        return super::federation_link_step_up::return_oidc(&state, &http_req, &login_state, code)
+            .await;
+    }
 
     let workspace = workspace_for_tenant(&state, login_state.tenant_id).await?;
     let resolved =
@@ -1333,7 +1342,9 @@ pub struct SamlAcsForm {
         with `SAMLResponse` and `RelayState`",
         content_type = "application/x-www-form-urlencoded"),
     responses(
-        (status = 303, description = "Redirect to the SPA with a single-use handoff code"),
+        (status = 303, description = "Redirect to the SPA with a single-use handoff code; for \
+         a step-up at a linked provider, to its redirect URI with `state` and `code`, or with \
+         `state` and `error`"),
         (status = 401, description = "RelayState not found or expired"),
     )
 )]
@@ -1352,7 +1363,17 @@ pub async fn saml_acs_form_public<C: Connection + Clone>(
         return Err(validation_err("SAMLResponse must not be empty"));
     }
 
-    let login_state = consume_login_state(&state, relay_state).await?;
+    let login_state = consume_form_state(&state, relay_state).await?;
+    // H-134 — as in the OIDC form callback.
+    if login_state.purpose.is_some() {
+        return super::federation_link_step_up::return_saml(
+            &state,
+            &http_req,
+            &login_state,
+            &f.saml_response,
+        )
+        .await;
+    }
 
     // The config may be inherited from the organization, in which case it is
     // not reachable by a `get_by_id` scoped to `login_state.tenant_id`. Resolve
@@ -1435,27 +1456,52 @@ pub(crate) async fn consume_login_state<C: Connection + Clone>(
     state: &AppState<C>,
     value: &str,
 ) -> Result<FederationLoginState, AxiamApiError> {
-    let row = state
-        .federation
-        .federation_login_state_repo
-        .consume_by_state(value)
-        .await?
-        .ok_or_else(|| {
-            AxiamApiError(AxiamError::AuthenticationFailed {
-                reason: "state not found or expired".into(),
-            })
-        })?;
+    let row = take_login_state(state, value).await?;
     // U-2b — a row an account-linking start wrote is never a sign-in. It is
     // consumed (burned) and refused, as an unknown state is: whoever holds a
     // link's `state` and `code` must not be able to sign in with them, nor
     // spend another account's link here.
     if row.link_user_id.is_some() || row.purpose.is_some() {
         warn!("refused to complete a sign-in with an account-linking state row (U-2b)");
-        return Err(AxiamApiError(AxiamError::AuthenticationFailed {
-            reason: "state not found or expired".into(),
-        }));
+        return Err(unknown_state());
     }
     Ok(row)
+}
+
+/// [`consume_login_state`] for the two cross-site form returns, which also
+/// serve a step-up at a linked provider (H-134). The caller branches on
+/// `purpose`: `None` is a sign-in, anything else a step-up.
+async fn consume_form_state<C: Connection + Clone>(
+    state: &AppState<C>,
+    value: &str,
+) -> Result<FederationLoginState, AxiamApiError> {
+    let row = take_login_state(state, value).await?;
+    let sign_in = row.link_user_id.is_none() && row.purpose.is_none();
+    let step_up =
+        row.link_user_id.is_some() && row.purpose.as_deref() == Some(LOGIN_STATE_LINK_STEP_UP);
+    if !sign_in && !step_up {
+        warn!("refused to complete a sign-in with an account-linking state row (U-2b)");
+        return Err(unknown_state());
+    }
+    Ok(row)
+}
+
+async fn take_login_state<C: Connection + Clone>(
+    state: &AppState<C>,
+    value: &str,
+) -> Result<FederationLoginState, AxiamApiError> {
+    state
+        .federation
+        .federation_login_state_repo
+        .consume_by_state(value)
+        .await?
+        .ok_or_else(unknown_state)
+}
+
+fn unknown_state() -> AxiamApiError {
+    AxiamApiError(AxiamError::AuthenticationFailed {
+        reason: "state not found or expired".into(),
+    })
 }
 
 /// Recover the `(organization, tenant)` pair for a stored login state row.
@@ -1500,7 +1546,7 @@ pub(crate) fn workspace_error(e: WorkspaceError) -> AxiamApiError {
 /// AXIAM endpoint: rendering a JSON error there leaves the person staring at a
 /// payload on a URL they never chose. The SPA's callback route has real error
 /// UI for each case.
-fn redirect_with_error<C: Connection + Clone>(
+pub(crate) fn redirect_with_error<C: Connection + Clone>(
     state: &AppState<C>,
     redirect_uri: &str,
     error: &str,
@@ -1531,11 +1577,29 @@ fn redirect_with_error<C: Connection + Clone>(
     // endpoint. Nothing in this URL is live (a sanitised code and the spent
     // `state`), but one endpoint's two exits should not differ in what they
     // let travel onward as a referrer.
-    Ok(HttpResponse::SeeOther()
+    Ok(see_other(target))
+}
+
+/// Send the browser back to the page that started a step-up, with its `state`
+/// and the code [`super::federation_link_step_up::complete_step_up`] redeems
+/// (H-134): what every other provider's own redirect brings.
+pub(crate) fn redirect_with_code<C: Connection + Clone>(
+    state: &AppState<C>,
+    redirect_uri: &str,
+    code: &str,
+    start_state: &str,
+) -> Result<HttpResponse, AxiamApiError> {
+    require_deployment_spa_origin(state, redirect_uri)?;
+    let target = spa_return_target(redirect_uri, &[("code", code)], start_state)?;
+    Ok(see_other(target))
+}
+
+fn see_other(target: String) -> HttpResponse {
+    HttpResponse::SeeOther()
         .insert_header((actix_web::http::header::LOCATION, target))
         .insert_header((actix_web::http::header::CACHE_CONTROL, "no-store"))
         .insert_header(("Referrer-Policy", "no-referrer"))
-        .finish())
+        .finish()
 }
 
 /// The absolute URL an IdP that uses `response_mode=form_post` must be pointed

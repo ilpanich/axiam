@@ -1054,7 +1054,7 @@ fn validate_metadata_signing_cert(
 /// made the change; the metadata host did), in the configuration's tenant.
 /// Never fails the sign-in: the redirect it describes is already built.
 #[cfg(feature = "saml")]
-async fn audit_sso_host_change<C: Connection + Clone>(
+pub(crate) async fn audit_sso_host_change<C: Connection + Clone>(
     state: &AppState<C>,
     http_req: &HttpRequest,
     tenant_id: Uuid,

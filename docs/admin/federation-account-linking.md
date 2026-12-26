@@ -55,9 +55,9 @@ the session that asked for it, and it links nothing by itself.
 
 | Linked provider | New sign-in |
 |---|---|
-| OpenID Connect | yes, if the provider returns `auth_time`. AXIAM asks for it (`max_age=0`); one that leaves it out, or answers from an earlier sign-in, is refused |
+| OpenID Connect, Sign in with Apple included | yes, if the provider returns `auth_time`. AXIAM asks for it (`max_age=0`); one that leaves it out, or answers from an earlier sign-in, is refused |
 | plain OAuth2 (GitHub, Facebook or another provider set up as `OAuth2`) | no: it never says when the person signed in |
-| Sign in with Apple, SAML | no |
+| SAML | yes, if the assertion's `AuthnInstant` is after the question. AXIAM asks with `ForceAuthn="true"`, and needs an HTTP-Redirect endpoint in the provider's metadata: one with HTTP-POST only is refused |
 
 If no linked provider can do this, the account needs a password. Whether its
 owner can set one alone depends on the protocol of the linked providers too:
@@ -132,7 +132,7 @@ a browser; `409` when the user already has that provider linked.
 | `federation.identity_unlinked` | the person removed a link, or an administrator did (`by_administrator: true`) |
 | `federation.link_step_up_started` | an account without a password started a new sign-in at the linked provider `federation_link_id` |
 | `federation.link_step_up_completed` | the provider confirmed it |
-| `federation.link_step_up_refused` | it did not (`reason_code`: `provider_cannot_prove_sign_in`, `sign_in_time_missing`, `sign_in_too_old`, `another_identity`), or another session came back (`another_session`) |
+| `federation.link_step_up_refused` | it did not (`reason_code`: `provider_cannot_prove_sign_in`, `sign_in_time_missing`, `sign_in_too_old`, `another_identity`, `provider_error` for an answer that does not verify), or another session came back (`another_session`) |
 | `federation.link_invitation_sent` | an administrator sent an invitation |
 | `federation.link_invitation_accepted` | the invited account started the link with it |
 

@@ -851,3 +851,461 @@ async fn a_token_from_before_the_first_password_is_refused() {
     let (status, body) = unlink(&app, &token, link, password).await;
     assert_eq!(status, 204, "{body}");
 }
+
+// ---------------------------------------------------------------------------
+// Providers that post their answer to this server
+// ---------------------------------------------------------------------------
+
+/// A step-up whose provider answers with a form POST from its own site: the
+/// browser takes `state` and a sixty-second code back to the page, and the
+/// client completes it as every other.
+mod form_return {
+    use super::*;
+
+    const ISSUER: &str = "https://iam.example.com";
+
+    async fn https_world() -> World {
+        let mut w = world().await;
+        w.auth.oauth2_issuer_url = ISSUER.into();
+        w
+    }
+
+    /// The provider's cross-site form POST: no cookie, no token. Answers the
+    /// query parameters the browser takes back to the page.
+    async fn post_form(
+        app: &impl TestApp,
+        uri: &str,
+        fields: &[(&str, &str)],
+    ) -> std::collections::HashMap<String, String> {
+        let request = test::TestRequest::post()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri(uri)
+            .set_form(fields)
+            .to_request();
+        let response = test::call_service(app, request).await;
+        assert_eq!(response.status(), 303);
+        assert_eq!(
+            response.response().cookies_0_18().count(),
+            0,
+            "a cross-site return sets no cookie"
+        );
+        let header = |name: &str| response.headers().get(name).unwrap().to_str().unwrap();
+        assert_eq!(header("referrer-policy"), "no-referrer");
+        let target = url::Url::parse(header("location")).unwrap();
+        assert!(target.as_str().starts_with(SPA_CALLBACK), "{target}");
+        target.query_pairs().into_owned().collect()
+    }
+
+    async fn waiting(w: &World) -> usize {
+        rows(w, "federation_link_step_up").await
+    }
+
+    // -- Sign in with Apple --------------------------------------------------
+
+    async fn create_apple(app: &impl TestApp, admin: &str, idp: &Idp) -> String {
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let body = json!({
+            "provider": "Apple",
+            "provider_kind": "apple",
+            "protocol": "OidcConnect",
+            "metadata_url": format!("{}/.well-known/openid-configuration", idp.issuer()),
+            "client_id": WEB_CLIENT_ID,
+            "client_secret": key.serialize_pem(),
+            "apple_team_id": "TEAM123456",
+            "apple_key_id": "KEY1234567",
+        });
+        let r = req("POST", "/api/v1/federation-configs", admin, "", Some(body));
+        let (status, created, _) = call(app, r).await;
+        assert_eq!(status, 201, "{created}");
+        created["id"].as_str().unwrap().to_owned()
+    }
+
+    const APPLE_FORM: &str = "/api/v1/auth/federation/oidc/callback/form";
+
+    #[actix_rt::test]
+    async fn apple_proves_or_refuses_and_the_code_works_once_for_its_browser() {
+        let w = https_world().await;
+        let admin = w.user(w.tenant_id, "admin", None).await;
+        let idp = Idp::start().await;
+        let app = app!(w);
+        let apple = create_apple(&app, &w.token(admin, w.tenant_id), &idp).await;
+        let user = w.federated_user("amy").await;
+        let link = w.add_link(user, &apple, "amy").await;
+        let session = Uuid::new_v4();
+        let token = session_token(&w, user, session);
+        let before = (rows(&w, "user").await, rows(&w, "session").await);
+        let list = my_links(&app, &token).await;
+        assert_eq!(list["step_up"], "provider", "{list}");
+
+        let back = async |sub: &str, extra: Value| {
+            let (status, started, cookies) = step_up_start(&app, &token, link).await;
+            assert_eq!(status, 200, "{started}");
+            let url = started["authorize_url"].as_str().unwrap();
+            assert_eq!(
+                query_param(url, "redirect_uri"),
+                format!("{ISSUER}{APPLE_FORM}")
+            );
+            let state = started["state"].as_str().unwrap().to_owned();
+            let code = format!("ap{}", Uuid::new_v4().simple());
+            idp.answer_code_with(&code, sub, &query_param(url, "nonce"), extra)
+                .await;
+            let returned = post_form(&app, APPLE_FORM, &[("state", &state), ("code", &code)]).await;
+            assert_eq!(returned["state"], state);
+            (returned, started["state"].clone(), cookies)
+        };
+        let signed_in = || json!({ "auth_time": now_secs() });
+
+        // Every refusal comes back to the page, and leaves nothing to redeem.
+        for (sub, extra, error) in [
+            ("amy", json!({}), "sign_in_time_missing"),
+            (
+                "amy",
+                json!({ "auth_time": now_secs() - 3600 }),
+                "sign_in_too_old",
+            ),
+            ("thief", signed_in(), "another_identity"),
+            // An answer that does not verify.
+            ("amy", json!({ "nonce": "other" }), "provider_error"),
+        ] {
+            let (returned, ..) = back(sub, extra).await;
+            assert_eq!(returned["error"], error);
+            assert!(!returned.contains_key("code"));
+        }
+        assert_eq!(waiting(&w).await, 0);
+        let refused = w.audit_rows("federation.link_step_up_refused").await;
+        assert_eq!(refused.len(), 4);
+
+        // Cancelled at the provider.
+        let (_, started, _) = step_up_start(&app, &token, link).await;
+        let fields = [
+            ("state", started["state"].as_str().unwrap()),
+            ("error", "user_cancelled_authorize"),
+        ];
+        let returned = post_form(&app, APPLE_FORM, &fields).await;
+        assert_eq!(returned["error"], "user_cancelled_authorize");
+
+        // Another account, session or browser spends the code for nothing.
+        let other = w.federated_user("other").await;
+        for (who, completing, no_cookie) in [
+            ("another account", w.token(other, w.tenant_id), false),
+            ("another session", w.token(user, w.tenant_id), false),
+            ("another browser", token.clone(), true),
+        ] {
+            let (returned, state, cookies) = back("amy", signed_in()).await;
+            let sent = if no_cookie { "" } else { cookies.as_str() };
+            let code = &returned["code"];
+            let (status, body) = step_up_complete(&app, &completing, sent, &state, code).await;
+            assert_eq!(status, 401, "{who}: {body}");
+            let (status, _) = step_up_complete(&app, &token, &cookies, &state, code).await;
+            assert_eq!(status, 401, "{who}, retried");
+        }
+
+        // Another state, and a code past its minute.
+        let (returned, state, cookies) = back("amy", signed_in()).await;
+        let code = &returned["code"];
+        let (status, _) = step_up_complete(&app, &token, &cookies, &json!("other"), code).await;
+        assert_eq!(status, 401);
+        w.db.query("UPDATE federation_link_step_up SET return_code_expires_at = time::now() - 1s")
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        let (status, _) = step_up_complete(&app, &token, &cookies, &state, code).await;
+        assert_eq!(status, 401, "expired");
+
+        // The one that may, once.
+        let extra = w.add_link(user, &apple, "amy-2").await;
+        let (returned, state, cookies) = back("amy", signed_in()).await;
+        let code = &returned["code"];
+        let mut res =
+            w.db.query("SELECT VALUE [return_code_hash, state_hash] FROM federation_link_step_up")
+                .await
+                .unwrap();
+        let stored = format!("{:?}", res.take::<Vec<Value>>(0).unwrap());
+        assert!(!stored.contains(code.as_str()), "only a hash is stored");
+        let (status, body) = step_up_complete(&app, &token, &cookies, &state, code).await;
+        assert_eq!(status, 200, "{body}");
+        let (status, _) = step_up_complete(&app, &token, &cookies, &state, code).await;
+        assert_eq!(status, 401, "the code is spent");
+        let proof = json!({ "step_up_token": body["step_up_token"] });
+        let (status, body) = unlink(&app, &token, extra, proof).await;
+        assert_eq!(status, 204, "{body}");
+        assert_eq!(
+            (rows(&w, "user").await - 1, rows(&w, "session").await),
+            before,
+            "no account (but the test's own) and no session was made"
+        );
+    }
+
+    /// The state of a link is still no sign-in at the form endpoint, and a
+    /// code of the form return is none at the link completion.
+    #[actix_rt::test]
+    async fn the_form_return_takes_a_step_up_or_a_sign_in_and_no_link() {
+        let w = https_world().await;
+        let admin = w.user(w.tenant_id, "admin", None).await;
+        let idp = Idp::start().await;
+        let app = app!(w);
+        let admin_token = w.token(admin, w.tenant_id);
+        let okta = create_provider(&app, &w, &admin_token, &idp, false).await;
+        let alice = w.user(w.tenant_id, "alice", None).await;
+        let token = w.token(alice, w.tenant_id);
+        let (status, started, _) = start(&app, &token, &okta, json!({})).await;
+        assert_eq!(status, 200, "{started}");
+        let request = test::TestRequest::post()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri(APPLE_FORM)
+            .set_form([("state", started["state"].as_str().unwrap()), ("code", "x")])
+            .to_request();
+        assert_eq!(test::call_service(&app, request).await.status(), 401);
+
+        let apple = create_apple(&app, &admin_token, &idp).await;
+        let user = w.federated_user("amy").await;
+        let link = w.add_link(user, &apple, "amy").await;
+        let token = w.token(user, w.tenant_id);
+        let (_, started, cookies) = step_up_start(&app, &token, link).await;
+        let nonce = query_param(started["authorize_url"].as_str().unwrap(), "nonce");
+        idp.answer_code_with("fc", "amy", &nonce, json!({ "auth_time": now_secs() }))
+            .await;
+        let fields = [
+            ("state", started["state"].as_str().unwrap()),
+            ("code", "fc"),
+        ];
+        let returned = post_form(&app, APPLE_FORM, &fields).await;
+        let uri = format!("{LINKS}/complete");
+        let state = &started["state"];
+        let (status, _) = complete_at(&app, &uri, &token, &cookies, state, &returned["code"]).await;
+        assert_eq!(status, 401);
+        assert_eq!(w.links_of(user).await, 1);
+    }
+
+    // -- SAML ----------------------------------------------------------------
+
+    #[cfg(feature = "saml")]
+    mod saml {
+        use super::*;
+        use axiam_federation::saml_idp::test_support::{
+            Material, rsa_material, sign_document, signature_template,
+        };
+        use base64::engine::general_purpose::STANDARD;
+
+        const ACS: &str = "/api/v1/auth/federation/saml/acs/form";
+        const SP: &str = "https://sp.example.com";
+        const POST: &str = "HTTP-POST";
+        const REDIRECT: &str = "HTTP-Redirect";
+
+        fn material() -> &'static Material {
+            static M: std::sync::OnceLock<Material> = std::sync::OnceLock::new();
+            M.get_or_init(|| rsa_material(2048, "SAML step-up test", 30))
+        }
+
+        async fn create_saml(w: &World) -> String {
+            let id = Uuid::new_v4();
+            w.db.query(
+                "CREATE type::record('federation_config', $id) SET \
+                 tenant_id = $tenant_id, provider = 'Corp', protocol = 'Saml', \
+                 metadata_url = 'https://idp.example.com/metadata', client_id = $sp, \
+                 client_secret = '', attribute_map = {}, enabled = true, \
+                 allowed_algorithms = ['RS256'], idp_signing_cert_pem = $cert, \
+                 created_at = time::now(), updated_at = time::now()",
+            )
+            .bind(("id", id.to_string()))
+            .bind(("tenant_id", w.tenant_id.to_string()))
+            .bind(("sp", SP))
+            .bind(("cert", material().cert_pem.clone()))
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+            id.to_string()
+        }
+
+        /// IdP metadata naming an SSO endpoint per binding.
+        fn metadata(bindings: &[&str]) -> axiam_federation::saml_metadata::MetadataFetcher {
+            let endpoints: String = bindings
+                .iter()
+                .map(|b| {
+                    format!(
+                        r#"<md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:{b}" Location="https://sso.idp.example.com/{b}"/>"#
+                    )
+                })
+                .collect();
+            let text = format!(
+                r#"<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" entityID="https://idp.example.com/metadata"><md:IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">{endpoints}</md:IDPSSODescriptor></md:EntityDescriptor>"#
+            );
+            Arc::new(move |_url: String| {
+                let text = text.clone();
+                Box::pin(async move { Ok(text) })
+            })
+        }
+
+        /// A signed response for `name_id`, answering the request of the row
+        /// `state`; `authn` is its `AuthnInstant`, seconds from now.
+        async fn answer(w: &World, state: &str, name_id: &str, authn: Option<i64>) -> String {
+            let mut res = w
+                .db
+                .query("SELECT VALUE request_id FROM federation_login_state WHERE state = $state")
+                .bind(("state", state.to_owned()))
+                .await
+                .unwrap();
+            let request = res.take::<Vec<String>>(0).unwrap().remove(0);
+            let at = |seconds: i64| {
+                (chrono::Utc::now() + chrono::Duration::seconds(seconds))
+                    .format("%Y-%m-%dT%H:%M:%SZ")
+                    .to_string()
+            };
+            let (now, before, after) = (at(0), at(-60), at(300));
+            let acs = format!("{ISSUER}{ACS}");
+            let id = format!("_a{}", Uuid::new_v4().simple());
+            let signature = signature_template(&id, &material().cert_der);
+            // SAML requires the attribute; an absent statement is how a
+            // provider says nothing about the sign-in.
+            let statement = authn.map_or(String::new(), |seconds| {
+                format!(
+                    r#"<saml:AuthnStatement AuthnInstant="{}"><saml:AuthnContext><saml:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:Password</saml:AuthnContextClassRef></saml:AuthnContext></saml:AuthnStatement>"#,
+                    at(seconds)
+                )
+            });
+            let document = format!(
+                r#"<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_r{id}" Version="2.0" InResponseTo="{request}" Destination="{acs}" IssueInstant="{now}"><saml:Issuer>https://idp.example.com</saml:Issuer><samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status><saml:Assertion ID="{id}" Version="2.0" IssueInstant="{now}"><saml:Issuer>https://idp.example.com</saml:Issuer>{signature}<saml:Subject><saml:NameID Format="urn:oasis:names:tc:SAML:2.0:nameid-format:persistent">{name_id}</saml:NameID><saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer"><saml:SubjectConfirmationData NotOnOrAfter="{after}" Recipient="{acs}" InResponseTo="{request}"/></saml:SubjectConfirmation></saml:Subject><saml:Conditions NotBefore="{before}" NotOnOrAfter="{after}"><saml:AudienceRestriction><saml:Audience>{SP}</saml:Audience></saml:AudienceRestriction></saml:Conditions>{statement}</saml:Assertion></samlp:Response>"#
+            );
+            STANDARD.encode(sign_document(&document, &material().pkcs8_der))
+        }
+
+        macro_rules! saml_app {
+            ($w:expr, $bindings:expr) => {{
+                let fetcher = metadata($bindings);
+                app!(
+                    $w,
+                    Arc::new(AllowAllAuthzChecker) as Arc<dyn AuthzChecker>,
+                    move |state: &mut AppState<TestDb>| {
+                        state.federation.saml_federation_service = state
+                            .federation
+                            .saml_federation_service
+                            .clone()
+                            .with_metadata_fetcher(fetcher.clone());
+                    }
+                )
+            }};
+        }
+
+        #[actix_rt::test]
+        async fn a_saml_provider_proves_or_refuses() {
+            let w = https_world().await;
+            // Most providers offer both, form POST first.
+            let app = saml_app!(w, &[POST, REDIRECT]);
+            let corp = create_saml(&w).await;
+            let user = w.federated_user("sue").await;
+            let link = w.add_link(user, &corp, "sue").await;
+            let extra = w.add_link(user, &corp, "sue-2").await;
+            let token = w.token(user, w.tenant_id);
+            let list = my_links(&app, &token).await;
+            assert_eq!(list["step_up"], "provider", "{list}");
+            let before = (rows(&w, "user").await, rows(&w, "session").await);
+
+            let mut proof = Value::Null;
+            for (name_id, authn, expected) in [
+                ("sue", None, Err("sign_in_time_missing")),
+                ("sue", Some(-3600), Err("sign_in_too_old")),
+                ("sue", Some(3600), Err("sign_in_time_missing")),
+                ("thief", Some(0), Err("another_identity")),
+                // The caller's own, but not the one named.
+                ("sue-2", Some(0), Err("another_identity")),
+                ("sue", Some(0), Ok(())),
+            ] {
+                let (status, started, cookies) = step_up_start(&app, &token, link).await;
+                assert_eq!(status, 200, "{started}");
+                let url = started["authorize_url"].as_str().unwrap();
+                assert!(
+                    url.starts_with("https://sso.idp.example.com/HTTP-Redirect?"),
+                    "{url}"
+                );
+                let state = started["state"].as_str().unwrap();
+                assert_eq!(query_param(url, "RelayState"), state);
+                let xml = axiam_federation::saml_idp::request::decode_redirect(&query_param(
+                    url,
+                    "SAMLRequest",
+                ))
+                .unwrap();
+                assert!(xml.contains("ForceAuthn=\"true\""), "{xml}");
+
+                let response = answer(&w, state, name_id, authn).await;
+                let fields = [("SAMLResponse", response.as_str()), ("RelayState", state)];
+                let returned = post_form(&app, ACS, &fields).await;
+                assert_eq!(returned["state"], state);
+                match expected {
+                    Err(error) => {
+                        assert_eq!(returned["error"], error, "{name_id} {authn:?}");
+                        assert_eq!(waiting(&w).await, 0);
+                    }
+                    Ok(()) => {
+                        let (status, body) = step_up_complete(
+                            &app,
+                            &token,
+                            &cookies,
+                            &started["state"],
+                            &returned["code"],
+                        )
+                        .await;
+                        assert_eq!(status, 200, "{body}");
+                        proof = json!({ "step_up_token": body["step_up_token"] });
+                    }
+                }
+            }
+            assert_eq!(
+                (rows(&w, "user").await, rows(&w, "session").await),
+                before,
+                "nobody provisioned, nobody signed in"
+            );
+            assert_eq!(w.links_of(user).await, 2);
+            let (status, body) = unlink(&app, &token, extra, proof).await;
+            assert_eq!(status, 204, "{body}");
+        }
+
+        /// The answer to one step-up is not the answer to the next.
+        #[actix_rt::test]
+        async fn a_response_to_another_request_is_refused() {
+            let w = https_world().await;
+            let app = saml_app!(w, &[REDIRECT]);
+            let corp = create_saml(&w).await;
+            let user = w.federated_user("sue").await;
+            let link = w.add_link(user, &corp, "sue").await;
+            let token = w.token(user, w.tenant_id);
+            let (_, first, _) = step_up_start(&app, &token, link).await;
+            let (_, second, _) = step_up_start(&app, &token, link).await;
+            let earlier = answer(&w, first["state"].as_str().unwrap(), "sue", Some(0)).await;
+            let state = second["state"].as_str().unwrap();
+            let fields = [("SAMLResponse", earlier.as_str()), ("RelayState", state)];
+            let returned = post_form(&app, ACS, &fields).await;
+            assert_eq!(returned["error"], "provider_error");
+            assert_eq!(waiting(&w).await, 0);
+        }
+
+        /// The start answers with a URL, so a provider that takes requests by
+        /// form POST only cannot be used.
+        #[actix_rt::test]
+        async fn a_provider_without_a_redirect_endpoint_is_refused_at_the_start() {
+            let w = https_world().await;
+            let app = saml_app!(w, &[POST]);
+            let corp = create_saml(&w).await;
+            let user = w.federated_user("sue").await;
+            let link = w.add_link(user, &corp, "sue").await;
+            let (status, body, _) = step_up_start(&app, &w.token(user, w.tenant_id), link).await;
+            assert_eq!(status, 403, "{body}");
+            assert_eq!(
+                refused(&body),
+                (
+                    Some("step_up_unavailable"),
+                    Some("provider_cannot_prove_sign_in")
+                )
+            );
+            assert!(
+                body["message"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("Please ask your administrator."),
+                "{body}"
+            );
+            assert_eq!(rows(&w, "federation_login_state").await, 0);
+        }
+    }
+}

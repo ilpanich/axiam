@@ -3577,6 +3577,29 @@ pub struct CreateFederationLinkStepUp {
     pub expires_at: chrono::DateTime<chrono::Utc>,
 }
 
+/// A new sign-in that a provider proved by posting its answer to this server
+/// (SAML, Sign in with Apple), waiting for the browser that asked for it
+/// (H-134).
+///
+/// That cross-site request carries no session, so nothing is handed to the
+/// account there: the browser takes `state` and a short-lived code back to the
+/// page, and the signed-in completion redeems them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReturnedFederationLinkStepUp {
+    pub tenant_id: Uuid,
+    pub user_id: Uuid,
+    pub lineage_id: Uuid,
+    pub federation_link_id: Uuid,
+    /// Lowercase hex SHA-256 of the code the browser takes back.
+    pub return_code_hash: String,
+    /// Lowercase hex SHA-256 of the `state` the attempt was started with.
+    pub state_hash: String,
+    /// The browser the attempt was started in, as on its login state.
+    pub browser_binding_hash: Option<String>,
+    /// When the code expires.
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+}
+
 /// Storage for the step-up of an account without a password of its own
 /// (H-134).
 pub trait FederationLinkStepUpRepository: Send + Sync {
@@ -3585,6 +3608,20 @@ pub trait FederationLinkStepUpRepository: Send + Sync {
         &self,
         input: CreateFederationLinkStepUp,
     ) -> impl Future<Output = AxiamResult<()>> + Send;
+
+    /// Store a proof that waits for its browser.
+    fn create_returned(
+        &self,
+        input: ReturnedFederationLinkStepUp,
+    ) -> impl Future<Output = AxiamResult<()>> + Send;
+
+    /// Take the proof waiting under both hashes, if it has not expired. The
+    /// row is removed, so it is found once; the caller judges whose it is.
+    fn take_returned(
+        &self,
+        return_code_hash: &str,
+        state_hash: &str,
+    ) -> impl Future<Output = AxiamResult<Option<ReturnedFederationLinkStepUp>>> + Send;
 
     /// Spend a token: in one statement, mark the unspent, unexpired proof with
     /// this hash as spent, if it is this account's and this session's and the

@@ -20,20 +20,23 @@
 //! A proof belongs to the account, the session (by lineage, so a refresh in
 //! between changes nothing) and the link it was made with. A step-up links
 //! nothing, creates nothing and signs nobody in.
+//!
+//! Sign in with Apple and SAML providers post their answer to this server from
+//! their own site, a request without the session. The two form endpoints verify
+//! it there ([`return_oidc`], [`return_saml`]), keep the proof under a
+//! sixty-second code and send the browser back to the page with it, so a client
+//! completes every step-up the same way.
 
 use actix_web::{HttpRequest, HttpResponse, web};
 use axiam_auth::password_reset::may_reset;
 use axiam_core::error::AxiamError;
 use axiam_core::models::audit::AuditOutcome;
-use axiam_core::models::federation::{
-    FederationConfig, FederationLink, FederationProtocol, ProviderKind,
-};
-use axiam_core::models::federation_claims::MappedIdentity;
+use axiam_core::models::federation::{FederationConfig, FederationLink, FederationProtocol};
 use axiam_core::models::user::User;
 use axiam_core::repository::{
     CreateFederationLinkStepUp, FederationLinkRepository, FederationLinkStepUpRepository,
-    LOGIN_STATE_LINK_STEP_UP, SessionRepository, SettingsRepository, TenantRepository,
-    UserRepository,
+    FederationLoginState, LOGIN_STATE_LINK_STEP_UP, ReturnedFederationLinkStepUp,
+    SessionRepository, SettingsRepository, TenantRepository, UserRepository,
 };
 use axiam_federation::reauth::SignInProof;
 use chrono::{DateTime, Utc};
@@ -47,12 +50,13 @@ use crate::state::AppState;
 
 use super::federation::{random_base64url, validate_redirect_uri, validation_err};
 use super::federation_account_links::{
-    LINK_STATE_TTL_MINUTES, StartFederationLinkResponse, StepUpTarget, audit, consume_link_state,
-    is_federated_only, start_browser_flow, verify_browser_answer,
+    LINK_STATE_TTL_MINUTES, StartFederationLinkResponse, StartedLink, StepUpTarget, audit,
+    consume_link_state, is_federated_only, start_browser_flow, verify_browser_answer,
 };
 use super::federation_login::{
-    EffectiveProvider, browser_binding_for_start, effective_providers, require_browser_binding,
-    require_deployment_spa_origin, workspace_for_tenant,
+    EffectiveProvider, browser_binding_for_start, effective_providers, redirect_with_code,
+    redirect_with_error, require_browser_binding, require_deployment_spa_origin,
+    workspace_for_tenant,
 };
 
 /// Audit action: a new sign-in at a linked provider was started.
@@ -71,6 +75,9 @@ const SIGN_IN_TOO_OLD: &str = "sign_in_too_old";
 
 /// How long a `step_up_token` lives.
 const STEP_UP_TOKEN_TTL_SECS: i64 = 5 * 60;
+
+/// How long the browser has to bring a code back from a form return.
+const RETURN_CODE_TTL_SECS: i64 = 60;
 
 // ---------------------------------------------------------------------------
 // DTOs
@@ -175,8 +182,9 @@ impl std::fmt::Debug for LinkStepUpResponse {
 /// states no sign-in time, whoever speaks it.
 pub(crate) fn can_step_up(config: Option<&FederationConfig>) -> bool {
     config.is_some_and(|c| match c.protocol {
-        FederationProtocol::OidcConnect => c.provider_kind != ProviderKind::Apple,
-        _ => false,
+        FederationProtocol::OidcConnect => true,
+        FederationProtocol::Saml => cfg!(feature = "saml"),
+        FederationProtocol::OAuth2 => false,
     })
 }
 
@@ -434,18 +442,7 @@ pub async fn start_step_up<C: Connection + Clone>(
     let workspace = workspace_for_tenant(&state, tenant_id).await?;
     let effective = effective_providers(&state, workspace).await?;
     let config = config_of(link, &effective);
-    if !can_step_up(config) {
-        let refusal = match step_up_of(&state, &account, &links, &effective).await? {
-            (LinkStepUpKind::Unavailable, Some(first)) => no_provider_can(first),
-            _ => AxiamError::StepUpUnavailable {
-                reason_code: PROVIDER_CANNOT_PROVE,
-                message: format!(
-                    "{} cannot confirm that you signed in just now. Use another provider that \
-                     is linked to this account.",
-                    config.map_or("This provider", |c| c.provider.as_str())
-                ),
-            },
-        };
+    let cannot_prove = async |provider: Option<&FederationConfig>| -> AxiamApiError {
         audit_step_up(
             &state,
             &http_req,
@@ -456,7 +453,27 @@ pub async fn start_step_up<C: Connection + Clone>(
             Some(PROVIDER_CANNOT_PROVE),
         )
         .await;
-        return Err(refusal.into());
+        let another = links
+            .iter()
+            .any(|l| l.id != link.id && can_step_up(config_of(l, &effective)));
+        if another {
+            return AxiamError::StepUpUnavailable {
+                reason_code: PROVIDER_CANNOT_PROVE,
+                message: format!(
+                    "{} cannot confirm that you signed in just now. Use another provider that \
+                     is linked to this account.",
+                    provider.map_or("This provider", |c| c.provider.as_str())
+                ),
+            }
+            .into();
+        }
+        match first_password(&state, &account).await {
+            Ok(first) => no_provider_can(first).into(),
+            Err(e) => e,
+        }
+    };
+    if !can_step_up(config) {
+        return Err(cannot_prove(config).await);
     }
     if b.redirect_uri.is_empty() {
         return Err(validation_err("redirect_uri must not be empty"));
@@ -477,16 +494,34 @@ pub async fn start_step_up<C: Connection + Clone>(
     )
     .await?
     .config;
-    let started = start_browser_flow(
-        &state,
-        &user,
-        &config,
-        &b.redirect_uri,
-        random_base64url(),
-        Some(binding.hash),
-        Some(target),
-    )
-    .await?;
+    let started = if config.protocol == FederationProtocol::Saml {
+        start_saml(
+            &state,
+            &http_req,
+            &user,
+            &config,
+            b.redirect_uri,
+            binding.hash,
+            target,
+        )
+        .await?
+    } else {
+        Some(
+            start_browser_flow(
+                &state,
+                &user,
+                &config,
+                &b.redirect_uri,
+                random_base64url(),
+                Some(binding.hash),
+                Some(target),
+            )
+            .await?,
+        )
+    };
+    let Some(started) = started else {
+        return Err(cannot_prove(Some(&config)).await);
+    };
     audit_step_up(
         &state,
         &http_req,
@@ -504,6 +539,83 @@ pub async fn start_step_up<C: Connection + Clone>(
             state: started.state,
             expires_in_secs: LINK_STATE_TTL_MINUTES * 60,
         }))
+}
+
+/// The SAML half of [`start_step_up`]: an `AuthnRequest` with
+/// `ForceAuthn="true"`, answered to the ACS a sign-in uses. `None` when the
+/// provider takes requests by form POST only: the start answers with a URL.
+#[cfg(feature = "saml")]
+async fn start_saml<C: Connection + Clone>(
+    state: &AppState<C>,
+    http_req: &HttpRequest,
+    user: &AuthenticatedUser,
+    config: &FederationConfig,
+    redirect_uri: String,
+    browser_binding_hash: String,
+    target: StepUpTarget,
+) -> Result<Option<StartedLink>, AxiamApiError> {
+    use axiam_core::repository::FederationLoginStateRepository;
+
+    let acs_url = super::federation_login::saml_acs_url(state)?;
+    let relay_state = random_base64url();
+    let Some(request) = state
+        .federation
+        .saml_federation_service
+        .build_redirect_authn_request(config.tenant_id, config.id, &acs_url, relay_state.clone())
+        .await
+        .map_err(AxiamError::from)?
+    else {
+        return Ok(None);
+    };
+    if let Some(change) = &request.sso_host_change {
+        super::federation::audit_sso_host_change(
+            state,
+            http_req,
+            config.tenant_id,
+            config.id,
+            change,
+        )
+        .await;
+    }
+    state
+        .federation
+        .federation_login_state_repo
+        .insert(&FederationLoginState {
+            state: relay_state.clone(),
+            nonce: String::new(),
+            tenant_id: user.principal_tenant_id,
+            federation_config_id: config.id,
+            redirect_uri,
+            expires_at: Utc::now() + chrono::Duration::minutes(LINK_STATE_TTL_MINUTES),
+            request_id: request.request_id,
+            code_verifier: None,
+            idp_redirect_uri: Some(acs_url),
+            browser_binding_hash: Some(browser_binding_hash),
+            reauthenticate_after: Some(Utc::now()),
+            link_user_id: Some(user.user_id),
+            purpose: Some(LOGIN_STATE_LINK_STEP_UP.to_owned()),
+            step_up_link_id: Some(target.link_id),
+            lineage_id: Some(target.lineage_id),
+        })
+        .await?;
+    Ok(Some(StartedLink {
+        authorize_url: request.url,
+        state: relay_state,
+    }))
+}
+
+/// A build without SAML offers no step-up at a SAML provider ([`can_step_up`]).
+#[cfg(not(feature = "saml"))]
+async fn start_saml<C: Connection + Clone>(
+    _state: &AppState<C>,
+    _http_req: &HttpRequest,
+    _user: &AuthenticatedUser,
+    _config: &FederationConfig,
+    _redirect_uri: String,
+    _browser_binding_hash: String,
+    _target: StepUpTarget,
+) -> Result<Option<StartedLink>, AxiamApiError> {
+    Ok(None)
 }
 
 /// Why a provider's answer is no proof.
@@ -559,12 +671,12 @@ impl NotProven {
 pub(crate) fn judge_answer(
     link: Option<&FederationLink>,
     config: &FederationConfig,
-    identity: &MappedIdentity,
+    external_subject: &str,
     started: DateTime<Utc>,
     auth_time: Option<DateTime<Utc>>,
 ) -> Result<(), NotProven> {
     if !link.is_some_and(|l| {
-        l.federation_config_id == config.id && l.external_subject == identity.external_subject
+        l.federation_config_id == config.id && l.external_subject == external_subject
     }) {
         return Err(NotProven::AnotherIdentity);
     }
@@ -573,6 +685,127 @@ pub(crate) fn judge_answer(
         SignInProof::Missing => Err(NotProven::TimeMissing),
         SignInProof::TooOld => Err(NotProven::TooOld),
     }
+}
+
+/// Apple's form return of a step-up, whose state row the form endpoint
+/// consumed.
+pub(crate) async fn return_oidc<C: Connection + Clone>(
+    state: &AppState<C>,
+    http_req: &HttpRequest,
+    row: &FederationLoginState,
+    code: &str,
+) -> Result<HttpResponse, AxiamApiError> {
+    let verified = verify_browser_answer(state, row, code)
+        .await
+        .map(|a| (a.config, a.identity.external_subject, a.upstream_auth_time));
+    return_to_browser(state, http_req, row, verified).await
+}
+
+/// A SAML provider's form return of a step-up, whose state row the ACS
+/// consumed: every check of a sign-in, and none of what a sign-in writes.
+#[cfg(feature = "saml")]
+pub(crate) async fn return_saml<C: Connection + Clone>(
+    state: &AppState<C>,
+    http_req: &HttpRequest,
+    row: &FederationLoginState,
+    saml_response: &str,
+) -> Result<HttpResponse, AxiamApiError> {
+    let verified = async {
+        let workspace = workspace_for_tenant(state, row.tenant_id).await?;
+        let config = super::federation_login::resolve_config_for_login(
+            state,
+            workspace,
+            row.federation_config_id,
+        )
+        .await?
+        .config;
+        let assertion = state
+            .federation
+            .saml_federation_service
+            .verify_saml_response_for(
+                &config,
+                saml_response,
+                Some(&row.request_id),
+                row.idp_redirect_uri.as_deref(),
+                true,
+            )
+            .await
+            .map_err(AxiamError::from)?;
+        Ok((config, assertion.name_id, assertion.authn_instant))
+    }
+    .await;
+    return_to_browser(state, http_req, row, verified).await
+}
+
+/// Judge a form return and send the browser back to the page that started the
+/// step-up: with `state` and a code for [`complete_step_up`], or with `state`
+/// and `error`. The request comes from another site and carries no session, so
+/// no token, no cookie and no session is given out here; whose proof it is, is
+/// judged when the signed-in browser brings the code.
+async fn return_to_browser<C: Connection + Clone>(
+    state: &AppState<C>,
+    http_req: &HttpRequest,
+    row: &FederationLoginState,
+    verified: Result<(FederationConfig, String, Option<DateTime<Utc>>), AxiamApiError>,
+) -> Result<HttpResponse, AxiamApiError> {
+    let (Some(user_id), Some(link_id), Some(lineage_id), Some(started)) = (
+        row.link_user_id,
+        row.step_up_link_id,
+        row.lineage_id,
+        row.reauthenticate_after,
+    ) else {
+        return Err(AxiamError::Database("a step-up state row is incomplete".into()).into());
+    };
+    let judged = match verified {
+        Ok((config, subject, auth_time)) => {
+            let links = state
+                .federation
+                .federation_link_repo
+                .get_by_user_id(row.tenant_id, user_id)
+                .await?;
+            judge_answer(
+                links.iter().find(|l| l.id == link_id),
+                &config,
+                &subject,
+                started,
+                auth_time,
+            )
+            .map_err(|not_proven| not_proven.reason_code())
+        }
+        Err(e) => {
+            tracing::warn!(error = %e.0, "the answer to a step-up at a linked provider was refused");
+            Err("provider_error")
+        }
+    };
+    if let Err(reason_code) = judged {
+        audit_step_up(
+            state,
+            http_req,
+            row.tenant_id,
+            user_id,
+            AUDIT_STEP_UP_REFUSED,
+            link_id,
+            Some(reason_code),
+        )
+        .await;
+        return redirect_with_error(state, &row.redirect_uri, reason_code, &row.state);
+    }
+    let code = random_base64url();
+    state
+        .federation
+        .federation_link_step_up_repo
+        .create_returned(ReturnedFederationLinkStepUp {
+            tenant_id: row.tenant_id,
+            user_id,
+            lineage_id,
+            federation_link_id: link_id,
+            return_code_hash: super::gdpr::sha256_hex(&code),
+            state_hash: super::gdpr::sha256_hex(&row.state),
+            browser_binding_hash: row.browser_binding_hash.clone(),
+            expires_at: Utc::now() + chrono::Duration::seconds(RETURN_CODE_TTL_SECS),
+        })
+        .await?;
+    redirect_with_code(state, &row.redirect_uri, &code, &row.state)
 }
 
 /// `POST /api/v1/users/me/federation-links/step-up/complete`
@@ -609,6 +842,35 @@ pub async fn complete_step_up<C: Connection + Clone>(
         return Err(validation_err("code must not be empty"));
     }
     let tenant_id = user.principal_tenant_id;
+    // Proven at a form return already: only whose it is remains to be judged.
+    if let Some(returned) = state
+        .federation
+        .federation_link_step_up_repo
+        .take_returned(
+            &super::gdpr::sha256_hex(&b.code),
+            &super::gdpr::sha256_hex(&b.state),
+        )
+        .await?
+    {
+        if returned.tenant_id != tenant_id || returned.user_id != user.user_id {
+            return Err(AxiamError::AuthenticationFailed {
+                reason: "this confirmation was not started by the signed-in account; start it \
+                         again"
+                    .into(),
+            }
+            .into());
+        }
+        let link_id = returned.federation_link_id;
+        let lineage_id =
+            require_same_session(&state, &http_req, &user, Some(returned.lineage_id), link_id)
+                .await?;
+        require_browser_binding(
+            &http_req,
+            state.auth_config.cookie_secure,
+            returned.browser_binding_hash.as_deref(),
+        )?;
+        return mint(&state, &http_req, &user, lineage_id, link_id).await;
+    }
     let row = consume_link_state(
         &state,
         &http_req,
@@ -618,26 +880,11 @@ pub async fn complete_step_up<C: Connection + Clone>(
         Some(LOGIN_STATE_LINK_STEP_UP),
     )
     .await?;
-    let lineage_id = lineage_of_caller(&state, &user).await?;
     let (Some(link_id), Some(started)) = (row.step_up_link_id, row.reauthenticate_after) else {
         return Err(AxiamError::Database("a step-up state row names no link".into()).into());
     };
-    if row.lineage_id != Some(lineage_id) {
-        audit_step_up(
-            &state,
-            &http_req,
-            tenant_id,
-            user.user_id,
-            AUDIT_STEP_UP_REFUSED,
-            link_id,
-            Some("another_session"),
-        )
-        .await;
-        return Err(AxiamError::AuthenticationFailed {
-            reason: "this confirmation was started in another session; start it again".into(),
-        }
-        .into());
-    }
+    let lineage_id =
+        require_same_session(&state, &http_req, &user, row.lineage_id, link_id).await?;
     require_browser_binding(
         &http_req,
         state.auth_config.cookie_secure,
@@ -652,7 +899,7 @@ pub async fn complete_step_up<C: Connection + Clone>(
     if let Err(not_proven) = judge_answer(
         links.iter().find(|l| l.id == link_id),
         &answer.config,
-        &answer.identity,
+        &answer.identity.external_subject,
         started,
         answer.upstream_auth_time,
     ) {
@@ -668,7 +915,47 @@ pub async fn complete_step_up<C: Connection + Clone>(
         .await;
         return Err(not_proven.into_error(&answer.config.provider));
     }
+    mint(&state, &http_req, &user, lineage_id, link_id).await
+}
 
+/// Refuse a completion from another session than the one that started it.
+/// Answers the caller's lineage.
+async fn require_same_session<C: Connection + Clone>(
+    state: &AppState<C>,
+    http_req: &HttpRequest,
+    user: &AuthenticatedUser,
+    started_by: Option<Uuid>,
+    link_id: Uuid,
+) -> Result<Uuid, AxiamApiError> {
+    let lineage_id = lineage_of_caller(state, user).await?;
+    if started_by == Some(lineage_id) {
+        return Ok(lineage_id);
+    }
+    audit_step_up(
+        state,
+        http_req,
+        user.principal_tenant_id,
+        user.user_id,
+        AUDIT_STEP_UP_REFUSED,
+        link_id,
+        Some("another_session"),
+    )
+    .await;
+    Err(AxiamError::AuthenticationFailed {
+        reason: "this confirmation was started in another session; start it again".into(),
+    }
+    .into())
+}
+
+/// Hand the caller the token for a proof.
+async fn mint<C: Connection + Clone>(
+    state: &AppState<C>,
+    http_req: &HttpRequest,
+    user: &AuthenticatedUser,
+    lineage_id: Uuid,
+    federation_link_id: Uuid,
+) -> Result<HttpResponse, AxiamApiError> {
+    let tenant_id = user.principal_tenant_id;
     let token = random_base64url();
     state
         .federation
@@ -677,18 +964,18 @@ pub async fn complete_step_up<C: Connection + Clone>(
             tenant_id,
             user_id: user.user_id,
             lineage_id,
-            federation_link_id: link_id,
+            federation_link_id,
             token_hash: super::gdpr::sha256_hex(&token),
             expires_at: Utc::now() + chrono::Duration::seconds(STEP_UP_TOKEN_TTL_SECS),
         })
         .await?;
     audit_step_up(
-        &state,
-        &http_req,
+        state,
+        http_req,
         tenant_id,
         user.user_id,
         AUDIT_STEP_UP_COMPLETED,
-        link_id,
+        federation_link_id,
         None,
     )
     .await;

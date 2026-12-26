@@ -109,6 +109,17 @@ There is no fallback: a refusal is `403` with `error: "step_up_unavailable"`, a
 | `sign_in_time_missing` | the provider returned no usable time | no |
 | `sign_in_too_old` | the provider answered from an earlier sign-in | after signing out there |
 
+Sign in with Apple and SAML providers post their answer to AXIAM. AXIAM
+verifies it there and sends the browser on to `redirect_uri` with the same
+`state` and a `code` of its own, valid once and for sixty seconds, so a client
+completes these like any other. A refusal arrives on that URL as `state` and
+`error`: a `reason_code` of the table, `another_identity`, `provider_error`, or
+what Apple itself reported.
+
+A SAML provider needs an HTTP-Redirect endpoint in its metadata, because `start`
+answers with a URL. Without one the start is refused with
+`provider_cannot_prove_sign_in`.
+
 `403` `step_up_required`, without a `reason_code`, means that a linked provider
 can confirm the change. The state of a step-up is refused by `complete` and by
 every sign-in, and the other way round.

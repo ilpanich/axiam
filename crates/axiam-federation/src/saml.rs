@@ -39,8 +39,8 @@ use crate::saml_idp::request::{
     refuse_other_encodings, signature_transforms_admitted, sole_algorithm,
 };
 use crate::saml_metadata::{
-    MetadataFetcher, SamlMetadataCache, SsoHostChange, guarded_metadata_fetcher,
-    parse_idp_metadata_off_worker,
+    MetadataFetcher, ResolvedIdpMetadata, SamlMetadataCache, SsoHostChange,
+    guarded_metadata_fetcher, parse_idp_metadata_off_worker,
 };
 
 /// SAML success status URI.
@@ -70,6 +70,9 @@ pub struct IdpMetadata {
     pub sso_url: String,
     /// The binding type for the SSO endpoint.
     pub sso_binding: String,
+    /// The HTTP-Redirect SSO endpoint, if the document names an HTTPS one,
+    /// whichever binding `sso_url` prefers.
+    pub redirect_sso_url: Option<String>,
 }
 
 /// Result of building a SAML AuthnRequest.
@@ -199,6 +202,88 @@ pub struct SamlFederationService<FC, FL, UR, AR> {
     /// assertion has verified and before the user and the federation link
     /// are written; see [`crate::oidc::admit_tenant`].
     tenant_admission: Option<SharedTenantAdmission>,
+}
+
+/// Build the `<AuthnRequest>` for `config`, for the SSO endpoint `sso_url` over
+/// `binding`.
+fn authn_request(
+    config: &FederationConfig,
+    resolved: ResolvedIdpMetadata,
+    sso_url: String,
+    binding: String,
+    acs_url: &str,
+    relay_state: Option<String>,
+    force_authn: bool,
+) -> Result<SamlAuthnRequestResult, FederationError> {
+    // Deliberately v4, not `new_id()`: the AuthnRequest ID is echoed back
+    // in `InResponseTo` and gates replay detection, so it must not be
+    // predictable from the request's timing.
+    let authn_request_id = format!("_{}", Uuid::new_v4());
+    let authn_request = AuthnRequest {
+        id: authn_request_id.clone(),
+        version: "2.0".into(),
+        issue_instant: Utc::now(),
+        destination: Some(sso_url.clone()),
+        issuer: Some(Issuer {
+            value: Some(config.client_id.clone()),
+            ..Default::default()
+        }),
+        assertion_consumer_service_url: Some(acs_url.to_string()),
+        protocol_binding: Some(HTTP_POST_BINDING.to_string()),
+        name_id_policy: Some(NameIdPolicy {
+            allow_create: Some(true),
+            format: Some(NAMEID_FORMAT_PERSISTENT.into()),
+            ..Default::default()
+        }),
+        // Absent rather than `false` on an ordinary sign-in, so the
+        // request an IdP receives is byte-identical to the one it always
+        // received unless a re-authentication was asked for.
+        force_authn: force_authn.then_some(true),
+        ..Default::default()
+    };
+
+    let xml = authn_request.to_string().map_err(|e| {
+        FederationError::Internal(format!("Failed to serialize AuthnRequest to XML: {e:?}"))
+    })?;
+
+    let (saml_request, url) = if binding == HTTP_REDIRECT_BINDING {
+        // HTTP-Redirect: DEFLATE compress then base64 encode.
+        let deflated = deflate_encode(xml.as_bytes())?;
+        let encoded = STANDARD.encode(&deflated);
+
+        let mut redirect_url = url::Url::parse(&sso_url)
+            .map_err(|e| FederationError::SamlMetadataFailed(format!("Invalid SSO URL: {e}")))?;
+
+        redirect_url
+            .query_pairs_mut()
+            .append_pair("SAMLRequest", &encoded);
+
+        if let Some(ref rs) = relay_state {
+            redirect_url.query_pairs_mut().append_pair("RelayState", rs);
+        }
+
+        (encoded, redirect_url.to_string())
+    } else {
+        // HTTP-POST: base64 encode the raw XML (no deflate).
+        let encoded = STANDARD.encode(xml.as_bytes());
+        (encoded, sso_url.clone())
+    };
+
+    info!(
+        tenant_id = %config.tenant_id,
+        config_id = %config.id,
+        binding = %binding,
+        "Built SAML AuthnRequest"
+    );
+
+    Ok(SamlAuthnRequestResult {
+        url,
+        saml_request,
+        binding,
+        relay_state,
+        request_id: authn_request_id,
+        sso_host_change: resolved.sso_host_change,
+    })
 }
 
 /// What a signature that does not verify reads as (xmlsec's verdict as samael
@@ -334,6 +419,57 @@ where
         relay_state: Option<String>,
         force_authn: bool,
     ) -> Result<SamlAuthnRequestResult, FederationError> {
+        let config = self.saml_config(tenant_id, config_id).await?;
+        let resolved = self.resolve_metadata(&config).await?;
+        let (sso_url, binding) = (
+            resolved.metadata.sso_url.clone(),
+            resolved.metadata.sso_binding.clone(),
+        );
+        authn_request(
+            &config,
+            resolved,
+            sso_url,
+            binding,
+            acs_url,
+            relay_state,
+            force_authn,
+        )
+    }
+
+    /// [`Self::build_authn_request_with`] with `ForceAuthn="true"` over the
+    /// HTTP-Redirect binding, whichever binding the IdP's metadata puts first:
+    /// for a caller that can only send the browser to a URL (H-134). `None`
+    /// when the IdP offers no such endpoint.
+    pub async fn build_redirect_authn_request(
+        &self,
+        tenant_id: Uuid,
+        config_id: Uuid,
+        acs_url: &str,
+        relay_state: String,
+    ) -> Result<Option<SamlAuthnRequestResult>, FederationError> {
+        let config = self.saml_config(tenant_id, config_id).await?;
+        let resolved = self.resolve_metadata(&config).await?;
+        let Some(sso_url) = resolved.metadata.redirect_sso_url.clone() else {
+            return Ok(None);
+        };
+        authn_request(
+            &config,
+            resolved,
+            sso_url,
+            HTTP_REDIRECT_BINDING.to_owned(),
+            acs_url,
+            Some(relay_state),
+            true,
+        )
+        .map(Some)
+    }
+
+    /// The enabled SAML configuration a request is built for.
+    async fn saml_config(
+        &self,
+        tenant_id: Uuid,
+        config_id: Uuid,
+    ) -> Result<FederationConfig, FederationError> {
         let config = self
             .federation_config_repo
             .get_by_id(tenant_id, config_id)
@@ -352,96 +488,31 @@ where
                 "expected Saml protocol".into(),
             ));
         }
+        Ok(config)
+    }
 
+    async fn resolve_metadata(
+        &self,
+        config: &FederationConfig,
+    ) -> Result<ResolvedIdpMetadata, FederationError> {
         // #530: the parsed metadata from this process's cache while it is
         // fresh and the configuration unchanged; otherwise fetched, verified
         // against the configuration's metadata certificate if it has one, and
         // cached.
         let resolved = self
             .metadata_cache
-            .resolve(&config, Utc::now(), |url| (self.metadata_fetcher)(url))
+            .resolve(config, Utc::now(), |url| (self.metadata_fetcher)(url))
             .await?;
         if let Some(change) = &resolved.sso_host_change {
             tracing::warn!(
-                tenant_id = %tenant_id,
-                config_id = %config_id,
+                tenant_id = %config.tenant_id,
+                config_id = %config.id,
                 old_host = %change.old_host,
                 new_host = %change.new_host,
                 "SAML IdP metadata names a new SSO host"
             );
         }
-        let idp = resolved.metadata;
-
-        // Deliberately v4, not `new_id()`: the AuthnRequest ID is echoed back
-        // in `InResponseTo` and gates replay detection, so it must not be
-        // predictable from the request's timing.
-        let authn_request_id = format!("_{}", Uuid::new_v4());
-        let authn_request = AuthnRequest {
-            id: authn_request_id.clone(),
-            version: "2.0".into(),
-            issue_instant: Utc::now(),
-            destination: Some(idp.sso_url.clone()),
-            issuer: Some(Issuer {
-                value: Some(config.client_id.clone()),
-                ..Default::default()
-            }),
-            assertion_consumer_service_url: Some(acs_url.to_string()),
-            protocol_binding: Some(HTTP_POST_BINDING.to_string()),
-            name_id_policy: Some(NameIdPolicy {
-                allow_create: Some(true),
-                format: Some(NAMEID_FORMAT_PERSISTENT.into()),
-                ..Default::default()
-            }),
-            // Absent rather than `false` on an ordinary sign-in, so the
-            // request an IdP receives is byte-identical to the one it always
-            // received unless a re-authentication was asked for.
-            force_authn: force_authn.then_some(true),
-            ..Default::default()
-        };
-
-        let xml = authn_request.to_string().map_err(|e| {
-            FederationError::Internal(format!("Failed to serialize AuthnRequest to XML: {e:?}"))
-        })?;
-
-        let (saml_request, url) = if idp.sso_binding == HTTP_REDIRECT_BINDING {
-            // HTTP-Redirect: DEFLATE compress then base64 encode.
-            let deflated = deflate_encode(xml.as_bytes())?;
-            let encoded = STANDARD.encode(&deflated);
-
-            let mut redirect_url = url::Url::parse(&idp.sso_url).map_err(|e| {
-                FederationError::SamlMetadataFailed(format!("Invalid SSO URL: {e}"))
-            })?;
-
-            redirect_url
-                .query_pairs_mut()
-                .append_pair("SAMLRequest", &encoded);
-
-            if let Some(ref rs) = relay_state {
-                redirect_url.query_pairs_mut().append_pair("RelayState", rs);
-            }
-
-            (encoded, redirect_url.to_string())
-        } else {
-            // HTTP-POST: base64 encode the raw XML (no deflate).
-            let encoded = STANDARD.encode(xml.as_bytes());
-            (encoded, idp.sso_url.clone())
-        };
-
-        info!(
-            tenant_id = %tenant_id,
-            config_id = %config_id,
-            binding = %idp.sso_binding,
-            "Built SAML AuthnRequest"
-        );
-
-        Ok(SamlAuthnRequestResult {
-            url,
-            saml_request,
-            binding: idp.sso_binding,
-            relay_state,
-            request_id: authn_request_id,
-            sso_host_change: resolved.sso_host_change,
-        })
+        Ok(resolved)
     }
 
     /// Handle a SAML Response received at the Assertion Consumer Service.

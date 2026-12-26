@@ -1020,3 +1020,17 @@ high (older): an imported CA followed by a second, malformed certificate blocks 
 organizations (AB-1). Three medium: an unwritable bundle file keeps a removed CA trusted (AB-2), the last CA's expiry leads to a server that
 does not start (AB-3, new), a stale bundle file is trusted at start (AB-4). Four low and four notes. All go to batch S4d, except AB-7, AB-10 and
 AB-12, which are accepted and documented.
+
+### EXECUTED batch S4c (2026-12-26)
+
+- **PQ-1, listeners and default order** `37b651d` (#1082): `SecP256r1MLKEM768` and `SecP384r1MLKEM1024` beside `X25519MLKEM768`, in the decided order. The
+  rustls floor is 0.23.49; the lock file did not change. A client limited to NIST curves now gets a hybrid group.
+- **PQ-1, opt-in** `3499a67` (#1082): `AXIAM__OUTBOUND_TLS__PREFER_STRONGEST_KEX`, off by default, puts `SecP384r1MLKEM1024` first on outgoing connections.
+  Read before the first connection is made; a value that is not a boolean stops the start. The listeners do not change with it.
+
+**Not anticipated.** rustls 0.23.49 counts `SecP384r1MLKEM1024` as classical when a *client* chooses its key shares. With the decided order, outgoing
+clients therefore send its share instead of the one for X25519: about 3 KB instead of 1.5 KB, and one more round trip with a server that
+has no ML-KEM. LDAP avoids it with a selector of its own; the other libraries offer no place for one. Asked the maintainer.
+**Tests.** They assert the negotiated group and fail without the change. Executor's run: 2,722 passed, 0 failed, 2 ignored.
+**Not checked.** FULL tier; any peer other than rustls; `cargo deny` and `cargo audit` (not installed here; the lock file is unchanged).
+**Residual.** `axiam-server healthcheck` still offers classical groups only.

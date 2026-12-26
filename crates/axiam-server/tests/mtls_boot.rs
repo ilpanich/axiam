@@ -7,6 +7,8 @@
 
 mod mtls_common;
 mod mtls_fingerprint;
+#[cfg(unix)]
+mod mtls_pipe;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -25,6 +27,8 @@ use axiam_server::mtls_anchors::BUNDLE_MARKER;
 use chrono::Utc;
 use mtls_common::{ScratchDir, TestCa, client};
 use mtls_fingerprint::fingerprint;
+#[cfg(unix)]
+use mtls_pipe::changing_file;
 use rcgen::SanType;
 use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, Mem};
@@ -464,6 +468,49 @@ fn an_operators_bundle_is_trusted_once_it_is_known_to_be_theirs() {
             let trusted = async || server.grpc_serves(&own).await;
             eventually("the operator's bundle is trusted", trusted).await;
             assert_eq!(std::fs::read_to_string(&bundle).unwrap(), text);
+        },
+    );
+}
+
+/// CD-11: the bundle cannot be read at start, here because a directory has its
+/// name. Nothing is flagged: the server starts and gRPC refuses every client,
+/// until the operator's file can be read.
+#[test]
+fn a_bundle_that_cannot_be_read_at_start_is_read_later() {
+    in_a_process(
+        "a_bundle_that_cannot_be_read_at_start_is_read_later",
+        "required",
+        BUNDLE,
+        |mut server| async move {
+            let own = TestCa::new("The operator's");
+            let bundle = server.dir.0.join(BUNDLE);
+            std::fs::create_dir(&bundle).unwrap();
+            server.start().await.expect("the server starts");
+            assert!(!server.grpc_serves(&own).await);
+            std::fs::remove_dir(&bundle).unwrap();
+            server.dir.write(BUNDLE, &own.pem);
+            let trusted = async || server.grpc_serves(&own).await;
+            eventually("the operator's bundle is trusted", trusted).await;
+        },
+    );
+}
+
+/// CD-11: at start too the listener trusts the text whose owner was asked for,
+/// not what a second read finds.
+#[cfg(unix)]
+#[test]
+fn the_bundle_is_read_once_at_start() {
+    in_a_process(
+        "the_bundle_is_read_once_at_start",
+        "required",
+        BUNDLE,
+        |mut server| async move {
+            let (own, stale) = (TestCa::new("The operator's"), TestCa::new("Un-flagged"));
+            let texts = vec![own.pem.clone(), stale.pem.clone(), stale.pem.clone()];
+            changing_file(&server.dir.0.join(BUNDLE), texts);
+            server.start().await.expect("the server starts");
+            assert!(!server.grpc_serves(&stale).await, "a later read");
+            assert!(server.grpc_serves(&own).await, "the text that was judged");
         },
     );
 }

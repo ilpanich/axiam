@@ -1417,7 +1417,7 @@ password reset included. See
   **deleted organization** is kept as if it were yours, with a warning at start
   that names the file: delete it. Keep a bundle you write by hand at a path of its
   own. The first time 1.8 replaces a file that does not say AXIAM wrote it, it keeps
-  a copy beside it, `client-ca-bundle.pem.replaced`. See
+  a copy beside it, `client-ca-bundle.pem.replaced-<hash>`. See
   [When no CA is flagged](../pki/README.md#when-no-ca-is-flagged).
 
 ### TLS key exchange

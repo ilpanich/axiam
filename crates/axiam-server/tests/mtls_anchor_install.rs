@@ -8,11 +8,13 @@
 mod mtls_common;
 mod mtls_connect;
 mod mtls_fingerprint;
+#[cfg(unix)]
+mod mtls_pipe;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use axiam_api_rest::ListenerAnchors::{Flagged, FlaggedNotApplied, OperatorNotRead};
+use axiam_api_rest::ListenerAnchors::{Flagged, FlaggedNotApplied, Operator, OperatorNotRead};
 use axiam_api_rest::TrustAnchorReloader as _;
 use axiam_api_rest::config::{ClientAuth, TlsConfig};
 use axiam_core::ca_keys::CaKeyCustody;
@@ -28,6 +30,8 @@ use chrono::Utc;
 use mtls_common::{ScratchDir, TestCa, client};
 use mtls_connect::connect;
 use mtls_fingerprint::fingerprint;
+#[cfg(unix)]
+use mtls_pipe::changing_file;
 use rcgen::SanType;
 use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, Mem};
@@ -377,6 +381,55 @@ async fn a_recognised_bundle_does_not_become_the_operators() {
     restarted.refresh().await.expect("refresh");
     assert_eq!(on.trust(&stale), NEITHER);
     assert_eq!(std::fs::read_to_string(&on.bundle).unwrap(), BUNDLE_MARKER);
+}
+
+/// CD-11: the file cannot be read, here because a directory has its name. That
+/// says nothing about whose it is, so the listener keeps its set and it is
+/// asked again.
+#[tokio::test]
+async fn a_bundle_that_cannot_be_read_is_nobodys() {
+    let on = listeners().await;
+    let cas = Cas::new().await;
+    for kind in [
+        std::io::ErrorKind::PermissionDenied,
+        std::io::ErrorKind::StaleNetworkFileHandle,
+        std::io::ErrorKind::Other,
+    ] {
+        let owner = BundleOwner::of(Err(kind.into()), &cas.repo).await;
+        assert!(
+            matches!(owner, BundleOwner::Unknown(_)),
+            "{kind}: {owner:?}"
+        );
+    }
+
+    std::fs::remove_file(&on.bundle).unwrap();
+    std::fs::create_dir(&on.bundle).unwrap();
+    let restarted = cas.reloader(&on.bundle);
+    let reloaded = restarted.reload().await;
+    let tried_again = restarted.refresh().await;
+    std::fs::remove_dir(&on.bundle).unwrap();
+    std::fs::write(&on.bundle, "").unwrap();
+    assert_eq!(reloaded.grpc, Some(FlaggedNotApplied));
+    assert!(tried_again.is_err());
+    restarted.refresh().await.expect("refresh");
+}
+
+/// CD-11: what the listener trusts is the text whose owner was asked for, not
+/// what a second read finds.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_bundle_is_read_once_for_a_decision() {
+    let on = listeners().await;
+    let cas = Cas::new().await;
+    let (own, stale) = (TestCa::new("The operator's"), TestCa::new("Un-flagged"));
+    std::fs::remove_file(&on.bundle).unwrap();
+    changing_file(&on.bundle, vec![own.pem.clone(), stale.pem.clone()]);
+    let reloaded = cas.reloader(&on.bundle).reload().await;
+    let trusted = (on.trust(&own), on.trust(&stale));
+    std::fs::remove_file(&on.bundle).unwrap();
+    std::fs::write(&on.bundle, "").unwrap();
+    assert_eq!(reloaded.grpc, Some(Operator(1)));
+    assert_eq!(trusted, ((false, true), NEITHER));
 }
 
 // ---------------------------------------------------------------------------

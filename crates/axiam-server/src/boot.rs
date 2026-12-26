@@ -2157,7 +2157,7 @@ where
                 "no CA is flagged as an mTLS trust anchor, but the bundle AXIAM wrote still \
                  lists some; they are NOT trusted, and the file is replaced"
             ),
-            BundleOwner::Operator => tracing::warn!(
+            BundleOwner::Operator(_) => tracing::warn!(
                 %bundle,
                 "no CA is flagged as an mTLS trust anchor; the gRPC listener trusts the CAs in \
                  this file, which AXIAM did not write as far as it can tell. Flagging a CA \
@@ -3123,10 +3123,10 @@ where
                 Some(pem) if !pem.is_empty() => crate::tls::FlaggedStart::Set(pem.clone()),
                 // H-140, S4-AB4: nothing is flagged, so a bundle that lists a
                 // CA counts only if it is an operator's own.
-                Some(_) if bundle_owner == Some(BundleOwner::Operator) => {
-                    crate::tls::FlaggedStart::File
-                }
-                Some(_) => crate::tls::FlaggedStart::Set(String::new()),
+                Some(_) => match bundle_owner {
+                    Some(BundleOwner::Operator(text)) => crate::tls::FlaggedStart::File(text),
+                    _ => crate::tls::FlaggedStart::Set(String::new()),
+                },
                 None => crate::tls::FlaggedStart::FileOrEmpty,
             };
             Some((bundle, start))

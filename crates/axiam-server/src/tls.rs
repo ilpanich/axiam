@@ -655,6 +655,20 @@ impl ListenersReloaded {
         }
     }
 
+    /// Give the gRPC listeners on `bundle` the operator's CAs in `text`, which
+    /// was read from it.
+    pub(crate) fn give_followers(&mut self, bundle: Option<&std::path::Path>, text: &str) {
+        for source in grpc_sources().iter().filter(|s| s.follows(bundle)) {
+            let Some(verifier) = source.verifier.upgrade() else {
+                continue;
+            };
+            let installed = grpc_client_ca_roots(text, &source.ca_path)
+                .and_then(|anchors| verifier.replace(anchors, &source.provider))
+                .map(ListenerReload::Operator);
+            self.note_grpc(installed, &source.ca_path.display().to_string(), false);
+        }
+    }
+
     /// Install what was read of an operator's bundle, and note how it went.
     pub(crate) fn add_operator(
         &mut self,
@@ -2088,8 +2102,9 @@ pub enum FlaggedStart {
     /// whose the bundle is could not be told: the listener starts all the same
     /// and, under `required`, refuses every client until one is (H-140).
     Set(String),
-    /// The bundle file, which must hold a CA: an operator wrote it by hand.
-    File,
+    /// What was read from the bundle file, which must hold a CA: an operator
+    /// wrote it by hand.
+    File(String),
     /// The bundle file, or the empty set if it cannot be used: the database
     /// could not be read. The first read that works installs its set.
     FileOrEmpty,
@@ -2517,7 +2532,8 @@ fn grpc_start_anchors(
 ) -> io::Result<ClientAnchors> {
     match &client_auth.flagged {
         Some(FlaggedStart::Set(pem)) => flagged_anchors(pem),
-        Some(FlaggedStart::File) | None => read_grpc_client_ca_roots(ca_path),
+        Some(FlaggedStart::File(text)) => grpc_client_ca_roots(text, ca_path),
+        None => read_grpc_client_ca_roots(ca_path),
         Some(FlaggedStart::FileOrEmpty) => {
             Ok(read_grpc_client_ca_roots(ca_path).unwrap_or_else(|e| {
                 tracing::error!(
@@ -2545,7 +2561,12 @@ fn read_grpc_client_ca_roots(ca_path: &std::path::Path) -> io::Result<ClientAnch
             ),
         )
     })?;
-    let roots = roots_from_pem(&pem, &ca_path.display().to_string())?;
+    grpc_client_ca_roots(&pem, ca_path)
+}
+
+/// The CAs in `pem`, read from the gRPC client-CA bundle `ca_path`.
+fn grpc_client_ca_roots(pem: &str, ca_path: &std::path::Path) -> io::Result<ClientAnchors> {
+    let roots = roots_from_pem(pem, &ca_path.display().to_string())?;
     if roots.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,

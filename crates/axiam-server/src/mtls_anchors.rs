@@ -350,9 +350,10 @@ pub enum BundleOwner {
         /// Whether the file holds a certificate.
         lists_cas: bool,
     },
-    /// The operator's, or a file that cannot be read.
-    Operator,
-    /// Unknown: the database, which decides, could not be read.
+    /// The operator's. This is what was read, to be used and not read again;
+    /// empty when it is no text.
+    Operator(String),
+    /// Unknown: the file could not be read, or the database, which decides.
     Unknown(String),
 }
 
@@ -364,6 +365,9 @@ impl BundleOwner {
     /// every certificate in it belongs to a CA on record, flagged or not. One
     /// unknown certificate, or anything that is no certificate, makes it the
     /// operator's.
+    ///
+    /// A file that could not be read is of unknown ownership (CD-11): the next
+    /// read may find a bundle of AXIAM's that is out of date.
     pub async fn of<C: surrealdb::Connection>(
         file: std::io::Result<String>,
         ca_repo: &axiam_db::SurrealCaCertificateRepository<C>,
@@ -371,7 +375,13 @@ impl BundleOwner {
         let text = match file {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(_) => return Self::Operator,
+            // No text, and AXIAM writes nothing else. It holds no CA that can
+            // be used either.
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                tracing::error!(error = %e, "the client-CA bundle is not UTF-8 text");
+                return Self::Operator(String::new());
+            }
+            Err(e) => return Self::Unknown(format!("the file could not be read: {e}")),
         };
         let lists_cas = text.contains("-----BEGIN");
         if text.starts_with(BUNDLE_MARKER.trim_end()) || text.trim().is_empty() {
@@ -379,7 +389,7 @@ impl BundleOwner {
         }
         let listed = match fingerprints(&text) {
             Some(listed) if !listed.is_empty() => listed,
-            _ => return Self::Operator,
+            _ => return Self::Operator(text),
         };
         let read = tokio::time::timeout(READ_TIMEOUT, ca_repo.texts_by_fingerprints(&listed)).await;
         let on_record = match read {
@@ -400,7 +410,7 @@ impl BundleOwner {
         if listed.iter().all(|fingerprint| known.contains(fingerprint)) {
             Self::Axiam { lists_cas }
         } else {
-            Self::Operator
+            Self::Operator(text)
         }
     }
 }
@@ -426,8 +436,9 @@ fn fingerprints(text: &str) -> Option<Vec<String>> {
 /// file mounted by itself) it is written in place.
 ///
 /// A file that does not say it is AXIAM's may be an operator's, whatever the
-/// database makes of it, so it is copied to `<name>.replaced` first (CD-4). One
-/// copy is kept, of the file replaced last.
+/// database makes of it, so it is copied to `<name>.replaced-<hash>` first
+/// (CD-4). The hash is of its content: no copy replaces another, and the same
+/// file is copied once (CD-12).
 ///
 /// # Errors
 ///
@@ -453,9 +464,13 @@ pub fn write_bundle(path: &Path, pem: &str) -> std::io::Result<()> {
     })
 }
 
-/// Copy the file at `path`, in `dir`, to `<name>.replaced` unless it starts with
-/// [`BUNDLE_MARKER`] or holds nothing.
+/// Copy the file at `path`, in `dir`, to `<name>.replaced-<hash>` unless it
+/// starts with [`BUNDLE_MARKER`] or holds nothing.
+///
+/// `path` is read once. Another replica may replace it at any time, and what is
+/// copied must be what was looked at.
 fn copy_unmarked(path: &Path, dir: &Path) -> std::io::Result<()> {
+    use sha2::Digest as _;
     let failed = |e: std::io::Error| {
         let why = "the file does not say that AXIAM wrote it, and is left as it is because no \
                    copy of it could be kept";
@@ -470,14 +485,16 @@ fn copy_unmarked(path: &Path, dir: &Path) -> std::io::Result<()> {
         return Ok(());
     }
     let mut copy = path.as_os_str().to_owned();
-    copy.push(".replaced");
+    let digest = hex::encode(sha2::Sha256::digest(&old));
+    copy.push(format!(".replaced-{}", &digest[..12]));
     let copy = PathBuf::from(copy);
     if std::fs::read(&copy).is_ok_and(|kept| kept == old) {
         return Ok(());
     }
     let next = dir.join(format!(".client-ca-{}.tmp", uuid::Uuid::new_v4()));
-    std::fs::copy(path, &next)
-        .and_then(|_| std::fs::rename(&next, &copy))
+    std::fs::write(&next, &old)
+        .and_then(|()| std::fs::set_permissions(&next, std::fs::metadata(path)?.permissions()))
+        .and_then(|()| std::fs::rename(&next, &copy))
         .map_err(|e| {
             let _ = std::fs::remove_file(&next);
             failed(e)
@@ -485,8 +502,8 @@ fn copy_unmarked(path: &Path, dir: &Path) -> std::io::Result<()> {
     tracing::warn!(
         bundle = %path.display(),
         copy = %copy.display(),
-        "the trust anchor bundle AXIAM is about to replace does not say that AXIAM wrote it; a \
-         copy is kept"
+        "the trust anchor bundle AXIAM is about to replace does not say that AXIAM wrote it; \
+         this copy of it is kept"
     );
     Ok(())
 }
@@ -699,7 +716,7 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
                 state.complete = false;
             }
             BundleOwner::Unknown(_) => state.complete = false,
-            BundleOwner::Axiam { lists_cas: false } | BundleOwner::Operator => {}
+            BundleOwner::Axiam { lists_cas: false } | BundleOwner::Operator(_) => {}
         }
         self
     }
@@ -809,15 +826,15 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
         // listeners from the database too.
         let mut left_over = Vec::new();
         let mut managed = self.bundle_path.as_deref();
-        let mut owner_unknown = None;
+        let mut owner = None;
         if set.count > 0 {
             state.owns_bundle = true;
         } else if let Some(path) = managed
             && !state.owns_bundle
         {
             // Nothing is flagged, nor was since the start. The file may be an
-            // operator's, whose gRPC listener keeps it: reading it again below
-            // is all that is done with it.
+            // operator's, whose gRPC listener takes the text read here, the
+            // one that is judged (CD-11); nothing else is done with it.
             let read = {
                 let path = path.to_path_buf();
                 state
@@ -827,34 +844,35 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
                     })
                     .await
             };
-            let owner = match read {
+            let of = match read {
                 Ok(file) => BundleOwner::of(file, &self.ca_repo).await,
                 Err(error) => BundleOwner::Unknown(error.to_string()),
             };
-            match owner {
-                BundleOwner::Axiam { lists_cas } => state.owns_bundle = lists_cas,
-                BundleOwner::Operator => managed = None,
-                BundleOwner::Unknown(error) => {
-                    managed = None;
-                    let why = format!("whose the bundle is could not be told: {error}");
-                    left_over.push(why.clone());
-                    owner_unknown = Some(why);
-                }
+            match &of {
+                BundleOwner::Axiam { lists_cas } => state.owns_bundle = *lists_cas,
+                BundleOwner::Operator(_) | BundleOwner::Unknown(_) => managed = None,
             }
+            owner = Some(of);
         }
         // Also when this future is dropped half way.
         state.complete = false;
         let mut reloaded = crate::tls::install_flagged(&set.pem, managed);
         state.installed = Some(set.pem.clone());
 
-        // A listener on a bundle nobody can say whose it is keeps what it has.
-        // The file may list a CA that was removed.
-        let mut not_operators = managed;
-        if let Some(why) = &owner_unknown {
-            not_operators = self.bundle_path.as_deref();
-            reloaded.keep_followers(not_operators, why);
+        let bundle = self.bundle_path.as_deref();
+        match owner {
+            // A listener on a bundle nobody can say whose it is keeps what it
+            // has. The file may list a CA that was removed.
+            Some(BundleOwner::Unknown(error)) => {
+                let why = format!("whose the bundle is could not be told: {error}");
+                reloaded.keep_followers(bundle, &why);
+                left_over.push(why);
+            }
+            Some(BundleOwner::Operator(text)) => reloaded.give_followers(bundle, &text),
+            Some(BundleOwner::Axiam { .. }) | None => {}
         }
-        let listeners = crate::tls::operator_listeners(not_operators);
+        // Those on a bundle at a path of its own.
+        let listeners = crate::tls::operator_listeners(bundle);
         if !listeners.is_empty() {
             let read = state
                 .disk
@@ -876,7 +894,7 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
                 }
                 Err(error) => {
                     let why = error.to_string();
-                    for listener in crate::tls::operator_listeners(not_operators) {
+                    for listener in crate::tls::operator_listeners(bundle) {
                         reloaded.add_operator(&listener, Err(std::io::Error::other(why.clone())));
                     }
                 }
@@ -1271,37 +1289,87 @@ mod tests {
         disk.run("the third", || ()).await.expect("free again");
     }
 
-    /// CD-4: a file AXIAM did not mark is copied before it is replaced, one of
-    /// its own is not. One copy, of what was replaced last; without it the file
-    /// stays.
+    /// The copies of replaced files in `dir`.
+    fn copies(dir: &Path) -> Vec<PathBuf> {
+        let entries = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path());
+        let prefix = format!("{DEFAULT_BUNDLE_FILENAME}.replaced");
+        entries
+            .filter(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(&prefix)
+            })
+            .collect()
+    }
+
+    /// CD-4, CD-12: a file AXIAM did not mark is copied before it is replaced,
+    /// one of its own is not. No copy replaces another, and the same file is
+    /// copied once. Without a copy the file stays.
     #[test]
     fn a_file_without_the_marker_is_copied_before_it_is_replaced() {
         let dir = std::env::temp_dir().join(format!("axiam-mtls-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(DEFAULT_BUNDLE_FILENAME);
-        let copy = dir.join(format!("{DEFAULT_BUNDLE_FILENAME}.replaced"));
+        // The first 12 hex digits of `printf %s "$text" | sha256sum`.
+        let copy = |digest| dir.join(format!("{DEFAULT_BUNDLE_FILENAME}.replaced-{digest}"));
         let read = |path: &Path| std::fs::read_to_string(path).unwrap();
 
         std::fs::write(&path, "\n").unwrap();
         write_bundle(&path, "first").unwrap();
         write_bundle(&path, "second").unwrap();
-        assert!(!copy.exists(), "nothing of anybody else's was replaced");
+        assert!(
+            copies(&dir).is_empty(),
+            "nothing of anybody else's was replaced"
+        );
 
-        for own in ["an operator's", "another of theirs"] {
+        let (first, second) = (copy("414e105a4b0e"), copy("fe03c2121f05"));
+        for own in ["an operator's", "another of theirs", "an operator's"] {
             std::fs::write(&path, own).unwrap();
             write_bundle(&path, "third").unwrap();
             assert_eq!(read(&path), format!("{BUNDLE_MARKER}third"));
-            assert_eq!(read(&copy), own);
         }
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "one copy");
+        assert_eq!(copies(&dir).len(), 2, "one copy of each");
+        assert_eq!(read(&first), "an operator's");
+        assert_eq!(read(&second), "another of theirs");
 
-        std::fs::remove_file(&copy).unwrap();
-        std::fs::create_dir_all(copy.join("in-the-way")).unwrap();
+        std::fs::remove_file(&first).unwrap();
+        std::fs::create_dir_all(first.join("in-the-way")).unwrap();
         std::fs::write(&path, "an operator's").unwrap();
         let refused = write_bundle(&path, "fourth").expect_err("no copy, no write");
         assert!(refused.to_string().contains("copy"), "{refused}");
         assert_eq!(read(&path), "an operator's");
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "nothing left");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3, "nothing left");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// CD-12: another replica on the same volume replaces the operator's file
+    /// after this one has read it. The copy is of what was read.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_another_replica_has_replaced_is_copied_as_it_was() {
+        let dir = std::env::temp_dir().join(format!("axiam-mtls-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(DEFAULT_BUNDLE_FILENAME);
+        std::fs::write(&path, "an operator's").unwrap();
+        // A pipe where the copy goes: this replica looks there after it has read
+        // the file, and waits until the other one is done.
+        let copy = dir.join(format!("{DEFAULT_BUNDLE_FILENAME}.replaced-414e105a4b0e"));
+        let pipe = std::process::Command::new("mkfifo").arg(&copy).status();
+        assert!(pipe.expect("mkfifo").success());
+        let other = {
+            let (path, copy) = (path.clone(), copy.clone());
+            std::thread::spawn(move || {
+                let waiting = std::fs::OpenOptions::new().write(true).open(copy).unwrap();
+                let theirs = path.with_extension("next");
+                std::fs::write(&theirs, format!("{BUNDLE_MARKER}flagged")).unwrap();
+                std::fs::rename(&theirs, &path).unwrap();
+                drop(waiting);
+            })
+        };
+        write_bundle(&path, "flagged").unwrap();
+        other.join().unwrap();
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "an operator's");
         std::fs::remove_dir_all(&dir).ok();
     }
 

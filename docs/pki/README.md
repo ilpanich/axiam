@@ -1371,20 +1371,24 @@ its own**, because three limits follow:
   warning and delete the file. The same holds when 1.8 recognised the file but could
   not write to it, and the organization was deleted before a later start.
 
-If the database fails just when the server asks whose the file is, the gRPC listener
-does not trust it: at start it trusts nothing, later it keeps the set it has. The
-question is asked again after 5 seconds, then at growing intervals, so a file of
-yours is trusted as soon as the answer is known.
+If the file cannot be read, or the database fails just when the server asks whose it
+is, the gRPC listener does not take it: at start it trusts nothing, later it keeps
+the set it has. The question is asked again after 5 seconds, then at growing
+intervals up to the configured one, so a file of yours is trusted at the first of
+these tries that gets an answer. A bundle at a path of its own that cannot be read
+still stops the start.
 
 **Before AXIAM replaces a file without its comment line**, whoever wrote it, it keeps
-a copy beside it as `<name>.replaced` and logs that. There is one copy, of the file
-replaced last. If the copy cannot be written, the file is left as it is, which is
+a copy beside it as `<name>.replaced-<hash>` and logs that. The hash is of the
+content, so no copy replaces another, also when several replicas share the volume, and
+the same file is copied once. Delete the copies you do not need. If the copy cannot be written, the file is left as it is, which is
 logged at `ERROR` and tried again; what the listeners trust does not depend on it.
 
 **If the flagged CAs cannot be read at start**, a gRPC listener on that bundle starts
 with what the file lists, or with nothing if it cannot be used. The first read that
 works brings it in step: the flagged CAs, or, when none is flagged, the table above.
-It is tried 5 seconds after the start, then at growing intervals up to the configured
+If none is flagged and it cannot be told whose the file is, the listener keeps what
+the file listed, an un-flagged CA included, until a later try can tell. It is tried 5 seconds after the start, then at growing intervals up to the configured
 one, with or without a broker.
 
 ### What is trusted of a flagged CA

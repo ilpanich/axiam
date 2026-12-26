@@ -1033,6 +1033,11 @@ export const CONFIGURATION_PAGES: DocPage[] = [
             "Where the server writes the client-CA bundle assembled from the organization CAs an operator flagged as mTLS trust anchors. Defaults to `client-ca-bundle.pem` beside the other TLS material.",
             "/etc/axiam/tls/client-ca-bundle.pem",
           ],
+          [
+            "AXIAM__SERVER__TLS__TRUST_ANCHOR_RELOAD_INTERVAL_SECS",
+            "How often each replica re-reads from the database which CAs are flagged as mTLS trust anchors, in seconds. A change made on another replica normally arrives at once over AMQP; this read bounds how long an un-flagged or revoked CA stays trusted when that message is lost or there is no broker. Kept within 5 to 3600; it cannot be turned off.",
+            "60",
+          ],
         ],
       },
       {

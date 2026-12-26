@@ -886,7 +886,7 @@ export const OPERATE_PAGES: DocPage[] = [
       },
       {
         type: "p",
-        text: "**It applies without a restart.** rustls builds its root store once, when the listener is constructed, which is why this used to take effect only at the next boot — but what rustls consults per handshake is the *verifier*, and AXIAM installs a reloadable one that delegates to a swappable anchor set. Flagging a CA rebuilds the set from the database, rewrites the bundle as the whole flagged set, and swaps it in. So un-flagging or revoking a CA removes its anchor immediately, rather than leaving one that a restart would still trust.",
+        text: "**It applies without a restart.** rustls builds its root store once, when the listener is constructed, which is why this used to take effect only at the next boot — but what rustls consults per handshake is the *verifier*, and AXIAM installs a reloadable one that delegates to a swappable anchor set. Flagging a CA rebuilds the set from the database, rewrites the bundle as the whole flagged set, and swaps it in. So un-flagging or revoking a CA removes its anchor immediately, rather than leaving one that a restart would still trust. The other replicas follow: they are told over AMQP to read the database again, and each re-reads it every minute besides (`AXIAM__SERVER__TLS__TRUST_ANCHOR_RELOAD_INTERVAL_SECS`), which also covers a deployment without a broker.",
       },
       {
         type: "note",

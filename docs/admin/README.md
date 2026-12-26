@@ -274,7 +274,8 @@ once no other tenant is live; from the moment that delete starts until it
 finishes or fails, no tenant can be created in the organization (`409`), and
 a revoked or deleted mTLS trust anchor (an organization CA or a tenant signing
 CA) leaves the serving replica's listener at once, as revoking any anchor CA
-does.
+does, and the other replicas' as soon as they are told over AMQP, or at their
+next periodic read ([mTLS trust anchors](../pki/README.md#every-replica-follows)).
 
 Two permissions are involved: `tenants:export_audit` for the export and
 `tenants:delete` for the deletion. A role that has the second and not the first

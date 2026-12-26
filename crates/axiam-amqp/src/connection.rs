@@ -218,6 +218,14 @@ pub mod exchanges {
     /// exactly one consumer and leave the rest serving stale allows. See
     /// [`crate::cache_invalidation`].
     pub const AUTHZ_CACHE_INVALIDATE: &str = "axiam.authz.cache.invalidate";
+
+    /// **Fanout** exchange telling every replica to re-read its mTLS trust
+    /// anchors from the database (H-140). Each replica binds its own exclusive
+    /// queue, as above. Its own exchange, not the one above: a replica of an
+    /// earlier release never sees the message, and this one does not depend on
+    /// the decision-cache broadcast being on. See
+    /// [`crate::trust_anchor_reload`].
+    pub const MTLS_TRUST_ANCHORS_RELOAD: &str = "axiam.mtls.trust_anchors.reload";
 }
 
 /// Queues declared via the plain durable loop (no special arguments).

@@ -273,6 +273,43 @@ impl<N: AmqpNonceRepository> NonceSink for RepoNonceSink<N> {
     }
 }
 
+/// Parse `value`, the JSON of `raw`, as an [`InternalEnvelope`] for `purpose`
+/// and check its signature and key version. Age and replay are the caller's:
+/// they differ between a work queue and a broadcast.
+pub(crate) fn verify_envelope(
+    master: &[u8],
+    purpose: &str,
+    raw: &[u8],
+    value: serde_json::Value,
+) -> Result<InternalEnvelope, Rejection> {
+    let mut envelope: InternalEnvelope =
+        serde_json::from_value(value).map_err(|_| Rejection::Malformed)?;
+    let Some(signature) = envelope.hmac_signature.take() else {
+        return Err(Rejection::Unsigned);
+    };
+    if envelope.purpose != purpose {
+        return Err(Rejection::WrongPurpose);
+    }
+    // QR1-9: the HMAC covers the bytes as received, minus the trailing
+    // signature member — never a re-serialization of `body`, whose floats
+    // serde_json does not promise to reprint digit for digit. The member
+    // stripped must be the one that parsed (no second, smuggled one).
+    let Some((canonical, received)) = split_trailing_signature(raw) else {
+        return Err(Rejection::BadSignature);
+    };
+    if received != signature {
+        return Err(Rejection::BadSignature);
+    }
+    let key = derive_internal_key(master, envelope.key_version, purpose);
+    if !verify_payload(&key, &canonical, &signature) {
+        return Err(Rejection::BadSignature);
+    }
+    if envelope.key_version < MIN_ACCEPTED_KEY_VERSION {
+        return Err(Rejection::KeyVersion);
+    }
+    Ok(envelope)
+}
+
 /// Verifies what the internal queues' consumers take off the broker.
 #[derive(Clone)]
 pub struct InternalQueueGate {
@@ -376,31 +413,7 @@ impl InternalQueueGate {
             };
         }
 
-        let mut envelope: InternalEnvelope =
-            serde_json::from_value(value).map_err(|_| Rejection::Malformed)?;
-        let Some(signature) = envelope.hmac_signature.take() else {
-            return Err(Rejection::Unsigned);
-        };
-        if envelope.purpose != purpose {
-            return Err(Rejection::WrongPurpose);
-        }
-        // QR1-9: the HMAC covers the bytes as received, minus the trailing
-        // signature member — never a re-serialization of `body`, whose floats
-        // serde_json does not promise to reprint digit for digit. The member
-        // stripped must be the one that parsed (no second, smuggled one).
-        let Some((canonical, received)) = split_trailing_signature(raw) else {
-            return Err(Rejection::BadSignature);
-        };
-        if received != signature {
-            return Err(Rejection::BadSignature);
-        }
-        let key = derive_internal_key(&self.master, envelope.key_version, purpose);
-        if !verify_payload(&key, &canonical, &signature) {
-            return Err(Rejection::BadSignature);
-        }
-        if envelope.key_version < MIN_ACCEPTED_KEY_VERSION {
-            return Err(Rejection::KeyVersion);
-        }
+        let envelope = verify_envelope(&self.master, purpose, raw, value)?;
         if !self.is_current(envelope.issued_at, now) {
             return Err(Rejection::Stale);
         }

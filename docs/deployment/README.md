@@ -1943,7 +1943,10 @@ start without it) and `AXIAM__AMQP__SIGNING_KEY` must be set — the same
 mandatory §8 master key the authz/audit consumers use, from which a per-tenant
 HKDF-SHA256 subkey is derived per message. Every replica must share that key.
 No new broker credentials, exchange configuration or ports are needed beyond
-permission to declare and bind on that exchange.
+permission to declare and bind on that exchange. (A second fanout exchange,
+`axiam.mtls.trust_anchors.reload`, is always used, whatever this setting says:
+it tells the replicas to re-read the mTLS trust anchors, and needs the same
+permission.)
 
 **Two behaviour changes you must plan for before flipping this on:**
 
@@ -2485,6 +2488,7 @@ restricted to **TLS 1.3 only**:
 | `AXIAM__SERVER__TLS__RELOAD_INTERVAL_SECS` | How often to re-read the pair and pick up a renewal, in seconds (default `3600`, `0` disables). |
 | `AXIAM__SERVER__TLS__CLIENT_AUTH` | Native client-certificate policy: `off` (default), `optional`, `required`. |
 | `AXIAM__SERVER__TLS__CLIENT_CA_PATH` | PEM bundle used to verify client certificates. Required when `CLIENT_AUTH` is not `off`. |
+| `AXIAM__SERVER__TLS__TRUST_ANCHOR_RELOAD_INTERVAL_SECS` | How often each replica re-reads from the database which CAs are flagged as mTLS trust anchors, in seconds (default `60`, kept within `5` to `3600`; cannot be turned off). A change made on another replica normally arrives at once over AMQP; this is the bound when that message is lost or there is no broker. See [`docs/pki/README.md`](../pki/README.md#every-replica-follows). |
 
 When `ENABLED` is `true`, both paths are mandatory and must point at readable,
 well-formed PEM files — the server **fails fast at startup** (it never falls back
@@ -2631,7 +2635,9 @@ bundle the REST listener uses: `AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH`, or
 `client-ca-bundle.pem` beside `AXIAM__SERVER__TLS__CERT_PATH`. The two
 listeners then trust the same CAs. Flagging or unflagging a CA as an mTLS trust
 anchor in the admin console rewrites that file and reloads **both** listeners
-without a restart. The gRPC listener has its own verifier, because its policy
+without a restart, on every replica (see
+[`docs/pki/README.md`](../pki/README.md#every-replica-follows)). The gRPC
+listener has its own verifier, because its policy
 can differ from REST's (for example REST `optional` for browsers and gRPC
 `required` for the mesh). On each reload it re-reads its own bundle, so it never
 trusts a set that its next boot would not read. A reload that finds that file

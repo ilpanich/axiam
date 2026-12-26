@@ -2002,6 +2002,9 @@ where
             .list_mtls_trust_anchors()
             .await
     };
+    // What the listeners below will hold of the flagged CAs; the periodic
+    // re-read compares with it (H-140).
+    let mut installed_anchors = String::new();
     match anchor_result {
         Ok(anchors) => {
             let plan = crate::mtls_anchors::plan(&tls_config, &anchors);
@@ -2030,7 +2033,10 @@ where
                     );
                 }
                 crate::mtls_anchors::AnchorPlan::Write { anchor_count, .. } => {
-                    match crate::mtls_anchors::apply(&mut tls_config, &plan) {
+                    let applied = crate::mtls_anchors::apply(&mut tls_config, &plan);
+                    installed_anchors =
+                        crate::mtls_anchors::installed_by(&anchors, matches!(applied, Ok(Some(_))));
+                    match applied {
                         Ok(Some(path)) => tracing::info!(
                             anchors = anchor_count,
                             bundle = %path.display(),
@@ -2068,16 +2074,63 @@ where
     // that the first CA an operator flags applies immediately, and a reloader
     // that only existed when anchors already existed would miss exactly that
     // case.
+    let mut trust_anchor_reload = crate::mtls_anchors::TrustAnchorReload::new(
+        SurrealCaCertificateRepository::new(pool.handle_for_repo()),
+        // F4(a): never the operator's own file.
+        if operator_owns_bundle {
+            None
+        } else {
+            crate::mtls_anchors::bundle_path(&tls_config)
+        },
+    )
+    .with_installed(installed_anchors);
+    // H-140: tell the other replicas after a change, and hear of theirs. The
+    // message only says "read again"; the task spawned beside the listeners
+    // below does the reading, and also does it on an interval, so a lost
+    // message or a deployment without a broker converges too.
+    if let (Some(amqp), Some(signing_key)) = (amqp.as_ref(), amqp_signing_key.as_ref()) {
+        let replica_id = uuid::Uuid::new_v4();
+        trust_anchor_reload = trust_anchor_reload.with_announcer(Arc::new(
+            axiam_amqp::TrustAnchorReloadPublisher::new(
+                Arc::clone(amqp) as Arc<dyn axiam_amqp::PublisherChannelFactory>,
+                axiam_amqp::InternalSigner::new(signing_key.clone()),
+                replica_id,
+            ),
+        ));
+        let amqp = Arc::clone(amqp);
+        let signing_key = signing_key.clone();
+        let wake = trust_anchor_reload.wake();
+        let skew = config.amqp.replay_skew();
+        tokio::spawn(async move {
+            let mut backoff = Duration::from_secs(1);
+            loop {
+                let ended = match amqp.create_channel().await {
+                    Ok(channel) => {
+                        backoff = Duration::from_secs(1);
+                        axiam_amqp::run_trust_anchor_reload_consumer(
+                            channel,
+                            Arc::clone(&wake),
+                            signing_key.clone(),
+                            replica_id,
+                            skew,
+                        )
+                        .await
+                    }
+                    Err(e) => Err(e),
+                };
+                tracing::warn!(
+                    error = ?ended.err(),
+                    "the mTLS trust-anchor reload consumer is not running; this replica follows \
+                     changes made on others by its periodic read; reconnecting"
+                );
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_secs(30));
+            }
+        });
+    }
+    let trust_anchor_reload = Arc::new(trust_anchor_reload);
     let trust_anchor_reloader: Option<Arc<dyn axiam_api_rest::TrustAnchorReloader>> =
-        Some(Arc::new(crate::mtls_anchors::TrustAnchorReload::new(
-            SurrealCaCertificateRepository::new(pool.handle_for_repo()),
-            // F4(a): never the operator's own file.
-            if operator_owns_bundle {
-                None
-            } else {
-                crate::mtls_anchors::bundle_path(&tls_config)
-            },
-        )));
+        Some(trust_anchor_reload.clone());
 
     let rate_limit_cfg = config.rate_limit.clone();
     let auth_config = config.auth.clone();
@@ -3755,6 +3808,15 @@ where
     } else {
         http_server.bind(&bind_addr)?
     };
+    // H-140: only now, with both listeners built, is there something to keep in
+    // step with the flagged CAs. A process that verifies no client certificate
+    // reads nothing.
+    if crate::tls::has_reloadable_verifier() {
+        crate::mtls_anchors::spawn_trust_anchor_sync(
+            trust_anchor_reload,
+            tls_config.trust_anchor_reload_interval(),
+        );
+    }
     let mut http_server = http_server.run();
 
     // The minimal profile: a lost lease stops this instance through the same

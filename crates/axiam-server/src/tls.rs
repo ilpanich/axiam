@@ -342,6 +342,18 @@ fn install_reloadable_verifier(
     });
 }
 
+/// Whether a listener of this process holds a verifier whose anchors can
+/// change while it runs: the REST listener under direct TLS, or a gRPC listener
+/// that verifies clients. Without one there is nothing to keep in step.
+pub(crate) fn has_reloadable_verifier() -> bool {
+    LIVE_VERIFIER.get().is_some()
+        || GRPC_VERIFIERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|source| source.verifier.strong_count() > 0)
+}
+
 /// Who chose the REST listener's `client_ca_path` (wave-5 review F4(a)).
 ///
 /// Decided from the configuration **before** `mtls_anchors::apply` runs,
@@ -544,6 +556,25 @@ pub fn reload_trust_anchors(
     pem: &str,
     written_to: Option<&std::path::Path>,
 ) -> io::Result<Option<usize>> {
+    reload_listeners(pem, written_to).map(|reloaded| reloaded.applied)
+}
+
+/// What [`reload_listeners`] did when the REST half did not fail.
+#[derive(Debug)]
+pub(crate) struct ListenersReloaded {
+    /// See [`reload_trust_anchors`].
+    pub(crate) applied: Option<usize>,
+    /// A gRPC listener could not be reloaded and keeps its previous set
+    /// (logged). The caller tries again (H-140).
+    pub(crate) grpc_failed: bool,
+}
+
+/// [`reload_trust_anchors`], also telling whether a gRPC listener was left
+/// behind.
+pub(crate) fn reload_listeners(
+    pem: &str,
+    written_to: Option<&std::path::Path>,
+) -> io::Result<ListenersReloaded> {
     let rest: io::Result<Option<usize>> = match LIVE_VERIFIER.get() {
         Some(live) => {
             let roots = match live.operator_bundle.as_deref() {
@@ -552,7 +583,17 @@ pub fn reload_trust_anchors(
                 // is refused, as boot refuses it, and the listener keeps what
                 // it has.
                 Some(path) => read_client_ca_bundle(path),
-                None => roots_from_pem(pem, "the mTLS trust anchor bundle"),
+                None => roots_from_pem(pem, "the mTLS trust anchor bundle").and_then(|roots| {
+                    // An empty set is legitimate only when nothing is flagged.
+                    // Text that holds no certificate is a damaged row.
+                    if roots.is_empty() && !pem.trim().is_empty() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "the flagged CAs hold no certificate that can be read",
+                        ));
+                    }
+                    Ok(roots)
+                }),
             };
             roots
                 .and_then(|roots| live.verifier.replace(roots, &live.provider))
@@ -566,7 +607,10 @@ pub fn reload_trust_anchors(
     // gRPC listener on a set its next boot would not read.
     let grpc = reload_grpc_trust_anchors(written_to);
     match rest {
-        Ok(rest) => Ok(rest.or(grpc.applied)),
+        Ok(rest) => Ok(ListenersReloaded {
+            applied: rest.or(grpc.applied),
+            grpc_failed: !grpc.failed.is_empty(),
+        }),
         Err(e) if grpc.failed.is_empty() => Err(e),
         Err(e) => Err(io::Error::new(
             e.kind(),

@@ -14,6 +14,7 @@ pub mod messages;
 pub mod notification_publisher;
 pub mod outbound;
 pub mod reactor;
+pub mod trust_anchor_reload;
 pub mod webhook_publisher;
 
 pub use cache_invalidation::{
@@ -47,4 +48,5 @@ pub use reactor::{
     ReactorTransport, ReplyDecision, ReplyRejection, RepositoryAuditSink, RepositoryReactorSource,
     UnavailableReactorTransport, recent_health, run_chain,
 };
+pub use trust_anchor_reload::{TrustAnchorReloadPublisher, run_trust_anchor_reload_consumer};
 pub use webhook_publisher::WebhookPublisher;

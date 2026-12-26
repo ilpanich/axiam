@@ -69,6 +69,12 @@ data:
   # not refreshed by the kubelet, so the poll would re-read a file that never
   # changes and the certificate would expire under a running process.
   AXIAM__SERVER__TLS__RELOAD_INTERVAL_SECS: "3600"
+  # How often each replica re-reads from the database which CAs are flagged as
+  # mTLS trust anchors. A change made on another pod normally arrives at once
+  # over AMQP; this bounds how long an un-flagged or revoked CA stays trusted
+  # when that message is lost. 60 is the default, 5 to 3600 the range. Only a
+  # pod that verifies client certificates itself reads anything.
+  AXIAM__SERVER__TLS__TRUST_ANCHOR_RELOAD_INTERVAL_SECS: "60"
   # ---------------------------------------------------------------------
   # Rate-limit keying
   # ---------------------------------------------------------------------

@@ -52,15 +52,30 @@
 //! same call: it re-reads `AXIAM__GRPC_TLS_CLIENT_CA_PATH`, so pointing that at
 //! this bundle gives both listeners one anchor set (S-8).
 //!
+//! # Every replica follows (H-140)
+//!
+//! The replica that serves the change reloads its own listeners and broadcasts
+//! a signed message that only says "read again"
+//! ([`axiam_amqp::trust_anchor_reload`]). Every other replica then reads the
+//! database itself, and each one also does so on an interval
+//! ([`spawn_trust_anchor_sync`]), so a lost message or a deployment without a
+//! broker converges too.
+//!
 //! Connections already established keep the verifier they handshook with. That
 //! is correct rather than a limitation: a certificate accepted a moment ago
 //! does not become invalid mid-connection, and ending a session that is already
 //! authenticated is what session revocation is for.
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
 
 use axiam_api_rest::config::{ClientAuth, TlsConfig};
+use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::certificate::CaCertificate;
+use tokio::sync::{Mutex, Notify};
 
 /// The bundle filename used when only [`TlsConfig::cert_path`] is known.
 const DEFAULT_BUNDLE_FILENAME: &str = "client-ca-bundle.pem";
@@ -258,13 +273,49 @@ fn write_bundle(path: &Path, pem: &str) -> std::io::Result<()> {
 // Live reload
 // ---------------------------------------------------------------------------
 
+/// How long one read of the flagged CAs may take. It is made under the lock
+/// every reload takes, so a read that never answers must not hold it for good.
+const READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The least time between two reads the sync task makes, however many
+/// broadcasts arrive.
+const MIN_SYNC_GAP: Duration = Duration::from_secs(1);
+
+/// How soon the sync task tries again after a failure. Doubled on each further
+/// failure, up to the configured interval.
+const SYNC_RETRY: Duration = Duration::from_secs(5);
+
+type AnnounceFuture<'a> = Pin<Box<dyn Future<Output = AxiamResult<()>> + Send + 'a>>;
+
+/// Tells the other replicas to read their anchors again.
+pub trait TrustAnchorAnnouncer: Send + Sync {
+    /// Send the message.
+    ///
+    /// # Errors
+    ///
+    /// It demonstrably did not go out. The other replicas then follow on their
+    /// next periodic read.
+    fn announce(&self) -> AnnounceFuture<'_>;
+}
+
+impl TrustAnchorAnnouncer for axiam_amqp::TrustAnchorReloadPublisher {
+    fn announce(&self) -> AnnounceFuture<'_> {
+        Box::pin(async move {
+            self.publish()
+                .await
+                .map_err(|e| AxiamError::ServiceUnavailable(e.to_string()))
+        })
+    }
+}
+
 /// Rebuilds the trust anchor bundle from the database and installs it on the
 /// running listener.
 ///
 /// Registered in `AppState` at startup as the implementation of
-/// [`axiam_api_rest::TrustAnchorReloader`]. It holds the CA repository and the
-/// resolved bundle path — the same path the boot sequence wrote, so a reload
-/// and a restart converge on the same file.
+/// [`axiam_api_rest::TrustAnchorReloader`], and driven by
+/// [`spawn_trust_anchor_sync`]. It holds the CA repository and the resolved
+/// bundle path — the same path the boot sequence wrote, so a reload and a
+/// restart converge on the same file.
 pub struct TrustAnchorReload<C: surrealdb::Connection> {
     ca_repo: axiam_db::SurrealCaCertificateRepository<C>,
     /// Where the bundle is written. `None` when no path could be derived, or
@@ -272,9 +323,19 @@ pub struct TrustAnchorReload<C: surrealdb::Connection> {
     /// ([`operator_owns_bundle_path`]), which is never written: nothing on
     /// disk changes, and the REST listener re-reads the operator's file.
     bundle_path: Option<PathBuf>,
+    /// The set this process last installed; `None` after an attempt that did
+    /// not reach every listener, so that the next one is made in full.
+    ///
+    /// Held from the read to the install. Without it two reloads could
+    /// overlap, and the one that read before an un-flag install after it.
+    installed: Mutex<Option<String>>,
+    announcer: Option<Arc<dyn TrustAnchorAnnouncer>>,
+    /// Asks the sync task for a read now.
+    wake: Arc<Notify>,
 }
 
 impl<C: surrealdb::Connection> TrustAnchorReload<C> {
+    /// A reloader for a listener that holds no flagged CA yet.
     pub fn new(
         ca_repo: axiam_db::SurrealCaCertificateRepository<C>,
         bundle_path: Option<PathBuf>,
@@ -282,58 +343,199 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
         Self {
             ca_repo,
             bundle_path,
+            installed: Mutex::new(Some(String::new())),
+            announcer: None,
+            wake: Arc::new(Notify::new()),
         }
+    }
+
+    /// The flagged CAs boot installed ([`installed_by`]).
+    ///
+    /// What a refresh finds is compared with this. In particular a deployment
+    /// that never flagged a CA has nothing installed and nothing in the
+    /// database, so its files are never touched: a bundle an operator wrote for
+    /// the gRPC listener at the default path is not emptied.
+    pub fn with_installed(mut self, pem: String) -> Self {
+        self.installed = Mutex::new(Some(pem));
+        self
+    }
+
+    /// Tell the other replicas after each change made on this one.
+    pub fn with_announcer(mut self, announcer: Arc<dyn TrustAnchorAnnouncer>) -> Self {
+        self.announcer = Some(announcer);
+        self
+    }
+
+    /// Set this to have the sync task read the database now.
+    pub fn wake(&self) -> Arc<Notify> {
+        Arc::clone(&self.wake)
+    }
+
+    /// Bring this replica's listeners in step with the database, if they are
+    /// not. Says nothing to the other replicas.
+    ///
+    /// # Errors
+    ///
+    /// The database could not be read, or the set could not be installed. The
+    /// listeners keep what they have, and the next call tries again.
+    pub async fn refresh(&self) -> AxiamResult<()> {
+        self.bring_in_step(true).await.map(|_| ())
+    }
+
+    async fn bring_in_step(&self, only_if_changed: bool) -> AxiamResult<Option<usize>> {
+        use axiam_core::repository::CaCertificateRepository as _;
+
+        let mut installed = self.installed.lock().await;
+
+        // Re-read rather than accept a delta from the caller. The listener's
+        // trust store is a whole set, the database is what a restart would
+        // read, and rebuilding from it is what keeps the two from drifting
+        // — including when two administrators toggle two CAs at once.
+        //
+        // A read that fails or never answers returns here, before anything is
+        // touched. An empty answer to a read that succeeded is the truth.
+        let anchors = tokio::time::timeout(READ_TIMEOUT, self.ca_repo.list_mtls_trust_anchors())
+            .await
+            .map_err(|_| {
+                AxiamError::Internal("reading the mTLS trust anchors timed out".to_string())
+            })??;
+        let pem = bundle_pem(&anchors);
+        if only_if_changed && installed.as_deref() == Some(pem.as_str()) {
+            return Ok(None);
+        }
+        // Unknown until the whole of what follows has succeeded, also when
+        // this future is dropped half way.
+        *installed = None;
+
+        // Write the bundle first. If the process dies between the write and
+        // the swap, the next boot reads the file and reaches the same state;
+        // the other order would leave a listener trusting a set that no
+        // restart could reproduce.
+        if let Some(path) = self.bundle_path.as_ref() {
+            if let Some(dir) = path.parent() {
+                tokio::fs::create_dir_all(dir).await.map_err(|e| {
+                    AxiamError::Internal(format!(
+                        "failed to create the trust anchor bundle directory {}: {e}",
+                        dir.display()
+                    ))
+                })?;
+            }
+            tokio::fs::write(path, &pem).await.map_err(|e| {
+                AxiamError::Internal(format!(
+                    "failed to write the trust anchor bundle {}: {e}",
+                    path.display()
+                ))
+            })?;
+        }
+
+        let reloaded =
+            crate::tls::reload_listeners(&pem, self.bundle_path.as_deref()).map_err(|e| {
+                AxiamError::Internal(format!(
+                    "failed to install the trust anchor bundle on the listener: {e}"
+                ))
+            })?;
+        if reloaded.grpc_failed {
+            // Logged by the listener's own reload. `installed` stays unknown,
+            // so it is tried again; the caller of a refresh hears of it.
+            if only_if_changed {
+                return Err(AxiamError::Internal(
+                    "the gRPC listener kept its previous trust anchors".to_string(),
+                ));
+            }
+            self.wake.notify_one();
+            return Ok(reloaded.applied);
+        }
+        *installed = Some(pem);
+        if only_if_changed {
+            tracing::info!(
+                flagged_cas = anchors.len(),
+                "the flagged mTLS trust anchors changed in the database; listeners reloaded"
+            );
+        }
+        Ok(reloaded.applied)
     }
 }
 
 impl<C: surrealdb::Connection> axiam_api_rest::TrustAnchorReloader for TrustAnchorReload<C> {
     fn reload<'a>(
         &'a self,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<Output = axiam_core::error::AxiamResult<Option<usize>>>
-                + Send
-                + 'a,
-        >,
-    > {
+    ) -> Pin<Box<dyn Future<Output = AxiamResult<Option<usize>>> + Send + 'a>> {
         Box::pin(async move {
-            use axiam_core::repository::CaCertificateRepository as _;
-
-            // Re-read rather than accept a delta from the caller. The listener's
-            // trust store is a whole set, the database is what a restart would
-            // read, and rebuilding from it is what keeps the two from drifting
-            // — including when two administrators toggle two CAs at once.
-            let anchors = self.ca_repo.list_mtls_trust_anchors().await?;
-            let pem = bundle_pem(&anchors);
-
-            // Write the bundle first. If the process dies between the write and
-            // the swap, the next boot reads the file and reaches the same state;
-            // the other order would leave a listener trusting a set that no
-            // restart could reproduce.
-            if let Some(path) = self.bundle_path.as_ref() {
-                if let Some(dir) = path.parent() {
-                    tokio::fs::create_dir_all(dir).await.map_err(|e| {
-                        axiam_core::error::AxiamError::Internal(format!(
-                            "failed to create the trust anchor bundle directory {}: {e}",
-                            dir.display()
-                        ))
-                    })?;
-                }
-                tokio::fs::write(path, &pem).await.map_err(|e| {
-                    axiam_core::error::AxiamError::Internal(format!(
-                        "failed to write the trust anchor bundle {}: {e}",
-                        path.display()
-                    ))
-                })?;
+            let outcome = self.bring_in_step(false).await;
+            if outcome.is_err() {
+                // The row is written; do not leave this replica behind it
+                // until somebody changes a flag again.
+                self.wake.notify_one();
             }
-
-            crate::tls::reload_trust_anchors(&pem, self.bundle_path.as_deref()).map_err(|e| {
-                axiam_core::error::AxiamError::Internal(format!(
-                    "failed to install the trust anchor bundle on the listener: {e}"
-                ))
-            })
+            // The others are told whatever happened here: the change is in the
+            // database. In the background, so a broker that does not answer
+            // does not hold the administrator's request.
+            if let Some(announcer) = self.announcer.clone() {
+                tokio::spawn(async move {
+                    if let Err(error) = announcer.announce().await {
+                        tracing::warn!(
+                            %error,
+                            "the mTLS trust-anchor change could not be broadcast; the other \
+                             replicas follow on their next periodic read"
+                        );
+                    }
+                });
+            }
+            outcome
         })
     }
+}
+
+/// What boot installed from `anchors`, for [`TrustAnchorReload::with_installed`].
+///
+/// `written` tells whether [`apply`] wrote the bundle. If it did not, no
+/// flagged CA reached a listener, and the first refresh installs what it finds.
+pub fn installed_by(anchors: &[CaCertificate], written: bool) -> String {
+    if written {
+        bundle_pem(anchors)
+    } else {
+        String::new()
+    }
+}
+
+/// Keep this replica's listeners in step with the database: every `interval`,
+/// and as soon as [`TrustAnchorReload::wake`] is set (H-140).
+///
+/// Started once the listeners exist. A failure is logged and tried again soon;
+/// the listeners keep what they have meanwhile. A burst of wake-ups is one read
+/// a second at most.
+pub fn spawn_trust_anchor_sync<C: surrealdb::Connection>(
+    reload: Arc<TrustAnchorReload<C>>,
+    interval: Duration,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let first_retry = SYNC_RETRY.min(interval);
+        let mut retry = first_retry;
+        let mut wait = interval;
+        loop {
+            tokio::select! {
+                () = reload.wake.notified() => {}
+                () = tokio::time::sleep(wait) => {}
+            }
+            match reload.refresh().await {
+                Ok(()) => {
+                    wait = interval;
+                    retry = first_retry;
+                }
+                Err(error) => {
+                    wait = retry;
+                    retry = (retry * 2).min(interval);
+                    tracing::error!(
+                        %error,
+                        retry_in_secs = wait.as_secs(),
+                        "the mTLS trust anchors could not be brought in step with the database; \
+                         the listeners keep the set they have"
+                    );
+                }
+            }
+            tokio::time::sleep(MIN_SYNC_GAP).await;
+        }
+    })
 }
 
 #[cfg(test)]

@@ -411,7 +411,7 @@ export const INTEGRATE_PAGES: DocPage[] = [
       },
       {
         type: "p",
-        text: "**One anchor set, one reload.** Point `AXIAM__GRPC_TLS_CLIENT_CA_PATH` at the bundle the REST listener uses — `AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH`, or `client-ca-bundle.pem` beside `AXIAM__SERVER__TLS__CERT_PATH` — and flagging or unflagging a CA as an mTLS trust anchor in the admin console reloads **both** listeners without a restart. The gRPC listener has its own verifier, because its policy can differ from REST's (REST `optional` for browsers, gRPC `required` for the mesh), and on each reload it re-reads its own bundle. A reload that finds that file unreadable or empty logs an error and **keeps the previous anchors**; it never falls back to asking for nothing.",
+        text: "**One anchor set, one reload.** Point `AXIAM__GRPC_TLS_CLIENT_CA_PATH` at the bundle the REST listener uses — `AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH`, or `client-ca-bundle.pem` beside `AXIAM__SERVER__TLS__CERT_PATH` — and flagging or unflagging a CA as an mTLS trust anchor in the admin console reloads **both** listeners without a restart, on every replica. The gRPC listener has its own verifier, because its policy can differ from REST's (REST `optional` for browsers, gRPC `required` for the mesh), and on each reload it re-reads its own bundle. A reload that finds that file unreadable or empty logs an error and **keeps the previous anchors**; it never falls back to asking for nothing.",
       },
       {
         type: "note",
@@ -503,6 +503,11 @@ export const INTEGRATE_PAGES: DocPage[] = [
             "axiam.authz.cache.invalidate",
             "fanout",
             "Cross-replica authorization decision-cache invalidations. Fanout rather than a work queue for a load-bearing reason: every replica binds its own exclusive auto-delete queue, so every replica sees every invalidation. A shared queue would hand each message to exactly one consumer and leave the rest serving stale allows.",
+          ],
+          [
+            "axiam.mtls.trust_anchors.reload",
+            "fanout",
+            "Tells every replica to re-read the CAs flagged as mTLS trust anchors from the database, after one was flagged, un-flagged or revoked. The message carries no anchors. Used by AXIAM only.",
           ],
           [
             "axiam.reactor.events",

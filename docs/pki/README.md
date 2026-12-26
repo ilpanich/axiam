@@ -1346,7 +1346,7 @@ That is what lets a deployment that boots with no flagged CA reach the anchored
 state without a restart — the decision made when the listener is constructed is
 the one that cannot be revisited.
 
-Three properties worth knowing:
+Properties worth knowing:
 
 - **Connections already established keep the verifier they handshook with.**
   That is correct rather than a limitation: a certificate accepted a moment ago
@@ -1354,13 +1354,52 @@ Three properties worth knowing:
   authenticated is what session revocation is for.
 - **A failed reload changes nothing.** The replacement set is parsed and the
   verifier fully built before anything is swapped, so a malformed bundle leaves
-  the listener verifying exactly as it was. The flag is still saved — it is
-  what the next boot reads — and the response says `restart_required: true`
-  rather than reporting success for a change that did not take effect.
+  the listener verifying exactly as it was. The flag is still saved, the
+  response says that it could not be applied (`restart_required: true`), and the
+  server tries again by itself.
 - **`restart_required` is now usually `false`.** It is `true` only when there
   was no listener to reload into: a plaintext deployment, or one whose operator
   set `client_auth = off`. The response also carries `trusted_anchors`, the
   number of CAs the listener now trusts.
+
+### Every replica follows
+
+The replica that serves the request reloads its own listeners and sends a
+signed AMQP broadcast (exchange `axiam.mtls.trust_anchors.reload`) that says
+"read again" and nothing else. Every other replica then reads the flagged CAs
+from the database itself, REST and gRPC listener alike. The message carries no
+anchors, so the broker never decides what a listener trusts. This needs no
+setting beyond the AMQP signing key every replica shares; the user AXIAM
+connects as must be allowed to declare and bind the exchange.
+
+Each replica also re-reads the database every
+`AXIAM__SERVER__TLS__TRUST_ANCHOR_RELOAD_INTERVAL_SECS` seconds (default 60),
+and whenever it reconnects to the broker. That is what brings a change whose
+message was lost, and the only way in a deployment without a broker. The
+interval is therefore the longest an un-flagged or revoked CA stays trusted on
+another replica while the database can be read. It cannot be turned off; values
+outside 5 to 3600 are brought into that range with a warning in the log. A CA that
+expires leaves the trust store by the same read.
+
+- **A read that fails changes nothing.** The listeners keep the set they have,
+  the failure is logged at `ERROR`, and the read is tried again after 5 seconds,
+  then at growing intervals up to the configured one. Only a read that
+  succeeded and found no flagged CA empties the set.
+- **A replica in which nothing changed does nothing.** It compares what it read
+  with what it installed, so files are written, and an operator's own
+  `CLIENT_CA_PATH` bundle is read again, only after a flag change, as before.
+- **The gRPC listener does not take an empty bundle.** When the *last* CA is
+  un-flagged, a gRPC listener that reads the flagged-CA bundle keeps the
+  previous set and logs an error on every read, until another CA is flagged or
+  it is restarted. It refuses to start on an empty bundle. To stop it trusting
+  the last CA, restart it with `AXIAM__GRPC_TLS_CLIENT_AUTH=off` and no
+  `AXIAM__GRPC_TLS_CLIENT_CA_PATH`, or with a bundle of your own.
+
+A replica of a release before 1.8 neither sends nor receives the message. While
+both run side by side, a change made on the older one reaches the newer by the
+periodic read, and a change made on the newer one reaches the older at its next
+restart or flag change. Un-flag and revoke CAs before or after a rolling
+upgrade, not during it, or restart the older replicas.
 
 ### Full walkthrough
 

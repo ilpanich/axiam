@@ -160,6 +160,14 @@ impl ClientAuth {
     }
 }
 
+/// Default [`TlsConfig::trust_anchor_reload_interval_secs`]: one minute, the
+/// longest a replica that missed the broadcast keeps trusting a CA that was
+/// un-flagged or revoked. One small query a minute buys it.
+pub const DEFAULT_TRUST_ANCHOR_RELOAD_INTERVAL_SECS: u64 = 60;
+
+/// The range [`TlsConfig::trust_anchor_reload_interval`] keeps the setting in.
+pub const TRUST_ANCHOR_RELOAD_INTERVAL_RANGE_SECS: std::ops::RangeInclusive<u64> = 5..=3600;
+
 /// Default [`TlsConfig::reload_interval_secs`]: one hour.
 ///
 /// Chosen against the renewal cadence it exists to catch, not against how fast
@@ -256,6 +264,34 @@ pub struct TlsConfig {
     /// pair leaves the previous certificate serving and is retried on the next
     /// tick. See `axiam_server::tls::reload_leaf_certificate`.
     pub reload_interval_secs: u64,
+    /// How often, in seconds, this replica re-reads from the database which CAs
+    /// are flagged as mTLS trust anchors (H-140). Default 60.
+    ///
+    /// A change made on another replica normally arrives as a broadcast. This
+    /// read is what brings it when the message was lost or there is no broker.
+    /// It cannot be turned off: it bounds how long an un-flagged or revoked CA
+    /// stays trusted. Values outside 5 to 3600 are brought into that range; read
+    /// it through [`Self::trust_anchor_reload_interval`].
+    pub trust_anchor_reload_interval_secs: u64,
+}
+
+impl TlsConfig {
+    /// The interval of the trust-anchor re-read, within
+    /// [`TRUST_ANCHOR_RELOAD_INTERVAL_RANGE_SECS`].
+    pub fn trust_anchor_reload_interval(&self) -> std::time::Duration {
+        let range = TRUST_ANCHOR_RELOAD_INTERVAL_RANGE_SECS;
+        let configured = self.trust_anchor_reload_interval_secs;
+        let secs = configured.clamp(*range.start(), *range.end());
+        if secs != configured {
+            tracing::warn!(
+                configured,
+                applied = secs,
+                "AXIAM__SERVER__TLS__TRUST_ANCHOR_RELOAD_INTERVAL_SECS is outside 5 to 3600; \
+                 the trust-anchor re-read cannot be turned off"
+            );
+        }
+        std::time::Duration::from_secs(secs)
+    }
 }
 
 impl Default for TlsConfig {
@@ -269,6 +305,7 @@ impl Default for TlsConfig {
             client_ca_path: None,
             client_ca_bundle_path: None,
             reload_interval_secs: DEFAULT_TLS_RELOAD_INTERVAL_SECS,
+            trust_anchor_reload_interval_secs: DEFAULT_TRUST_ANCHOR_RELOAD_INTERVAL_SECS,
         }
     }
 }
@@ -283,6 +320,29 @@ impl ServerConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// H-140: the trust-anchor re-read has a default and bounds, and 0 does not
+    /// turn it off.
+    #[test]
+    fn the_trust_anchor_re_read_cannot_be_turned_off() {
+        let applied = |secs| {
+            TlsConfig {
+                trust_anchor_reload_interval_secs: secs,
+                ..TlsConfig::default()
+            }
+            .trust_anchor_reload_interval()
+            .as_secs()
+        };
+        assert_eq!(
+            TlsConfig::default()
+                .trust_anchor_reload_interval()
+                .as_secs(),
+            60
+        );
+        assert_eq!(applied(300), 300);
+        assert_eq!(applied(0), 5);
+        assert_eq!(applied(u64::MAX), 3600);
+    }
 
     /// I5: the whole point of the knob is that the socket option is now set
     /// *explicitly*. If this default ever flips to `false`, the REST listener

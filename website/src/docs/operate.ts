@@ -877,7 +877,7 @@ export const OPERATE_PAGES: DocPage[] = [
         rows: [
           ["AXIAM__SERVER__TLS__CLIENT_AUTH", "off | optional | required | optional_self_signed", "off", "Client-certificate policy. The fourth value additionally admits a chainless certificate, for the OAuth2 `self_signed_tls_client_auth` method — and only for that."],
           ["AXIAM__SERVER__TLS__CLIENT_CA_PATH", "PEM bundle path", "—", "Trust anchors for client certificates."],
-          ["AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH", "path", "beside CERT_PATH", "Where the bundle assembled from organization CAs flagged as mTLS trust anchors is written at startup."],
+          ["AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH", "path", "beside CERT_PATH", "Where the bundle assembled from organization CAs flagged as mTLS trust anchors is written, at startup and on every change. Must be writable."],
         ],
       },
       {
@@ -886,7 +886,7 @@ export const OPERATE_PAGES: DocPage[] = [
       },
       {
         type: "p",
-        text: "**It applies without a restart.** rustls builds its root store once, when the listener is constructed, which is why this used to take effect only at the next boot — but what rustls consults per handshake is the *verifier*, and AXIAM installs a reloadable one that delegates to a swappable anchor set. Flagging a CA rebuilds the set from the database, rewrites the bundle as the whole flagged set, and swaps it in. So un-flagging or revoking a CA removes its anchor immediately, rather than leaving one that a restart would still trust. The other replicas follow: they are told over AMQP to read the database again, and each re-reads it every minute besides (`AXIAM__SERVER__TLS__TRUST_ANCHOR_RELOAD_INTERVAL_SECS`), which also covers a deployment without a broker.",
+        text: "**It applies without a restart.** rustls builds its root store once, when the listener is constructed, which is why this used to take effect only at the next boot — but what rustls consults per handshake is the *verifier*, and AXIAM installs a reloadable one that delegates to a swappable anchor set. Flagging a CA rebuilds the set from the database, swaps it in, and rewrites the bundle as the whole flagged set. So un-flagging or revoking a CA removes its anchor immediately, rather than leaving one that a restart would still trust. The other replicas follow: they are told over AMQP to read the database again, and each re-reads it every minute besides (`AXIAM__SERVER__TLS__TRUST_ANCHOR_RELOAD_INTERVAL_SECS`), which also covers a deployment without a broker.",
       },
       {
         type: "note",

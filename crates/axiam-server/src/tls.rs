@@ -350,9 +350,7 @@ fn install_reloadable_verifier(
 /// that verifies clients. Without one there is nothing to keep in step.
 pub(crate) fn has_reloadable_verifier() -> bool {
     LIVE_VERIFIER.get().is_some()
-        || GRPC_VERIFIERS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        || grpc_sources()
             .iter()
             .any(|source| source.verifier.strong_count() > 0)
 }
@@ -403,14 +401,17 @@ fn operator_curated_bundle(tls: &TlsConfig, origin: ClientCaOrigin) -> Option<st
     tls.client_ca_path.clone()
 }
 
-/// Whether two paths name the same file. Compared canonically where both
-/// sides resolve, so `./a/../bundle.pem` and a symlinked directory still name
-/// the same file.
+/// Whether two paths name the same file. Compared canonically where the file,
+/// or at least its directory, exists: `./a/../bundle.pem` and a symlinked
+/// directory still name the same file, also before it is written.
 pub(crate) fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => a == b,
-    }
+    let resolved = |path: &std::path::Path| {
+        std::fs::canonicalize(path).ok().or_else(|| {
+            let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty())?;
+            Some(std::fs::canonicalize(dir).ok()?.join(path.file_name()?))
+        })
+    };
+    a == b || matches!((resolved(a), resolved(b)), (Some(a), Some(b)) if a == b)
 }
 
 /// Classify a peer certificate the live listener accepted (RFC 8705 §2.2).
@@ -517,7 +518,8 @@ pub fn lift_verified_client_certificate(
     }
 }
 
-/// Install `pem` as the live client trust anchor set, without a restart.
+/// Install `pem`, the set the flagged CAs come to, on the listeners that follow
+/// them, and read an operator's own bundles again, without a restart.
 ///
 /// Returns the number of anchors now trusted, or `None` when this process has
 /// no TLS listener with client authentication enabled — a plaintext deployment,
@@ -525,15 +527,17 @@ pub fn lift_verified_client_certificate(
 /// is nothing to reload into, and saying so lets the caller report "saved, and
 /// it will apply when TLS is enabled" rather than a spurious error.
 ///
+/// Reads files, so it blocks. A running server goes through
+/// `install_flagged` and `OperatorListener` instead, which keep the two
+/// halves apart: what follows the flagged CAs is changed in memory, whatever a
+/// volume does (S4-AB2).
+///
 /// # Errors
 ///
 /// A bundle that does not parse, or a certificate webpki refuses as a trust
 /// anchor. The live anchor set is left **unchanged** in that case: the new
 /// bundle is fully parsed and the verifier fully built before anything is
 /// swapped, so a bad reload cannot leave the listener trusting nothing.
-/// Likewise an empty set under `client_auth = required`, which would stop the
-/// listener requesting certificates at all
-/// ([`ReloadableClientCertVerifier::replace`]).
 ///
 /// # An operator's own bundle (N19)
 ///
@@ -549,88 +553,227 @@ pub fn lift_verified_client_certificate(
 /// # The gRPC listener (S-8)
 ///
 /// The same call reloads every gRPC listener built with client authentication
-/// on. Each re-reads **its own** `AXIAM__GRPC_TLS_CLIENT_CA_PATH` rather than
-/// taking `pem`, for the reason the REST bundle is written before it is
-/// swapped: a listener must never trust a set its next boot would not read.
-/// Pointed at the REST bundle — the documented topology — it therefore picks
-/// up exactly what was just written there; pointed at a bundle of its own, it
-/// re-reads that and nothing changes. An empty or unreadable gRPC bundle is
-/// logged and that listener keeps the anchors it has.
-///
-/// `written_to` is where `pem` was just written, if anywhere. When no REST
-/// listener verifies clients, the result is the count of a gRPC listener whose
-/// bundle **is** that file — the one case where the set just flagged is the set
-/// that listener now trusts — so the caller reports "applied" rather than
-/// "restart". A gRPC listener reading a bundle of its own is still reloaded,
-/// but it does not make the flagged set "applied": that set did not reach it.
+/// on. One whose `AXIAM__GRPC_TLS_CLIENT_CA_PATH` is `managed`, the file the
+/// flagged CAs are written to, takes `pem`; one with a bundle of its own
+/// re-reads that, and keeps the anchors it has if it cannot. When no REST
+/// listener verifies clients, the result is the count of a gRPC listener that
+/// took `pem`: one that reads a bundle of its own does not make the flagged set
+/// "applied", since that set did not reach it.
 pub fn reload_trust_anchors(
     pem: &str,
-    written_to: Option<&std::path::Path>,
+    managed: Option<&std::path::Path>,
 ) -> io::Result<Option<usize>> {
-    reload_listeners(pem, written_to).map(|reloaded| reloaded.applied)
-}
-
-/// What [`reload_listeners`] did when the REST half did not fail.
-#[derive(Debug)]
-pub(crate) struct ListenersReloaded {
-    /// See [`reload_trust_anchors`].
-    pub(crate) applied: Option<usize>,
-    /// A gRPC listener could not be reloaded and keeps its previous set
-    /// (logged). The caller tries again (H-140).
-    pub(crate) grpc_failed: bool,
-}
-
-/// [`reload_trust_anchors`], also telling whether a gRPC listener was left
-/// behind.
-pub(crate) fn reload_listeners(
-    pem: &str,
-    written_to: Option<&std::path::Path>,
-) -> io::Result<ListenersReloaded> {
-    let rest: io::Result<Option<usize>> = match LIVE_VERIFIER.get() {
-        Some(live) => {
-            let roots = match live.operator_bundle.as_deref() {
-                // The operator's own bundle: re-read it, exactly as boot does,
-                // and leave `pem` out of it (N19). An empty or unreadable file
-                // is refused, as boot refuses it, and the listener keeps what
-                // it has.
-                Some(path) => read_client_ca_bundle(path),
-                None => roots_from_pem(pem, "the mTLS trust anchor bundle").and_then(|roots| {
-                    // An empty set is legitimate only when nothing is flagged.
-                    // Text that holds no certificate is a damaged row.
-                    if roots.is_empty() && !pem.trim().is_empty() {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "the flagged CAs hold no certificate that can be read",
-                        ));
-                    }
-                    Ok(roots)
-                }),
-            };
-            roots
-                .and_then(|roots| live.verifier.replace(roots, &live.provider))
-                .map(Some)
-        }
-        None => Ok(None),
-    };
-    // Wave-5 review F4(c): the gRPC listener is reloaded whatever the REST
-    // half answered. Its bundle is its own file, and a refused REST reload
-    // (a bad flagged set, an emptied operator file) is no reason to leave the
-    // gRPC listener on a set its next boot would not read.
-    let grpc = reload_grpc_trust_anchors(written_to);
-    match rest {
-        Ok(rest) => Ok(ListenersReloaded {
-            applied: rest.or(grpc.applied),
-            grpc_failed: !grpc.failed.is_empty(),
-        }),
-        Err(e) if grpc.failed.is_empty() => Err(e),
-        Err(e) => Err(io::Error::new(
-            e.kind(),
-            format!(
-                "{e}; and the gRPC listener's reload failed too: {}",
-                grpc.failed.join("; ")
-            ),
-        )),
+    let mut reloaded = install_flagged(pem, managed);
+    for listener in operator_listeners(managed) {
+        let anchors = listener.read();
+        reloaded.add_operator(&listener, anchors);
     }
+    reloaded.applied()
+}
+
+/// What a reload did to one listener.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ListenerReload {
+    /// It follows the flagged CAs and now trusts this many.
+    Flagged(usize),
+    /// It reads a bundle of the operator's, which holds this many CAs.
+    Operator(usize),
+    /// It keeps the set it had (logged).
+    Failed(String),
+}
+
+/// What a reload did, listener by listener; `None` for one this process does
+/// not have.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ListenersReloaded {
+    pub(crate) rest: Option<ListenerReload>,
+    pub(crate) grpc: Option<ListenerReload>,
+    /// `grpc` is about a listener that follows the flagged CAs.
+    grpc_follows: bool,
+    /// Some listener keeps the set it had.
+    left_behind: bool,
+}
+
+impl ListenersReloaded {
+    /// See [`reload_trust_anchors`].
+    pub(crate) fn applied(&self) -> io::Result<Option<usize>> {
+        match (&self.rest, &self.grpc) {
+            (Some(ListenerReload::Failed(rest)), Some(ListenerReload::Failed(grpc))) => {
+                Err(io::Error::other(format!(
+                    "{rest}; and the gRPC listener's reload failed too: {grpc}"
+                )))
+            }
+            (Some(ListenerReload::Failed(rest)), _) => Err(io::Error::other(rest.clone())),
+            (Some(ListenerReload::Flagged(n) | ListenerReload::Operator(n)), _)
+            | (None, Some(ListenerReload::Flagged(n))) => Ok(Some(*n)),
+            (None, _) => Ok(None),
+        }
+    }
+
+    /// Whether every listener was reloaded.
+    pub(crate) fn complete(&self) -> bool {
+        !self.left_behind
+    }
+
+    /// Install what was read of an operator's bundle, and note how it went.
+    pub(crate) fn add_operator(
+        &mut self,
+        listener: &OperatorListener,
+        anchors: io::Result<ClientAnchors>,
+    ) {
+        let reloaded = anchors
+            .and_then(|anchors| listener.verifier.replace(anchors, &listener.provider))
+            .map(ListenerReload::Operator);
+        let path = listener.path.display().to_string();
+        if listener.grpc {
+            self.note_grpc(reloaded, &path, false);
+        } else {
+            self.note_rest(reloaded);
+        }
+    }
+
+    fn note_rest(&mut self, reloaded: io::Result<ListenerReload>) {
+        self.left_behind |= reloaded.is_err();
+        self.rest = Some(reloaded.unwrap_or_else(|e| ListenerReload::Failed(e.to_string())));
+    }
+
+    /// Production has one gRPC listener. Were there several, one that `follows`
+    /// the flagged CAs is the one to tell of, and a failure among those.
+    fn note_grpc(&mut self, reloaded: io::Result<ListenerReload>, client_ca: &str, follows: bool) {
+        let reloaded = match reloaded {
+            Ok(reloaded) => {
+                if let ListenerReload::Flagged(count) | ListenerReload::Operator(count) = &reloaded
+                {
+                    tracing::info!(
+                        anchors = count,
+                        %client_ca,
+                        "gRPC client trust anchors reloaded"
+                    );
+                }
+                reloaded
+            }
+            Err(e) => {
+                tracing::error!(
+                    error = %e,
+                    %client_ca,
+                    "gRPC client trust anchors NOT reloaded; the listener keeps its previous set"
+                );
+                ListenerReload::Failed(format!("{client_ca}: {e}"))
+            }
+        };
+        let failed = matches!(reloaded, ListenerReload::Failed(_));
+        self.left_behind |= failed;
+        if self.grpc.is_none()
+            || (follows && !self.grpc_follows)
+            || (follows == self.grpc_follows && failed)
+        {
+            self.grpc_follows = follows;
+            self.grpc = Some(reloaded);
+        }
+    }
+}
+
+/// Install `pem` on every listener that follows the flagged CAs: the REST
+/// listener unless the operator gave it a bundle, and a gRPC listener whose
+/// bundle is `managed`. In memory only, so nothing here can wait for a file.
+pub(crate) fn install_flagged(pem: &str, managed: Option<&std::path::Path>) -> ListenersReloaded {
+    let mut reloaded = ListenersReloaded::default();
+    if let Some(live) = LIVE_VERIFIER.get()
+        && live.operator_bundle.is_none()
+    {
+        reloaded.note_rest(
+            flagged_anchors(pem)
+                .and_then(|anchors| live.verifier.replace(anchors, &live.provider))
+                .map(ListenerReload::Flagged),
+        );
+    }
+    // Wave-5 review F4(c): the gRPC listener is reloaded whatever the REST
+    // half answered.
+    install_flagged_on_grpc(pem, managed, &mut reloaded);
+    reloaded
+}
+
+/// The gRPC half of [`install_flagged`].
+fn install_flagged_on_grpc(
+    pem: &str,
+    managed: Option<&std::path::Path>,
+    reloaded: &mut ListenersReloaded,
+) {
+    for source in grpc_sources().iter().filter(|s| s.follows(managed)) {
+        let Some(verifier) = source.verifier.upgrade() else {
+            continue;
+        };
+        let installed = flagged_anchors(pem)
+            .and_then(|anchors| {
+                if anchors.is_empty() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "no CA is flagged as an mTLS trust anchor",
+                    ));
+                }
+                verifier.replace(anchors, &source.provider)
+            })
+            .map(ListenerReload::Flagged);
+        reloaded.note_grpc(installed, &source.ca_path.display().to_string(), true);
+    }
+}
+
+/// The anchors of a set built from the flagged CAs.
+fn flagged_anchors(pem: &str) -> io::Result<ClientAnchors> {
+    let anchors = roots_from_pem(pem, "the mTLS trust anchor bundle")?;
+    // An empty set is legitimate only when nothing is flagged.
+    if anchors.is_empty() && !pem.trim().is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the flagged CAs hold no certificate that can be read",
+        ));
+    }
+    Ok(anchors)
+}
+
+/// A listener that trusts a bundle of the operator's, to be read again.
+pub(crate) struct OperatorListener {
+    verifier: Arc<ReloadableClientCertVerifier>,
+    provider: Arc<rustls::crypto::CryptoProvider>,
+    path: std::path::PathBuf,
+    grpc: bool,
+}
+
+impl OperatorListener {
+    /// Read the bundle exactly as boot does. An empty or unreadable file is
+    /// refused, as boot refuses it. Blocks.
+    pub(crate) fn read(&self) -> io::Result<ClientAnchors> {
+        if self.grpc {
+            read_grpc_client_ca_roots(&self.path)
+        } else {
+            read_client_ca_bundle(&self.path)
+        }
+    }
+}
+
+/// The listeners [`install_flagged`] does not reach.
+pub(crate) fn operator_listeners(managed: Option<&std::path::Path>) -> Vec<OperatorListener> {
+    let rest = LIVE_VERIFIER.get().and_then(|live| {
+        Some(OperatorListener {
+            verifier: Arc::clone(&live.verifier),
+            provider: Arc::clone(&live.provider),
+            path: live.operator_bundle.clone()?,
+            grpc: false,
+        })
+    });
+    let grpc: Vec<_> = grpc_sources()
+        .iter()
+        .filter(|source| !source.follows(managed))
+        .filter_map(|source| {
+            Some(OperatorListener {
+                verifier: source.verifier.upgrade()?,
+                provider: Arc::clone(&source.provider),
+                path: source.ca_path.clone(),
+                grpc: true,
+            })
+        })
+        .collect();
+    rest.into_iter().chain(grpc).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -1720,6 +1863,18 @@ pub fn build_rustls_server_config_with_origin(
     tls: &TlsConfig,
     client_ca_origin: ClientCaOrigin,
 ) -> io::Result<ServerConfig> {
+    build_rustls_server_config_with_flagged(tls, client_ca_origin, None)
+}
+
+/// [`build_rustls_server_config_with_origin`], given the set the flagged CAs
+/// come to (S4-AB2). A listener that follows them starts with that set, so it
+/// does not depend on whether the bundle could be written. `None` or an empty
+/// set reads `client_ca_path`, as an operator's bundle always is.
+pub fn build_rustls_server_config_with_flagged(
+    tls: &TlsConfig,
+    client_ca_origin: ClientCaOrigin,
+    flagged: Option<&str>,
+) -> io::Result<ServerConfig> {
     // Checked before any file IO: an unsatisfiable ALPN request is a config
     // error regardless of whether the cert/key happen to be readable.
     reject_unsupported_http2_knob(tls)?;
@@ -1764,7 +1919,12 @@ pub fn build_rustls_server_config_with_origin(
     if tls.client_auth.requests_client_certificate() {
         // The bundle written by `mtls_anchors::apply` at boot, or one the
         // operator curated themselves.
-        let roots = read_client_ca_roots(tls)?;
+        let roots = match flagged {
+            Some(pem) if client_ca_origin == ClientCaOrigin::FlaggedCaBundle && !pem.is_empty() => {
+                flagged_anchors(pem)?
+            }
+            _ => read_client_ca_roots(tls)?,
+        };
         let count = reloadable.replace(roots, &provider)?;
         tracing::info!(anchors = count, "client trust anchors loaded");
     }
@@ -1876,6 +2036,17 @@ pub const ENV_GRPC_TLS_CLIENT_CA_PATH: &str = "AXIAM__GRPC_TLS_CLIENT_CA_PATH";
 pub struct GrpcClientAuth {
     mode: ClientAuth,
     ca_path: Option<std::path::PathBuf>,
+    /// Set when `ca_path` is the file the flagged CAs are written to.
+    flagged: Option<FlaggedStart>,
+}
+
+/// What a gRPC listener that follows the flagged CAs starts with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FlaggedStart {
+    /// This set, read from the database.
+    Set(String),
+    /// The bundle file.
+    File,
 }
 
 impl GrpcClientAuth {
@@ -1884,6 +2055,7 @@ impl GrpcClientAuth {
         Self {
             mode: ClientAuth::Off,
             ca_path: None,
+            flagged: None,
         }
     }
 
@@ -1892,6 +2064,7 @@ impl GrpcClientAuth {
         Self {
             mode: ClientAuth::Optional,
             ca_path: Some(ca_path.into()),
+            flagged: None,
         }
     }
 
@@ -1901,7 +2074,16 @@ impl GrpcClientAuth {
         Self {
             mode: ClientAuth::Required,
             ca_path: Some(ca_path.into()),
+            flagged: None,
         }
+    }
+
+    /// The same policy for a listener whose bundle is the file the flagged CAs
+    /// are written to: it takes their set from memory, at the start and on
+    /// every reload (S4-AB2).
+    pub fn following_flagged_cas(mut self, start: FlaggedStart) -> Self {
+        self.flagged = self.ca_path.is_some().then_some(start);
+        self
     }
 
     /// The policy: [`ClientAuth::Off`], [`ClientAuth::Optional`] or
@@ -2080,15 +2262,25 @@ pub fn resolve_grpc_tls(
 /// was misspelled would be serving unencrypted traffic on a port an operator
 /// believes is TLS, and would say so only in a log line nobody greps until the
 /// incident. The same holds for one that fell back to *not verifying clients*.
-pub fn grpc_tls_from_env() -> Option<Arc<ServerConfig>> {
-    let settings = resolve_grpc_tls(|name| std::env::var(name).ok())
+///
+/// `managed` is the file the flagged CAs are written to and what a listener
+/// pointed at it starts with ([`FlaggedStart`]).
+pub fn grpc_tls_from_env(
+    managed: Option<(&std::path::Path, FlaggedStart)>,
+) -> Option<Arc<ServerConfig>> {
+    let mut settings = resolve_grpc_tls(|name| std::env::var(name).ok())
         .unwrap_or_else(|e| panic!("invalid gRPC TLS configuration: {e}"))?;
+    if let (Some(ca), Some((bundle, start))) = (settings.client_auth.ca_path(), managed)
+        && same_file(ca, bundle)
+    {
+        settings.client_auth = settings.client_auth.following_flagged_cas(start);
+    }
 
     // Checked ahead of the build so a bad bundle is reported against its own
     // variable, not as an unusable certificate/key pair. The build reads it
     // again; it is a few kilobytes, once, at boot.
     if let Some(ca) = settings.client_auth.ca_path()
-        && let Err(e) = read_grpc_client_ca_roots(ca)
+        && let Err(e) = grpc_start_anchors(ca, &settings.client_auth)
     {
         panic!(
             "{ENV_GRPC_TLS_CLIENT_CA_PATH} set but the bundle at '{}' is unusable: {e}",
@@ -2229,9 +2421,9 @@ pub fn build_grpc_rustls_server_config_with_client_auth(
         None => builder.with_no_client_auth(),
         Some(ca_path) => {
             let verifier = Arc::new(ReloadableClientCertVerifier::empty(client_auth.mode()));
-            let count = verifier.replace(read_grpc_client_ca_roots(ca_path)?, &provider)?;
+            let count = verifier.replace(grpc_start_anchors(ca_path, client_auth)?, &provider)?;
             tracing::info!(anchors = count, "gRPC client trust anchors loaded");
-            register_grpc_verifier(&verifier, ca_path, &provider);
+            register_grpc_verifier(&verifier, ca_path, &provider, client_auth.flagged.is_some());
             sessions = Some(Arc::clone(&verifier.sessions));
             builder.with_client_cert_verifier(verifier as Arc<dyn ClientCertVerifier>)
         }
@@ -2247,6 +2439,17 @@ pub fn build_grpc_rustls_server_config_with_client_auth(
         config.session_storage = sessions;
     }
     Ok(config)
+}
+
+/// The anchors a gRPC listener starts with.
+fn grpc_start_anchors(
+    ca_path: &std::path::Path,
+    client_auth: &GrpcClientAuth,
+) -> io::Result<ClientAnchors> {
+    match &client_auth.flagged {
+        Some(FlaggedStart::Set(pem)) => flagged_anchors(pem),
+        Some(FlaggedStart::File) | None => read_grpc_client_ca_roots(ca_path),
+    }
 }
 
 /// Read a gRPC client-CA bundle, refusing an empty one.
@@ -2282,6 +2485,17 @@ struct GrpcAnchorSource {
     verifier: std::sync::Weak<ReloadableClientCertVerifier>,
     ca_path: std::path::PathBuf,
     provider: Arc<rustls::crypto::CryptoProvider>,
+    /// Boot found `ca_path` to be the file the flagged CAs are written to.
+    flagged: bool,
+}
+
+impl GrpcAnchorSource {
+    /// Whether this listener takes the flagged set. Decided without touching
+    /// the filesystem, which a reload must not wait for: boot has compared the
+    /// two paths as files, here they are compared as text.
+    fn follows(&self, managed: Option<&std::path::Path>) -> bool {
+        managed.is_some_and(|managed| self.flagged || managed == self.ca_path)
+    }
 }
 
 /// Every gRPC verifier [`reload_trust_anchors`] must reach.
@@ -2298,80 +2512,23 @@ fn register_grpc_verifier(
     verifier: &Arc<ReloadableClientCertVerifier>,
     ca_path: &std::path::Path,
     provider: &Arc<rustls::crypto::CryptoProvider>,
+    flagged: bool,
 ) {
-    GRPC_VERIFIERS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push(GrpcAnchorSource {
-            verifier: Arc::downgrade(verifier),
-            ca_path: ca_path.to_path_buf(),
-            provider: Arc::clone(provider),
-        });
+    grpc_sources().push(GrpcAnchorSource {
+        verifier: Arc::downgrade(verifier),
+        ca_path: ca_path.to_path_buf(),
+        provider: Arc::clone(provider),
+        flagged,
+    });
 }
 
-/// Re-read every gRPC listener's anchor bundle and install it.
-///
-/// Returns the anchor count of a listener whose bundle is `written_to` — see
-/// [`reload_trust_anchors`] — or `None` when there is no such listener, or when
-/// its reload failed.
-///
-/// # A bad bundle leaves the listener as it was
-///
-/// An unreadable, unparsable or **empty** bundle is logged and the listener
-/// keeps the anchors it has. Empty is included deliberately, and differs from
-/// the REST listener reading the flagged-CA bundle, whose empty set means
-/// "stop asking" outside `required`: the gRPC listener
-/// refuses to *boot* on an empty bundle, and a reload must not reach a state
-/// the boot path forbids — under `required`, that state is a listener that
-/// verifies nobody.
-fn reload_grpc_trust_anchors(written_to: Option<&std::path::Path>) -> GrpcReload {
+/// The gRPC listeners there are; those dropped since the last call are left out.
+fn grpc_sources() -> std::sync::MutexGuard<'static, Vec<GrpcAnchorSource>> {
     let mut sources = GRPC_VERIFIERS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    sources.retain(|s| s.verifier.strong_count() > 0);
-
-    let mut reloaded = None;
-    let mut failed = Vec::new();
-    for source in sources.iter() {
-        let Some(verifier) = source.verifier.upgrade() else {
-            continue;
-        };
-        match read_grpc_client_ca_roots(&source.ca_path)
-            .and_then(|roots| verifier.replace(roots, &source.provider))
-        {
-            Ok(count) => {
-                tracing::info!(
-                    anchors = count,
-                    client_ca = %source.ca_path.display(),
-                    "gRPC client trust anchors reloaded"
-                );
-                if written_to.is_some_and(|w| same_file(w, &source.ca_path)) {
-                    reloaded = Some(count);
-                }
-            }
-            Err(e) => {
-                tracing::error!(
-                    error = %e,
-                    client_ca = %source.ca_path.display(),
-                    "gRPC client trust anchors NOT reloaded; the listener keeps its previous set"
-                );
-                failed.push(format!("{}: {e}", source.ca_path.display()));
-            }
-        }
-    }
-    GrpcReload {
-        applied: reloaded,
-        failed,
-    }
-}
-
-/// What [`reload_grpc_trust_anchors`] did.
-#[derive(Debug)]
-struct GrpcReload {
-    /// The anchor count of a listener whose bundle is the file just written.
-    applied: Option<usize>,
-    /// One line per listener whose reload failed (it keeps its set).
-    failed: Vec<String>,
+    sources.retain(|source| source.verifier.strong_count() > 0);
+    sources
 }
 
 #[cfg(test)]
@@ -4220,7 +4377,7 @@ mod tests {
         }
 
         assert!(
-            grpc_tls_from_env().is_none(),
+            grpc_tls_from_env(None).is_none(),
             "an in-mesh deployment must come up in plaintext, not panic"
         );
     }
@@ -4241,7 +4398,7 @@ mod tests {
             std::env::set_var(ENV_GRPC_TLS_KEY_PATH, &key);
         }
 
-        let config = grpc_tls_from_env().expect("a readable pair must enable TLS");
+        let config = grpc_tls_from_env(None).expect("a readable pair must enable TLS");
         assert_eq!(config.alpn_protocols, vec![b"h2".to_vec()]);
     }
 
@@ -4407,7 +4564,7 @@ mod tests {
                 std::env::set_var(set_var, &value);
             }
             assert!(
-                grpc_tls_from_env().is_none(),
+                grpc_tls_from_env(None).is_none(),
                 "{set_var} alone must leave the listener in plaintext, not enable TLS"
             );
         }
@@ -4440,7 +4597,7 @@ mod tests {
             std::env::set_var(ENV_GRPC_TLS_KEY_PATH, &key);
         }
 
-        let _ = grpc_tls_from_env();
+        let _ = grpc_tls_from_env(None);
     }
 
     /// The same guarantee for the key half of the pair.
@@ -4464,7 +4621,7 @@ mod tests {
             std::env::set_var(ENV_GRPC_TLS_KEY_PATH, &missing);
         }
 
-        let _ = grpc_tls_from_env();
+        let _ = grpc_tls_from_env(None);
     }
 
     /// One `reload_leaf_certificate` covers every registered leaf.
@@ -4697,9 +4854,22 @@ mod tests {
         );
     }
 
-    /// A reload that finds the bundle emptied — or gone — keeps the anchors
-    /// the listener has. The boot path forbids that state; a reload must not
-    /// reach it either.
+    /// The gRPC half of a reload, apart from the REST listener's verifier,
+    /// which other tests of this process handshake against.
+    fn reload_grpc(pem: &str, managed: Option<&std::path::Path>) -> Option<ListenerReload> {
+        let mut reloaded = ListenersReloaded::default();
+        install_flagged_on_grpc(pem, managed, &mut reloaded);
+        // Other tests' listeners keep their own bundles meanwhile.
+        for listener in operator_listeners(managed).iter().filter(|l| l.grpc) {
+            let anchors = listener.read();
+            reloaded.add_operator(listener, anchors);
+        }
+        reloaded.grpc
+    }
+
+    /// A reload that finds an operator's own bundle emptied — or gone — keeps
+    /// the anchors the listener has. The boot path forbids that state; a reload
+    /// must not reach it either.
     #[test]
     fn a_reload_that_empties_the_grpc_bundle_keeps_the_previous_anchors() {
         let pki = gen_test_pki();
@@ -4714,9 +4884,7 @@ mod tests {
         .expect("the listener must build");
 
         // Find this listener's verifier through the registry it joined.
-        let verifier = GRPC_VERIFIERS
-            .lock()
-            .unwrap()
+        let verifier = grpc_sources()
             .iter()
             .rev()
             .find(|s| s.ca_path == ca)
@@ -4725,7 +4893,10 @@ mod tests {
         assert_eq!(verifier.anchor_count(), 1);
 
         std::fs::write(&ca, "").unwrap();
-        reload_grpc_trust_anchors(Some(&ca));
+        assert!(matches!(
+            reload_grpc("", None),
+            Some(ListenerReload::Failed(_))
+        ));
         assert_eq!(
             verifier.anchor_count(),
             1,
@@ -4737,7 +4908,7 @@ mod tests {
         );
 
         std::fs::remove_file(&ca).unwrap();
-        reload_grpc_trust_anchors(Some(&ca));
+        reload_grpc("", None);
         assert_eq!(
             verifier.anchor_count(),
             1,
@@ -4746,13 +4917,13 @@ mod tests {
         drop(config);
     }
 
-    /// "Applied" means the set just written is the set the listener trusts. A
-    /// listener reading the bundle that was written counts; one reading a
-    /// bundle of its own is reloaded but does not make the flagged set
-    /// "applied", because that set did not reach it.
+    /// "Applied" means the set the flagged CAs come to is the set the listener
+    /// trusts. A listener whose bundle is the managed file takes that set from
+    /// memory, whatever the file says; one reading a bundle of its own is
+    /// reloaded, but that set did not reach it.
     #[test]
-    fn only_a_listener_on_the_written_bundle_reports_the_reload_as_applied() {
-        let pki = gen_test_pki();
+    fn only_a_listener_that_follows_the_flagged_cas_takes_their_set() {
+        let (pki, flagged) = (gen_test_pki(), gen_test_pki());
         let cert = write_tmp("grpc-applied-cert", &pki.server_cert_pem);
         let key = write_tmp("grpc-applied-key", &pki.server_key_pem);
         let ca = write_tmp("grpc-applied-ca", &pki.ca_pem);
@@ -4762,11 +4933,48 @@ mod tests {
             &GrpcClientAuth::optional(&ca),
         )
         .expect("the listener must build");
+        let verifier = || {
+            grpc_sources()
+                .iter()
+                .find(|s| s.ca_path == ca)
+                .and_then(|s| s.verifier.upgrade())
+                .expect("registered")
+        };
 
-        let elsewhere = write_tmp("grpc-applied-elsewhere", &pki.ca_pem);
-        assert_eq!(reload_grpc_trust_anchors(Some(&elsewhere)).applied, None);
-        assert_eq!(reload_grpc_trust_anchors(None).applied, None);
-        assert_eq!(reload_grpc_trust_anchors(Some(&ca)).applied, Some(1));
+        let set = format!("{}{}", pki.ca_pem, flagged.ca_pem);
+        let elsewhere = write_tmp("grpc-applied-elsewhere", &set);
+        reload_grpc(&set, Some(&elsewhere));
+        assert_eq!(verifier().anchor_count(), 1, "a bundle of its own");
+        std::fs::remove_file(&ca).unwrap();
+        let mut reloaded = ListenersReloaded::default();
+        install_flagged_on_grpc(&set, Some(&ca), &mut reloaded);
+        assert_eq!(reloaded.grpc, Some(ListenerReload::Flagged(2)));
+        assert_eq!(verifier().anchor_count(), 2);
+    }
+
+    /// The gRPC listener counts as "applied" only without a REST one, and an
+    /// operator's bundle never does.
+    #[test]
+    fn what_a_reload_reports_as_applied() {
+        use ListenerReload::{Failed, Flagged, Operator};
+        let of = |rest, grpc| {
+            let reloaded = ListenersReloaded {
+                rest,
+                grpc,
+                ..ListenersReloaded::default()
+            };
+            reloaded.applied()
+        };
+        assert_eq!(of(None, None).unwrap(), None);
+        assert_eq!(of(None, Some(Flagged(1))).unwrap(), Some(1));
+        assert_eq!(of(None, Some(Operator(1))).unwrap(), None);
+        assert_eq!(of(None, Some(Failed("no".into()))).unwrap(), None);
+        assert_eq!(of(Some(Operator(2)), Some(Flagged(1))).unwrap(), Some(2));
+        assert_eq!(
+            of(Some(Flagged(3)), Some(Failed("no".into()))).unwrap(),
+            Some(3)
+        );
+        assert!(of(Some(Failed("no".into())), Some(Flagged(1))).is_err());
     }
 
     // ---------------------------------------------------------------------
@@ -5145,7 +5353,10 @@ mod tests {
         );
 
         std::fs::write(&ca, format!("{}{}", pki.ca_pem, newcomer.ca_pem)).unwrap();
-        assert_eq!(reload_grpc_trust_anchors(Some(&ca)).applied, Some(2));
+        let both = std::fs::read_to_string(&ca).unwrap();
+        let mut reloaded = ListenersReloaded::default();
+        install_flagged_on_grpc(&both, Some(&ca), &mut reloaded);
+        assert_eq!(reloaded.grpc, Some(ListenerReload::Flagged(2)));
 
         for who in [&pki, &newcomer] {
             let mut server = grpc_server(&config);

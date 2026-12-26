@@ -2037,9 +2037,10 @@ where
         }
         Err(e) => tracing::warn!(error = %e, "could not look for CAs with several certificates"),
     }
-    // What the listeners below will hold of the flagged CAs; the periodic
-    // re-read compares with it (H-140).
-    let mut installed_anchors = String::new();
+    // What the listeners below will hold of the flagged CAs, `None` when that
+    // could not be read; the periodic re-read compares with it (H-140).
+    let mut installed_anchors: Option<String> = None;
+    let mut bundle_written = true;
     let mut skipped_anchors = Vec::new();
     match anchor_result {
         Ok(anchors) => {
@@ -2069,32 +2070,41 @@ where
                          CLIENT_CA_PATH, to use them."
                     );
                 }
-                crate::mtls_anchors::AnchorPlan::Write { anchor_count, .. } => {
-                    let applied = crate::mtls_anchors::apply(&mut tls_config, &plan);
-                    installed_anchors =
-                        crate::mtls_anchors::installed_by(&anchors, matches!(applied, Ok(Some(_))));
-                    match applied {
-                        Ok(Some(path)) => tracing::info!(
+                crate::mtls_anchors::AnchorPlan::Write {
+                    pem, anchor_count, ..
+                } => {
+                    if let Some(path) = crate::mtls_anchors::apply(&mut tls_config, &plan) {
+                        let bundle = path.display().to_string();
+                        tracing::info!(
                             anchors = anchor_count,
-                            bundle = %path.display(),
+                            %bundle,
                             client_auth = ?tls_config.client_auth,
                             "mTLS client trust store built from flagged organization CAs"
-                        ),
-                        Ok(None) => {}
-                        // Warn rather than refuse to boot. The flag is set at
-                        // runtime through the API, so failing startup here would
-                        // let one admin request brick the next restart. The
-                        // failure is permissive (client auth stays off), not a
-                        // hole: `optional` rejects nobody it would otherwise
-                        // have admitted.
-                        Err(e) => tracing::error!(
-                            error = %e,
-                            "could not write the mTLS client-CA bundle — \
-                             client-certificate authentication is NOT enabled"
-                        ),
+                        );
+                        // S4-AB2: the listeners below are built from `pem`, not
+                        // from this file, so a volume that refuses it or does
+                        // not answer is reported and tried again, no more.
+                        let pem = pem.clone();
+                        let written = tokio::time::timeout(
+                            Duration::from_secs(5),
+                            tokio::task::spawn_blocking(move || {
+                                crate::mtls_anchors::write_bundle(&path, &pem)
+                            }),
+                        )
+                        .await;
+                        bundle_written = matches!(written, Ok(Ok(Ok(()))));
+                        if !bundle_written {
+                            tracing::error!(
+                                %bundle,
+                                result = ?written,
+                                "could not write the mTLS client-CA bundle; the listeners do \
+                                 not depend on it"
+                            );
+                        }
                     }
                 }
             }
+            installed_anchors = Some(anchors.pem);
             skipped_anchors = anchors.skipped;
         }
         Err(e) => tracing::error!(
@@ -2112,16 +2122,17 @@ where
     // that the first CA an operator flags applies immediately, and a reloader
     // that only existed when anchors already existed would miss exactly that
     // case.
+    let managed_bundle = if operator_owns_bundle {
+        None
+    } else {
+        crate::mtls_anchors::bundle_path(&tls_config)
+    };
     let mut trust_anchor_reload = crate::mtls_anchors::TrustAnchorReload::new(
         SurrealCaCertificateRepository::new(pool.handle_for_repo()),
         // F4(a): never the operator's own file.
-        if operator_owns_bundle {
-            None
-        } else {
-            crate::mtls_anchors::bundle_path(&tls_config)
-        },
+        managed_bundle.clone(),
     )
-    .with_installed(installed_anchors)
+    .with_installed(installed_anchors.clone(), bundle_written)
     .with_skipped(skipped_anchors);
     // H-140: tell the other replicas after a change, and hear of theirs. The
     // message only says "read again"; the task spawned beside the listeners
@@ -3121,7 +3132,14 @@ where
     // Panics on a set-but-unreadable path: T-233 rests on "a typo is a failed
     // boot", because the alternative is a port an operator believes is TLS
     // quietly serving plaintext.
-    let grpc_tls = match crate::tls::grpc_tls_from_env() {
+    let grpc_tls = match crate::tls::grpc_tls_from_env(managed_bundle.as_deref().map(|bundle| {
+        // S4-AB2: the set boot read, not the file it may have failed to write.
+        let start = match &installed_anchors {
+            Some(pem) if !pem.is_empty() => crate::tls::FlaggedStart::Set(pem.clone()),
+            _ => crate::tls::FlaggedStart::File,
+        };
+        (bundle, start)
+    })) {
         Some(config) => {
             // The seam that lets an ACME renewal take effect without a
             // restart. Called on BOTH listeners' paths since R-1 — either can
@@ -3822,8 +3840,11 @@ where
     let http_server = if tls_config.enabled {
         // Also fails fast on `http2=false`, which the actix rustls bind cannot
         // honour (it re-prepends h2 to ALPN) — see `crate::tls`.
-        let rustls_config =
-            crate::tls::build_rustls_server_config_with_origin(&tls_config, client_ca_origin)?;
+        let rustls_config = crate::tls::build_rustls_server_config_with_flagged(
+            &tls_config,
+            client_ca_origin,
+            installed_anchors.as_deref(),
+        )?;
         // The seam that lets an ACME renewal take effect without a restart.
         // Spawned only on the TLS path: with no listener there is no leaf to
         // reload, and a SIGHUP handler that logs "nothing to reload" on a

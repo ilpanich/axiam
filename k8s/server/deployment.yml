@@ -139,6 +139,11 @@ spec:
             # container user through the pod's `fsGroup`.
             - name: audit-dlq
               mountPath: /var/lib/axiam/audit-dlq
+            # The bundle of the CAs flagged as mTLS trust anchors
+            # (AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH in the ConfigMap).
+            # Writable through the pod's `fsGroup`, like the one above.
+            - name: client-ca
+              mountPath: /var/lib/axiam/tls
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532          # distroless/cc-debian12:nonroot UID (D-08)
@@ -214,3 +219,8 @@ spec:
         - name: audit-dlq
           emptyDir:
             sizeLimit: 256Mi
+        # An `emptyDir`, because each pod writes the bundle anew from the
+        # database: it holds public certificates and nothing to keep.
+        - name: client-ca
+          emptyDir:
+            sizeLimit: 16Mi

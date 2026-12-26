@@ -6,6 +6,7 @@
 //! of listeners, built by the production functions, and take turns on it.
 
 mod mtls_common;
+mod mtls_connect;
 mod mtls_fingerprint;
 
 use std::path::{Path, PathBuf};
@@ -23,7 +24,8 @@ use axiam_server::tls::{
     build_rustls_server_config_with_origin,
 };
 use chrono::Utc;
-use mtls_common::{ScratchDir, TestCa, client, connect};
+use mtls_common::{ScratchDir, TestCa, client};
+use mtls_connect::connect;
 use mtls_fingerprint::fingerprint;
 use rcgen::SanType;
 use surrealdb::Surreal;
@@ -223,4 +225,39 @@ async fn only_the_certificate_a_ca_is_recorded_as_is_trusted() {
             .contains(hidden.pem.lines().nth(2).unwrap()),
         "nor written for others to read"
     );
+}
+
+// ---------------------------------------------------------------------------
+// S4-AB2: the listeners first, then the file
+// ---------------------------------------------------------------------------
+
+/// The bundle cannot be written (its directory has become a file, as on a
+/// volume that is gone). The removal reaches the listeners all the same.
+#[tokio::test]
+async fn a_bundle_that_cannot_be_written_does_not_keep_a_removed_ca_trusted() {
+    let on = listeners().await;
+    let cas = Cas::new().await;
+    let (kept, removed) = (TestCa::new("Kept"), TestCa::new("Removed"));
+    cas.flag(&kept).await;
+    let removed_id = cas.flag(&removed).await;
+    cas.reloader(&on.bundle).reload().await.expect("reload");
+    assert_eq!(on.trust(&removed), BOTH);
+
+    // The directory's name is now that of a file.
+    let dir = on.bundle.parent().unwrap();
+    let away = dir.with_extension("away");
+    std::fs::rename(dir, &away).unwrap();
+    std::fs::write(dir, "not a directory").unwrap();
+    cas.set_flag(removed_id, false).await;
+    let changed = cas.reloader(&on.bundle).reload().await;
+    let trusted = (on.trust(&removed), on.trust(&kept));
+    std::fs::remove_file(dir).unwrap();
+    std::fs::rename(&away, dir).unwrap();
+    assert_eq!(trusted, (NEITHER, BOTH), "un-flagged");
+    assert!(changed.is_ok(), "the listeners follow: {changed:?}");
+
+    // Once the volume is back the bundle follows as well.
+    let reload = cas.reloader(&on.bundle);
+    reload.refresh().await.expect("refresh");
+    assert_eq!(std::fs::read_to_string(&on.bundle).unwrap(), kept.pem);
 }

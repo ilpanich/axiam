@@ -1361,6 +1361,13 @@ password reset included. See
   only the certificate AXIAM shows for it. Look for `holds more than one PEM
   block` in the log of the first start; import any other CA you relied on by
   itself, and flag it. See [PKI](../pki/README.md#what-is-trusted-of-a-flagged-ca).
+- **S4-AB2, S4-AB5 — check** if you flagged a CA on a server whose
+  `client-ca-bundle.pem` could not be written, such as one on the Kubernetes
+  manifests, where the default place is a read-only mount. Until now such a server
+  verified no client certificate, and logged that. It now verifies them against the
+  flagged CAs. The manifests and the production compose file set
+  `AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH` to a writable volume; carry the
+  setting and the volume over into your own copies.
 
 ### TLS key exchange
 
@@ -2516,6 +2523,7 @@ restricted to **TLS 1.3 only**:
 | `AXIAM__SERVER__TLS__RELOAD_INTERVAL_SECS` | How often to re-read the pair and pick up a renewal, in seconds (default `3600`, `0` disables). |
 | `AXIAM__SERVER__TLS__CLIENT_AUTH` | Native client-certificate policy: `off` (default), `optional`, `required`. |
 | `AXIAM__SERVER__TLS__CLIENT_CA_PATH` | PEM bundle used to verify client certificates. Required when `CLIENT_AUTH` is not `off`. |
+| `AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH` | Where the server writes the bundle of the CAs flagged as mTLS trust anchors (default `client-ca-bundle.pem` beside `CERT_PATH`). Must be writable; the listeners do not depend on the file. |
 | `AXIAM__SERVER__TLS__TRUST_ANCHOR_RELOAD_INTERVAL_SECS` | How often each replica re-reads from the database which CAs are flagged as mTLS trust anchors, in seconds (default `60`, kept within `5` to `3600`; cannot be turned off). A change made on another replica normally arrives at once over AMQP; this is the bound when that message is lost or there is no broker. See [`docs/pki/README.md`](../pki/README.md#every-replica-follows). |
 
 When `ENABLED` is `true`, both paths are mandatory and must point at readable,
@@ -2691,13 +2699,13 @@ without a restart, on every replica (see
 [`docs/pki/README.md`](../pki/README.md#every-replica-follows)). The gRPC
 listener has its own verifier, because its policy
 can differ from REST's (for example REST `optional` for browsers and gRPC
-`required` for the mesh). On each reload it re-reads its own bundle, so it never
-trusts a set that its next boot would not read. A reload that finds that file
-unreadable or empty logs an error and **keeps the previous anchors**; it never
-falls back to asking for nothing. If the gRPC bundle is a separate file you
-curate yourself, a reload re-reads it and nothing else changes. The gRPC
-listener is reloaded even when the REST half of the same reload is refused; the
-response then reports both failures.
+`required` for the mesh). It takes the flagged CAs from memory, as the REST
+listener does, so it does not depend on whether the file could be written. If the
+gRPC bundle is a separate file you curate yourself, a reload re-reads it and
+nothing else changes; a file that is then unreadable or empty is logged as an
+error and the listener **keeps the previous anchors**. The gRPC listener is
+reloaded even when the REST half of the same reload is refused; the response then
+reports both failures.
 
 ### Client certificates through a proxy
 

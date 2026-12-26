@@ -1365,8 +1365,12 @@ used to take effect only at the next boot.
 What rustls *does* consult per handshake is the **verifier**. AXIAM installs a
 `ReloadableClientCertVerifier` that delegates to a swappable anchor set, so the
 config has something permanent to hold while what it trusts changes underneath
-it. Flagging a CA rebuilds the set from the database, writes the bundle, and
-swaps it in.
+it. Flagging a CA rebuilds the set from the database, swaps it in from memory,
+and then writes the bundle. Startup does the same. The bundle file is for
+whatever else reads it, so a volume that is read-only, full or gone keeps no
+un-flagged CA trusted and does not switch client verification off: the failure is
+logged at `ERROR` and the write is tried again. Until 1.8 the file came first, and
+a listener kept its old set when it could not be written.
 
 The verifier is installed even when `client_auth` is `off`, and starts in
 exactly that posture: it offers no client authentication until anchors exist.
@@ -1385,9 +1389,9 @@ Properties worth knowing:
   listeners forget every session opened before, and offer no new one for 30
   seconds. The next connection of each client is a full handshake. A change that
   only adds a CA ends nothing.
-- **A failed reload changes nothing.** The replacement set is parsed and the
-  verifier fully built before anything is swapped, so a malformed bundle leaves
-  the listener verifying exactly as it was. The flag is still saved, the
+- **A set that cannot be installed changes nothing.** The replacement is parsed
+  and the verifier fully built before anything is swapped, so a malformed bundle
+  of your own leaves the listener verifying exactly as it was. The flag is still saved, the
   response says that it could not be applied (`restart_required: true`), and the
   server tries again by itself.
 - **`restart_required` is usually `false`.** It is `true` when there was no
@@ -1453,10 +1457,9 @@ curl -X PUT \
 #    presenting a certificate it issued are verified by TLS itself, on
 #    connections opened from now on. 1 CA(s) are trusted."}
 
-# 3. Make sure the bundle has somewhere to go — set this BEFORE step 2 if you
-#    can. Skip if CERT_PATH is set; the bundle defaults to that directory.
-#    Without a path there is nothing for the next boot to read, and the
-#    response says restart_required.
+# 3. Give the bundle a place the server can write to. It defaults to the
+#    directory of CERT_PATH, which is often a read-only mount; the Kubernetes
+#    manifests and the production compose file set this already.
 export AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH=/etc/axiam/tls/client-ca-bundle.pem
 
 # 4. No restart. Issue a Device certificate under that CA and hand it to the

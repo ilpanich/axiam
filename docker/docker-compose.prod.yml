@@ -297,6 +297,10 @@ services:
       # serve both the edge proxy (which presents none) and IoT devices reaching
       # the backend directly (which do). Leave `off` if you enrol no devices.
       AXIAM__SERVER__TLS__CLIENT_AUTH: "${AXIAM_TLS_CLIENT_AUTH:-off}"
+      # Where the bundle of the CAs flagged as mTLS trust anchors is written. The
+      # default, beside CERT_PATH, is on the read-only mount below. This is the
+      # `tmpfs` below: the server writes the file anew from the database.
+      AXIAM__SERVER__TLS__CLIENT_CA_BUNDLE_PATH: "/var/lib/axiam/tls/client-ca-bundle.pem"
       # P23W5-A7: the audit dead-letter file. An audit row the datastore refuses
       # — a request's, the GDPR export/erasure request records, the erasure sweep's
       # and a tenant deletion's — is appended here as one JSON line, instead of
@@ -328,6 +332,10 @@ services:
       - ./.secrets/vault-tls:/etc/axiam/vault-tls:ro
       # P23W5-A7: the audit dead-letter file's volume (see the variable above).
       - gdpr-audit-dlq:/var/lib/axiam/audit-dlq
+    tmpfs:
+      # Public certificates only (see CLIENT_CA_BUNDLE_PATH above). Owned by the
+      # non-root user of the distroless image.
+      - /var/lib/axiam/tls:uid=65532,gid=65532,mode=0750,size=16m
     depends_on:
       # Hands the volume to the non-root user the distroless image runs as.
       gdpr-audit-dlq-init:

@@ -7,6 +7,7 @@
 //! because the REST verifier is a process-global set once.
 
 mod mtls_common;
+mod mtls_connect;
 
 use std::sync::Arc;
 
@@ -15,7 +16,8 @@ use axiam_server::tls::{
     ClientCaOrigin, GrpcClientAuth, build_grpc_rustls_server_config_with_client_auth,
     build_rustls_server_config_with_origin, reload_trust_anchors,
 };
-use mtls_common::{ScratchDir, TestCa, client, connect};
+use mtls_common::{ScratchDir, TestCa, client};
+use mtls_connect::connect;
 use rcgen::SanType;
 use rustls::HandshakeKind;
 

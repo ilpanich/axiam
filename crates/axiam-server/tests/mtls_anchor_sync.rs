@@ -10,6 +10,7 @@
 //! verifier is a process-global set once.
 
 mod mtls_common;
+mod mtls_connect;
 mod mtls_fingerprint;
 
 use std::path::Path;
@@ -27,15 +28,16 @@ use axiam_core::models::certificate::{KeyAlgorithm, StoreCaCertificate};
 use axiam_core::repository::CaCertificateRepository as _;
 use axiam_db::SurrealCaCertificateRepository;
 use axiam_server::mtls_anchors::{
-    AnchorSet, TrustAnchorAnnouncer, TrustAnchorReload, apply, installed_by, plan,
-    spawn_trust_anchor_sync,
+    AnchorSet, TrustAnchorAnnouncer, TrustAnchorReload, apply, plan, spawn_trust_anchor_sync,
+    write_bundle,
 };
 use axiam_server::tls::{
     ClientCaOrigin, GrpcClientAuth, build_grpc_rustls_server_config_with_client_auth,
     build_rustls_server_config_with_origin,
 };
 use chrono::Utc;
-use mtls_common::{ScratchDir, TestCa, client, connect};
+use mtls_common::{ScratchDir, TestCa, client};
+use mtls_connect::connect;
 use mtls_fingerprint::fingerprint;
 use rcgen::SanType;
 use surrealdb::Surreal;
@@ -131,7 +133,8 @@ async fn a_change_made_on_another_replica_reaches_both_listeners() {
     };
     let anchors = AnchorSet::of(elsewhere.read_mtls_trust_anchors().await.unwrap());
     let boot_plan = plan(&tls, &anchors);
-    let bundle = apply(&mut tls, &boot_plan).unwrap().expect("bundle");
+    let bundle = apply(&mut tls, &boot_plan).expect("bundle");
+    write_bundle(&bundle, &anchors.pem).unwrap();
     let rest = Arc::new(
         build_rustls_server_config_with_origin(&tls, ClientCaOrigin::FlaggedCaBundle).unwrap(),
     );
@@ -148,7 +151,7 @@ async fn a_change_made_on_another_replica_reaches_both_listeners() {
             SurrealCaCertificateRepository::new(db.clone()),
             Some(bundle.clone()),
         )
-        .with_installed(installed_by(&anchors, true)),
+        .with_installed(Some(anchors.pem.clone()), true),
     );
 
     // A fresh client each time: these are about new handshakes.
@@ -321,8 +324,8 @@ impl TrustAnchorAnnouncer for CountingAnnouncer {
     }
 }
 
-/// The replica that serves the change tells the others, also when its own
-/// reload fails, and a broker that refuses does not fail the change. Following
+/// The replica that serves the change tells the others, also when it cannot
+/// write its own bundle, and a broker that refuses does not fail the change. Following
 /// somebody else's change tells nobody, or two replicas would answer each
 /// other for ever.
 #[tokio::test]
@@ -348,9 +351,11 @@ async fn only_a_change_made_here_is_announced() {
     here.reload().await.expect("the change does not fail");
     within(SOON, "announced", || sent.load(Ordering::SeqCst) == 1).await;
 
-    // The bundle cannot be written below a file.
+    // The bundle cannot be written below a file. That does not fail the change
+    // either (S4-AB2), and a refresh reports it until it is written.
     let blocked = reloader(dir.write("a-file", "x").join("bundle.pem"));
-    assert!(blocked.reload().await.is_err());
+    blocked.reload().await.expect("the change does not fail");
+    assert!(blocked.refresh().await.is_err());
     within(SOON, "announced all the same", || {
         sent.load(Ordering::SeqCst) == 2
     })

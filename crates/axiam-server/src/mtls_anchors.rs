@@ -36,8 +36,10 @@
 //! permanent to hold while what it trusts changes underneath;
 //! [`crate::tls::ReloadableClientCertVerifier`] is that, and
 //! [`TrustAnchorReload`] here is what drives it from the handler that flags a
-//! CA. The bundle on disk is still written and still read at every boot, so a
-//! restart reaches the same state by the same path.
+//! CA. Boot and every reload install the set they read from the database, from
+//! memory, and then write the bundle, for whatever else reads that file. A
+//! volume that is read-only, full or gone therefore keeps no removed CA trusted
+//! (S4-AB2).
 //!
 //! A REST listener built from a `client_ca_path` the operator curated is the
 //! exception: a reload re-reads that file rather than installing the flagged
@@ -49,8 +51,8 @@
 //!
 //! The gRPC listener, when `AXIAM__GRPC_TLS_CLIENT_AUTH` verifies clients,
 //! holds a verifier of its own on the same mechanism and is reloaded by the
-//! same call: it re-reads `AXIAM__GRPC_TLS_CLIENT_CA_PATH`, so pointing that at
-//! this bundle gives both listeners one anchor set (S-8).
+//! same call. Where `AXIAM__GRPC_TLS_CLIENT_CA_PATH` names this bundle it takes
+//! the same set (S-8); a bundle of its own is read again.
 //!
 //! # Every replica follows (H-140)
 //!
@@ -266,29 +268,22 @@ pub fn plan(tls: &TlsConfig, anchors: &AnchorSet) -> AnchorPlan {
     }
 }
 
-/// Apply a [`AnchorPlan::Write`] to `tls`, writing the bundle to disk.
+/// Apply an [`AnchorPlan::Write`] to `tls`: point the listener at the bundle.
 ///
-/// Returns the path written on success.
-///
-/// # Errors
-///
-/// Any I/O failure creating the directory or writing the file.
-pub fn apply(tls: &mut TlsConfig, plan: &AnchorPlan) -> std::io::Result<Option<PathBuf>> {
+/// Returns where the bundle goes; [`write_bundle`] puts it there. The listener
+/// is built from the set itself
+/// ([`crate::tls::build_rustls_server_config_with_flagged`]), so it verifies
+/// clients also when the write fails (S4-AB2).
+pub fn apply(tls: &mut TlsConfig, plan: &AnchorPlan) -> Option<PathBuf> {
     let AnchorPlan::Write {
         path,
-        pem,
         set_client_auth,
         set_client_ca_path,
         ..
     } = plan
     else {
-        return Ok(None);
+        return None;
     };
-
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    write_bundle(path, pem)?;
 
     if *set_client_auth {
         // `Optional`, never `Required`. A server that suddenly refuses every
@@ -303,17 +298,36 @@ pub fn apply(tls: &mut TlsConfig, plan: &AnchorPlan) -> std::io::Result<Option<P
     if *set_client_ca_path {
         tls.client_ca_path = Some(path.clone());
     }
-    Ok(Some(path.clone()))
+    Some(path.clone())
 }
 
-/// Write `pem` to `path`, replacing whatever was there.
+/// Write `pem` to `path`, creating its directory and replacing the file in one
+/// step, so that no reader sees half of it. Blocks.
 ///
-/// The bundle is rebuilt from the database on every boot, so a partial write
-/// from a previous crash is not something to preserve. It is also not secret —
-/// these are the certificates the server hands to every client — so no special
-/// permissions are set beyond the process umask.
-fn write_bundle(path: &Path, pem: &str) -> std::io::Result<()> {
-    std::fs::write(path, pem)
+/// The file is not secret (these are the certificates the server names to every
+/// client), so it gets the process umask, or the mode of the file it replaces.
+/// Where a new file cannot be put beside it (a directory that is read-only, a
+/// file mounted by itself) it is written in place.
+///
+/// # Errors
+///
+/// Any I/O failure of both ways.
+pub fn write_bundle(path: &Path, pem: &str) -> std::io::Result<()> {
+    // A symlink stays one: what it names is replaced.
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let dir = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let next = dir.join(format!(".client-ca-{}.tmp", uuid::Uuid::new_v4()));
+    let replaced = std::fs::write(&next, pem)
+        .and_then(|()| match std::fs::metadata(&path) {
+            Ok(old) => std::fs::set_permissions(&next, old.permissions()),
+            Err(_) => Ok(()),
+        })
+        .and_then(|()| std::fs::rename(&next, &path));
+    replaced.or_else(|_| {
+        let _ = std::fs::remove_file(&next);
+        std::fs::write(&path, pem)
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -327,6 +341,10 @@ const READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// The least time between two reads the sync task makes, however many
 /// broadcasts arrive.
 const MIN_SYNC_GAP: Duration = Duration::from_secs(1);
+
+/// How long a reload waits for a volume. What the listeners hold in memory has
+/// changed by then (S4-AB2).
+const FILE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How soon the sync task tries again after a failure. Doubled on each further
 /// failure, up to the configured interval.
@@ -355,6 +373,49 @@ impl TrustAnchorAnnouncer for axiam_amqp::TrustAnchorReloadPublisher {
     }
 }
 
+/// How far this process has followed the database.
+#[derive(Debug, Default)]
+struct InStep {
+    /// The set the listeners that follow the flagged CAs hold. `None` when that
+    /// is not known.
+    installed: Option<String>,
+    /// Whether everything else that belongs to `installed` is done: every
+    /// listener took it, the operator's bundles were read again and the bundle
+    /// was written. Tried again until it is.
+    complete: bool,
+    /// The last file operation, which may still wait for its volume. No other
+    /// is started before it ends: threads would pile up, and a write that
+    /// comes round late would undo a newer one.
+    disk: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl InStep {
+    /// Run `work`, which touches files, for [`FILE_TIMEOUT`] at most.
+    async fn on_disk<T: Send + 'static>(
+        &mut self,
+        what: &str,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> AxiamResult<T> {
+        if self.disk.as_ref().is_some_and(|last| !last.is_finished()) {
+            return Err(AxiamError::Internal(format!(
+                "{what} was not tried: an earlier file operation has not ended"
+            )));
+        }
+        let (done, result) = tokio::sync::oneshot::channel();
+        self.disk = Some(tokio::task::spawn_blocking(move || {
+            let _ = done.send(work());
+        }));
+        match tokio::time::timeout(FILE_TIMEOUT, result).await {
+            Ok(Ok(result)) => Ok(result),
+            Ok(Err(_)) => Err(AxiamError::Internal(format!("{what} panicked"))),
+            Err(_) => Err(AxiamError::Internal(format!(
+                "{what} did not end within {} s",
+                FILE_TIMEOUT.as_secs()
+            ))),
+        }
+    }
+}
+
 /// Rebuilds the trust anchor bundle from the database and installs it on the
 /// running listener.
 ///
@@ -370,12 +431,11 @@ pub struct TrustAnchorReload<C: surrealdb::Connection> {
     /// ([`operator_owns_bundle_path`]), which is never written: nothing on
     /// disk changes, and the REST listener re-reads the operator's file.
     bundle_path: Option<PathBuf>,
-    /// The set this process last installed; `None` after an attempt that did
-    /// not reach every listener, so that the next one is made in full.
+    /// How far this process has followed the database.
     ///
     /// Held from the read to the install. Without it two reloads could
     /// overlap, and the one that read before an un-flag install after it.
-    installed: Mutex<Option<String>>,
+    state: Mutex<InStep>,
     /// The flagged CAs the last read could not use, so that they are logged
     /// when they change and not on every read.
     skipped: std::sync::Mutex<Vec<SkippedCa>>,
@@ -393,21 +453,31 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
         Self {
             ca_repo,
             bundle_path,
-            installed: Mutex::new(Some(String::new())),
+            state: Mutex::new(InStep {
+                installed: Some(String::new()),
+                complete: true,
+                disk: None,
+            }),
             skipped: std::sync::Mutex::new(Vec::new()),
             announcer: None,
             wake: Arc::new(Notify::new()),
         }
     }
 
-    /// The flagged CAs boot installed ([`installed_by`]).
+    /// The flagged CAs boot installed, and whether it also wrote the bundle.
+    /// `None` when boot could not read them: the first read installs what it
+    /// finds.
     ///
     /// What a refresh finds is compared with this. In particular a deployment
     /// that never flagged a CA has nothing installed and nothing in the
     /// database, so its files are never touched: a bundle an operator wrote for
     /// the gRPC listener at the default path is not emptied.
-    pub fn with_installed(mut self, pem: String) -> Self {
-        self.installed = Mutex::new(Some(pem));
+    pub fn with_installed(mut self, pem: Option<String>, written: bool) -> Self {
+        self.state = Mutex::new(InStep {
+            complete: written && pem.is_some(),
+            installed: pem,
+            disk: None,
+        });
         self
     }
 
@@ -449,11 +519,23 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
     /// The database could not be read, or the set could not be installed. The
     /// listeners keep what they have, and the next call tries again.
     pub async fn refresh(&self) -> AxiamResult<()> {
-        self.bring_in_step(true).await.map(|_| ())
+        self.bring_in_step(true).await?;
+        Ok(())
     }
 
-    async fn bring_in_step(&self, only_if_changed: bool) -> AxiamResult<Option<usize>> {
-        let mut installed = self.installed.lock().await;
+    /// `None` when `only_if_changed` and there was nothing to do.
+    ///
+    /// # Errors
+    ///
+    /// The database could not be read, and nothing was changed; or, with
+    /// `only_if_changed`, something is left to try again. Without it, what
+    /// became of each listener is the answer, and the sync task is woken for
+    /// the rest.
+    async fn bring_in_step(
+        &self,
+        only_if_changed: bool,
+    ) -> AxiamResult<Option<crate::tls::ListenersReloaded>> {
+        let mut state = self.state.lock().await;
 
         // Re-read rather than accept a delta from the caller. The listener's
         // trust store is a whole set, the database is what a restart would
@@ -469,60 +551,87 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
             })??;
         let set = AnchorSet::of(rows);
         self.note_skipped(&set);
-        let pem = set.pem;
-        if only_if_changed && installed.as_deref() == Some(pem.as_str()) {
+        let changed = state.installed.as_deref() != Some(set.pem.as_str());
+        if only_if_changed && !changed && state.complete {
             return Ok(None);
         }
-        // Unknown until the whole of what follows has succeeded, also when
-        // this future is dropped half way.
-        *installed = None;
 
-        // Write the bundle first. If the process dies between the write and
-        // the swap, the next boot reads the file and reaches the same state;
-        // the other order would leave a listener trusting a set that no
-        // restart could reproduce.
-        if let Some(path) = self.bundle_path.as_ref() {
-            if let Some(dir) = path.parent() {
-                tokio::fs::create_dir_all(dir).await.map_err(|e| {
-                    AxiamError::Internal(format!(
-                        "failed to create the trust anchor bundle directory {}: {e}",
-                        dir.display()
-                    ))
-                })?;
+        // The listeners first, from memory: a CA that was removed is out before
+        // anything waits for a volume (S4-AB2). A process that dies before the
+        // bundle is written is not behind it either, since boot builds the
+        // listeners from the database too.
+        let managed = self.bundle_path.as_deref();
+        // Also when this future is dropped half way.
+        state.complete = false;
+        let mut reloaded = crate::tls::install_flagged(&set.pem, managed);
+        state.installed = Some(set.pem.clone());
+
+        let mut left_over = Vec::new();
+        let listeners = crate::tls::operator_listeners(managed);
+        if !listeners.is_empty() {
+            let read = state
+                .on_disk("reading the operator's client-CA bundles", move || {
+                    listeners
+                        .into_iter()
+                        .map(|listener| {
+                            let anchors = listener.read();
+                            (listener, anchors)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            match read {
+                Ok(read) => {
+                    for (listener, anchors) in read {
+                        reloaded.add_operator(&listener, anchors);
+                    }
+                }
+                Err(error) => {
+                    let why = error.to_string();
+                    for listener in crate::tls::operator_listeners(managed) {
+                        reloaded.add_operator(&listener, Err(std::io::Error::other(why.clone())));
+                    }
+                }
             }
-            tokio::fs::write(path, &pem).await.map_err(|e| {
-                AxiamError::Internal(format!(
-                    "failed to write the trust anchor bundle {}: {e}",
-                    path.display()
-                ))
-            })?;
+        }
+        if !reloaded.complete() {
+            left_over.push("a listener kept its previous trust anchors".to_string());
         }
 
-        let reloaded =
-            crate::tls::reload_listeners(&pem, self.bundle_path.as_deref()).map_err(|e| {
-                AxiamError::Internal(format!(
-                    "failed to install the trust anchor bundle on the listener: {e}"
-                ))
-            })?;
-        if reloaded.grpc_failed {
-            // Logged by the listener's own reload. `installed` stays unknown,
-            // so it is tried again; the caller of a refresh hears of it.
-            if only_if_changed {
-                return Err(AxiamError::Internal(
-                    "the gRPC listener kept its previous trust anchors".to_string(),
-                ));
+        if let Some(path) = self.bundle_path.clone() {
+            let shown = path.display().to_string();
+            let written = state
+                .on_disk("writing the trust anchor bundle", move || {
+                    write_bundle(&path, &set.pem)
+                })
+                .await
+                .and_then(|written| written.map_err(|e| AxiamError::Internal(e.to_string())));
+            if let Err(error) = written {
+                tracing::error!(
+                    bundle = %shown,
+                    %error,
+                    "the trust anchor bundle could not be written; the listeners do not depend \
+                     on it, and it is tried again"
+                );
+                left_over.push(format!("the bundle {shown} was not written: {error}"));
             }
-            self.wake.notify_one();
-            return Ok(reloaded.applied);
         }
-        *installed = Some(pem);
+
+        state.complete = left_over.is_empty();
         if only_if_changed {
-            tracing::info!(
-                trusted_cas = set.count,
-                "the flagged mTLS trust anchors changed in the database; listeners reloaded"
-            );
+            if changed {
+                tracing::info!(
+                    trusted_cas = set.count,
+                    "the flagged mTLS trust anchors changed in the database; listeners reloaded"
+                );
+            }
+            if !left_over.is_empty() {
+                return Err(AxiamError::Internal(left_over.join("; ")));
+            }
+        } else if !left_over.is_empty() {
+            self.wake.notify_one();
         }
-        Ok(reloaded.applied)
+        Ok(Some(reloaded))
     }
 }
 
@@ -531,7 +640,13 @@ impl<C: surrealdb::Connection> axiam_api_rest::TrustAnchorReloader for TrustAnch
         &'a self,
     ) -> Pin<Box<dyn Future<Output = AxiamResult<Option<usize>>> + Send + 'a>> {
         Box::pin(async move {
-            let outcome = self.bring_in_step(false).await;
+            let outcome = self.bring_in_step(false).await.and_then(|reloaded| {
+                reloaded.unwrap_or_default().applied().map_err(|e| {
+                    AxiamError::Internal(format!(
+                        "failed to install the trust anchors on the listener: {e}"
+                    ))
+                })
+            });
             if outcome.is_err() {
                 // The row is written; do not leave this replica behind it
                 // until somebody changes a flag again.
@@ -557,18 +672,6 @@ impl<C: surrealdb::Connection> axiam_api_rest::TrustAnchorReloader for TrustAnch
 
     fn reads_operator_bundle(&self) -> bool {
         crate::tls::rest_listener_reads_operator_bundle()
-    }
-}
-
-/// What boot installed from `anchors`, for [`TrustAnchorReload::with_installed`].
-///
-/// `written` tells whether [`apply`] wrote the bundle. If it did not, no
-/// flagged CA reached a listener, and the first refresh installs what it finds.
-pub fn installed_by(anchors: &AnchorSet, written: bool) -> String {
-    if written {
-        anchors.pem.clone()
-    } else {
-        String::new()
     }
 }
 
@@ -602,8 +705,7 @@ pub fn spawn_trust_anchor_sync<C: surrealdb::Connection>(
                     tracing::error!(
                         %error,
                         retry_in_secs = wait.as_secs(),
-                        "the mTLS trust anchors could not be brought in step with the database; \
-                         the listeners keep the set they have"
+                        "the mTLS trust anchors are not wholly in step with the database"
                     );
                 }
             }
@@ -816,20 +918,56 @@ mod tests {
     }
 
     #[test]
-    fn apply_writes_the_bundle_and_points_the_listener_at_it() {
-        let dir = std::env::temp_dir().join(format!("axiam-mtls-{}", Uuid::new_v4()));
-        let mut tls = tls_with_cert(&dir);
-        let set = one();
-        let p = plan(&tls, &set);
-        let written = apply(&mut tls, &p).expect("write must succeed");
-
-        let path = written.expect("a write plan returns its path");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), set.pem);
+    fn apply_points_the_listener_at_the_bundle() {
+        let mut tls = tls_with_cert(Path::new("/etc/axiam/tls"));
+        let p = plan(&tls, &one());
+        let path = apply(&mut tls, &p).expect("a write plan returns its path");
         // Optional, not Required — see `apply`.
         assert_eq!(tls.client_auth, ClientAuth::Optional);
         assert_eq!(tls.client_ca_path, Some(path));
+    }
 
+    /// The directory is made, a file is replaced as a whole and keeps its mode,
+    /// a symlink stays one, and nothing is left beside it.
+    #[cfg(unix)]
+    #[test]
+    fn the_bundle_is_replaced_in_one_step() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("axiam-mtls-{}", Uuid::new_v4()));
+        let path = dir.join("nested/bundle.pem");
+        write_bundle(&path, "first").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let link = dir.join("link.pem");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        write_bundle(&link, "second").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "second");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(
+            std::fs::read_dir(dir.join("nested")).unwrap().count(),
+            1,
+            "no temporary file is left"
+        );
+        assert!(write_bundle(&path.join("below-a-file"), "x").is_err());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A volume that does not answer: the step goes on without it, and no
+    /// second operation starts before the first one ends.
+    #[tokio::test]
+    async fn a_file_operation_that_hangs_is_not_waited_for_or_repeated() {
+        let mut state = InStep::default();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let hung = state.on_disk("the first", move || held.recv().ok()).await;
+        assert!(hung.unwrap_err().to_string().contains("did not end"));
+        let second = state.on_disk("the second", || ()).await;
+        assert!(second.unwrap_err().to_string().contains("was not tried"));
+        release.send(()).unwrap();
+        state.disk.as_mut().unwrap().await.unwrap();
+        state.on_disk("the third", || ()).await.expect("free again");
     }
 
     /// Wave-5 review F4(a): an operator whose `client_ca_path` names the very
@@ -846,7 +984,7 @@ mod tests {
         tls.client_ca_path = Some(operator_file.clone());
 
         let p = plan(&tls, &one());
-        let written = apply(&mut tls, &p).expect("apply must not fail");
+        let written = apply(&mut tls, &p);
 
         assert_eq!(written, None, "nothing is written: {p:?}");
         assert_eq!(
@@ -863,8 +1001,8 @@ mod tests {
     #[test]
     fn apply_is_a_no_op_for_a_plan_that_is_not_a_write() {
         let mut tls = TlsConfig::default();
-        assert_eq!(apply(&mut tls, &AnchorPlan::NoAnchors).unwrap(), None);
-        assert_eq!(apply(&mut tls, &AnchorPlan::NoBundlePath).unwrap(), None);
+        assert_eq!(apply(&mut tls, &AnchorPlan::NoAnchors), None);
+        assert_eq!(apply(&mut tls, &AnchorPlan::NoBundlePath), None);
         assert_eq!(tls.client_auth, ClientAuth::Off);
         assert!(tls.client_ca_path.is_none());
     }

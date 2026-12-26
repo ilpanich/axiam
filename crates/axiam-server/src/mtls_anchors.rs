@@ -527,7 +527,12 @@ impl InStep {
         self.disk = Some(tokio::task::spawn_blocking(move || {
             let _ = done.send(work());
         }));
-        match tokio::time::timeout(FILE_TIMEOUT, result).await {
+        let result = tokio::time::timeout(FILE_TIMEOUT, result).await;
+        if result.is_ok() {
+            // It has ended, though its task may not say so yet.
+            self.disk = None;
+        }
+        match result {
             Ok(Ok(result)) => Ok(result),
             Ok(Err(_)) => Err(AxiamError::Internal(format!("{what} panicked"))),
             Err(_) => Err(AxiamError::Internal(format!(
@@ -1131,6 +1136,16 @@ mod tests {
         );
         assert!(write_bundle(&path.join("below-a-file"), "x").is_err());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// An operation that has ended is no obstacle to the next one, also when
+    /// that follows at once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn file_operations_follow_each_other() {
+        let mut state = InStep::default();
+        for n in 0..2000 {
+            assert_eq!(state.on_disk("counting", move || n).await.unwrap(), n);
+        }
     }
 
     /// A volume that does not answer: the step goes on without it, and no

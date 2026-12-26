@@ -892,9 +892,14 @@ async fn a_reloaded_anchor_is_honoured_on_the_grpc_listener() {
         SurrealCaCertificateRepository::new(db.clone()),
         Some(dir.0.join("client-ca-bundle.pem")),
     );
+    // The answer may be about another test's listener, so look at the file.
+    reloader.reload().await;
+    let written = std::fs::read_to_string(dir.0.join("client-ca-bundle.pem"));
     assert!(
-        reloader.reload().await.complete(),
-        "the boot bundle is written"
+        written
+            .expect("the boot bundle is written")
+            .contains("BEGIN"),
+        "with CA A in it"
     );
 
     let config = server_config(&pki, &dir, |_| {

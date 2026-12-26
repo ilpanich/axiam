@@ -76,6 +76,7 @@ use tracing_actix_web::TracingLogger;
 use crate::cleanup;
 use crate::fatal_stop::{FatalStop, spawn_fatal_stop};
 use crate::messaging::{MailTransportPublisher, OutboundTransport};
+use crate::mtls_anchors::BundleOwner;
 use crate::profile::{self, LeaseTiming, OnLeaseLost};
 
 /// Returns the default cleanup interval in seconds (5 minutes).
@@ -2127,6 +2128,40 @@ where
     } else {
         crate::mtls_anchors::bundle_path(&tls_config)
     };
+    // With nothing flagged, whose the file is decides what a gRPC listener on it
+    // starts with. Asked here, once, so that the reloader below knows what is
+    // left to do about it.
+    let mut bundle_owner = None;
+    if let Some(bundle) = managed_bundle.as_deref()
+        && installed_anchors.as_ref().is_some_and(String::is_empty)
+        && crate::tls::grpc_listener_reads(bundle)
+    {
+        let owner = BundleOwner::of(std::fs::read_to_string(bundle), &anchor_repo).await;
+        let bundle = bundle.display();
+        match &owner {
+            BundleOwner::Axiam { lists_cas: false } => {}
+            BundleOwner::Axiam { lists_cas: true } => tracing::warn!(
+                %bundle,
+                "no CA is flagged as an mTLS trust anchor, but the bundle AXIAM wrote still \
+                 lists some; they are NOT trusted, and the file is replaced"
+            ),
+            BundleOwner::Operator => tracing::warn!(
+                %bundle,
+                "no CA is flagged as an mTLS trust anchor; the gRPC listener trusts the CAs in \
+                 this file, which AXIAM did not write as far as it can tell. Flagging a CA \
+                 replaces the file. To keep it, name another file in \
+                 AXIAM__GRPC_TLS_CLIENT_CA_PATH; to have the listener follow the flagged CAs, \
+                 delete it"
+            ),
+            BundleOwner::Unknown(error) => tracing::error!(
+                %bundle,
+                %error,
+                "no CA is flagged as an mTLS trust anchor, and whether AXIAM wrote this file \
+                 could not be told; the gRPC listener does not trust the CAs in it until it can"
+            ),
+        }
+        bundle_owner = Some(owner);
+    }
     let mut trust_anchor_reload = crate::mtls_anchors::TrustAnchorReload::new(
         SurrealCaCertificateRepository::new(pool.handle_for_repo()),
         // F4(a): never the operator's own file.
@@ -2134,6 +2169,9 @@ where
     )
     .with_installed(installed_anchors.clone(), bundle_written)
     .with_skipped(skipped_anchors);
+    if let Some(owner) = &bundle_owner {
+        trust_anchor_reload = trust_anchor_reload.with_bundle_owner(owner);
+    }
     // H-140: tell the other replicas after a change, and hear of theirs. The
     // message only says "read again"; the task spawned beside the listeners
     // below does the reading, and also does it on an interval, so a lost
@@ -3070,42 +3108,12 @@ where
                 // S4-AB2: the set boot read, not the file it may have failed to
                 // write.
                 Some(pem) if !pem.is_empty() => crate::tls::FlaggedStart::Set(pem.clone()),
-                // H-140, S4-AB4: nothing is flagged, so a bundle of AXIAM's is
-                // out of date if it lists a CA. Only an operator's own counts.
-                Some(_) => {
-                    let owner = crate::mtls_anchors::BundleOwner::of(
-                        std::fs::read_to_string(bundle),
-                        &SurrealCaCertificateRepository::new(pool.handle_for_repo()),
-                    )
-                    .await;
-                    match owner {
-                        crate::mtls_anchors::BundleOwner::Axiam { lists_cas } => {
-                            if lists_cas {
-                                tracing::warn!(
-                                    bundle = %bundle.display(),
-                                    "no CA is flagged as an mTLS trust anchor, but the bundle \
-                                     AXIAM wrote still lists some; they are NOT trusted"
-                                );
-                            }
-                            crate::tls::FlaggedStart::Set(String::new())
-                        }
-                        crate::mtls_anchors::BundleOwner::Operator => {
-                            tracing::warn!(
-                                bundle = %bundle.display(),
-                                "no CA is flagged as an mTLS trust anchor; the gRPC listener \
-                                 trusts the CAs in this file, which AXIAM did not write as far \
-                                 as it can tell. Flagging a CA replaces the file. To keep it, \
-                                 name another file in AXIAM__GRPC_TLS_CLIENT_CA_PATH; to have \
-                                 the listener follow the flagged CAs, delete it"
-                            );
-                            crate::tls::FlaggedStart::File
-                        }
-                        crate::mtls_anchors::BundleOwner::Unknown(error) => {
-                            tracing::error!(%error, "could not tell whose the bundle is");
-                            crate::tls::FlaggedStart::FileOrEmpty
-                        }
-                    }
+                // H-140, S4-AB4: nothing is flagged, so a bundle that lists a
+                // CA counts only if it is an operator's own.
+                Some(_) if bundle_owner == Some(BundleOwner::Operator) => {
+                    crate::tls::FlaggedStart::File
                 }
+                Some(_) => crate::tls::FlaggedStart::Set(String::new()),
                 None => crate::tls::FlaggedStart::FileOrEmpty,
             };
             Some((bundle, start))

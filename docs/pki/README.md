@@ -1350,21 +1350,30 @@ is trusted without a restart.
 writes with a comment line, `# Written by AXIAM from the CAs flagged as mTLS trust
 anchors.` Such a file is out of date and is not trusted. A file without that line,
 as 1.7 wrote it, counts as AXIAM's too when every certificate in it belongs to a CA
-that AXIAM has on record, flagged or not. Any other file is taken to be one you wrote
+that AXIAM has on record, flagged or not. When a gRPC listener is configured on
+such a file, the server replaces it, seconds after the start, by one that lists
+nothing. Any other file is taken to be one you wrote
 by hand at that path: the gRPC listener trusts it, the server does not write to it,
 and a warning at start names it. Two limits follow:
 
 - If you copied the certificate of a CA that AXIAM holds into that file yourself
   and never flagged the CA, it is no longer trusted there. Flag it, or put your
   bundle at a path of its own.
-- A file left by 1.7 with the CA of an organization that has since been deleted
-  looks like one of yours, so that CA stays trusted. Look for the warning and
-  delete the file.
+- A file left by 1.7 with the CA of an organization that was deleted before the
+  first start of 1.8 looks like one of yours, so that CA stays trusted. Look for the
+  warning and delete the file. The same holds when 1.8 recognised the file but could
+  not write to it, and the organization was deleted before a later start.
 
-**If the database cannot be read at start**, a gRPC listener on that bundle starts
+If the database fails just when the server asks whose the file is, the gRPC listener
+does not trust it: at start it trusts nothing, later it keeps the set it has. The
+question is asked again after 5 seconds, then at growing intervals, so a file of
+yours is trusted as soon as the answer is known.
+
+**If the flagged CAs cannot be read at start**, a gRPC listener on that bundle starts
 with what the file lists, or with nothing if it cannot be used. The first read that
-works, tried again within seconds, brings it in step: the flagged CAs, or, when none
-is flagged, the table above.
+works brings it in step: the flagged CAs, or, when none is flagged, the table above.
+It is tried 5 seconds after the start, then at growing intervals up to the configured
+one, with or without a broker.
 
 ### What is trusted of a flagged CA
 

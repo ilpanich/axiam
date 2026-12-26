@@ -499,8 +499,10 @@ struct InStep {
     /// listener took it, the operator's bundles were read again and the bundle
     /// was written. Tried again until it is.
     complete: bool,
-    /// A set that was not empty has been installed, so the bundle is AXIAM's
-    /// whoever wrote it before.
+    /// The bundle is AXIAM's, whatever the database says later: a set that was
+    /// not empty has been installed, or the file listed CAs and was AXIAM's.
+    /// The second is known by the CAs on record, which can be deleted before
+    /// the file is replaced.
     owns_bundle: bool,
     /// When the coming expiry of the last usable CA was last logged, and which
     /// CA that was.
@@ -605,6 +607,24 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
             installed: pem,
             ..InStep::default()
         });
+        self
+    }
+
+    /// Whose boot found the bundle to be, asked with nothing flagged. Called
+    /// after [`Self::with_installed`].
+    ///
+    /// Unless that is settled, and the file lists no CA against the database,
+    /// the first refresh asks again and replaces the file if it is AXIAM's.
+    pub fn with_bundle_owner(mut self, owner: &BundleOwner) -> Self {
+        let state = self.state.get_mut();
+        match owner {
+            BundleOwner::Axiam { lists_cas: true } => {
+                state.owns_bundle = true;
+                state.complete = false;
+            }
+            BundleOwner::Unknown(_) => state.complete = false,
+            BundleOwner::Axiam { lists_cas: false } | BundleOwner::Operator => {}
+        }
         self
     }
 
@@ -713,6 +733,7 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
         // listeners from the database too.
         let mut left_over = Vec::new();
         let mut managed = self.bundle_path.as_deref();
+        let mut owner_unknown = None;
         if set.count > 0 {
             state.owns_bundle = true;
         } else if let Some(path) = managed
@@ -734,14 +755,13 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
                 Err(error) => BundleOwner::Unknown(error.to_string()),
             };
             match owner {
-                BundleOwner::Axiam { .. } => {}
+                BundleOwner::Axiam { lists_cas } => state.owns_bundle = lists_cas,
                 BundleOwner::Operator => managed = None,
                 BundleOwner::Unknown(error) => {
                     managed = None;
-                    left_over.push(format!(
-                        "whose the bundle {} is could not be told: {error}",
-                        path.display()
-                    ));
+                    let why = format!("whose the bundle is could not be told: {error}");
+                    left_over.push(why.clone());
+                    owner_unknown = Some(why);
                 }
             }
         }
@@ -750,7 +770,14 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
         let mut reloaded = crate::tls::install_flagged(&set.pem, managed);
         state.installed = Some(set.pem.clone());
 
-        let listeners = crate::tls::operator_listeners(managed);
+        // A listener on a bundle nobody can say whose it is keeps what it has.
+        // The file may list a CA that was removed.
+        let mut not_operators = managed;
+        if let Some(why) = &owner_unknown {
+            not_operators = self.bundle_path.as_deref();
+            reloaded.keep_followers(not_operators, why);
+        }
+        let listeners = crate::tls::operator_listeners(not_operators);
         if !listeners.is_empty() {
             let read = state
                 .on_disk("reading the operator's client-CA bundles", move || {
@@ -771,7 +798,7 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
                 }
                 Err(error) => {
                     let why = error.to_string();
-                    for listener in crate::tls::operator_listeners(managed) {
+                    for listener in crate::tls::operator_listeners(not_operators) {
                         reloaded.add_operator(&listener, Err(std::io::Error::other(why.clone())));
                     }
                 }
@@ -858,7 +885,8 @@ impl<C: surrealdb::Connection> axiam_api_rest::TrustAnchorReloader for TrustAnch
 /// Keep this replica's listeners in step with the database: every `interval`,
 /// and as soon as [`TrustAnchorReload::wake`] is set (H-140).
 ///
-/// Started once the listeners exist. A failure is logged and tried again soon;
+/// Started once the listeners exist; when boot left something undone, the first
+/// read comes soon. A failure is logged and tried again soon;
 /// the listeners keep what they have meanwhile. A burst of wake-ups is one read
 /// a second at most.
 pub fn spawn_trust_anchor_sync<C: surrealdb::Connection>(
@@ -868,7 +896,8 @@ pub fn spawn_trust_anchor_sync<C: surrealdb::Connection>(
     tokio::spawn(async move {
         let first_retry = SYNC_RETRY.min(interval);
         let mut retry = first_retry;
-        let mut wait = interval;
+        let in_step = reload.state.lock().await.complete;
+        let mut wait = if in_step { interval } else { first_retry };
         loop {
             tokio::select! {
                 () = reload.wake.notified() => {}

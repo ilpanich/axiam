@@ -19,7 +19,7 @@ use axiam_core::ca_keys::CaKeyCustody;
 use axiam_core::models::certificate::{KeyAlgorithm, StoreCaCertificate};
 use axiam_core::repository::CaCertificateRepository as _;
 use axiam_db::SurrealCaCertificateRepository;
-use axiam_server::mtls_anchors::{BUNDLE_MARKER, TrustAnchorReload};
+use axiam_server::mtls_anchors::{BUNDLE_MARKER, BundleOwner, TrustAnchorReload};
 use axiam_server::tls::{
     ClientCaOrigin, GrpcClientAuth, build_grpc_rustls_server_config_with_client_auth,
     build_rustls_server_config_with_origin,
@@ -318,6 +318,65 @@ async fn a_reload_with_nothing_flagged_keeps_an_operators_file() {
     let path = dir.write("client-ca-bundle.pem", &own);
     let _ = cas.reloader(&path).reload().await;
     assert_eq!(std::fs::read_to_string(&path).unwrap(), own);
+}
+
+/// CD-3: nothing is flagged, and whose the bundle is cannot be told. The gRPC
+/// listener keeps the set it has; it does not read the file, which lists a CA
+/// that was un-flagged. The administrator is told that nothing was applied.
+#[tokio::test]
+async fn a_bundle_of_unknown_ownership_is_not_read_into_the_listener() {
+    let on = listeners().await;
+    let cas = Cas::new().await;
+    let stale = TestCa::new("Un-flagged");
+    let id = cas.flag(&stale).await;
+    let before = cas.reloader(&on.bundle);
+    assert!(before.reload().await.complete(), "reload");
+    cas.set_flag(id, false).await;
+    assert!(before.reload().await.complete(), "reload");
+    assert_eq!(on.trust(&stale), NEITHER);
+
+    std::fs::write(&on.bundle, &stale.pem).unwrap();
+    // A text that is no string: the read of the flagged CAs succeeds, as none
+    // is, and the question whose the bundle is fails.
+    let set_text = async |text: serde_json::Value| {
+        cas.db
+            .query(
+                "DEFINE FIELD OVERWRITE public_cert_pem ON ca_certificate TYPE any; \
+                 UPDATE ca_certificate SET public_cert_pem = $text",
+            )
+            .bind(("text", text))
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+    };
+    set_text(0.into()).await;
+    let restarted = cas.reloader(&on.bundle);
+    let reloaded = restarted.reload().await;
+    assert_eq!(on.trust(&stale), NEITHER, "not brought in");
+    assert_eq!(reloaded.grpc, Some(FlaggedNotApplied));
+    assert_eq!(std::fs::read_to_string(&on.bundle).unwrap(), stale.pem);
+    assert!(restarted.refresh().await.is_err(), "it is tried again");
+
+    set_text(stale.pem.clone().into()).await;
+    restarted.refresh().await.expect("refresh");
+    assert_eq!(on.trust(&stale), NEITHER);
+    assert_eq!(std::fs::read_to_string(&on.bundle).unwrap(), BUNDLE_MARKER);
+}
+
+/// CD-2: a bundle once recognised as AXIAM's stays so, though it could not be
+/// replaced at first and the CAs it was recognised by have been deleted since.
+#[tokio::test]
+async fn a_recognised_bundle_does_not_become_the_operators() {
+    let on = listeners().await;
+    let cas = Cas::new().await;
+    let stale = TestCa::new("Of a deleted organization");
+    let owner = BundleOwner::Axiam { lists_cas: true };
+    let restarted = cas.reloader(&on.bundle).with_bundle_owner(&owner);
+    std::fs::write(&on.bundle, &stale.pem).unwrap();
+    restarted.refresh().await.expect("refresh");
+    assert_eq!(on.trust(&stale), NEITHER);
+    assert_eq!(std::fs::read_to_string(&on.bundle).unwrap(), BUNDLE_MARKER);
 }
 
 // ---------------------------------------------------------------------------

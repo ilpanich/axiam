@@ -645,6 +645,16 @@ impl ListenersReloaded {
         }
     }
 
+    /// Note that the gRPC listeners on `bundle` keep what they have.
+    pub(crate) fn keep_followers(&mut self, bundle: Option<&std::path::Path>, why: &str) {
+        for source in grpc_sources().iter().filter(|s| s.follows(bundle)) {
+            if source.verifier.strong_count() > 0 {
+                let kept = Err(io::Error::other(why.to_owned()));
+                self.note_grpc(kept, &source.ca_path.display().to_string(), true);
+            }
+        }
+    }
+
     /// Install what was read of an operator's bundle, and note how it went.
     pub(crate) fn add_operator(
         &mut self,
@@ -2074,9 +2084,9 @@ pub struct GrpcClientAuth {
 /// What a gRPC listener that follows the flagged CAs starts with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FlaggedStart {
-    /// This set, read from the database. Empty when no CA is flagged: the
-    /// listener starts all the same and, under `required`, refuses every client
-    /// until one is (H-140).
+    /// This set, read from the database. Empty when no CA is flagged, also if
+    /// whose the bundle is could not be told: the listener starts all the same
+    /// and, under `required`, refuses every client until one is (H-140).
     Set(String),
     /// The bundle file, which must hold a CA: an operator wrote it by hand.
     File,

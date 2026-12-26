@@ -402,6 +402,96 @@ fn a_bundle_used_during_an_outage_gives_way_to_the_database() {
     );
 }
 
+/// Set the stored text of every CA. One that is no string makes the question
+/// whose the bundle is fail, and not, while nothing is flagged, the read of the
+/// flagged CAs.
+async fn set_text(db: &Surreal<Db>, text: serde_json::Value) {
+    db.query(
+        "DEFINE FIELD OVERWRITE public_cert_pem ON ca_certificate TYPE any; \
+         UPDATE ca_certificate SET public_cert_pem = $text",
+    )
+    .bind(("text", text))
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+}
+
+/// CD-1: whose the bundle is cannot be told at start. Nothing is flagged, so it
+/// is not trusted, and it is replaced once the database answers.
+#[test]
+fn a_bundle_of_unknown_ownership_is_not_trusted() {
+    in_a_process(
+        "a_bundle_of_unknown_ownership_is_not_trusted",
+        "required",
+        BUNDLE,
+        |mut server| async move {
+            let stale = TestCa::new("Un-flagged");
+            server.store(&stale, false).await;
+            let bundle = server.dir.write(BUNDLE, &stale.pem);
+            set_text(&server.db, 0.into()).await;
+            server.start().await.expect("the server starts");
+            assert!(!server.grpc_serves(&stale).await, "nothing is flagged");
+            // A further failed attempt does not bring it in either.
+            tokio::time::sleep(Duration::from_secs(7)).await;
+            assert!(!server.grpc_serves(&stale).await, "nor later");
+            assert_eq!(std::fs::read_to_string(&bundle).unwrap(), stale.pem);
+            set_text(&server.db, stale.pem.clone().into()).await;
+            let replaced = async || std::fs::read_to_string(&bundle).unwrap() == BUNDLE_MARKER;
+            eventually("the bundle is replaced", replaced).await;
+            assert!(!server.grpc_serves(&stale).await);
+        },
+    );
+}
+
+/// The same with a bundle that turns out to be the operator's: refused while
+/// that cannot be told, trusted as soon as it can.
+#[test]
+fn an_operators_bundle_is_trusted_once_it_is_known_to_be_theirs() {
+    in_a_process(
+        "an_operators_bundle_is_trusted_once_it_is_known_to_be_theirs",
+        "required",
+        BUNDLE,
+        |mut server| async move {
+            let (own, on_record) = (TestCa::new("The operator's"), TestCa::new("On record"));
+            server.store(&on_record, false).await;
+            let text = format!("{}{}", own.pem, on_record.pem);
+            let bundle = server.dir.write(BUNDLE, &text);
+            set_text(&server.db, 0.into()).await;
+            server.start().await.expect("the server starts");
+            assert!(!server.grpc_serves(&own).await);
+            set_text(&server.db, on_record.pem.clone().into()).await;
+            let trusted = async || server.grpc_serves(&own).await;
+            eventually("the operator's bundle is trusted", trusted).await;
+            assert_eq!(std::fs::read_to_string(&bundle).unwrap(), text);
+        },
+    );
+}
+
+/// CD-2: a bundle of 1.7 is known as AXIAM's by the CAs on record. The start
+/// that recognises it replaces it, so that it is not taken for the operator's
+/// at the next one, when the organization has been deleted.
+#[test]
+fn a_stale_bundle_is_replaced_while_it_can_be_recognised() {
+    in_a_process(
+        "a_stale_bundle_is_replaced_while_it_can_be_recognised",
+        "required",
+        BUNDLE,
+        |mut server| async move {
+            let stale = TestCa::new("Un-flagged");
+            server.store(&stale, false).await;
+            let bundle = server.dir.write(BUNDLE, &stale.pem);
+            server.start().await.expect("the server starts");
+            let replaced = async || std::fs::read_to_string(&bundle).unwrap() == BUNDLE_MARKER;
+            eventually("the bundle is replaced", replaced).await;
+            let deleted = "DELETE ca_certificate";
+            server.db.query(deleted).await.unwrap().check().unwrap();
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            assert!(!server.grpc_serves(&stale).await);
+        },
+    );
+}
+
 /// An operator's own bundle must hold a CA, as before.
 #[test]
 fn an_empty_bundle_of_the_operators_own_refuses_to_start() {

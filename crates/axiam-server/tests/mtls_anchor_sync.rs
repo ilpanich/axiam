@@ -299,6 +299,22 @@ async fn a_refresh_with_nothing_flagged_touches_no_file() {
     assert!(!absent.exists());
 }
 
+/// CD-5: boot could not read the flagged CAs. The first retry comes after
+/// seconds, not after the interval, also without a broker.
+#[tokio::test]
+async fn a_start_that_is_not_in_step_is_retried_soon() {
+    let _alone = LISTENERS.lock().await;
+    let dir = ScratchDir::new();
+    let db = database().await;
+    let repo = SurrealCaCertificateRepository::new(db.clone());
+    store_flagged(&repo, Uuid::new_v4(), &TestCa::new("CA")).await;
+    let bundle = dir.0.join("bundle.pem");
+    let reload = TrustAnchorReload::new(repo, Some(bundle.clone())).with_installed(None, true);
+    let sync = spawn_trust_anchor_sync(Arc::new(reload), NEVER_BY_ITSELF);
+    within(SOON, "read again", || bundle.exists()).await;
+    sync.abort();
+}
+
 struct CountingAnnouncer(Arc<AtomicUsize>);
 
 impl TrustAnchorAnnouncer for CountingAnnouncer {

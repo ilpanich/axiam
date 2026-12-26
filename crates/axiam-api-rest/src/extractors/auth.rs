@@ -642,9 +642,8 @@ impl actix_web::FromRequest for AuthenticatedUser {
 /// (`/account/export`, `/account/export/{token}`, `/account/delete`, S-3b), and
 /// the credential-management routes (WebAuthn registration start and finish,
 /// MFA enroll and confirm, password change) — which is the person's own act.
-/// Creating an organization, the one act that concerns the whole deployment,
-/// takes it too (S4-AB9).
-/// The full list is CONTRACT §34.11 (a). A token from the code, refresh, CIBA or device grant is
+/// The full list of these is CONTRACT §34.11 (a). Creating an organization, the
+/// one act that concerns the whole deployment, takes it too (S4-AB9). A token from the code, refresh, CIBA or device grant is
 /// refused `403 authorization_denied`, and refused **before** the session
 /// check: the refusal rests on [`AuthenticatedUser::minted_for_client`], which
 /// every such token answers, and not on whether the token happens to name a

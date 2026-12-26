@@ -1321,9 +1321,10 @@ the flagged-CA bundle **fails closed**: the listener keeps requesting a client
 certificate and refuses every one (`trusted_anchors: 0`) until a CA is flagged
 again. It neither keeps trusting the CA you just un-flagged nor drops
 `required` to "no certificate requested". Boot is stricter still and unchanged:
-it refuses to start under `required` with no anchors, so after a restart in
-that state the server does not come up until a CA is flagged or `CLIENT_AUTH`
-is changed. Earlier releases let a flag change replace your bundle, drop
+it refuses to start with no anchors under any `CLIENT_AUTH` you set other than
+`off`, so after a restart in that state the server does not come up until
+`CLIENT_AUTH` is changed or `CLIENT_CA_PATH` names a bundle of yours. Flagging a CA
+needs the running server, so flag the next one before you restart. Earlier releases let a flag change replace your bundle, drop
 `required` to "no certificate requested", or keep the un-flagged CA trusted
 until the next restart (audit lead N19, wave-5 review).
 
@@ -1337,6 +1338,8 @@ listener whose `AXIAM__GRPC_TLS_CLIENT_CA_PATH` is the bundle AXIAM writes.
 | Listener | At start | While running |
 |---|---|---|
 | REST, follows the flagged CAs, `required` | the server refuses to start | refuses every client |
+| REST, follows the flagged CAs, `optional` set by you | the server refuses to start | asks for no certificate |
+| REST, follows the flagged CAs, `optional_self_signed` | the server refuses to start | asks for no certificate, so OAuth2 clients with a self-signed certificate cannot sign in either |
 | REST, follows the flagged CAs, `off` in your configuration | starts, asks for no certificate | asks for no certificate |
 | gRPC, follows the flagged CAs, `required` | **starts, refuses every client**, logs it | refuses every client |
 | gRPC, follows the flagged CAs, `optional` | starts, asks for no certificate, so a certificate-bound token is refused | the same |
@@ -1391,7 +1394,9 @@ found in the stored text by its fingerprint. Releases before 1.8 stored whatever
 text was imported, and every certificate in it was trusted once the CA was
 flagged. Startup logs a warning for each stored CA with more than one PEM block;
 if a second CA in it was meant to be trusted too, import it on its own and flag
-it.
+it. No listener reads anything else that is stored, but `GET` of such a CA still
+returns the whole text, and the `chain_pem` of a tenant CA made under it before 1.8
+may hold the further certificates: do not install either as a trust store unread.
 
 A flagged CA whose stored certificate cannot be used is left out, is named in the
 log at `ERROR`, and stops no other CA from being trusted or removed. If it was

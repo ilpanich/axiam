@@ -1151,6 +1151,17 @@ async fn the_flag_response_does_not_claim_an_effect_under_an_operators_bundle() 
     }
 }
 
+/// CD-10: an operator's bundle is read again only after the flagged CAs were.
+/// When those cannot be read it is not tried, so the answer must not say that
+/// the bundle could not be read.
+#[actix_web::test]
+async fn the_flag_response_does_not_blame_a_bundle_that_was_not_read() {
+    for answer in flag_and_unflag(None, Some(OperatorNotRead)).await {
+        assert!(message(&answer).contains("was not read again"), "{answer}");
+        assert!(!message(&answer).contains("could not be read"), "{answer}");
+    }
+}
+
 /// Where the flagged CAs are what the listener trusts, the response says that
 /// the change holds here and that the other replicas follow.
 #[actix_web::test]

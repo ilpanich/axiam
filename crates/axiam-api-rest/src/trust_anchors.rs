@@ -14,8 +14,8 @@ pub enum ListenerAnchors {
     /// It reads a bundle of the operator's, which holds this many CAs. A flag
     /// has no effect on it.
     Operator(usize),
-    /// It reads a bundle of the operator's, which could not be read again, and
-    /// keeps the set it had.
+    /// It reads a bundle of the operator's, which was not read again (it could
+    /// not be, or the flagged CAs could not), and keeps the set it had.
     OperatorNotRead,
 }
 
@@ -172,7 +172,7 @@ impl TrustAnchorsReloaded {
             ));
             if own == OperatorNotRead {
                 text.push(
-                    "That bundle could not be read again just now, so the listener keeps the CAs \
+                    "That bundle was not read again just now, so the listener keeps the CAs \
                      it had; the server's log says why."
                         .to_owned(),
                 );

@@ -506,17 +506,31 @@ fn an_empty_bundle_of_the_operators_own_refuses_to_start() {
     );
 }
 
-/// The REST listener's rule is unchanged: `required` without a flagged CA or a
-/// bundle of the operator's refuses to start.
+/// The REST listener's rule is unchanged: told to ask for a certificate, it
+/// refuses to start without a flagged CA or a bundle of the operator's.
+fn rest_refuses_to_start_without_a_ca(name: &str, client_auth: ClientAuth) {
+    in_a_process(name, "optional", BUNDLE, |mut server| async move {
+        server.config.server.tls.client_auth = client_auth;
+        let refused = server.start().await.expect_err("nothing to verify against");
+        assert!(refused.contains("client_ca_path"), "{refused}");
+    });
+}
+
 #[test]
 fn a_required_rest_listener_without_a_ca_refuses_to_start() {
-    in_a_process(
-        "a_required_rest_listener_without_a_ca_refuses_to_start",
-        "optional",
-        BUNDLE,
-        |mut server| async move {
-            server.config.server.tls.client_auth = ClientAuth::Required;
-            server.start().await.expect_err("nothing to verify against");
-        },
-    );
+    let name = "a_required_rest_listener_without_a_ca_refuses_to_start";
+    rest_refuses_to_start_without_a_ca(name, ClientAuth::Required);
+}
+
+/// CD-7: not only under `required`.
+#[test]
+fn an_optional_rest_listener_without_a_ca_refuses_to_start() {
+    let name = "an_optional_rest_listener_without_a_ca_refuses_to_start";
+    rest_refuses_to_start_without_a_ca(name, ClientAuth::Optional);
+}
+
+#[test]
+fn an_optional_self_signed_rest_listener_without_a_ca_refuses_to_start() {
+    let name = "an_optional_self_signed_rest_listener_without_a_ca_refuses_to_start";
+    rest_refuses_to_start_without_a_ca(name, ClientAuth::OptionalSelfSigned);
 }

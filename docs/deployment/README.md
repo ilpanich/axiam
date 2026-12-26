@@ -1390,7 +1390,9 @@ password reset included. See
   `400` for more than one PEM block. Of a CA stored before, the listeners trust
   only the certificate AXIAM shows for it. Look for `holds more than one PEM
   block` in the log of the first start; import any other CA you relied on by
-  itself, and flag it. See [PKI](../pki/README.md#what-is-trusted-of-a-flagged-ca).
+  itself, and flag it. `GET` of such a CA, and the `chain_pem` of tenant CAs made
+  under it, still show the further certificates. See
+  [PKI](../pki/README.md#what-is-trusted-of-a-flagged-ca).
 - **S4-AB2, S4-AB5 — check** if you flagged a CA on a server whose
   `client-ca-bundle.pem` could not be written, such as one on the Kubernetes
   manifests, where the default place is a read-only mount. Until now such a server
@@ -1406,7 +1408,8 @@ password reset included. See
   against the bundle AXIAM writes. Un-flagging or revoking the last CA, or its
   expiry, now takes it out of the gRPC listener as well: `required` then refuses
   every client, `optional` asks for no certificate. The server also starts in that
-  state, where it refused before; REST under `required` still refuses. A bundle
+  state, where it refused before; REST still refuses when `CLIENT_AUTH` is set to
+  `required`, `optional` or `optional_self_signed` and nothing is flagged. A bundle
   AXIAM wrote is no longer trusted when no CA is flagged. Two things to look at:
   if you **copied the certificate of a CA AXIAM holds into that file by hand** and
   never flagged the CA, it loses its trust on gRPC until you flag it or move your

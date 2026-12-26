@@ -791,9 +791,9 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
                     ca_id = %ca,
                     %not_after,
                     "every CA flagged as an mTLS trust anchor expires within 30 days, this one \
-                     last. After that no client certificate is accepted, and under \
-                     client_auth = required the REST listener does not start again. Flag its \
-                     successor before"
+                     last. After that no client certificate is accepted, and a REST listener \
+                     that follows them does not start again with client_auth set to anything \
+                     but off. Flag its successor before"
                 );
                 state.expiry_logged = Some((ca.clone(), now));
             }

@@ -759,9 +759,10 @@ pub struct MtlsTrustAnchorResponse {
 /// and gRPC, that a change did not reach.
 ///
 /// With `CLIENT_AUTH=required`, un-flagging the last CA leaves the listener
-/// refusing every client. For the HTTPS listener, the server then does not start
-/// again until a CA is flagged or `CLIENT_AUTH` is changed; for the gRPC
-/// listener it does.
+/// refusing every client; otherwise it asks for no certificate. While no CA is
+/// flagged, the server does not start again if `CLIENT_AUTH` of the HTTPS
+/// listener is set to anything but `off` and `CLIENT_CA_PATH` is not set; the gRPC
+/// listener does not prevent it.
 ///
 /// The change applies to the **running listeners**. rustls consults its client
 /// certificate verifier per handshake rather than only at construction, so a

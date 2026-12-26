@@ -1035,3 +1035,28 @@ has no ML-KEM. LDAP avoids it with a selector of its own; the other libraries of
 **Tests.** They assert the negotiated group and fail without the change. Executor's run: 2,722 passed, 0 failed, 2 ignored.
 **Not checked.** FULL tier; any peer other than rustls; `cargo deny` and `cargo audit` (not installed here; the lock file is unchanged).
 **Residual.** `axiam-server healthcheck` still offers classical groups only.
+
+### EXECUTED batch S4d (2026-12-26): findings of the first S4 review, and the last CA on gRPC
+
+- **S4-AB1** `ceb3d2a` (#1083): a CA import takes exactly one certificate, `400` otherwise. Of a stored CA only the certificate AXIAM shows is
+  trusted, and a row that cannot be read no longer blocks the others or the start.
+- **S4-AB2, S4-AB5** `5804fc1`, `ccf290b` (#1084): the listeners take a changed trust set in memory before any file is written. Writing is by
+  rename, 5 seconds at most, and repeated after a failure. Kubernetes and the production compose file have a writable place for the bundle.
+- **H-140 (last CA), S4-AB3, S4-AB4** `94155cf` (#1085): gRPC gives up the last CA as REST does, live and at start. With nothing flagged the server
+  starts and gRPC refuses every client under `required`. A bundle the operator wrote is neither emptied nor overwritten while nothing is flagged.
+  The log warns once a day from 30 days before the last flagged CA expires.
+- **S4-AB6** `62db213` (#1086): the answer to a flag change states what happened on each listener. Fields are unchanged.
+- **S4-AB8** `749d7be` (#1087): both cache and trust-anchor consumers wait longer between attempts until they are subscribed.
+- **H-105, S4-AB9, S4-AB11** `e9ae850` (#1088): creating an organization needs a direct sign-in to AXIAM; tokens issued to an OAuth2 client or by
+  token exchange get `403`.
+- **S4-AB7, S4-AB12** `a5af465`: two accepted limits documented.
+
+**Not anticipated.** Version 1.7 did not mark the bundle files it wrote. Whose file it is follows from the CAs on record; the two cases in which
+that goes wrong are in the upgrade notes. `ccf290b` repairs a defect that `5804fc1` had introduced within this batch.
+**Tests.** Red first for every item, with one exception: one of the four S4-AB6 cases was seen red only with the new check removed, and the
+broker test of S4-AB8 was a one-off that is not committed. Tests that pinned the old rule for the last CA were rewritten.
+**Found red.** `the_provisioning_sink_reaches_every_repository_that_writes_a_provisioned_field` has failed since `e039276` (S4a): its filter does not know the
+constructor that commit introduced. Repaired with S4e.
+**Not checked.** FULL tier, the e2e mTLS scripts, a real Kubernetes or compose deployment, a 1.7 replica beside a 1.8 one.
+**Residuals.** The outbound consumers (mail, webhooks, SSF) reset their waiting time as early as the two repaired ones did. Connections opened before a CA
+was un-flagged stay open.

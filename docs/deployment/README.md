@@ -1382,6 +1382,9 @@ password reset included. See
   the queues `axiam.mtls.trust_anchors.reload.<replica id>`. Without that, nothing
   stops: each replica logs that the reload consumer is not running, tries again at
   growing intervals up to 30 seconds, and follows changes only by its periodic read.
+  The consumers of the outbound queues (webhooks and the other outbound kinds) now
+  wait the same way when the broker refuses them a queue; before, they tried again
+  every second. What they do with a delivery is unchanged.
 - **S4-AB1 — act** if you imported a CA together with other certificates.
   `POST .../ca-certificates/import` takes exactly one certificate and answers
   `400` for more than one PEM block. Of a CA stored before, the listeners trust

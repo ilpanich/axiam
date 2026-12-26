@@ -31,7 +31,6 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
-use std::time::Duration;
 
 use futures_lite::StreamExt;
 use lapin::options::{BasicAckOptions, BasicConsumeOptions, BasicNackOptions};
@@ -50,9 +49,11 @@ use super::retry::OutboundRetryConfig;
 use super::topology::OutboundTopology;
 use super::wire;
 use crate::connection::AmqpManager;
+use crate::error::AmqpError;
 use crate::internal_envelope::{
     InternalQueueGate, Rejection, outbound_purpose, rejection_audit_entry,
 };
+use crate::reconnect::ReconnectBackoff;
 
 /// Why a consumer could not be set up (or a deliverer registered).
 #[derive(Debug, thiserror::Error)]
@@ -213,7 +214,8 @@ impl<A: AuditLogRepository> AuditSink for RepoAuditSink<'_, A> {
 /// queues must already exist: call `AmqpManager::declare_outbound_topology`.
 ///
 /// `gate` verifies each delivery's signed envelope (SA-14, N3) before anything
-/// else looks at it.
+/// else looks at it. `on_subscribed` is called once the broker has accepted the
+/// consumer.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_outbound_consumer<A>(
     channel: Channel,
@@ -223,6 +225,7 @@ pub async fn run_outbound_consumer<A>(
     audit_repo: &A,
     cfg: OutboundRetryConfig,
     gate: &InternalQueueGate,
+    on_subscribed: impl FnOnce() + Send,
 ) -> Result<(), OutboundConsumerError>
 where
     A: AuditLogRepository,
@@ -243,6 +246,7 @@ where
             error!(%kind, error = %source, "Failed to start outbound consumer");
             OutboundConsumerError::Consume { kind, source }
         })?;
+    on_subscribed();
 
     let audit = RepoAuditSink(audit_repo);
     while let Some(delivery_result) = consumer.next().await {
@@ -391,15 +395,80 @@ pub(crate) async fn process_delivery<S, R, A>(
 // The supervisor
 // ---------------------------------------------------------------------------
 
-/// First delay of the supervisor's reconnect backoff.
-const SUPERVISOR_BACKOFF_START: Duration = Duration::from_secs(1);
-/// Ceiling of the supervisor's reconnect backoff.
-const SUPERVISOR_BACKOFF_MAX: Duration = Duration::from_secs(30);
+/// What the supervisor needs of the broker: a channel, and a consumer on it.
+/// A trait so that its waits are tested without one.
+trait ConsumerSession {
+    type Channel: Send;
 
-/// The delay that follows `current` in the supervisor's reconnect schedule:
-/// doubled, capped at 30 s (1, 2, 4, 8, 16, 30, 30, ...).
-fn next_supervisor_backoff(current: Duration) -> Duration {
-    (current * 2).min(SUPERVISOR_BACKOFF_MAX)
+    fn open(&self) -> impl Future<Output = Result<Self::Channel, AmqpError>> + Send;
+
+    /// Consume until the stream ends, calling `on_subscribed` once the broker
+    /// has accepted the consumer.
+    fn consume(
+        &self,
+        channel: Self::Channel,
+        on_subscribed: impl FnOnce() + Send,
+    ) -> impl Future<Output = Result<(), OutboundConsumerError>> + Send;
+}
+
+/// The production session: [`run_outbound_consumer`] on the shared connection.
+struct BrokerSession<A> {
+    amqp: Arc<AmqpManager>,
+    kind: OutboundKind,
+    deliverers: OutboundDeliverers,
+    publisher: AmqpOutboundPublisher,
+    audit_repo: A,
+    cfg: OutboundRetryConfig,
+    gate: InternalQueueGate,
+}
+
+impl<A: AuditLogRepository> ConsumerSession for BrokerSession<A> {
+    type Channel = Channel;
+
+    fn open(&self) -> impl Future<Output = Result<Channel, AmqpError>> + Send {
+        self.amqp.create_channel()
+    }
+
+    fn consume(
+        &self,
+        channel: Channel,
+        on_subscribed: impl FnOnce() + Send,
+    ) -> impl Future<Output = Result<(), OutboundConsumerError>> + Send {
+        run_outbound_consumer(
+            channel,
+            self.kind,
+            &self.deliverers,
+            &self.publisher,
+            &self.audit_repo,
+            self.cfg,
+            &self.gate,
+            on_subscribed,
+        )
+    }
+}
+
+/// Keep `session` consuming: whenever it ends, open a channel and start again,
+/// after a wait that grows until the consumer is subscribed. Never returns.
+async fn supervise(kind: OutboundKind, session: impl ConsumerSession) {
+    let mut backoff = ReconnectBackoff::new();
+    loop {
+        match session.open().await {
+            Ok(channel) => {
+                if let Err(e) = session.consume(channel, || backoff.subscribed()).await {
+                    error!(%kind, error = %e, "{kind} AMQP consumer failed");
+                }
+                warn!(%kind, "{kind} AMQP consumer exited - reconnecting");
+            }
+            Err(e) => {
+                error!(
+                    %kind,
+                    error = %e,
+                    "Failed to (re)create {kind} consumer channel - retrying"
+                );
+            }
+        }
+        tokio::time::sleep(backoff.wait()).await;
+    }
 }
 
 /// Spawn the supervised consumer for one outbound kind and return its handle.
@@ -408,8 +477,9 @@ fn next_supervisor_backoff(current: Duration) -> Duration {
 /// broker disconnect (the consume stream ends, `basic.consume` is refused, or a
 /// channel cannot be opened) recreates the consume channel on the shared
 /// connection and restarts [`run_outbound_consumer`] after a bounded
-/// exponential backoff (1 s doubling to 30 s; a successful channel open resets
-/// it). Every log line carries the kind slug.
+/// exponential backoff (1 s doubling to 30 s; it starts again once the consumer
+/// is subscribed, not when a channel is open: S4-AB8). Every log line carries
+/// the kind slug.
 ///
 /// `publisher` is the kind's publisher, used for the TTL-delayed retry
 /// republish; clone it from the one the producers hold. `gate` verifies every
@@ -426,39 +496,16 @@ pub fn spawn_outbound_consumer<A>(
 where
     A: AuditLogRepository + 'static,
 {
-    tokio::spawn(async move {
-        let mut backoff = SUPERVISOR_BACKOFF_START;
-        loop {
-            match amqp.create_channel().await {
-                Ok(channel) => {
-                    backoff = SUPERVISOR_BACKOFF_START;
-                    if let Err(e) = run_outbound_consumer(
-                        channel,
-                        kind,
-                        &deliverers,
-                        &publisher,
-                        &audit_repo,
-                        cfg,
-                        &gate,
-                    )
-                    .await
-                    {
-                        error!(%kind, error = %e, "{kind} AMQP consumer failed");
-                    }
-                    warn!(%kind, "{kind} AMQP consumer exited - reconnecting");
-                }
-                Err(e) => {
-                    error!(
-                        %kind,
-                        error = %e,
-                        "Failed to (re)create {kind} consumer channel - retrying"
-                    );
-                }
-            }
-            tokio::time::sleep(backoff).await;
-            backoff = next_supervisor_backoff(backoff);
-        }
-    })
+    let session = BrokerSession {
+        amqp,
+        kind,
+        deliverers,
+        publisher,
+        audit_repo,
+        cfg,
+        gate,
+    };
+    tokio::spawn(supervise(kind, session))
 }
 
 #[cfg(test)]
@@ -471,17 +518,88 @@ mod tests {
     use axiam_core::outbound::{DeliveryOutcome, OutboundError, OutboundFuture};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::Duration;
     use uuid::Uuid;
 
-    #[test]
-    fn supervisor_backoff_doubles_from_one_second_and_caps_at_thirty() {
-        let mut d = SUPERVISOR_BACKOFF_START;
-        let mut seen = vec![d.as_secs()];
-        for _ in 0..7 {
-            d = next_supervisor_backoff(d);
-            seen.push(d.as_secs());
+    /// How far one attempt of [`FakeSession`] gets.
+    #[derive(Clone, Copy)]
+    enum Gets {
+        /// No channel.
+        NoChannel,
+        /// A channel, but the broker refuses the consumer.
+        Channel,
+        /// A subscription, which then ends.
+        Subscribed,
+    }
+
+    /// Notes when each attempt was made; attempts past `script` hang.
+    struct FakeSession {
+        script: Vec<Gets>,
+        attempts: Arc<Mutex<Vec<tokio::time::Instant>>>,
+    }
+
+    impl ConsumerSession for FakeSession {
+        type Channel = Gets;
+
+        async fn open(&self) -> Result<Gets, AmqpError> {
+            let attempt = {
+                let mut attempts = self.attempts.lock().unwrap();
+                attempts.push(tokio::time::Instant::now());
+                attempts.len() - 1
+            };
+            match self.script.get(attempt) {
+                Some(Gets::NoChannel) => Err(AmqpError::Publish("no channel".into())),
+                Some(gets) => Ok(*gets),
+                None => std::future::pending().await,
+            }
         }
-        assert_eq!(seen, vec![1, 2, 4, 8, 16, 30, 30, 30]);
+
+        async fn consume(
+            &self,
+            gets: Gets,
+            on_subscribed: impl FnOnce() + Send,
+        ) -> Result<(), OutboundConsumerError> {
+            if matches!(gets, Gets::Subscribed) {
+                on_subscribed();
+                return Ok(());
+            }
+            Err(OutboundConsumerError::Unregistered(OutboundKind::Webhook))
+        }
+    }
+
+    /// The seconds the supervisor waits after each attempt of `script`.
+    async fn waits_after(script: Vec<Gets>) -> Vec<u64> {
+        let attempts = Arc::new(Mutex::new(Vec::new()));
+        let session = FakeSession {
+            script,
+            attempts: Arc::clone(&attempts),
+        };
+        // The clock is paused: it advances to the next wait by itself.
+        let forever = supervise(OutboundKind::Webhook, session);
+        let _ = tokio::time::timeout(Duration::from_secs(3600), forever).await;
+        let attempts = attempts.lock().unwrap();
+        attempts
+            .windows(2)
+            .map(|pair| (pair[1] - pair[0]).as_secs())
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn supervisor_backoff_doubles_from_one_second_and_caps_at_thirty() {
+        let waits = waits_after(vec![Gets::NoChannel; 8]).await;
+        assert_eq!(waits, vec![1, 2, 4, 8, 16, 30, 30, 30]);
+    }
+
+    /// S4-AB8: a broker user who may open a channel but not consume was tried
+    /// again every second for ever.
+    #[tokio::test(start_paused = true)]
+    async fn supervisor_waits_longer_until_the_consumer_is_subscribed() {
+        let refused = waits_after(vec![Gets::Channel; 8]).await;
+        assert_eq!(refused, vec![1, 2, 4, 8, 16, 30, 30, 30]);
+
+        use Gets::{Channel, NoChannel, Subscribed};
+        let mixed = vec![Channel, NoChannel, Channel, Subscribed, Channel, Subscribed];
+        assert_eq!(waits_after(mixed).await, vec![1, 2, 4, 1, 2, 1]);
     }
 
     // ---- fakes -----------------------------------------------------------

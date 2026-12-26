@@ -244,6 +244,12 @@ export function getApiErrorCode(err: unknown): string | undefined {
   return typeof code === "string" && code.length > 0 ? code : undefined;
 }
 
+/** The closed sub-code beside `error`, where a route documents one. */
+export function getApiErrorReasonCode(err: unknown): string | undefined {
+  const data = asErrorLike(err)?.response?.data as { reason_code?: unknown } | undefined;
+  return typeof data?.reason_code === "string" ? data.reason_code : undefined;
+}
+
 /**
  * The HTTP status of a failed request, or `undefined` if there was no response.
  *

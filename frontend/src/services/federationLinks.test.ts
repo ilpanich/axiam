@@ -47,7 +47,7 @@ describe("federationLinksService", () => {
     );
 
     // U-bundle review L3: the unlink carries the current password.
-    await federationLinksService.unlink("l1", "pw");
+    await federationLinksService.unlink("l1", { current_password: "pw" });
     expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/users/me/federation-links/l1", {
       data: { current_password: "pw" },
     });

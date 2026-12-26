@@ -9,7 +9,13 @@ vi.mock("@/lib/api", () => ({ default: apiMock }));
 
 import { LinkedProvidersSection } from "./LinkedProvidersSection";
 import { makeClient, renderWithProviders } from "@/test/renderWithProviders";
-import { peekInvitation, rememberInvitation, takePendingLink } from "@/services/federationLinks";
+import {
+  peekInvitation,
+  rememberInvitation,
+  rememberPendingStepUp,
+  takePendingLink,
+  takePendingStepUp,
+} from "@/services/federationLinks";
 
 const OKTA = "11111111-2222-4333-8444-555555555555";
 const GITHUB = "66666666-2222-4333-8444-555555555555";
@@ -207,3 +213,235 @@ describe("LinkedProvidersSection", () => {
     expect(apiMock.delete).not.toHaveBeenCalled();
   });
 });
+
+// ─── H-134: confirming a change without a password ────────────────────────────
+
+const CANNOT =
+  "None of the providers linked to this account can confirm that you signed in just now, so this change needs a password, and this account has none.";
+
+function stepUpListing(
+  step_up: string | undefined,
+  extra: Record<string, unknown> = {},
+) {
+  return {
+    ...listing,
+    ...(step_up ? { step_up } : {}),
+    links: [
+      { ...listing.links[0], can_step_up: false },
+      {
+        ...listing.links[0],
+        id: "l2",
+        federation_config_id: "77777777-2222-4333-8444-555555555555",
+        provider_name: "Entra",
+        external_email: "ada@entra.example",
+        can_step_up: true,
+      },
+    ],
+    ...extra,
+  };
+}
+
+function refusal(status: number, data: Record<string, unknown>) {
+  return { isAxiosError: true, response: { status, data } };
+}
+
+const started = res({
+  authorize_url: "https://idp.example/again",
+  state: "step-state",
+  expires_in_secs: 600,
+});
+
+function stored(): string {
+  return Object.keys(sessionStorage)
+    .map((k) => `${k}=${sessionStorage.getItem(k)}`)
+    .join(";");
+}
+
+describe("LinkedProvidersSection — step_up", () => {
+  it.each([undefined, "password"])(
+    "asks for the password when step_up is %s",
+    async (value) => {
+      apiMock.get.mockResolvedValue(res(stepUpListing(value)));
+      renderWithProviders(<LinkedProvidersSection />);
+      await userEvent.click(await screen.findByRole("button", { name: "Link Okta" }));
+      expect(screen.getByLabelText("Current password")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Confirm with/ })).toBeNull();
+      await userEvent.click(screen.getByRole("button", { name: "Unlink Entra" }));
+      expect(screen.getByLabelText("Current password to unlink")).toBeInTheDocument();
+    },
+  );
+
+  it("starts a step-up for a link and stores only the kind of action and ids", async () => {
+    apiMock.get.mockResolvedValue(res(stepUpListing("provider")));
+    apiMock.post.mockResolvedValue(started);
+    renderWithProviders(<LinkedProvidersSection />);
+    await userEvent.click(await screen.findByRole("button", { name: "Link Okta" }));
+    expect(screen.queryByLabelText("Current password")).toBeNull();
+    // Only a link that can prove a sign-in is offered.
+    expect(screen.queryByRole("button", { name: "Confirm with GitHub" })).toBeNull();
+    const confirm = screen.getByRole("button", { name: "Confirm with Entra" });
+    expect(confirm).toHaveFocus();
+    await userEvent.click(confirm);
+
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith("https://idp.example/again"));
+    expect(apiMock.post).toHaveBeenCalledExactlyOnceWith(
+      "/api/v1/users/me/federation-links/step-up/start",
+      { link_id: "l2", redirect_uri: "https://spa.example/auth/sso/callback" },
+    );
+    expect(stored()).toBe(
+      `axiam.federationLink.stepUp={"state":"step-state","proofLinkId":"l2","action":{"kind":"link","federationConfigId":"${OKTA}"}}`,
+    );
+  });
+
+  it("starts a step-up for an unlink, and Cancel closes the confirmation", async () => {
+    apiMock.get.mockResolvedValue(res(stepUpListing("provider")));
+    apiMock.post.mockResolvedValue(started);
+    renderWithProviders(<LinkedProvidersSection />);
+    await userEvent.click(await screen.findByRole("button", { name: "Unlink GitHub" }));
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("button", { name: "Confirm with Entra" })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Unlink GitHub" }));
+    await userEvent.click(screen.getByRole("button", { name: "Confirm with Entra" }));
+    await vi.waitFor(() => expect(assign).toHaveBeenCalled());
+    expect(apiMock.delete).not.toHaveBeenCalled();
+    expect(takePendingStepUp("step-state")).toEqual({
+      state: "step-state",
+      proofLinkId: "l2",
+      action: { kind: "unlink", linkId: "l1" },
+    });
+  });
+
+  it.each([
+    ["link", "Link Okta"],
+    ["unlink", "Unlink GitHub"],
+  ])("shows the server's sentence when a step-up for a %s is refused", async (_k, button) => {
+    apiMock.get.mockResolvedValue(res(stepUpListing("provider")));
+    apiMock.post.mockRejectedValue(
+      refusal(403, {
+        error: "step_up_unavailable",
+        reason_code: "provider_cannot_prove_sign_in",
+        message: "Entra cannot confirm that you signed in just now.",
+      }),
+    );
+    renderWithProviders(<LinkedProvidersSection />);
+    await userEvent.click(await screen.findByRole("button", { name: button }));
+    await userEvent.click(screen.getByRole("button", { name: "Confirm with Entra" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Entra cannot confirm that you signed in just now.",
+    );
+    expect(assign).not.toHaveBeenCalled();
+    expect(stored()).toBe("");
+    // The listing is read again, as it may no longer say how to confirm.
+    await vi.waitFor(() => expect(apiMock.get).toHaveBeenCalledTimes(2));
+  });
+
+  it("does not leave for the provider when nothing can be stored", async () => {
+    apiMock.get.mockResolvedValue(res(stepUpListing("provider")));
+    apiMock.post.mockResolvedValue(started);
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("denied");
+    });
+    renderWithProviders(<LinkedProvidersSection />);
+    await userEvent.click(await screen.findByRole("button", { name: "Link Okta" }));
+    await userEvent.click(screen.getByRole("button", { name: "Confirm with Entra" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/storage/);
+    expect(assign).not.toHaveBeenCalled();
+    setItem.mockRestore();
+  });
+
+  it("shows step_up_required when the listing was stale", async () => {
+    apiMock.post.mockRejectedValue(
+      refusal(403, {
+        error: "step_up_required",
+        message:
+          "Sign in again at a provider that is already linked to this account to confirm this change.",
+      }),
+    );
+    renderWithProviders(<LinkedProvidersSection />);
+    await userEvent.click(await screen.findByRole("button", { name: "Link Okta" }));
+    await userEvent.type(screen.getByLabelText("Current password"), "pw");
+    await userEvent.click(screen.getByRole("button", { name: "Continue to Okta" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Sign in again at a provider/);
+  });
+
+  it.each([
+    [
+      "reset_mail",
+      "To set one, sign out and use 'Forgot password' on the sign-in page. We will send a mail to your address.",
+    ],
+    [
+      "verify_email_first",
+      "First verify your email address in your profile. Then sign out and use 'Forgot password' on the sign-in page.",
+    ],
+    [
+      "administrator",
+      "You cannot set one yourself while these providers are linked. Please ask your administrator.",
+    ],
+    [
+      undefined,
+      "You cannot set one yourself while these providers are linked. Please ask your administrator.",
+    ],
+  ])("says how to get a password for first_password %s", async (first_password, sentence) => {
+    rememberInvitation({ federationConfigId: OKTA, token: TOKEN });
+    apiMock.get.mockResolvedValue(res(stepUpListing("unavailable", { first_password })));
+    renderWithProviders(<LinkedProvidersSection />);
+    expect(await screen.findByRole("status")).toHaveTextContent(`${CANNOT} ${sentence}`);
+    // Nothing here could succeed, so nothing offers it.
+    expect(screen.queryByRole("button", { name: /Link|Unlink|Confirm/ })).toBeNull();
+    expect(screen.queryAllByRole("button", { name: "Resend verification email" })).toHaveLength(
+      first_password === "verify_email_first" ? 1 : 0,
+    );
+  });
+
+  it("resends the verification mail and says so", async () => {
+    apiMock.get.mockResolvedValue(
+      res(stepUpListing("unavailable", { first_password: "verify_email_first" })),
+    );
+    apiMock.post.mockResolvedValue(res(undefined));
+    renderWithProviders(<LinkedProvidersSection />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Resend verification email" }),
+    );
+    expect(await screen.findByText(/Verification email sent/)).toBeInTheDocument();
+    expect(apiMock.post).toHaveBeenCalledWith("/api/v1/users/me/resend-verification");
+  });
+
+  it("drops an abandoned step-up when the profile is shown again", async () => {
+    rememberPendingStepUp({
+      state: "old",
+      proofLinkId: "l2",
+      action: { kind: "unlink", linkId: "l1" },
+    });
+    renderWithProviders(<LinkedProvidersSection />);
+    await screen.findByRole("button", { name: "Link Okta" });
+    expect(takePendingStepUp("old")).toBeNull();
+  });
+
+  it.each([
+    [{ kind: "link", federationConfigId: OKTA }, "Confirm linking Okta"],
+    [{ kind: "unlink", linkId: "l1" }, "Confirm unlinking GitHub"],
+  ])("opens the confirmation again after Try again (%o)", async (retryStepUp, name) => {
+    apiMock.get.mockResolvedValue(res(stepUpListing("provider")));
+    renderAt({ retryStepUp });
+    expect(await screen.findByRole("group", { name })).toBeInTheDocument();
+    expect(apiMock.post).not.toHaveBeenCalled();
+  });
+
+  it("announces and focuses an unlink made after a step-up", async () => {
+    renderAt({ unlinkedProvider: "GitHub" });
+    const status = await screen.findByRole("status");
+    expect(status).toHaveTextContent("GitHub was unlinked from your account.");
+    expect(status).toHaveFocus();
+  });
+});
+
+function renderAt(state: unknown) {
+  return render(
+    <QueryClientProvider client={makeClient()}>
+      <MemoryRouter initialEntries={[{ pathname: "/profile", state }]}>
+        <LinkedProvidersSection />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}

@@ -20,7 +20,13 @@ import {
   type SsoLoginHop,
 } from "@/services/ssoLogin";
 import { useAuthStore } from "@/stores/auth";
-import { federationLinksService, takePendingLink } from "@/services/federationLinks";
+import {
+  federationLinksService,
+  takePendingLink,
+  takePendingStepUp,
+  type StepUpAction,
+} from "@/services/federationLinks";
+import { finishStepUp, stepUpReasonMessage } from "@/services/federationStepUp";
 
 /**
  * Where the browser lands after an identity provider is done with it.
@@ -42,6 +48,11 @@ import { federationLinksService, takePendingLink } from "@/services/federationLi
  * the outcome this route exists to avoid: a person who cancelled at Google, one
  * whose ten-minute state row expired, and one whose GitHub email is unverified
  * need three different next actions.
+ *
+ * **A step-up** (H-134) returns here too: a new sign-in at a linked provider,
+ * started to confirm a change to the linked providers. It is recognised by the
+ * `state` its pending action stored. A signed-in browser arriving with no
+ * pending record of any kind is told so and nothing is sent.
  *
  * **Back to the relying party** (#832, F4-W3-01). A sign-in started from a
  * login hop — by the `idp` auto-redirect or by a button on a hop page — carries
@@ -72,10 +83,43 @@ export function SsoCallbackPage() {
   // Set when this arrival completes a profile link rather than a sign-in, so a
   // failure offers the way back to the profile instead of to the sign-in page.
   const [isLinkArrival, setIsLinkArrival] = useState(false);
+  const [isStepUp, setIsStepUp] = useState(false);
+  // A failed step-up worth another try: the action to offer again.
+  const [retry, setRetry] = useState<StepUpAction | null>(null);
+  // Focus moves to the failure, which is all the page then has to say.
+  const errorRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (error) errorRef.current?.focus();
+  }, [error]);
 
   useEffect(() => {
     if (started.current) return;
     started.current = true;
+
+    // H-134 — a step-up started from Profile. The pending action is removed by
+    // this read, so a reload or a second arrival cannot run it again.
+    const pendingStepUp = takePendingStepUp(searchParams.get("state"));
+    if (pendingStepUp) {
+      const confirm = async () => {
+        window.history.replaceState(null, "", window.location.pathname);
+        setIsLinkArrival(true);
+        setIsStepUp(true);
+        const outcome = await finishStepUp(pendingStepUp, searchParams);
+        if (outcome.kind === "link") {
+          window.location.assign(outcome.authorizeUrl);
+        } else if (outcome.kind === "unlinked") {
+          navigate("/profile", {
+            replace: true,
+            state: { unlinkedProvider: outcome.providerName },
+          });
+        } else {
+          setRetry(outcome.canRetry ? pendingStepUp.action : null);
+          setError(outcome.message);
+        }
+      };
+      void confirm();
+      return;
+    }
 
     // U-2b — a link started from Profile returns here too. Only an arrival
     // carrying the very `state` that link stored is completed as a link; the
@@ -114,6 +158,17 @@ export function SsoCallbackPage() {
     }
 
     const pending = takePendingSso();
+    // Signed in, nothing pending and no handoff: an answer nobody here is
+    // waiting for (a reloaded or replayed return). Send nothing.
+    if (!pending && useAuthStore.getState().isAuthenticated && !searchParams.get(HANDOFF_QUERY_PARAM)) {
+      const refuse = async () => {
+        window.history.replaceState(null, "", window.location.pathname);
+        setIsLinkArrival(true);
+        setError(NOTHING_PENDING);
+      };
+      void refuse();
+      return;
+    }
     const providerName = pending?.displayName ?? "your identity provider";
     // #835 (D-N29) — the hop belongs to the sign-in that stored it, and only
     // that sign-in's callback (same `state`) may resume it or offer it again.
@@ -195,7 +250,7 @@ export function SsoCallbackPage() {
         >
           <Loader2 size={28} className="animate-spin text-primary" aria-hidden="true" />
           <p className="text-sm text-muted-foreground">
-            Completing sign-in&hellip;
+            {isStepUp ? "Confirming your sign-in\u2026" : "Completing sign-in\u2026"}
           </p>
         </div>
       </PublicLayout>
@@ -205,13 +260,22 @@ export function SsoCallbackPage() {
   return (
     <PublicLayout>
       <div
+        ref={errorRef}
+        tabIndex={-1}
         role="alert"
         className="mb-4 flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
       >
         <AlertCircle size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
         <span>{error}</span>
       </div>
-      <Button asChild className="w-full">
+      {retry && (
+        <Button asChild className="mb-2 w-full">
+          <Link to="/profile" state={{ retryStepUp: retry }}>
+            Try again
+          </Link>
+        </Button>
+      )}
+      <Button asChild className="w-full" variant={retry ? "outline" : "default"}>
         {isLinkArrival ? (
           <Link to="/profile">Back to your profile</Link>
         ) : (
@@ -230,6 +294,9 @@ export function SsoCallbackPage() {
  * message that at least says which provider refused.
  */
 function errorMessageFor(code: string, providerName: string): string {
+  // A step-up's refusal that arrived without its pending action.
+  const reason = stepUpReasonMessage(code, providerName);
+  if (reason) return reason;
   switch (code) {
     case "access_denied":
     case "user_cancelled_authorize":
@@ -249,6 +316,9 @@ function errorMessageFor(code: string, providerName: string): string {
       return `${providerName} refused the sign-in (${code}).`;
   }
 }
+
+const NOTHING_PENDING =
+  "Nothing in this tab is waiting for this answer, so nothing was done. Check your profile and start again if the change is missing.";
 
 /** The message for a failure on AXIAM's own completion call. */
 function completionMessage(err: unknown, providerName: string): string {

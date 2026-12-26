@@ -53,6 +53,10 @@ const EXEMPT = new Set<string>([
   // the admin UI calls is narrower than committing a second spec — and the
   // route is covered on the server side by `federation_test.rs`.
   "/api/v1/auth/federation/saml/login",
+  // H-134: built by the server half of the same batch; `sdks/openapi.json` is
+  // regenerated in the contract-bump task. Remove both entries then.
+  "/api/v1/users/me/federation-links/step-up/start",
+  "/api/v1/users/me/federation-links/step-up/complete",
 ]);
 
 function sourceFiles(dir: string): string[] {

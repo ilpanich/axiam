@@ -20,6 +20,7 @@ import { SsoCallbackPage } from "./SsoCallbackPage";
 import { renderWithProviders } from "@/test/renderWithProviders";
 import { rememberPendingSso } from "@/services/ssoLogin";
 import { rememberPendingLink } from "@/services/federationLinks";
+import { useAuthStore } from "@/stores/auth";
 
 const hydratedUser = {
   id: "u1",
@@ -32,6 +33,7 @@ const hydratedUser = {
 beforeEach(() => {
   vi.clearAllMocks();
   sessionStorage.clear();
+  useAuthStore.getState().clearAuth();
   fetchCurrentUserMock.mockResolvedValue(hydratedUser);
   apiMock.post.mockResolvedValue(
     res({

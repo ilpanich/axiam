@@ -136,6 +136,7 @@ applied. These replace every "ask maintainer" mark in sections 4 and 5.
 | S4-AB1 | 2026-12-26: importing a CA takes exactly one certificate (400 otherwise); from CAs already stored, only the certificate AXIAM shows is trusted. Upgrade note |
 | S4-AB3 | 2026-12-26: a gRPC listener that reads the flagged CAs starts with an empty list and, under `required`, refuses every client until a CA is flagged. An operator's own bundle must still not be empty |
 | S4-AB9 (H-105) | 2026-12-26: creating an organization needs a direct sign-in to AXIAM; OAuth2 and exchanged tokens are refused. Upgrade note |
+| S4-AB8 (outbound consumers) | 2026-12-26: the consumers for mail, webhooks and security events get the same retry rule as the two repaired ones: the waiting time starts again only once the consumer is subscribed. Batch S4f |
 | H-152 (design) | 2026-12-25: `token.pre_issue` also fires on console sign-in, refresh and device sign-in; a refresh does not ask `login.post_auth` |
 | Older SDK defects, second list | **Fix this round** (2026-12-24): C++ exceptions leaving libcurl callbacks, C++ reactor nonce and Rust DPoP `jti` kept one second too short, C++ UMA ticket minted when AXIAM is unreachable, C# refresh guard reusing a settled result (contract §9 rule 6(d)), C# policy provider lost when `AddControllers()` or `AddAuthorization()` comes first (keep an application's own provider) |
 | Older C# defects | **Fix this round** (2026-12-24): the policy check takes its user only from an identity AXIAM verified, a policy registered by the application wins, refresh works after the access cookie expired, passkey setup no longer mixes two sessions, and six small ones from the C# review |
@@ -1058,5 +1059,5 @@ broker test of S4-AB8 was a one-off that is not committed. Tests that pinned the
 **Found red.** `the_provisioning_sink_reaches_every_repository_that_writes_a_provisioned_field` has failed since `e039276` (S4a): its filter does not know the
 constructor that commit introduced. Repaired with S4e.
 **Not checked.** FULL tier, the e2e mTLS scripts, a real Kubernetes or compose deployment, a 1.7 replica beside a 1.8 one.
-**Residuals.** The outbound consumers (mail, webhooks, SSF) reset their waiting time as early as the two repaired ones did. Connections opened before a CA
-was un-flagged stay open.
+**Residual.** Connections opened before a CA was un-flagged stay open.
+**Open.** The outbound consumers (mail, webhooks, SSF) reset their waiting time as early as the two repaired ones did. Decided 2026-12-26: batch S4f.

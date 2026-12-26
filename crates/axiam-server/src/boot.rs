@@ -830,7 +830,10 @@ where
     let scim_token_resolver: std::sync::Arc<dyn axiam_api_rest::ScimTokenResolver> =
         std::sync::Arc::new(axiam_api_rest::SurrealScimTokenResolver::new(
             scim_token_repo.clone(),
-            axiam_db::SurrealUserRepository::new(pool.handle_for_repo()),
+            axiam_db::SurrealUserRepository::with_peppers(
+                pool.handle_for_repo(),
+                config.auth.peppers(),
+            ),
             // SA-13 (N16): a tombstoned or suspended tenant's tokens resolve to
             // no principal.
             SurrealTenantRepository::new(pool.handle_for_repo()),

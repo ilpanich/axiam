@@ -797,7 +797,8 @@ async fn the_1_7_setting_is_refused_together_with_a_previous_pepper() {
 /// A password is stored through `AuthConfig::peppers().hash()` and nothing
 /// else. Code that calls the helper for tests, builds its own peppers or runs
 /// Argon2 itself would ignore the configured form without any test above
-/// noticing, so it is looked for in the source of every crate.
+/// noticing, so it is looked for in the source of every crate. So is a user
+/// repository without the configured peppers, whose writes would hash with none.
 #[test]
 fn no_production_code_hashes_a_password_in_another_way() {
     fn sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
@@ -824,6 +825,9 @@ fn no_production_code_hashes_a_password_in_another_way() {
     let mut offenders = Vec::new();
     let mut readers = 0;
     for file in &files {
+        if file.ends_with("tests.rs") {
+            continue;
+        }
         let name = file.strip_prefix(crates).unwrap().display().to_string();
         let text = std::fs::read_to_string(file).unwrap();
         // The unit tests of a file are at its end.
@@ -845,6 +849,15 @@ fn no_production_code_hashes_a_password_in_another_way() {
                 (
                     "argon2::",
                     &["axiam-auth/src/password.rs", "axiam-opaque/src/lib.rs"],
+                ),
+                (
+                    "Peppers::default()",
+                    &["axiam-db/src/repository/user.rs"], // `new`, looked for next.
+                ),
+                // `AppState::for_test`; the server fills the struct itself.
+                (
+                    "SurrealUserRepository::new(",
+                    &["axiam-api-rest/src/state/mod.rs"],
                 ),
             ] {
                 if line.contains(what) && !home.contains(&name.as_str()) {

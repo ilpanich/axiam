@@ -981,6 +981,9 @@ every version that is not empty.
 **Already back on 1.7 without it?** The accounts that are locked out get in
 again when you go forward to 1.8. If that is not possible, set the password of
 each with a SCIM `PATCH` (it does not read the old hash), or restore the backup.
+The `PATCH` needs a SCIM client, and 1.7 refuses it, as 1.8 does, where the
+tenant requires OPAQUE. 1.7 also skips the entries of the password history that
+have the new form, so those passwords can be used again there.
 
 ### ⚠ Rotating `AXIAM__AUTH__PEPPER`
 
@@ -3417,9 +3420,9 @@ refresh, which replaces the session row, does not lose it. A run reads at most
 page costs the same however large the table is) and the next tick goes on where
 it stopped, so the first runs after an upgrade, which find every session that
 ever expired, work through the backlog over as many ticks as it needs. Once a
-table has been read to its end the job leaves it alone for **six hours**. The
-position is kept in memory: every start, and every replica, begins with a pass
-of its own.
+table has been read to its end the job leaves it alone for **six hours**, so an
+expired row can stay about that much longer than 24 hours. The position is kept
+in memory: every start, and every replica, begins with a pass of its own.
 
 #### The refresh-token sweep (`oauth2_refresh_token`)
 

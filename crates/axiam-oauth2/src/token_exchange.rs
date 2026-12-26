@@ -1600,6 +1600,7 @@ where
             external.mfa_enabled,
             origin.ip_address.as_deref(),
             origin.user_agent.as_deref(),
+            &axiam_auth::service::LoginPostAuthExtra::default(),
         )
         .await
         .map_err(|e| {

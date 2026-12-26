@@ -3,9 +3,11 @@
 use actix_web::{HttpMessage, HttpRequest, HttpResponse, web};
 use axiam_auth::config::AuthConfig;
 use axiam_auth::service::{LoginInput, LoginOutput, RefreshInput, VerifyMfaInput};
-use axiam_auth::token::{CnfClaim, issue_service_account_token, validate_access_token};
+use axiam_auth::token::{AccessTokenSpec, CnfClaim, validate_access_token};
 use axiam_core::error::AxiamError;
 use axiam_core::models::certificate::DeviceAuthResponse;
+use axiam_core::models::service_account::ServiceAccount;
+use axiam_core::models::tenant::Tenant;
 use axiam_core::models::user::UserStatus;
 use axiam_core::repository::{
     OrganizationRepository, PermissionRepository, RoleRepository, ServiceAccountRepository,
@@ -929,7 +931,10 @@ pub async fn logout<C: Connection + Clone>(
     request_body = RefreshRequest,
     responses(
         (status = 200, description = "Tokens refreshed", body = RefreshSuccessResponse),
-        (status = 401, description = "Invalid refresh token"),
+        (status = 401, description = "Invalid refresh token, or a reactor refused the new \
+                                      access token on `token.pre_issue`; the two are not \
+                                      told apart, and a refusal does not use up the \
+                                      refresh token"),
     )
 )]
 pub async fn refresh<C: Connection + Clone>(
@@ -1188,32 +1193,13 @@ async fn append_device_refusal_audit<C: Connection + Clone>(
     }
 }
 
-/// `POST /api/v1/auth/device`
-///
-/// Authenticate a device via its client certificate (mTLS).
-/// The certificate must be bound to a service account.
-#[utoipa::path(
-    post,
-    path = "/api/v1/auth/device",
-    tag = "auth",
-    responses(
-        (status = 200, description = "Device authenticated. The access token is bound to \
-                                     the presented certificate (RFC 8705 `cnf.x5t#S256`) \
-                                     whenever AXIAM itself terminated the TLS handshake",
-         body = DeviceAuthResponse),
-        (status = 401, description = "The certificate is missing, unknown, untrusted, \
-                                      expired, revoked, or bound to no service account. \
-                                      A certificate bound to no principal identifies \
-                                      nobody, so it is unauthenticated rather than \
-                                      forbidden; the body says which case it was"),
-    )
-)]
-pub async fn device_auth<C: Connection + Clone>(
-    req: HttpRequest,
-    state: web::Data<AppState<C>>,
-) -> Result<HttpResponse, AxiamApiError> {
-    let cert_auth = CertificateAuthenticated::extract::<C>(&req).await?;
-
+/// The tenant and the service account a certificate sign-in is for, when both
+/// may still sign in. A refusal for the account is audited here.
+async fn admit_device<C: Connection + Clone>(
+    req: &HttpRequest,
+    state: &AppState<C>,
+    cert_auth: &CertificateAuthenticated,
+) -> Result<(Tenant, ServiceAccount), AxiamApiError> {
     // Resolve org_id from the tenant
     let tenant = state.tenant_repo.get_by_id(cert_auth.tenant_id).await?;
 
@@ -1253,8 +1239,8 @@ pub async fn device_auth<C: Connection + Clone>(
                 "device auth: the bound service account could not be loaded; refusing"
             );
             append_device_refusal_audit(
-                &state,
-                &req,
+                state,
+                req,
                 cert_auth.tenant_id,
                 cert_auth.service_account_id,
                 "service_account_lookup_failed",
@@ -1268,8 +1254,8 @@ pub async fn device_auth<C: Connection + Clone>(
     };
     if account.status != UserStatus::Active {
         append_device_refusal_audit(
-            &state,
-            &req,
+            state,
+            req,
             cert_auth.tenant_id,
             cert_auth.service_account_id,
             "service_account_not_active",
@@ -1279,6 +1265,72 @@ pub async fn device_auth<C: Connection + Clone>(
         return Err(AxiamApiError(AxiamError::AuthenticationFailed {
             reason: NOT_ACTIVE.into(),
         }));
+    }
+    Ok((tenant, account))
+}
+
+/// `POST /api/v1/auth/device`
+///
+/// Authenticate a device via its client certificate (mTLS).
+/// The certificate must be bound to a service account.
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/device",
+    tag = "auth",
+    responses(
+        (status = 200, description = "Device authenticated. The access token is bound to \
+                                     the presented certificate (RFC 8705 `cnf.x5t#S256`) \
+                                     whenever AXIAM itself terminated the TLS handshake",
+         body = DeviceAuthResponse),
+        (status = 401, description = "The certificate is missing, unknown, untrusted, \
+                                      expired, revoked, or bound to no service account. \
+                                      A certificate bound to no principal identifies \
+                                      nobody, so it is unauthenticated rather than \
+                                      forbidden; the body says which case it was. Also \
+                                      when a reactor refuses the sign-in, on \
+                                      `login.post_auth` or `token.pre_issue`"),
+    )
+)]
+pub async fn device_auth<C: Connection + Clone>(
+    req: HttpRequest,
+    state: web::Data<AppState<C>>,
+) -> Result<HttpResponse, AxiamApiError> {
+    let cert_auth = CertificateAuthenticated::extract::<C>(&req).await?;
+
+    let (tenant, account) = admit_device(&req, &state, &cert_auth).await?;
+
+    // H-152: the certificate is the credential, so this is a sign-in and it
+    // mints a token: both events are asked, before the token exists.
+    let verdict = match state
+        .auth_service
+        .intercept_device_sign_in(
+            cert_auth.tenant_id,
+            tenant.organization_id,
+            account.id,
+            &account.name,
+            client_ip(&req).as_deref(),
+            user_agent(&req).as_deref(),
+        )
+        .await
+    {
+        Ok(verdict) => verdict,
+        Err(error) => {
+            append_device_refusal_audit(
+                &state,
+                &req,
+                cert_auth.tenant_id,
+                cert_auth.service_account_id,
+                "reactor_denied",
+                "active",
+            )
+            .await;
+            return Err(error.into());
+        }
+    };
+    // The answers can take seconds: a suspension or a disable in the meantime
+    // counts.
+    if verdict.asked {
+        admit_device(&req, &state, &cert_auth).await?;
     }
 
     // S-3 / DF-014: bind the token to the certificate that obtained it
@@ -1303,14 +1355,15 @@ pub async fn device_auth<C: Connection + Clone>(
     // distinguish SA tokens from user tokens. `sub` contains the
     // service_account_id. Service-account/device auth has no session
     // row — use random jti.
-    let access_token = issue_service_account_token(
+    let access_token = AccessTokenSpec::service_account(
         cert_auth.service_account_id,
         cert_auth.tenant_id,
         tenant.organization_id,
         uuid::Uuid::new_v4().to_string(),
-        cnf,
-        &state.auth_config,
     )
+    .cnf(cnf)
+    .ext(verdict.ext)
+    .issue(&state.auth_config)
     .map_err(axiam_core::error::AxiamError::from)?;
 
     Ok(HttpResponse::Ok().json(DeviceAuthResponse {

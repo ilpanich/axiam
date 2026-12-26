@@ -223,8 +223,12 @@ async fn an_allowing_reactor_leaves_the_login_unchanged() {
     assert!(matches!(result, LoginResult::Success(_)));
 
     let calls = seen.lock().unwrap();
-    assert_eq!(calls.len(), 1, "login consults the gate exactly once");
-    assert_eq!(calls[0].0, "login.post_auth");
+    let events: Vec<_> = calls.iter().map(|(event, _)| *event).collect();
+    assert_eq!(
+        events,
+        ["login.post_auth", "token.pre_issue"],
+        "each event once, the sign-in before the token (H-152)"
+    );
 }
 
 #[tokio::test]

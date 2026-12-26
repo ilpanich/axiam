@@ -33,7 +33,7 @@ use axiam_core::repository::{
 };
 use uuid::Uuid;
 
-use super::{AuthService, LoginInput, LoginResult, login_post_auth_verdict};
+use super::{AuthService, LoginInput, LoginPostAuthExtra, LoginResult, login_post_auth_verdict};
 use crate::crypto_gate::acquire_hash_permit;
 use crate::error::AuthError;
 use crate::new_account::user_pre_create;
@@ -416,6 +416,7 @@ impl<
             false,
             input.ip_address.as_deref(),
             input.user_agent.as_deref(),
+            &LoginPostAuthExtra::default(),
         )
         .await
     }

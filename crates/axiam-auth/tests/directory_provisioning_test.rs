@@ -2224,18 +2224,25 @@ async fn pc1_an_allowed_first_directory_login_creates_the_account_as_shown() {
     assert_eq!(created.metadata["oidc"]["name"], "Alice Example");
     {
         let seen = gate.seen.lock().unwrap();
-        assert_eq!(seen.len(), 2);
+        assert_eq!(seen.len(), 3, "the token is asked about last (H-152)");
         assert_eq!(seen[0].1["username"], "alice");
         assert_eq!(seen[0].1["email"], "alice@example.com");
         assert_eq!(seen[1].1["user_id"], created.id.to_string());
         assert_eq!(seen[1].1["org_id"], h.org_id.to_string());
+        assert_eq!(seen[2].1["sub"], created.id.to_string());
     }
     let (outcome, _, gained) = first_login_under(&h, &gate).await;
     assert!(matches!(outcome, Ok(LoginResult::Success(_))));
     assert_eq!(gained, 0);
     assert_eq!(
         gate.events(),
-        ["user.pre_create", "login.post_auth", "login.post_auth"]
+        [
+            "user.pre_create",
+            "login.post_auth",
+            "token.pre_issue",
+            "login.post_auth",
+            "token.pre_issue",
+        ]
     );
 }
 

@@ -994,6 +994,18 @@ where
     fn can_dispatch(&self) -> bool {
         self.transport.can_dispatch()
     }
+
+    /// The routing table's answer, the one [`Self::intercept`] starts from: a
+    /// map lookup while the entry is fresh.
+    async fn has_interceptors(&self, tenant_id: Uuid, event: &'static str) -> bool {
+        if event_spec(event).is_none() {
+            return false;
+        }
+        match self.routing.resolve(tenant_id, event).await {
+            Ok(reactors) => reactors.iter().any(|r| r.mode == ReactorMode::Intercept),
+            Err(_) => true,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2091,6 +2103,48 @@ mod tests {
             "a tenant with zero registrations has nothing to consult; denying its \
              logins because the registry is unreadable protects nobody"
         );
+    }
+
+    /// H-152: what a call site asks before it does work only a reactor needs.
+    #[tokio::test]
+    async fn has_interceptors_is_the_routing_tables_answer() {
+        let (tenant, event) = (Uuid::new_v4(), "token.pre_issue");
+        let source = VecSource::with(vec![listener(tenant, event, FailurePolicy::FailClosed)]);
+        let g = gate(
+            Arc::clone(&source),
+            Scripted::new(Answer::Allow),
+            CollectingAudit::default(),
+            ReactorGateConfig::default(),
+        );
+        assert!(
+            !g.has_interceptors(tenant, event).await,
+            "a listener answers nothing"
+        );
+        assert!(!g.has_interceptors(tenant, "authz.check").await);
+        for _ in 0..3 {
+            g.has_interceptors(tenant, event).await;
+            g.intercept(tenant, event, serde_json::json!({})).await;
+        }
+        assert_eq!(source.loads(), 1, "one read per tenant, event and TTL");
+
+        source.set(vec![reactor(tenant, event, FailurePolicy::FailOpen)]);
+        g.routing().invalidate_tenant(tenant);
+        assert!(g.has_interceptors(tenant, event).await);
+    }
+
+    /// An unreadable registry is not "nobody": the call site asks, and
+    /// `intercept` applies the rule of the tests around this one.
+    #[tokio::test]
+    async fn an_unreadable_registry_counts_as_having_interceptors() {
+        let source = VecSource::with(vec![]);
+        source.break_store("per-table timeout");
+        let g = gate(
+            source,
+            Scripted::new(Answer::Allow),
+            CollectingAudit::default(),
+            ReactorGateConfig::default(),
+        );
+        assert!(g.has_interceptors(Uuid::new_v4(), "token.pre_issue").await);
     }
 
     /// SEC-100, the other half: the rule itself must survive. A tenant that

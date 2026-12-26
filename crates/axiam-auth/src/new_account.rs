@@ -16,7 +16,7 @@ use axiam_core::models::user::CreateUser;
 use uuid::Uuid;
 
 use crate::error::AuthError;
-use crate::service::federated_login_post_auth_verdict;
+use crate::service::{LoginPostAuthExtra, federated_login_post_auth_verdict};
 
 /// The metadata namespace a `user.pre_create` / `user.pre_update` patch may
 /// write into, matching the registry's `metadata.` allow-list entry.
@@ -202,6 +202,7 @@ impl NewAccountGate {
             false,
             self.ip_address.as_deref(),
             self.user_agent.as_deref(),
+            &LoginPostAuthExtra::default(),
         )
         .await
     }

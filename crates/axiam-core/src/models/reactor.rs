@@ -307,6 +307,20 @@ pub trait ReactorGate: Send + Sync {
     fn can_dispatch(&self) -> bool {
         true
     }
+
+    /// Whether asking about `event` could reach a reactor in this tenant
+    /// (H-152).
+    ///
+    /// For a call site that must do work before or after it asks, and skips it
+    /// when nobody would be asked. `true` when the answer is not known, so that
+    /// [`Self::intercept`] applies its own rule for an unreadable registry.
+    fn has_interceptors(
+        &self,
+        _tenant_id: Uuid,
+        _event: &'static str,
+    ) -> impl std::future::Future<Output = bool> + Send {
+        std::future::ready(true)
+    }
 }
 
 /// The object-safe half of [`ReactorGate`].
@@ -334,6 +348,15 @@ pub trait DynReactorGate: Send + Sync {
 
     /// Object-safe [`ReactorGate::can_dispatch`] (SEC-101).
     fn can_dispatch_dyn(&self) -> bool;
+
+    /// Object-safe [`ReactorGate::has_interceptors`], with its default.
+    fn has_interceptors_dyn<'a>(
+        &'a self,
+        _tenant_id: Uuid,
+        _event: &'static str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+        Box::pin(std::future::ready(true))
+    }
 }
 
 impl<G: ReactorGate> DynReactorGate for G {
@@ -348,6 +371,14 @@ impl<G: ReactorGate> DynReactorGate for G {
 
     fn can_dispatch_dyn(&self) -> bool {
         self.can_dispatch()
+    }
+
+    fn has_interceptors_dyn<'a>(
+        &'a self,
+        tenant_id: Uuid,
+        event: &'static str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+        Box::pin(self.has_interceptors(tenant_id, event))
     }
 }
 
@@ -371,6 +402,10 @@ impl ReactorGate for SharedReactorGate {
     fn can_dispatch(&self) -> bool {
         (**self).can_dispatch_dyn()
     }
+
+    async fn has_interceptors(&self, tenant_id: Uuid, event: &'static str) -> bool {
+        (**self).has_interceptors_dyn(tenant_id, event).await
+    }
 }
 
 /// A gate that runs no reactors — what a deployment without AMQP composes, and
@@ -392,6 +427,10 @@ impl ReactorGate for NoopReactorGate {
         _payload: serde_json::Value,
     ) -> ReactorOutcome {
         ReactorOutcome::Allow
+    }
+
+    async fn has_interceptors(&self, _tenant_id: Uuid, _event: &'static str) -> bool {
+        false
     }
 }
 
@@ -971,6 +1010,18 @@ mod tests {
                 std::sync::Arc::new(RecordingGate::new(ReactorOutcome::Allow, dispatchable));
             assert_eq!(erased.can_dispatch(), dispatchable);
         }
+    }
+
+    #[tokio::test]
+    async fn an_erased_gate_forwards_has_interceptors() {
+        let ask = |gate: SharedReactorGate| async move {
+            gate.has_interceptors(Uuid::new_v4(), events::TOKEN_PRE_ISSUE)
+                .await
+        };
+        assert!(!ask(noop_reactor_gate()).await);
+        // A gate that does not say is asked.
+        let silent = RecordingGate::new(ReactorOutcome::Allow, true);
+        assert!(ask(std::sync::Arc::new(silent)).await);
     }
 
     #[tokio::test]

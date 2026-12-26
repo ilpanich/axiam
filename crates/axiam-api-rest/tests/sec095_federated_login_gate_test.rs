@@ -1046,11 +1046,31 @@ mod saml {
         let gate = event_gate::patching("user.pre_create", &[("username", "renamed")]);
         let out = run_saml_acs_gated(gate, RESPONSE, false, None).await;
         assert_eq!(out.status, 200, "{}", out.body);
-        assert_eq!(out.events, BOTH);
+        assert_eq!(
+            out.events,
+            ["user.pre_create", "login.post_auth", "token.pre_issue"]
+        );
         assert_eq!(out.usernames.len(), 1);
         assert_eq!(out.usernames[0].1, "renamed");
         assert_eq!(out.payloads[0]["username"], "renamed");
         assert_eq!(out.payloads[0]["user_id"], out.usernames[0].0.to_string());
+    }
+
+    /// H-152: the token of a SAML sign-in is asked about when it is made. A veto
+    /// there leaves no session; the account and the link of a first sign-in
+    /// stay, because they were allowed.
+    #[actix_rt::test]
+    async fn a_veto_on_the_token_of_a_saml_sign_in_leaves_no_session() {
+        let gate = event_gate::denying(&["token.pre_issue"]);
+        let out = run_saml_acs_gated(gate, "scd_valid_response.xml", false, None).await;
+        assert_eq!(out.status, 401, "{}", out.body);
+        assert!(!out.has_access_cookie);
+        assert_eq!(out.sessions, 0);
+        assert_eq!((out.users, out.federation_links), (1, 1));
+        assert_eq!(
+            out.events,
+            ["user.pre_create", "login.post_auth", "token.pre_issue"]
+        );
     }
 
     /// A returning user whose account is locked out is refused at both ACS

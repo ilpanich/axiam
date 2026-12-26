@@ -37,6 +37,9 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
 use uuid::Uuid;
 
+#[path = "support/event_gate.rs"]
+mod event_gate;
+
 #[path = "support/after_answer.rs"]
 mod after_answer;
 use after_answer::settle;
@@ -154,8 +157,17 @@ async fn setup(verified: bool) -> Fixture {
 }
 
 macro_rules! test_app {
-    ($db:expr, $auth:expr, $recorder:expr) => {{
+    ($db:expr, $auth:expr, $recorder:expr) => {
+        test_app!(
+            $db,
+            $auth,
+            $recorder,
+            axiam_core::models::reactor::noop_reactor_gate()
+        )
+    };
+    ($db:expr, $auth:expr, $recorder:expr, $gate:expr) => {{
         let mut state = AppState::for_test($db.clone(), $auth.clone());
+        state.auth_service = state.auth_service.clone().with_reactor_gate($gate);
         state.mail.mail_outbound_publisher = Arc::new($recorder.clone());
         test::init_service(
             App::new()
@@ -1322,6 +1334,36 @@ where
     .await;
     resp.status().as_u16()
 }
+
+/// H-152: a usernameless passkey sign-in asks `login.post_auth`, then
+/// `token.pre_issue`, once each; a veto on the token refuses it. Here because
+/// this file has the software authenticator.
+#[actix_rt::test]
+async fn a_passkey_sign_in_asks_the_reactors_about_its_token() {
+    let f = setup(true).await;
+    let auth = test_auth_config();
+    let recorder = RecordingPublisher::default();
+    let app = test_app!(f.db, auth, recorder);
+    let session = Session::from_response(&login(&app, &f, VICTIM_PASSWORD).await);
+    let passkey = register_passkey(&app, &session).await;
+    let sessions = async || count_rows(&f.db, SESSIONS_OF, f.user_id).await;
+    let before = sessions().await;
+
+    for ((gate, seen), status, added) in [
+        (event_gate::denying(&["token.pre_issue"]), 401, 0),
+        (event_gate::allowing(), 200, 1),
+    ] {
+        let app = test_app!(f.db, auth, recorder, gate);
+        assert_eq!(discoverable_sign_in(&app, &f, &passkey).await, status);
+        assert_eq!(
+            event_gate::events(&seen),
+            ["login.post_auth", "token.pre_issue"]
+        );
+        assert_eq!(sessions().await, before + added);
+    }
+}
+
+const SESSIONS_OF: &str = "SELECT * OMIT id FROM session WHERE user_id = $u";
 
 /// H1 (and D-a, "wipe at lock"): a passkey and a TOTP the thief enrolled with
 /// the stolen session and password must not survive the lock and the unlock.

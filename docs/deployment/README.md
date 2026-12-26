@@ -1383,6 +1383,16 @@ password reset included. See
   there is a refusal). A reactor that vetoes now refuses those grants with
   `invalid_grant`; review its rules before the upgrade. See
   [reactors](../admin/reactors.md).
+- **H-152 — act** if you run reactors. `token.pre_issue` now also runs on every
+  console sign-in, on `POST /api/v1/auth/refresh` and on the certificate sign-in
+  of a device, and `login.post_auth` on the latter. Before the upgrade: a
+  reactor that allows only known values of `client_id` must allow
+  `axiam:first-party`, and one that answers `require_mfa` for everybody must
+  answer `allow` for `sub_kind: "service_account"`. With `fail_closed`, a
+  reactor that is down now also stops devices and refreshes; the refresh tokens
+  survive. Plan its capacity for one question per user and access-token
+  lifetime (15 minutes by default). Without a registered reactor nothing
+  changes. See [reactors](../admin/reactors.md).
 - **SB-04 (C6).** An RFC 7592 update cannot add the CIBA grant to a client
   that was not registered with an initial access token. Clients registered
   through an IAT before migration v123 are recorded as not, so they cannot

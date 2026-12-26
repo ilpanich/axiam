@@ -24,8 +24,13 @@ pub struct EventGate {
     mfa: Vec<&'static str>,
     patched: &'static str,
     patch: BTreeMap<String, String>,
+    /// Runs while the event waits for its answer.
+    meanwhile: Option<(&'static str, Meanwhile)>,
     seen: GateLog,
 }
+
+type Wait = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+type Meanwhile = Box<dyn Fn() -> Wait + Send + Sync>;
 
 impl DynReactorGate for EventGate {
     fn intercept_dyn<'a>(
@@ -48,12 +53,39 @@ impl DynReactorGate for EventGate {
         } else {
             ReactorOutcome::Allow
         };
-        Box::pin(std::future::ready(outcome))
+        Box::pin(async move {
+            if let Some((during, run)) = &self.meanwhile
+                && *during == event
+            {
+                run().await;
+            }
+            outcome
+        })
     }
 
     fn can_dispatch_dyn(&self) -> bool {
         true
     }
+}
+
+/// Allows everything, and runs `what` while `event` waits for its answer.
+pub fn meanwhile<F>(
+    event: &'static str,
+    what: impl Fn() -> F + Send + Sync + 'static,
+) -> (SharedReactorGate, GateLog)
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    let seen: GateLog = Arc::default();
+    let gate = EventGate {
+        deny: Vec::new(),
+        mfa: Vec::new(),
+        patched: "",
+        patch: BTreeMap::new(),
+        meanwhile: Some((event, Box::new(move || Box::pin(what())))),
+        seen: Arc::clone(&seen),
+    };
+    (Arc::new(gate), seen)
 }
 
 fn build(
@@ -72,6 +104,7 @@ fn build(
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
                 .collect(),
+            meanwhile: None,
             seen: Arc::clone(&seen),
         }),
         seen,

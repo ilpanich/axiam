@@ -20,6 +20,13 @@ with a form on top.
 
 ## Webhook vs. listener Reactor
 
+> **Listeners are not delivered yet.** The server sends no event to a
+> `mode: "listen"` registration, and the REST API refuses one with `503` unless
+> it is stored with `enabled: false`. This section and the idempotency note below
+> describe what a listener is meant to be. Until it ships, observe domain events
+> with a webhook, or register an interceptor that always answers `allow`, with
+> `failure_policy: "fail_open"` and a short `timeout_ms`.
+
 AXIAM already has webhooks (fire-and-forget HTTP callbacks on domain
 events like `user.created`). A `mode: "listen"` Reactor looks similar at a
 glance — both are "the server tells an external system something
@@ -36,7 +43,7 @@ promises. Don't reach for one where the other fits better.
 | **Latency budget** | None enforced — retries happen on your schedule | None either, for the same reason: nothing is blocking on it |
 | **Typical use** | Sync a CRM, trigger a Slack notification, fan out to a SIEM | Cheap, best-effort observation of a hook event without the cost or risk of being on the critical path |
 
-The one case a listener Reactor is worth choosing over a webhook: you want
+The one case a listener Reactor will be worth choosing over a webhook: you want
 to observe an event the webhook catalog doesn't cover (say,
 `login.post_auth` traffic shape, for a fraud-analytics pipeline) without
 adding an HTTP endpoint per environment. Otherwise, if the event you care
@@ -61,24 +68,62 @@ event's allow-list. Seven events are interceptable (§22.5; the two `network.*` 
 | `network.pre_profile_write` | yes | no | `fail_closed` |
 | `network.pre_segment_write` | yes | no | `fail_closed` |
 
-**Where `token.pre_issue` and `login.post_auth` fire.** `token.pre_issue`
-runs on **every OAuth2 grant that mints an access token**: authorization code,
-refresh token, client credentials, device code, CIBA, token exchange (both the
-same-domain and the external-IdP path), the UMA ticket grant's RPT, and the
-native provider-ID-token grant. A veto is `invalid_grant`. `login.post_auth`
-runs on every sign-in door — password, SAML, OIDC callback, usernameless
-passkey, the native provider-ID-token grant and, since SB-18, the **external
-token exchange**, whose partner token is the credential. See CONTRACT §22.5.
+**Where `token.pre_issue` and `login.post_auth` fire.** `token.pre_issue` runs
+whenever AXIAM mints an access token:
+
+- on **every OAuth2 grant that mints one**: authorization code, refresh token,
+  client credentials, device code, CIBA, token exchange (both the same-domain
+  and the external-IdP path), the UMA ticket grant's RPT, and the native
+  provider-ID-token grant. A veto is `invalid_grant`;
+- on the tokens issued outside OAuth2 (H-152): every console sign-in,
+  `POST /api/v1/auth/refresh`, and the certificate sign-in
+  `POST /api/v1/auth/device`. A veto is `401`.
+
+`login.post_auth` runs on every sign-in door: password, directory, SAML, OIDC
+and OAuth2 callback, usernameless passkey, the native provider-ID-token grant,
+the **external token exchange** (since SB-18), whose partner token is the
+credential, and the certificate sign-in of a device (H-152). See CONTRACT §22.5.
+
+**The tokens issued outside OAuth2.** Their `token.pre_issue` payload has
+`client_id: "axiam:first-party"`, an empty `scopes`, and a member `door` that no
+OAuth2 grant sends:
+
+| `door` | When | Also asks `login.post_auth` |
+|---|---|---|
+| `first_party_login` | a console sign-in is complete, second factor included | yes, earlier: when the first factor is proven |
+| `first_party_refresh` | a console session renews its access token | no |
+| `device_certificate` | a device signs in with its client certificate | yes, just before |
+
+- **A refresh is not a sign-in.** It never asks `login.post_auth`. A reactor
+  that must end running sessions subscribes to `token.pre_issue`.
+- **A refused sign-in leaves no session. A refused refresh does not use up the
+  refresh token**, so the session goes on when the reactor allows again; until
+  then no access token is renewed. Two refreshes at the same moment may both
+  ask; one succeeds.
+- **For a device**, `login.post_auth` carries `sub_kind: "service_account"`,
+  `door: "device_certificate"`, the service account's id as `user_id` and its
+  name as `username`. `require_mfa` refuses it, because a device has no second
+  factor. The refusal is in the audit log as `auth.device.refused`, with the
+  reason `reactor_denied`.
+- **`ext.` claims on a console token are limited to 2048 bytes in total**, as
+  JSON, because that token travels in a cookie. A larger patch is dropped as a
+  whole, with an error in the server log, and the token is issued without it. A
+  device token has no such limit. A refresh does not copy the claims of the
+  earlier token: the reactor sends them each time.
+- **The wait counts.** AXIAM reads the account and the tenant again after a
+  reactor answered, so an account locked or a tenant suspended in the meantime
+  gets no token.
+
+> **Upgrade note.** A reactor already registered on `token.pre_issue` now sees
+> first-party sign-ins and every refresh, and one registered on
+> `login.post_auth` sees devices. A reactor that allows only known values of
+> `client_id` must allow `axiam:first-party`; one that answers `require_mfa` for
+> everybody must answer `allow` for `sub_kind: "service_account"`. With
+> `fail_closed`, a reactor that is down now also stops devices and refreshes.
+> Plan its capacity for one question per user and access-token lifetime.
 
 What is **not** hooked today, so a reactor must not be relied on there:
 
-- The first-party console endpoints `/auth/login` and `/auth/refresh` mint
-  access tokens outside the OAuth2 grants and do **not** fire
-  `token.pre_issue`. `/auth/login` runs `login.post_auth`; `/auth/refresh` is
-  not a sign-in and runs neither.
-- The mTLS certificate device sign-in runs **no reactor at all** — neither
-  `login.post_auth` nor `token.pre_issue`. A deny-list reactor does not stop a
-  device that presents a valid client certificate.
 - The first administrator the bootstrap creates does not fire `user.pre_create`.
   Directory sync creates no account.
 
@@ -163,7 +208,8 @@ Two operational consequences worth planning around, not just knowing:
    veto is almost never what you want, see §22.8's composition rule
    below), your reactor process going down starts denying every login in
    that tenant. Run it with the same availability discipline you'd give
-   any other component the login path depends on: health checks,
+   any other component the login path depends on (and, on `token.pre_issue`,
+   every running console session, at its next refresh): health checks,
    auto-restart, and — because AMQP redelivers rather than silently
    dropping — a consumer that doesn't wedge on a poison message.
 2. **Mixing a `fail_open` hook and a `fail_closed` hook in one
@@ -183,6 +229,8 @@ bound that queued would have turned into an unbounded latency bound on the
 login path.
 
 ### The listener idempotency note
+
+Listeners are not delivered yet; see the note at the top of this page.
 
 Stated once above, worth restating on its own: **a listener MUST be
 written idempotently.** AMQP redelivers a message when a consumer

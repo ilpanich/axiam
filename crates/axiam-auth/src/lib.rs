@@ -17,6 +17,7 @@ pub mod opaque;
 pub mod password;
 pub mod password_reset;
 pub mod policy;
+pub mod pre_issue;
 pub mod secrets;
 pub mod service;
 pub mod sign_in_refusal;

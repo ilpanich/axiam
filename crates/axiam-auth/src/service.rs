@@ -27,6 +27,9 @@ use crate::config::AuthConfig;
 use crate::crypto_gate::acquire_hash_permit;
 use crate::error::AuthError;
 use crate::password::PasswordVerdict;
+use crate::pre_issue::{
+    ExtClaims, FIRST_PARTY_CLIENT_ID, FirstPartyDoor, console_ext, pre_issue_verdict,
+};
 use crate::token::AUD_USER;
 use crate::webauthn::WebauthnService;
 use crate::{password, token, totp};
@@ -1206,6 +1209,7 @@ impl<
             user.mfa_enabled,
             ip_address,
             user_agent,
+            &LoginPostAuthExtra::default(),
         )
         .await
     }
@@ -1239,8 +1243,95 @@ impl<
             user.mfa_enabled,
             ip_address,
             user_agent,
+            &LoginPostAuthExtra::default(),
         )
         .await
+    }
+
+    /// Ask both reactor events about a certificate sign-in
+    /// (`POST /auth/device`, H-152): `login.post_auth`, then
+    /// `token.pre_issue`. The caller has verified the certificate and admitted
+    /// the tenant and the account; it reads both again when
+    /// [`DeviceSignInVerdict::asked`] says that time was spent waiting.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of every reactor-refused sign-in
+    /// ([`AuthError::ReactorDenied`]). A step-up demand is one too: a device has
+    /// no second factor.
+    pub async fn intercept_device_sign_in(
+        &self,
+        tenant_id: Uuid,
+        org_id: Uuid,
+        service_account_id: Uuid,
+        name: &str,
+        ip_address: Option<&str>,
+        user_agent: Option<&str>,
+    ) -> AxiamResult<DeviceSignInVerdict> {
+        const SUB_KIND: &str = "service_account";
+        let asked = self.asks_a_sign_in_event(tenant_id).await;
+        federated_login_post_auth_verdict(
+            &self.reactor_gate,
+            tenant_id,
+            org_id,
+            service_account_id,
+            name,
+            false,
+            ip_address,
+            user_agent,
+            &LoginPostAuthExtra {
+                sub_kind: Some(SUB_KIND),
+                door: Some(FirstPartyDoor::DeviceCertificate),
+            },
+        )
+        .await?;
+        let ext = pre_issue_verdict(
+            &self.reactor_gate,
+            tenant_id,
+            &service_account_id.to_string(),
+            SUB_KIND,
+            FIRST_PARTY_CLIENT_ID,
+            &[],
+            Some(FirstPartyDoor::DeviceCertificate),
+        )
+        .await?;
+        Ok(DeviceSignInVerdict { ext, asked })
+    }
+
+    /// Whether a reactor of this tenant is asked during a sign-in, by either
+    /// event.
+    async fn asks_a_sign_in_event(&self, tenant_id: Uuid) -> bool {
+        self.reactor_gate
+            .has_interceptors(tenant_id, reactor_events::LOGIN_POST_AUTH)
+            .await
+            || self.asks_pre_issue(tenant_id).await
+    }
+
+    /// Whether a reactor of this tenant is asked before a token is minted.
+    async fn asks_pre_issue(&self, tenant_id: Uuid) -> bool {
+        self.reactor_gate
+            .has_interceptors(tenant_id, reactor_events::TOKEN_PRE_ISSUE)
+            .await
+    }
+
+    /// `token.pre_issue` for a console access token of `user_id` (H-152).
+    async fn console_pre_issue(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        door: FirstPartyDoor,
+    ) -> Result<Option<ExtClaims>, AuthError> {
+        let ext = pre_issue_verdict(
+            &self.reactor_gate,
+            tenant_id,
+            &user_id.to_string(),
+            "user",
+            FIRST_PARTY_CLIENT_ID,
+            &[],
+            Some(door),
+        )
+        .await?;
+        Ok(console_ext(tenant_id, ext))
     }
 
     /// The questions the reactors are asked before a federated sign-in creates
@@ -1782,6 +1873,10 @@ impl<
     )]
     pub async fn refresh(&self, input: RefreshInput) -> AxiamResult<RefreshOutput> {
         let started = std::time::Instant::now();
+        let token_hash = token::hash_refresh_token(&input.raw_refresh_token);
+
+        // 0. H-152: `token.pre_issue`, before the token is used up.
+        let ext = self.refresh_pre_issue(input.tenant_id, &token_hash).await?;
 
         // 1. Atomically find AND consume the session named by this token
         //    (single-use guarantee, NEW-3). A `None` means no live session
@@ -1790,7 +1885,6 @@ impl<
         //    caller, and both abort BEFORE any new session is minted, so one
         //    refresh token can never yield two live session lineages.
         let t_consume = std::time::Instant::now();
-        let token_hash = token::hash_refresh_token(&input.raw_refresh_token);
         let session = self
             .session_repo
             .consume_by_token_hash(input.tenant_id, &token_hash)
@@ -1947,7 +2041,7 @@ impl<
 
         // 5. Issue new access token (jti = new session.id per D-15).
         let t_mint = std::time::Instant::now();
-        let access_token = token::issue_access_token(
+        let access_token = token::issue_access_token_enriched(
             user.id,
             input.tenant_id,
             input.org_id,
@@ -1955,6 +2049,8 @@ impl<
             &self.config,
             new_session.id.to_string(),
             AUD_USER,
+            None,
+            ext,
         )?;
         let token_mint_us = t_mint.elapsed().as_micros() as u64;
 
@@ -1982,6 +2078,49 @@ impl<
             session_id: new_session.id,
             expires_in: self.config.access_token_lifetime_secs,
         })
+    }
+
+    /// `token.pre_issue` for a refresh (H-152), and the `ext` claims it answers.
+    ///
+    /// Asked before the refresh token is consumed, as the OAuth2 refresh grant
+    /// asks: a veto, or a `fail_closed` reactor that is down, leaves the session
+    /// row and the refresh token as they were. It is answered with the uniform
+    /// refusal of an unknown token. `login.post_auth` is not asked, because a
+    /// refresh is not a sign-in.
+    ///
+    /// Without an interceptor nothing is read here. With one, the checks that
+    /// [`Self::refresh`] makes after consuming are made here first, so nobody is
+    /// asked about a refresh that is refused anyway; they are all made again
+    /// there, after the wait.
+    async fn refresh_pre_issue(
+        &self,
+        tenant_id: Uuid,
+        token_hash: &str,
+    ) -> AxiamResult<Option<ExtClaims>> {
+        if !self.asks_pre_issue(tenant_id).await {
+            return Ok(None);
+        }
+        let session = match self
+            .session_repo
+            .get_by_token_hash(tenant_id, token_hash)
+            .await
+        {
+            Ok(session) if session.expires_at > Utc::now() => session,
+            // Neither becomes usable later, so the consuming read refuses it.
+            Ok(_) | Err(AxiamError::NotFound { .. }) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let user = self
+            .user_repo
+            .get_by_id_cached(tenant_id, session.user_id)
+            .await?;
+        account_may_act(&user)?;
+        self.admit_tenant(tenant_id).await?;
+        self.console_pre_issue(tenant_id, user.id, FirstPartyDoor::Refresh)
+            .await
+            .map_err(|_| {
+                AuthError::TokenInvalid("refresh token not found or already used".into()).into()
+            })
     }
 
     /// End a single session (logout) **and the OAuth2 refresh tokens issued
@@ -2901,6 +3040,20 @@ impl<
         // door itself answers), before anything is written.
         self.admit_tenant(tenant_id).await?;
 
+        // H-152: `token.pre_issue`, before the session exists, so a veto leaves
+        // none. The answer can take seconds, so the tenant is admitted again
+        // after it; the account is read again below, after the commit.
+        let waited = self.asks_a_sign_in_event(tenant_id).await;
+        let ext = if self.asks_pre_issue(tenant_id).await {
+            let ext = self
+                .console_pre_issue(tenant_id, user_id, FirstPartyDoor::Login)
+                .await?;
+            self.admit_tenant(tenant_id).await?;
+            ext
+        } else {
+            None
+        };
+
         let raw_refresh = token::generate_refresh_token();
         let token_hash = token::hash_refresh_token(&raw_refresh);
         let expires_at =
@@ -2965,13 +3118,18 @@ impl<
         // credential of its own, so nothing on its way asked for a lockout in
         // the write that clears the failures. It is asked here (S2 review A,
         // Q2), and the failures are cleared, as by a password sign-in (S2-R1).
+        //
+        // H-152: a sign-in with a version asked for a lockout before it waited
+        // for a reactor. Where it may have waited, it is asked again.
         let stands = match (
             self.user_repo.get_by_id(tenant_id, user_id).await,
             credential_version,
         ) {
             (Err(_), _) => false,
             (Ok(u), Some(version)) => {
-                account_may_act(&u).is_ok() && u.credential_version == version
+                account_may_act(&u).is_ok()
+                    && u.credential_version == version
+                    && !(waited && crate::lockout::is_locked_out(&u))
             }
             (Ok(u), None) => {
                 account_may_be_issued_a_token(&u).is_ok()
@@ -3001,7 +3159,7 @@ impl<
         }
 
         // jti = session.id per D-15 (session-based revocation).
-        let access_token = token::issue_access_token(
+        let access_token = token::issue_access_token_enriched(
             user_id,
             tenant_id,
             org_id,
@@ -3009,6 +3167,8 @@ impl<
             &self.config,
             session.id.to_string(),
             AUD_USER,
+            None,
+            ext,
         )?;
 
         Ok(LoginOutput {
@@ -3422,6 +3582,27 @@ mod debug_redaction_tests {
     }
 }
 
+/// What the reactors answered about a certificate sign-in; see
+/// [`AuthService::intercept_device_sign_in`].
+#[derive(Debug)]
+pub struct DeviceSignInVerdict {
+    /// The `ext` claims to mint the token with. No size limit: it travels in no
+    /// cookie.
+    pub ext: Option<ExtClaims>,
+    /// Whether a reactor may have been waited for.
+    pub asked: bool,
+}
+
+/// The members only some doors add to the `login.post_auth` payload. An absent
+/// one is not sent.
+#[derive(Debug, Default)]
+pub struct LoginPostAuthExtra {
+    /// What `user_id` names when it is not a user.
+    pub sub_kind: Option<&'static str>,
+    /// The door, for a first-party one that is not the console.
+    pub door: Option<FirstPartyDoor>,
+}
+
 /// The `login.post_auth` verdict for a principal whose authentication has just
 /// succeeded, as a function of the gate rather than of an [`AuthService`]
 /// (X1 / R2.2, SEC-095, SB-18).
@@ -3434,7 +3615,7 @@ mod debug_redaction_tests {
 /// verdict `match`, however many doors.
 ///
 /// Returns `Ok(true)` when a reactor demanded step-up MFA, `Err(ReactorDenied)`
-/// when the login is vetoed.
+/// when the login is vetoed. `extra` holds what only some doors tell.
 #[allow(clippy::too_many_arguments)]
 pub async fn login_post_auth_verdict(
     gate: &SharedReactorGate,
@@ -3445,24 +3626,27 @@ pub async fn login_post_auth_verdict(
     mfa_enabled: bool,
     ip_address: Option<&str>,
     user_agent: Option<&str>,
+    extra: &LoginPostAuthExtra,
 ) -> AxiamResult<bool> {
+    // What is being decided, never the means to act on it elsewhere (§22.3): no
+    // password, no token, no session id — the session does not exist yet.
+    let mut payload = serde_json::json!({
+        "user_id": user_id,
+        "username": username,
+        "tenant_id": tenant_id,
+        "org_id": org_id,
+        "ip_address": ip_address,
+        "user_agent": user_agent,
+        "mfa_enabled": mfa_enabled,
+    });
+    if let Some(sub_kind) = extra.sub_kind {
+        payload["sub_kind"] = sub_kind.into();
+    }
+    if let Some(door) = extra.door {
+        payload["door"] = door.as_str().into();
+    }
     match gate
-        .intercept(
-            tenant_id,
-            reactor_events::LOGIN_POST_AUTH,
-            serde_json::json!({
-                // What is being decided, never the means to act on it
-                // elsewhere (§22.3): no password, no token, no session id
-                // — the session does not exist yet.
-                "user_id": user_id,
-                "username": username,
-                "tenant_id": tenant_id,
-                "org_id": org_id,
-                "ip_address": ip_address,
-                "user_agent": user_agent,
-                "mfa_enabled": mfa_enabled,
-            }),
-        )
+        .intercept(tenant_id, reactor_events::LOGIN_POST_AUTH, payload)
         .await
     {
         ReactorOutcome::Allow => Ok(false),
@@ -3513,6 +3697,7 @@ pub async fn federated_login_post_auth_verdict(
     mfa_enabled: bool,
     ip_address: Option<&str>,
     user_agent: Option<&str>,
+    extra: &LoginPostAuthExtra,
 ) -> AxiamResult<()> {
     let requires_mfa = login_post_auth_verdict(
         gate,
@@ -3523,6 +3708,7 @@ pub async fn federated_login_post_auth_verdict(
         mfa_enabled,
         ip_address,
         user_agent,
+        extra,
     )
     .await?;
     if requires_mfa {

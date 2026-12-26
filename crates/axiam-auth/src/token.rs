@@ -1743,6 +1743,9 @@ pub fn rpt_spec(
 /// certificate reached AXIAM by a means AXIAM cannot re-verify at the point of
 /// use. The caller decides, because the caller is the one that knows how the
 /// certificate arrived.
+///
+/// `POST /auth/device` mints the same token through [`AccessTokenSpec`], which
+/// can also carry a reactor's `ext` claims (H-152).
 pub fn issue_service_account_token(
     user_id: Uuid,
     tenant_id: Uuid,

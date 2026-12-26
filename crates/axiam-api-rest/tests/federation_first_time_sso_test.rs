@@ -1032,6 +1032,7 @@ struct CallbackOutcome {
     /// Users other than the administrator the fixture creates.
     users: u64,
     federation_links: u64,
+    sessions: u64,
     post_auth_calls: usize,
     /// The accounts `users` counts, and what the reactors were asked.
     accounts: Vec<axiam_core::models::user::User>,
@@ -1086,6 +1087,12 @@ async fn outcome_of(
         federation_links: count_in_tenant(
             db,
             "SELECT count() AS total FROM federation_link WHERE tenant_id = $tenant GROUP ALL",
+            tenant_id,
+        )
+        .await,
+        sessions: count_in_tenant(
+            db,
+            "SELECT count() AS total FROM session WHERE tenant_id = $tenant GROUP ALL",
             tenant_id,
         )
         .await,
@@ -1724,6 +1731,22 @@ async fn pc1_a_refused_first_sign_in_leaves_no_account_behind() {
     }
 }
 
+/// H-152: a veto on the token leaves no session. The account and the link of a
+/// first sign-in stay, because the events about them allowed it.
+#[actix_rt::test]
+async fn a_veto_on_the_token_of_a_first_sign_in_leaves_no_session() {
+    for door in ["oidc", "oauth2"] {
+        let out = first_sign_in(door, event_gate::denying(&["token.pre_issue"])).await;
+        assert_eq!(out.status, 401, "{door}: {}", out.body);
+        assert!(!out.sets_session, "{door}");
+        assert_eq!((out.users, out.federation_links), (1, 1), "{door}");
+        assert_eq!(out.sessions, 0, "{door}");
+        let payload = &event_gate::calls(&out.seen, "token.pre_issue")[0];
+        assert_eq!(payload["sub"], out.accounts[0].id.to_string(), "{door}");
+        assert_eq!(payload["door"], "first_party_login", "{door}");
+    }
+}
+
 /// An allowed account is created as the reactors were shown it: the payload of
 /// `POST /users`, the mutation it may return, then `login.post_auth` about the
 /// resulting account under its real id. Each is asked once.
@@ -1753,11 +1776,12 @@ async fn pc1_a_mutation_shapes_the_account_a_first_sign_in_creates() {
             "{door}: what the sign-in recorded stays"
         );
 
-        assert_eq!(
-            event_gate::events(&out.seen),
-            ["user.pre_create", "login.post_auth"],
-            "{door}"
-        );
+        // The token is asked about when it is made: for Apple, at the handoff.
+        let mut asked = vec!["user.pre_create", "login.post_auth"];
+        if door != "apple form_post" {
+            asked.push("token.pre_issue");
+        }
+        assert_eq!(event_gate::events(&out.seen), asked, "{door}");
         let create = &event_gate::calls(&out.seen, "user.pre_create")[0];
         let mut keys: Vec<&str> = create
             .as_object()
@@ -1826,7 +1850,7 @@ async fn pc1_the_reactors_see_the_username_the_account_gets() {
         .unwrap();
     assert_eq!(
         event_gate::events(&out.seen),
-        ["user.pre_create", "login.post_auth"]
+        ["user.pre_create", "login.post_auth", "token.pre_issue"]
     );
     for event in ["user.pre_create", "login.post_auth"] {
         assert_eq!(

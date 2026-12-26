@@ -1061,3 +1061,16 @@ constructor that commit introduced. Repaired with S4e.
 **Not checked.** FULL tier, the e2e mTLS scripts, a real Kubernetes or compose deployment, a 1.7 replica beside a 1.8 one.
 **Residual.** Connections opened before a CA was un-flagged stay open.
 **Open.** The outbound consumers (mail, webhooks, SSF) reset their waiting time as early as the two repaired ones did. Decided 2026-12-26: batch S4f.
+
+### EXECUTED batch S4e (2026-12-26)
+
+- **PQ-1, outgoing order** `417abd9` (Refs #1082): outgoing connections offer `X25519MLKEM768`, `SecP256r1MLKEM768`, X25519, `SecP384r1MLKEM1024`, P-256, P-384. The first
+  message is 1,461 bytes again (3,094 before) and a server without ML-KEM needs no extra round trip. Listeners and the opt-in are unchanged.
+  LDAP no longer needs a selector of its own; it is removed.
+- **Stale test** `643bc14`: the source scan sees both constructors of the user and group repositories and pins which one may lack the provisioning sink.
+
+**Known limit, accepted with the decision.** A server whose only post-quantum group is `SecP384r1MLKEM1024`: rustls and Go ask for it with one more round trip.
+OpenSSL 3.5 with X25519 in the same plain list takes X25519, which is classical. The deployment guide names two ways out: `/` between the
+two groups in the server's list, or the opt-in.
+**Tests.** Red first. Executor's run: 2,757 passed, 0 failed, 2 ignored. The Go and OpenSSL measurements came from a temporary test.
+**Not checked.** The first message of AMQPS, SMTP and datastore connections separately; `cargo deny` and `cargo audit`.

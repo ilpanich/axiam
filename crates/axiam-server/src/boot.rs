@@ -69,7 +69,6 @@ use axiam_oauth2::par::ParService;
 use axiam_oauth2::token::TokenService;
 use axiam_oauth2::token_exchange::TokenExchangeService;
 use axiam_pki::{CaService, CertService, DeviceAuthService, PgpService, PkiConfig};
-use secrecy::ExposeSecret;
 use serde::Deserialize;
 use surrealdb::Connection;
 use tracing_actix_web::TracingLogger;
@@ -659,16 +658,9 @@ where
     let provisioning_sink: Arc<
         axiam_core::models::ssf::Late<dyn axiam_core::provisioning::ProvisioningSink>,
     > = Arc::default();
-    let user_repo = SurrealUserRepository::with_pepper(
-        pool.handle_for_repo(),
-        config
-            .auth
-            .pepper
-            .as_ref()
-            .map(|p| p.expose_secret().to_string())
-            .unwrap_or_default(),
-    )
-    .with_provisioning_sink(provisioning_sink.clone());
+    let user_repo =
+        SurrealUserRepository::with_peppers(pool.handle_for_repo(), config.auth.peppers())
+            .with_provisioning_sink(provisioning_sink.clone());
     let user_repo = match &record_caches {
         Some(c) => user_repo.with_record_caches(Arc::clone(c)),
         None => user_repo,

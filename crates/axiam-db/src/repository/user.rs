@@ -1,10 +1,10 @@
 //! SurrealDB implementation of [`UserRepository`].
 //!
-//! Password hashing is delegated entirely to `axiam_auth::password::hash_password`
+//! Password hashing is delegated entirely to `axiam_auth::password::Peppers::hash`
 //! (Argon2id, OWASP-recommended parameters). An optional pepper (server-side
 //! secret) can be provided at construction time via `with_pepper`.
 
-use axiam_auth::password;
+use axiam_auth::password::Peppers;
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::id::new_id;
 use axiam_core::models::email_verification::EmailVerificationRedemption;
@@ -591,8 +591,8 @@ impl UserRowWithId {
 /// SurrealDB implementation of the User repository.
 pub struct SurrealUserRepository<C: Connection> {
     db: DbHandle<C>,
-    /// Optional server-side pepper for password hashing.
-    pepper: Option<String>,
+    /// How this repository hashes the passwords it stores.
+    peppers: Peppers,
     /// Told of every committed change to a provisioned field (G-6, D-57).
     /// `None` is a repository nobody provisions from; an unbound `Late` handle
     /// is the same thing until the composition root binds it.
@@ -605,7 +605,7 @@ impl<C: Connection> Clone for SurrealUserRepository<C> {
     fn clone(&self) -> Self {
         Self {
             db: self.db.clone(),
-            pepper: self.pepper.clone(),
+            peppers: self.peppers.clone(),
             provisioning_sink: self.provisioning_sink.clone(),
             record_caches: self.record_caches.clone(),
         }
@@ -617,17 +617,19 @@ impl<C: Connection> SurrealUserRepository<C> {
         let db = db.into();
         Self {
             db,
-            pepper: None,
+            peppers: Peppers::default(),
             provisioning_sink: None,
             record_caches: None,
         }
     }
 
-    pub fn with_pepper(db: impl Into<DbHandle<C>>, pepper: String) -> Self {
+    /// A repository that hashes with the server's configured peppers
+    /// (`AuthConfig::peppers`).
+    pub fn with_peppers(db: impl Into<DbHandle<C>>, peppers: Peppers) -> Self {
         let db = db.into();
         Self {
             db,
-            pepper: Some(pepper),
+            peppers,
             provisioning_sink: None,
             record_caches: None,
         }
@@ -730,7 +732,8 @@ impl<C: Connection> SurrealUserRepository<C> {
         let mut bytes = [0u8; 32];
         rand::rng().fill_bytes(&mut bytes);
         let secret = zeroize::Zeroizing::new(hex::encode(bytes));
-        password::hash_password(&secret, self.pepper.as_deref())
+        self.peppers
+            .hash(&secret)
             .map_err(|e| classify_write_error(e, "user").into())
     }
 }
@@ -858,7 +861,9 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
         let id_str = id.to_string();
         let tenant_id_str = input.tenant_id.to_string();
 
-        let password_hash = password::hash_password(&input.password, self.pepper.as_deref())
+        let password_hash = self
+            .peppers
+            .hash(&input.password)
             .map_err(|e| classify_write_error(e, "user"))?;
 
         let metadata = input
@@ -2888,7 +2893,9 @@ impl<C: Connection> SurrealUserRepository<C> {
         // left untouched.
         let ph_id_str = new_id().to_string();
 
-        let password_hash = password::hash_password(&input.password, self.pepper.as_deref())
+        let password_hash = self
+            .peppers
+            .hash(&input.password)
             .map_err(|e| classify_write_error(e, "user"))?;
 
         let metadata = input

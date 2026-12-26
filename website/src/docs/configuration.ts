@@ -250,6 +250,11 @@ export const CONFIGURATION_PAGES: DocPage[] = [
             "<random string>",
           ],
           [
+            "AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT",
+            "`true` keeps storing password hashes in the form that 1.7 and earlier read. Without it, anyone who signs in with a password or sets one on 1.8 is locked out after a return to 1.7, password reset included. Set it before the first 1.8 replica starts and unset it once going back is ruled out. The server refuses to start with it and `AXIAM__AUTH__PEPPER_PREVIOUS` together. See [Going back to 1.7](https://github.com/ilpanich/axiam/blob/main/docs/deployment/README.md#going-back-to-17-password-hashes).",
+            "false",
+          ],
+          [
             "AXIAM__AUTH__AUTH_PEPPER",
             "The same pepper, under the name the `env` secret provider reads (field `auth_pepper`). If both are set the provider's value wins; the boot log names which one supplied it. Prefer `AXIAM__AUTH__PEPPER`.",
             "<random string>",

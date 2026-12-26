@@ -451,6 +451,16 @@ async fn main() -> std::io::Result<()> {
         config.auth.pepper_previous.take(),
     )
     .unwrap_or_else(|e| panic!("reading the previous pepper failed: {e}"));
+    if let Err(refused) = config.auth.check_password_hash_form() {
+        panic!("{refused}");
+    }
+    if config.auth.password_hash_1_7_compat {
+        tracing::warn!(
+            "AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT=true: password hashes are stored in the form \
+             that 1.7 and earlier read. Unset it once every replica runs 1.8 or later and going \
+             back is ruled out; a pepper rotation is refused until then"
+        );
+    }
 
     // OBS-1: install the process-wide client-secret hasher. Client secrets are
     // stored as a keyed HMAC-SHA256 tag under the pepper — there is no unkeyed

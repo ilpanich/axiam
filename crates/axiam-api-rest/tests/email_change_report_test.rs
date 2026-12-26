@@ -2071,3 +2071,70 @@ mod permission {
         );
     }
 }
+
+/// CA-02: the random password of a reported account, and the one of its unlock,
+/// follow the setting that keeps the form of 1.7: the reset of 1.7 fails on
+/// any other.
+#[actix_rt::test]
+async fn the_password_of_a_reported_account_is_scrambled_in_the_configured_form() {
+    for (compat, form) in [(true, "$argon2id$"), (false, "v2.")] {
+        let f = setup(true).await;
+        let auth = AuthConfig {
+            pepper: Some(Uuid::new_v4().to_string().into()),
+            password_hash_1_7_compat: compat,
+            ..test_auth_config()
+        };
+        let users = SurrealUserRepository::new(f.db.clone());
+        users
+            .update(
+                f.tenant_id,
+                f.user_id,
+                UpdateUser {
+                    password_hash: Some(auth.peppers().hash(VICTIM_PASSWORD).unwrap()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let recorder = RecordingPublisher::default();
+        let app = test_app!(f.db, auth, recorder);
+        change_own_email(&app, &f).await;
+        let hash = || async {
+            users
+                .get_by_id(f.tenant_id, f.user_id)
+                .await
+                .unwrap()
+                .password_hash
+        };
+        let before = hash().await;
+        let (tenant, change, token) = notice_link(&recorder.sent);
+        test::call_service(&app, report_request(&tenant, &change, &token)).await;
+        let scrambled = hash().await;
+        assert_ne!(scrambled, before);
+        assert!(
+            scrambled.starts_with(form),
+            "report: not in the form {form}"
+        );
+
+        // `admin_session` stores its own account without a pepper.
+        let reviewing = AuthConfig {
+            pepper: None,
+            pepper_previous: None,
+            ..auth.clone()
+        };
+        let signing_in = test_app!(f.db, reviewing, recorder);
+        let admin = admin_session(&signing_in, &f).await;
+        let report = the_report(&app, &admin).await;
+        let resp = unlock_with(
+            &app,
+            &admin,
+            report["id"].as_str().unwrap(),
+            json!({ "resolution_note": "confirmed", "outcome": "restore_previous" }),
+        )
+        .await;
+        assert_eq!(resp.status().as_u16(), 200);
+        let unlocked = hash().await;
+        assert_ne!(unlocked, scrambled);
+        assert!(unlocked.starts_with(form), "unlock: not in the form {form}");
+    }
+}

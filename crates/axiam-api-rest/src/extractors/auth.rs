@@ -2133,6 +2133,7 @@ MCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=\n\
             jwt_issuer: "axiam-test".into(),
             pepper: None,
             pepper_previous: None,
+            password_hash_1_7_compat: false,
             min_password_length: 12,
             mfa_encryption_key: None,
             opaque_session_key: None,

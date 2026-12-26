@@ -645,3 +645,217 @@ async fn the_query_of_the_deployment_guide_counts_hashes_by_pepper_version() {
         assert_eq!(count().await.len(), usize::from(counted), "{marks}");
     }
 }
+
+/// The check of 1.7, copied from its source: the pepper in front of the
+/// password, and an error for what does not parse.
+fn verify_as_1_7(password: &str, hash: &str, pepper: Option<&str>) -> Result<bool, String> {
+    use argon2::PasswordVerifier;
+    let input = match pepper {
+        Some(p) => format!("{p}{password}"),
+        None => password.to_owned(),
+    };
+    let parsed = argon2::PasswordHash::new(hash).map_err(|e| e.to_string())?;
+    match argon2::Argon2::default().verify_password(input.as_bytes(), &parsed) {
+        Ok(()) => Ok(true),
+        Err(argon2::password_hash::Error::PasswordInvalid) => Ok(false),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// The server of [`config`], keeping the form of 1.7.
+fn compat_config(pepper: Option<&str>) -> AuthConfig {
+    AuthConfig {
+        password_hash_1_7_compat: true,
+        ..config(pepper, None)
+    }
+}
+
+/// While the setting is on, 1.7 reads everything a sign-in, a password change
+/// and a reset leave behind, and nothing is rewritten without need.
+#[tokio::test]
+async fn with_the_1_7_setting_every_stored_hash_is_one_1_7_reads() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    assert_eq!(verify_as_1_7(PASSWORD, LEGACY_NEW, Some(NEW)), Ok(true));
+    let v2 = password::hash_password(PASSWORD, Some(NEW)).unwrap();
+    assert!(verify_as_1_7(PASSWORD, &v2, Some(NEW)).is_err());
+
+    let w = World::new().await;
+    let svc = w.service(compat_config(Some(NEW)));
+    let peppers = compat_config(Some(NEW)).peppers();
+
+    // Written by 1.7: a sign-in and a step-up leave it alone.
+    w.store(LEGACY_NEW).await;
+    w.login(&svc, "alice", PASSWORD).await.unwrap();
+    svc.verify_current_password(w.tenant, w.alice, PASSWORD, None)
+        .await
+        .unwrap();
+    assert_eq!(w.alice().await.password_hash, LEGACY_NEW);
+
+    // Written by 1.8 before the setting was on: still verifies, and goes back.
+    w.store(&v2).await;
+    assert_refused(w.login(&svc, "alice", "wrong").await, "wrong password");
+    assert_eq!(w.alice().await.password_hash, v2);
+    let before = w.alice().await;
+    w.login(&svc, "alice", PASSWORD).await.unwrap();
+    let after = w.alice().await;
+    assert_eq!(
+        verify_as_1_7(PASSWORD, &after.password_hash, Some(NEW)),
+        Ok(true)
+    );
+    assert_eq!(after.credential_changed_at, before.credential_changed_at);
+    assert_eq!(after.credential_version, before.credential_version);
+
+    let changed = "Changed-Passw0rd-2";
+    svc.change_password(
+        w.tenant,
+        w.alice,
+        Uuid::new_v4(),
+        PASSWORD,
+        changed,
+        &policy(),
+        &SurrealPasswordHistoryRepository::new(w.db.clone()),
+        None,
+    )
+    .await
+    .unwrap();
+    let stored = w.alice().await.password_hash;
+    assert_eq!(verify_as_1_7(changed, &stored, Some(NEW)), Ok(true));
+
+    let reset = reset_service(&w);
+    let (token, ..) = reset
+        .initiate_reset(w.tenant, "alice@example.com", 1, &peppers)
+        .await
+        .unwrap()
+        .expect("a link");
+    let new = "Another-Passw0rd-3";
+    reset
+        .confirm_reset(w.tenant, &token, new, &policy(), &peppers, None)
+        .await
+        .unwrap();
+    let stored = w.alice().await.password_hash;
+    assert_eq!(verify_as_1_7(new, &stored, Some(NEW)), Ok(true));
+
+    // The setting removed: the next sign-in brings the hash up to date.
+    let svc = w.service(config(Some(NEW), None));
+    w.login(&svc, "alice", new).await.unwrap();
+    assert!(w.alice().await.password_hash.starts_with("v2."));
+}
+
+/// Without a pepper there is one form only, so the setting changes nothing.
+#[tokio::test]
+async fn the_1_7_setting_changes_nothing_without_a_pepper() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let w = World::new().await;
+    let before = w.alice().await.password_hash;
+    let svc = w.service(compat_config(None));
+    w.login(&svc, "alice", PASSWORD).await.unwrap();
+    assert_eq!(w.alice().await.password_hash, before);
+    let written = compat_config(None).peppers().hash(PASSWORD).unwrap();
+    assert_eq!(verify_as_1_7(PASSWORD, &written, None), Ok(true));
+}
+
+/// An attempt costs one run with the setting as without it, for every form a
+/// hash may have.
+#[tokio::test]
+async fn the_1_7_setting_does_not_change_the_cost_of_an_attempt() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let w = World::new().await;
+    let svc = w.service(compat_config(Some(NEW)));
+    let v2 = password::hash_password(PASSWORD, Some(NEW)).unwrap();
+    for stored in [LEGACY_NEW, v2.as_str()] {
+        w.store(stored).await;
+        for name in ["alice", "nobody"] {
+            let before = password::argon2_runs();
+            assert_refused(w.login(&svc, name, "wrong").await, name);
+            assert_eq!(password::argon2_runs() - before, 1, "{name}");
+        }
+    }
+}
+
+/// The setting and a rotation exclude each other, and an empty previous pepper
+/// is none.
+#[tokio::test]
+async fn the_1_7_setting_is_refused_together_with_a_previous_pepper() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let both = |previous| AuthConfig {
+        password_hash_1_7_compat: true,
+        ..config(Some(NEW), previous)
+    };
+    let refused = both(Some(OLD)).check_password_hash_form().unwrap_err();
+    for named in [
+        "AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT",
+        "AXIAM__AUTH__PEPPER_PREVIOUS",
+    ] {
+        assert!(refused.contains(named), "{refused}");
+    }
+    assert!(!refused.contains(OLD) && !refused.contains(NEW));
+    for fine in [both(None), both(Some("")), config(Some(NEW), Some(OLD))] {
+        assert_eq!(fine.check_password_hash_form(), Ok(()));
+    }
+}
+
+/// A password is stored through `AuthConfig::peppers().hash()` and nothing
+/// else. Code that calls the helper for tests, builds its own peppers or runs
+/// Argon2 itself would ignore the configured form without any test above
+/// noticing, so it is looked for in the source of every crate.
+#[test]
+fn no_production_code_hashes_a_password_in_another_way() {
+    fn sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, found);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                found.push(path);
+            }
+        }
+    }
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap();
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(crates).unwrap() {
+        let src = entry.unwrap().path().join("src");
+        if src.is_dir() {
+            sources(&src, &mut files);
+        }
+    }
+
+    let mut offenders = Vec::new();
+    let mut readers = 0;
+    for file in &files {
+        let name = file.strip_prefix(crates).unwrap().display().to_string();
+        let text = std::fs::read_to_string(file).unwrap();
+        // The unit tests of a file are at its end.
+        let production = text
+            .find("#[cfg(test)]\nmod ")
+            .map_or(text.as_str(), |end| &text[..end]);
+        readers += production.matches(".peppers()").count();
+        for (n, line) in production.lines().enumerate() {
+            if line.trim_start().starts_with("//") {
+                continue;
+            }
+            for (what, home) in [
+                ("hash_password(", &["axiam-auth/src/password.rs"][..]),
+                (
+                    "Peppers::new(",
+                    &["axiam-auth/src/password.rs", "axiam-auth/src/config.rs"],
+                ),
+                // OPAQUE stretches the client's key with it; no stored hash.
+                (
+                    "argon2::",
+                    &["axiam-auth/src/password.rs", "axiam-opaque/src/lib.rs"],
+                ),
+            ] {
+                if line.contains(what) && !home.contains(&name.as_str()) {
+                    offenders.push(format!("{name}:{}: {}", n + 1, line.trim()));
+                }
+            }
+        }
+    }
+    assert!(
+        readers >= 10,
+        "the search finds the real writers: {readers}"
+    );
+    assert!(offenders.is_empty(), "{offenders:#?}");
+}

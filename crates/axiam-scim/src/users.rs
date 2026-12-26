@@ -45,12 +45,10 @@
 
 use actix_web::http::StatusCode;
 use actix_web::{HttpRequest, HttpResponse, web};
-use axiam_auth::password;
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::user::{Address, CreateUser, UpdateUser, User, UserStatus};
 use axiam_core::repository::{AccountLockReportRepository, Pagination, UserRepository};
 use chrono::{DateTime, Utc};
-use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use surrealdb::Connection;
@@ -1135,9 +1133,8 @@ pub async fn patch<C: Connection + Clone>(
     if delta.password.is_some() {
         refuse_password_write_under_opaque_required(&state, user.tenant_id()).await?;
     }
-    let pepper = state.auth_config.pepper.as_ref().map(|p| p.expose_secret());
     let password_hash = match &delta.password {
-        Some(pw) => Some(password::hash_password(pw, pepper).map_err(|e| {
+        Some(pw) => Some(state.auth_config.peppers().hash(pw).map_err(|e| {
             ScimError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("password hashing failed: {e}"),

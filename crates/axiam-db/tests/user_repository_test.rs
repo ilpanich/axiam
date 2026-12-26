@@ -1,9 +1,9 @@
 //! Integration tests for User repository using in-memory SurrealDB.
 
-use axiam_auth::password::verify_password;
+use axiam_auth::password::{Peppers, verify_password};
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
-use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
+use axiam_core::models::user::{CreateDirectoryAccount, CreateUser, UpdateUser, UserStatus};
 use axiam_core::repository::{
     OrganizationRepository, Pagination, TenantRepository, UserRepository,
 };
@@ -125,7 +125,8 @@ async fn password_verification() {
 async fn password_with_pepper() {
     let (db, tenant_id) = setup().await;
     let pepper = "server-secret-pepper".to_string();
-    let repo = SurrealUserRepository::with_pepper(db, pepper.clone());
+    let repo =
+        SurrealUserRepository::with_peppers(db, Peppers::new(Some(pepper.as_str().into()), None));
 
     let user = repo
         .create(CreateUser {
@@ -828,5 +829,55 @@ async fn a_changed_address_is_unverified_whatever_its_writer_read() {
             stays,
             "{stored} -> {written}, unverify={unverify}"
         );
+    }
+}
+
+/// CA-02: every hash this repository makes itself, the random ones of directory
+/// accounts included, follows the setting that keeps the form of 1.7.
+#[tokio::test]
+async fn every_hash_written_here_follows_the_1_7_setting() {
+    let (db, tenant_id) = setup().await;
+    let pepper = fixture_password();
+    for compat in [true, false] {
+        let repo = SurrealUserRepository::with_peppers(
+            db.clone(),
+            Peppers::new(Some(pepper.as_str().into()), None).in_the_form_of_1_7(compat),
+        );
+        let input = |kind: &str| CreateUser {
+            tenant_id,
+            username: format!("{kind}-{compat}"),
+            email: format!("{kind}-{compat}@example.com"),
+            password: fixture_password(),
+            metadata: None,
+        };
+        let created = repo.create(input("created")).await.unwrap();
+        let consenting = repo
+            .create_with_consent(input("consenting"), "terms_of_service", "1", None, None)
+            .await
+            .unwrap();
+        let marked = repo.create(input("marked")).await.unwrap();
+        repo.mark_directory_account(tenant_id, marked.id, &format!("marked-{compat}"))
+            .await
+            .unwrap();
+        let provisioned = repo
+            .create_directory_account(CreateDirectoryAccount {
+                id: uuid::Uuid::new_v4(),
+                tenant_id,
+                username: format!("provisioned-{compat}"),
+                email: format!("provisioned-{compat}@example.com"),
+                external_id: format!("provisioned-{compat}"),
+                metadata: serde_json::json!({}),
+            })
+            .await
+            .unwrap();
+        let form = if compat { "$argon2id$" } else { "v2." };
+        for id in [created.id, consenting.id, marked.id, provisioned.id] {
+            let user = repo.get_by_id(tenant_id, id).await.unwrap();
+            assert!(
+                user.password_hash.starts_with(form),
+                "{}: not in the form {form}",
+                user.username
+            );
+        }
     }
 }

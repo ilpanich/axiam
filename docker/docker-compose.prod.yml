@@ -241,6 +241,11 @@ services:
       # be named. Without it the fetch fails at the TLS handshake with a bare
       # "error sending request", which says nothing about trust.
       AXIAM__AUTH__VAULT_CA_CERT_PATH: "/etc/axiam/vault-tls/ca.pem"
+      # Upgrading from 1.7: 1.7 cannot read the password hashes 1.8 writes. To
+      # keep the way back open, set this BEFORE the first 1.8 server starts and
+      # remove it once going back is ruled out ("Going back to 1.7" in
+      # docs/deployment/README.md).
+      # AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT: "true"
       AXIAM__AUTH__JWT_PRIVATE_KEY_PEM: "${AXIAM__AUTH__JWT_PRIVATE_KEY_PEM:?JWT private key missing - run 'just prod-up' instead of raw docker compose}"
       AXIAM__AUTH__JWT_PUBLIC_KEY_PEM: "${AXIAM__AUTH__JWT_PUBLIC_KEY_PEM:?JWT public key missing - run 'just prod-up' instead of raw docker compose}"
       # -- Rate-limit keying -------------------------------------------------

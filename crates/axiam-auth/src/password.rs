@@ -12,6 +12,12 @@
 //! stores what it always did. Every form keeps verifying, and
 //! [`upgrade_after_sign_in`] rewrites what is not in the current form.
 //!
+//! 1.7 cannot read the first form. A deployment that may have to go back keeps
+//! the second one as its current form for a while
+//! ([`AuthConfig::password_hash_1_7_compat`](crate::config::AuthConfig::password_hash_1_7_compat)).
+//! That is why every hash that is stored comes from [`Peppers::hash`] on
+//! `AuthConfig::peppers()`; a test looks for any other way.
+//!
 //! The pepper version is for people and for counting what a rotation has left
 //! to do: verification tries every configured pepper whatever the tag says, so
 //! a wrong tag can neither refuse a right password nor accept a wrong one.
@@ -188,16 +194,30 @@ fn pepper_tag(pepper: &str) -> Result<String, AuthError> {
 /// names its version (see the module documentation). An empty pepper is no
 /// pepper. A fresh 16-byte salt is drawn from the OS RNG for each call by
 /// `PasswordHasher::hash_password` itself.
+///
+/// For tests and tools. Code that stores a password uses [`Peppers::hash`],
+/// which knows the configured form.
 pub fn hash_password(password: &str, pepper: Option<&str>) -> Result<String, AuthError> {
     let pepper = pepper.filter(|p| !p.is_empty());
-    ARGON2_RUNS.fetch_add(1, Ordering::SeqCst);
-    let hash = argon2id(pepper, production_params()?)?
-        .hash_password(password.as_bytes())
-        .map_err(|e| AuthError::Crypto(format!("hash error: {e}")))?;
+    let hash = argon2_hash(password, pepper)?;
     match pepper {
         Some(p) => Ok(format!("{}{hash}", pepper_tag(p)?)),
-        None => Ok(hash.to_string()),
+        None => Ok(hash),
     }
+}
+
+/// One Argon2id run with a fresh salt, as a PHC string.
+fn argon2_hash(input: &str, secret: Option<&str>) -> Result<String, AuthError> {
+    ARGON2_RUNS.fetch_add(1, Ordering::SeqCst);
+    argon2id(secret, production_params()?)?
+        .hash_password(input.as_bytes())
+        .map(|hash| hash.to_string())
+        .map_err(|e| AuthError::Crypto(format!("hash error: {e}")))
+}
+
+/// What Argon2 hashes in the form of 1.7: the pepper in front of the password.
+fn concatenated(pepper: &str, password: &str) -> Zeroizing<String> {
+    Zeroizing::new(format!("{pepper}{password}"))
 }
 
 /// What [`Peppers::verify`] found.
@@ -205,10 +225,10 @@ pub fn hash_password(password: &str, pepper: Option<&str>) -> Result<String, Aut
 pub enum PasswordVerdict {
     /// Not the password of this hash.
     Mismatch,
-    /// The password, and the hash is what [`hash_password`] writes today.
+    /// The password, and the hash is what [`Peppers::hash`] writes today.
     Match,
     /// The password, but the hash has another pepper, form or cost than
-    /// [`hash_password`] writes today: see [`upgrade_after_sign_in`].
+    /// [`Peppers::hash`] writes today: see [`upgrade_after_sign_in`].
     MatchNeedsUpgrade,
 }
 
@@ -229,6 +249,7 @@ impl PasswordVerdict {
 pub struct Peppers {
     current: Option<SecretString>,
     previous: Option<SecretString>,
+    form_of_1_7: bool,
 }
 
 impl Peppers {
@@ -239,7 +260,17 @@ impl Peppers {
         Self {
             current: current.filter(set),
             previous: previous.filter(set),
+            form_of_1_7: false,
         }
+    }
+
+    /// With `on`, [`Self::hash`] writes the form that 1.7 and earlier read, and
+    /// [`Self::verify`] takes that form for the current one
+    /// ([`AuthConfig::password_hash_1_7_compat`](crate::config::AuthConfig::password_hash_1_7_compat)).
+    #[must_use]
+    pub fn in_the_form_of_1_7(mut self, on: bool) -> Self {
+        self.form_of_1_7 = on;
+        self
     }
 
     /// What one verify tries: the current pepper, which may be "none", and the
@@ -250,9 +281,13 @@ impl Peppers {
         std::iter::once(current).chain(previous.map(Some)).collect()
     }
 
-    /// [`hash_password`] with the current pepper.
+    /// The hash to store for a password: under the current pepper, in the
+    /// configured form. Everything that stores a password calls this.
     pub fn hash(&self, password: &str) -> Result<String, AuthError> {
-        hash_password(password, self.current.as_ref().map(|p| p.expose_secret()))
+        match self.current.as_ref().map(|p| p.expose_secret()) {
+            Some(pepper) if self.form_of_1_7 => argon2_hash(&concatenated(pepper, password), None),
+            pepper => hash_password(password, pepper),
+        }
     }
 
     /// Verify a plaintext password against a stored hash in any form AXIAM
@@ -286,7 +321,7 @@ impl Peppers {
                 verified_by.get_or_insert(slot);
             }
             if slot == 0 {
-                current_tag = slot_tag;
+                current_tag = slot_tag.filter(|_| !self.form_of_1_7);
             }
         }
         if !known_version {
@@ -324,15 +359,15 @@ fn argon2_verify(
     secret_input: bool,
     hash: &argon2::PasswordHash,
 ) -> Result<bool, AuthError> {
-    let concatenated = Zeroizing::new(match pepper {
-        Some(p) if !secret_input => format!("{p}{password}"),
-        _ => password.to_owned(),
-    });
+    let input = match pepper {
+        Some(p) if !secret_input => concatenated(p, password),
+        _ => Zeroizing::new(password.to_owned()),
+    };
     let secret = pepper.filter(|_| secret_input);
 
     ARGON2_RUNS.fetch_add(1, Ordering::SeqCst);
     // The costs, salt and version come from `hash`, not from this instance.
-    match argon2id(secret, production_params()?)?.verify_password(concatenated.as_bytes(), hash) {
+    match argon2id(secret, production_params()?)?.verify_password(input.as_bytes(), hash) {
         Ok(()) => Ok(true),
         Err(argon2::password_hash::Error::PasswordInvalid) => Ok(false),
         Err(e) => Err(AuthError::Crypto(format!("verify error: {e}"))),
@@ -372,7 +407,7 @@ pub fn verify_password(
 }
 
 /// Rewrite the hash of a password that has just been accepted
-/// ([`PasswordVerdict::MatchNeedsUpgrade`]) as [`hash_password`] writes it
+/// ([`PasswordVerdict::MatchNeedsUpgrade`]) as [`Peppers::hash`] writes it
 /// today, so that a pepper rotation or a change of cost completes as people
 /// sign in.
 ///

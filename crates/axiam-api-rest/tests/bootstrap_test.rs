@@ -1426,3 +1426,49 @@ async fn organization_level_opaque_login_by_slug_alone() {
          OPAQUE without naming a tenant"
     );
 }
+
+/// CA-02: the first administrator's hash follows the setting that keeps the
+/// form of 1.7, like every other.
+#[actix_rt::test]
+async fn bootstrap_hashes_in_the_configured_form() {
+    let _guard = env_guard().await;
+    for (compat, form) in [(true, "$argon2id$"), (false, "v2.")] {
+        let db = setup_empty_db().await;
+        let token = first_boot_token(&db).await;
+        let auth = AuthConfig {
+            pepper: Some(hex::encode(opaque_key()).into()),
+            password_hash_1_7_compat: compat,
+            ..test_auth_config()
+        };
+        let authz = make_authz(&db);
+        let app = test_app!(db, auth, authz);
+        let req = test::TestRequest::post()
+            .uri("/api/v1/admin/bootstrap")
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .set_json(serde_json::json!({
+                "organization_name": "Form Org",
+                "email": "form@example.com",
+                "username": "formadmin",
+                "password": TEST_PASSWORD,
+                "setup_token": token,
+            }))
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        assert_eq!(resp.status().as_u16(), 201);
+
+        let hashes: Vec<String> = db
+            .query("SELECT VALUE password_hash FROM user")
+            .await
+            .unwrap()
+            .take(0)
+            .unwrap();
+        assert_eq!(hashes.len(), 1);
+        assert!(hashes[0].starts_with(form), "not in the form {form}");
+        assert!(
+            auth.peppers()
+                .verify(TEST_PASSWORD, &hashes[0])
+                .unwrap()
+                .is_match()
+        );
+    }
+}

@@ -1243,7 +1243,6 @@ dependencies = [
  "hex",
  "rcgen",
  "reqwest 0.12.28",
- "secrecy",
  "serde",
  "serde_json",
  "sha2 0.11.3",

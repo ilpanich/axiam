@@ -535,6 +535,7 @@ never in git):
 | `AXIAM__AUTH__GDPR_PSEUDONYM_PEPPER` | HMAC-SHA256 pepper (32 bytes, hex) used to pseudonymize audit-log actor identities on GDPR erasure. Generate with `openssl rand -hex 32`. |
 | `AXIAM__AUTH__PEPPER` | Server pepper (plain string). The secret input of Argon2id password hashing, **and** the key of client-secret hashing (OBS-1). **Mandatory in a release build** — the server refuses to start without it. **Replacing it without `AXIAM__AUTH__PEPPER_PREVIOUS` invalidates every stored password hash and client secret** — read [Rotating `AXIAM__AUTH__PEPPER`](#-rotating-axiam__auth__pepper) first. Generate a long random string, e.g. `openssl rand -base64 32`. |
 | `AXIAM__AUTH__PEPPER_PREVIOUS` | Second pepper, **verify-only**, for passwords and for client and service-account secrets, set for the duration of a pepper rotation. Doubles the cost of every password check. Unset outside a rotation. See below. |
+| `AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT` | `true` keeps storing password hashes in the form that 1.7 and earlier read. Default `false`. Set it **before** the first 1.8 replica starts if you may have to go back, and unset it afterwards: read [Going back to 1.7](#going-back-to-17-password-hashes). |
 
 Set every value to a placeholder such as `<set-in-secret-manager>` in any
 example or template you author — never commit real key material, and never
@@ -946,13 +947,49 @@ read-only against the directory and **cannot grant anything**.
   audit rows. Run it on one replica (or accept the duplication) if the directory
   is small or slow.
 
+### Going back to 1.7: password hashes
+
+1.8 stores the hash of a password in a new form when a pepper is configured, as
+it is in every release build. It writes the new form when a password is set, and
+when its owner signs in or confirms it. **1.7 and earlier cannot read that
+form.** On 1.7 such an account gets an internal error at a password sign-in, and
+a password reset fails too and uses up its link. During a rolling upgrade the
+same happens on the replicas that still run 1.7.
+
+`AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT=true` keeps the old form, so that the
+passwords of all accounts work on both versions. The old form is no weaker than
+it was on 1.7. The setting covers password hashes and nothing else of the
+upgrade: still take a backup first.
+
+1. **Set it before the first 1.8 replica starts**, together with the new image.
+   1.7 ignores it. The server writes a warning at each start while it is on.
+2. **Upgrade every replica**, and run 1.8 until you no longer expect to go back.
+3. **Unset it** and roll the fleet. From here on there is no way back: each hash
+   takes the new form when its owner next enters the password.
+4. Only then [rotate the pepper](#-rotating-axiam__auth__pepper), if you mean
+   to. The server **refuses to start** with this setting and
+   `AXIAM__AUTH__PEPPER_PREVIOUS` together: the old form does not name its
+   pepper, so nothing would show how far a rotation has come, and 1.7 checks
+   passwords under the current pepper only.
+
+**Set too late?** Turn it on now. Hashes that already have the new form keep
+working on 1.8, and each goes back to the old form when its owner next enters
+the password. The query of the
+[rotation procedure](#-rotating-axiam__auth__pepper) counts those that are left:
+every version that is not empty.
+
+**Already back on 1.7 without it?** The accounts that are locked out get in
+again when you go forward to 1.8. If that is not possible, set the password of
+each with a SCIM `PATCH` (it does not read the old hash), or restore the backup.
+
 ### ⚠ Rotating `AXIAM__AUTH__PEPPER`
 
 **Never replace the pepper without setting `AXIAM__AUTH__PEPPER_PREVIOUS`.**
 Without it, every password and every client secret stops verifying at once.
 With it, both keep working, and each is rewritten under the new pepper when its
 owner next uses it. (Up to 1.7 this covered client secrets only: a rotation
-there locks out every password account. Upgrade the whole fleet first.)
+there locks out every password account. Upgrade the whole fleet first, and unset
+[`AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT`](#going-back-to-17-password-hashes).)
 
 | Credential | While `PEPPER_PREVIOUS` holds the old value | Rewritten |
 |---|---|---|
@@ -1083,6 +1120,12 @@ revocation). The SDK contract is **1.74**
 ([§34.18](../../sdks/CONTRACT.md)): re-sync `CONTRACT.md`, `openapi.json` and
 `management-registry.json` into the eleven SDK repositories (`proto/` is
 unchanged), and upgrade integrations to the SDK releases that implement it.
+
+**Going back to 1.7 — act** before you start, if you want to keep that option:
+without `AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT=true` on the first 1.8 replica,
+everyone who signs in with a password or sets one on 1.8 is locked out on 1.7,
+password reset included. See
+[Going back to 1.7](#going-back-to-17-password-hashes).
 
 ### Tenants, organizations and organization operators
 

@@ -25,7 +25,6 @@
 //! request email must also match it), never a substitute for the token.
 
 use actix_web::{HttpResponse, web};
-use axiam_auth::password;
 use axiam_core::error::AxiamError;
 use axiam_core::id::new_id;
 use axiam_core::models::opaque::{OpaqueKsf, OpaqueKsfParams, OpaqueMode, OpaqueSuite};
@@ -35,7 +34,6 @@ use axiam_core::models::tenant::CreateTenant;
 use axiam_core::repository::{OrganizationRepository, TenantRepository};
 use axiam_db::{seed_default_roles, seed_permissions};
 use chrono::{DateTime, Utc};
-use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use surrealdb::types::SurrealValue;
@@ -596,8 +594,10 @@ pub async fn bootstrap<C: Connection + Clone>(
     // this hashed with `None`, so a deployment that set AXIAM__AUTH__PEPPER
     // could never authenticate the bootstrap admin (login verifies WITH the
     // pepper, but this stored a hash computed WITHOUT it → "invalid credentials").
-    let pepper = state.auth_config.pepper.as_ref().map(|p| p.expose_secret());
-    let password_hash = password::hash_password(&req.password, pepper)
+    let password_hash = state
+        .auth_config
+        .peppers()
+        .hash(&req.password)
         .map_err(|e| AxiamApiError(AxiamError::Internal(e.to_string())))?;
 
     // The RELATE uses backtick record IDs (required when type::record() is not

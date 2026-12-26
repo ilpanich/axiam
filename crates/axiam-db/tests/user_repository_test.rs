@@ -771,3 +771,62 @@ fn qr17_4_no_writer_of_the_credential_epoch_binds_an_application_clock() {
         );
     }
 }
+
+/// H-085: whether a write changes the address is decided on the row the write
+/// itself reads. The writer here still believes the account has its first
+/// address, which another writer has replaced and verified meanwhile: the
+/// verification given for the other address must not stay on this one.
+#[tokio::test]
+async fn a_changed_address_is_unverified_whatever_its_writer_read() {
+    const FIRST: &str = "first@example.com";
+    const OTHER: &str = "other@example.com";
+    let (db, tenant_id) = setup().await;
+    let repo = SurrealUserRepository::new(db);
+    let user = repo
+        .create(CreateUser {
+            tenant_id,
+            username: "renamed".into(),
+            email: FIRST.into(),
+            password: fixture_password(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    let verified = Some(Some(chrono::Utc::now()));
+    for (stored, written, unverify, stays) in [
+        (OTHER, FIRST, true, false),
+        (FIRST, FIRST, true, true),
+        // A writer that does not ask for it, as the directory sync.
+        (OTHER, FIRST, false, true),
+    ] {
+        repo.update(
+            tenant_id,
+            user.id,
+            UpdateUser {
+                email: Some(stored.into()),
+                email_verified_at: verified,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let after = repo
+            .update(
+                tenant_id,
+                user.id,
+                UpdateUser {
+                    email: Some(written.into()),
+                    unverify_changed_email: unverify,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(after.email, written);
+        assert_eq!(
+            after.email_verified_at.is_some(),
+            stays,
+            "{stored} -> {written}, unverify={unverify}"
+        );
+    }
+}

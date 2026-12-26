@@ -458,6 +458,14 @@ pub struct UpdateUser {
     #[serde(skip)]
     #[schema(ignore = true)]
     pub hold_while_locked: bool,
+    /// Set by SCIM on a write of `email` (H-085): when it differs from the
+    /// address the repository's own transaction reads, that write clears
+    /// `email_verified_at`. Decided there and not on what the caller read
+    /// earlier, so a change in between cannot leave the wrong address
+    /// verified. An `email_verified_at` in the same write wins. Internal-only.
+    #[serde(skip)]
+    #[schema(ignore = true)]
+    pub unverify_changed_email: bool,
 }
 
 // ---------------------------------------------------------------------------

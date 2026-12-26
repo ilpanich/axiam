@@ -1055,6 +1055,14 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 sets.push("username = $username");
             }
             if input.email.is_some() {
+                // Compared with the address this transaction read: the caller's
+                // own read may be older than a change by somebody else.
+                if input.unverify_changed_email && input.email_verified_at.is_none() {
+                    sets.push(
+                        "email_verified_at = IF $previous_email = $email \
+                         THEN email_verified_at ELSE NONE END",
+                    );
+                }
                 sets.push("email = $email");
             }
             if input.password_hash.is_some() {

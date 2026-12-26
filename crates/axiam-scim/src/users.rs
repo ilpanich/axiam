@@ -849,7 +849,6 @@ pub async fn replace<C: Connection + Clone>(
     } else {
         UserStatus::Inactive
     };
-    let email_changed = email != current.email;
 
     let updated = state
         .user_repo
@@ -859,7 +858,7 @@ pub async fn replace<C: Connection + Clone>(
             UpdateUser {
                 username: Some(req.user_name.clone()),
                 email: Some(email),
-                email_verified_at: email_changed.then_some(None),
+                unverify_changed_email: true,
                 status: Some(status.clone()),
                 metadata: Some(metadata),
                 // W7 — `PUT` replaces the resource (RFC 7644 §3.5.1), so an
@@ -907,7 +906,7 @@ pub async fn replace<C: Connection + Clone>(
             json!({ "id": updated.id, "username": updated.username }),
         )
         .await;
-    if email_changed {
+    if address_needs_verification(&current, &updated) {
         send_verification_mail(&state, &updated).await;
     }
     if let Some(e) = failed {
@@ -915,6 +914,16 @@ pub async fn replace<C: Connection + Clone>(
     }
 
     Ok(HttpResponse::Ok().json(ScimUser::from_user(&updated, &http_req)))
+}
+
+/// Whether a write of the address left it unverified and nobody has been sent
+/// the link yet: `before` is what this request read, `after` what it wrote. The
+/// repository decides on the row as it was at the write
+/// (`UpdateUser::unverify_changed_email`), so an address equal to the one read
+/// here can still have lost its verification.
+fn address_needs_verification(before: &User, after: &User) -> bool {
+    after.email_verified_at.is_none()
+        && (after.email != before.email || before.email_verified_at.is_some())
 }
 
 /// H-085: a changed address was written unverified, whoever vouches for it to
@@ -1137,14 +1146,10 @@ pub async fn patch<C: Connection + Clone>(
         None => None,
     };
 
-    let email_changed = delta
-        .email
-        .as_ref()
-        .is_some_and(|email| *email != current.email);
     let update = UpdateUser {
         username: delta.username.clone(),
         email: delta.email.clone(),
-        email_verified_at: email_changed.then_some(None),
+        unverify_changed_email: true,
         status: delta.active.map(|a| {
             if a {
                 UserStatus::Active
@@ -1220,7 +1225,7 @@ pub async fn patch<C: Connection + Clone>(
                 json!({ "id": u.id, "username": u.username }),
             )
             .await;
-        if email_changed {
+        if delta.email.is_some() && address_needs_verification(&current, &u) {
             send_verification_mail(&state, &u).await;
         }
         if let Some(e) = failed {

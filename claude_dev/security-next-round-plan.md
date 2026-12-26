@@ -915,3 +915,31 @@ protect hashes already copied. No real 1.7 replica was run beside this version.
 No high finding. Medium M1: every session sweep page scans the whole table. Low L1 to L6: a test that cannot fail for its reason, a missing
 lock recheck in the step-up (older), a gap in the audit replay recipe, a narrow race of the participant sweep with a refresh, `externalId`
 as an unbounded index key, a stale read in the SCIM address change. Fixed in batch S3f, except the `externalId` length, which is measured first.
+
+### REVIEW of S3c (2026-12-25, diff `45be80c`)
+
+The code passes. P1 (medium): no way back to 1.7 for an account that has the new password form, because 1.7's password reset fails on it too;
+answered by the setting of batch S3g. P2 to P4 (low): two gaps in the rotation guide, and a skipped rewrite that left no trace; fixed in S3f.
+Checked afterwards: all 137 published tags hash with `m=19456, t=2, p=1`, so the new parameter floor refuses no released hash.
+
+### EXECUTED batch S3f (2026-12-26): findings of both S3 reviews
+
+- **M1, L4** `cc21717` (#1073): worse than reported. Besides the full scan per page, lookups by a closure or `FOR` variable matched only
+  `tenant_id` of a compound index, so each expired row read every refresh token of its tenant. Pages are now record-key ranges, lookups bind both
+  index columns, and each check and its delete are one statement. A participation goes 10 minutes after it was first found unused (was 2 s).
+- **L1, L2** `b4937a8` (#1070, [#1077](https://github.com/ilpanich/axiam/issues/1077)): the check of the current password asks for the lock
+  again after the hash; the lock now lands deterministically in the test, which fails without the recheck.
+- **L3** `913dcb5` (#1064): the audit replay recipe scrubs the same role-assignment fields as the erasure. Migration v136, additive index.
+- **L6** `b01101e` (#1067): SCIM decides inside the write whether the address changed.
+- **CA-02 P2 to P4** `6339cf2` (#1076): rotation guide, drain query, debug log for a skipped rewrite, hash-cost test over gRPC.
+- **L5, measured, no change:** `externalId` of 1,000 to 600,000 characters is stored and found on SurrealDB 4.0.0, also after a restart
+  (user table, sequential writes; groups and concurrent writes not measured).
+
+**Measured on SurrealDB 4.0.0, about 100,000 rows.** Page read 257-378 ms before, 28-31 ms after. A full pass over 87,580 sessions with 7,580
+removals took 87 s in ticks of about 10 s. The old row lookups were stopped after 10 minutes at about half of 20,000 removals.
+
+**Tests.** Final run 0 failed: lib tests of db, auth, core and server, the scim suite and 31 integration binaries. The index-plan and
+rest-period tests were written with the fix and not seen failing first.
+
+**Not anticipated.** `verify_directory_password` lacks the same lock recheck as L2; added to S3g. Other queries that use closure or `FOR`
+variables on compound indexes may have the slow path too; not searched, listed for the residuals.

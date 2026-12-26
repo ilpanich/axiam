@@ -36,7 +36,9 @@ the providers they could link (`linkable_in_browser`,
   contacted: `400` when missing, `401` when wrong. A directory account's is
   verified by a bind to its directory (no exemption). An account provisioned
   by a federated sign-in that never set a password of its own gets `403`: it
-  must set one first.
+  must set one first. `POST /api/v1/auth/reset` mails it a link only when every
+  linked provider is plain OAuth2 and AXIAM has verified the address; see
+  [the administrator guide](../admin/federation-account-linking.md#an-account-without-a-password-of-its-own).
 - `404` for a provider that is not available to the caller's tenant, `400` for
   the tenant's own disabled provider or one that cannot be linked in a browser
   (SAML; Apple links from an app).

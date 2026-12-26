@@ -1567,6 +1567,65 @@ async fn n7_control_a_reset_with_a_new_record_keeps_it() {
     );
 }
 
+/// H-134: with OPAQUE `required`, a first password by reset mail writes the
+/// record and the hash together, or neither: a link to an OpenID Connect
+/// provider stops the redemption before both.
+#[actix_web::test]
+async fn h134_a_first_password_under_required_writes_record_and_hash_or_neither() {
+    for (protocol, qualifies) in [("OAuth2", true), ("OidcConnect", false)] {
+        let slug = if qualifies {
+            "h134-oauth2"
+        } else {
+            "h134-oidc"
+        };
+        let (db, org_id, tenant_id, user_id) = setup_db(slug).await;
+        set_opaque_mode(&db, org_id, OpaqueMode::Required).await;
+        let app = test_app!(db, test_auth_config());
+        db.query(
+            "CREATE type::record('federation_config', $config) CONTENT {
+                 tenant_id: $tenant, provider: 'P', protocol: $protocol,
+                 client_id: 'c', client_secret: '', enabled: true };
+             CREATE federation_link CONTENT {
+                 tenant_id: $tenant, user_id: $user, federation_config_id: $config,
+                 external_subject: 's' };
+             UPDATE type::record('user', $user) SET email_verified_at = time::now()",
+        )
+        .bind(("config", Uuid::new_v4().to_string()))
+        .bind(("tenant", tenant_id.to_string()))
+        .bind(("user", user_id.to_string()))
+        .bind(("protocol", protocol))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+        let hash = || async {
+            SurrealUserRepository::new(db.clone())
+                .get_by_id(tenant_id, user_id)
+                .await
+                .unwrap()
+                .password_hash
+        };
+        let before = hash().await;
+        let enrollment = build_enrollment(&app, org_id, tenant_id, reset_password())
+            .await
+            .expect("register/start");
+
+        let status = confirm_reset(
+            &app,
+            &db,
+            tenant_id,
+            user_id,
+            reset_password(),
+            Some(enrollment),
+        )
+        .await;
+
+        assert_eq!(status, if qualifies { 200 } else { 400 }, "{protocol}");
+        assert_eq!(record_exists(&db, tenant_id, user_id).await, qualifies);
+        assert_eq!(hash().await != before, qualifies);
+    }
+}
+
 #[actix_web::test]
 async fn n7_control_a_change_with_a_new_record_keeps_it() {
     let (db, org_id, tenant_id, user_id, app) = enrolled_app!("n7-change-ctl");

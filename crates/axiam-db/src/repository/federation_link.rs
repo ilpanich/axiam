@@ -2,7 +2,7 @@
 
 use axiam_core::error::AxiamResult;
 use axiam_core::id::new_id;
-use axiam_core::models::federation::{CreateFederationLink, FederationLink};
+use axiam_core::models::federation::{CreateFederationLink, FederationLink, LinkProtocols};
 use axiam_core::repository::FederationLinkRepository;
 use chrono::{DateTime, Utc};
 use surrealdb::Connection;
@@ -38,6 +38,12 @@ struct FederationLinkRowWithId {
     external_email: Option<String>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, SurrealValue)]
+struct LinkProtocolRow {
+    /// `None` when the link's configuration does not exist.
+    protocol: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -203,6 +209,31 @@ impl<C: Connection> FederationLinkRepository for SurrealFederationLinkRepository
         rows.into_iter()
             .map(|r| r.try_into_entry().map_err(Into::into))
             .collect()
+    }
+
+    async fn link_protocols(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<LinkProtocols> {
+        let result = self
+            .db
+            .current()
+            .query(
+                "SELECT type::record('federation_config', federation_config_id).protocol \
+                        AS protocol \
+                 FROM federation_link \
+                 WHERE tenant_id = $tenant_id \
+                 AND user_id = $user_id",
+            )
+            .bind(("tenant_id", tenant_id.to_string()))
+            .bind(("user_id", user_id.to_string()))
+            .await
+            .map_err(DbError::from)?;
+
+        let mut result = result
+            .check()
+            .map_err(|e| DbError::Migration(e.to_string()))?;
+        let rows: Vec<LinkProtocolRow> = result.take(0).map_err(DbError::from)?;
+        Ok(LinkProtocols::of(
+            rows.iter().map(|r| r.protocol.as_deref()),
+        ))
     }
 
     async fn delete(&self, tenant_id: Uuid, id: Uuid) -> AxiamResult<()> {

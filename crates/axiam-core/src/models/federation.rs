@@ -34,6 +34,33 @@ pub enum FederationProtocol {
     OAuth2,
 }
 
+/// What the provider links of one account are, for the rule that decides
+/// whether it may have a password reset (H-134).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkProtocols {
+    /// The account has no provider link.
+    None,
+    /// Every link is to a [`FederationProtocol::OAuth2`] provider.
+    OnlyOAuth2,
+    /// At least one link is to an OpenID Connect or SAML provider, enabled or
+    /// not, or to a provider whose configuration cannot be found or read.
+    Other,
+}
+
+impl LinkProtocols {
+    /// Judge the stored protocol of each link's provider; `None` for a link
+    /// whose configuration does not exist.
+    pub fn of<'a>(protocols: impl IntoIterator<Item = Option<&'a str>>) -> Self {
+        protocols
+            .into_iter()
+            .fold(Self::None, |so_far, protocol| match (so_far, protocol) {
+                (Self::Other, _) => Self::Other,
+                (_, Some(p)) if p == FederationProtocol::OAuth2.as_str() => Self::OnlyOAuth2,
+                _ => Self::Other,
+            })
+    }
+}
+
 impl FederationProtocol {
     /// The wire/storage spelling. One function so the REST layer, the
     /// repository and the schema `ASSERT` cannot drift apart.

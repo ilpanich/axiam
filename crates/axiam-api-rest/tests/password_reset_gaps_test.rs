@@ -36,6 +36,10 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
 use uuid::Uuid;
 
+#[path = "support/after_answer.rs"]
+mod after_answer;
+use after_answer::{settle, wait_until};
+
 const TEST_PEER: &str = "127.0.0.1:12345";
 const INITIAL_PASSWORD: &str = "InitialPassw0rdStrong"; // gitleaks:allow
 const NEW_STRONG_PASSWORD: &str = "AnotherStr0ngPassword77"; // gitleaks:allow
@@ -245,6 +249,7 @@ async fn request_reset_via_org_and_tenant_slug_enqueues_mail() {
     let body: Value = test::read_body_json(resp).await;
     assert_eq!(body["sent"], json!(true));
 
+    wait_until(|| !sent_handle.lock().unwrap().is_empty()).await;
     let sent = sent_handle.lock().unwrap();
     assert_eq!(
         sent.len(),
@@ -551,7 +556,11 @@ async fn request_reset_rate_limited_after_max_per_day_still_returns_sent_true() 
         assert_eq!(resp.status().as_u16(), 200, "request #{i} must return 200");
         let body: Value = test::read_body_json(resp).await;
         assert_eq!(body["sent"], true);
+        settle().await;
     }
+    let tokens = SurrealPasswordResetTokenRepository::new(f.db.clone());
+    let minted = tokens.count_today(f.tenant_id, f.user_id).await.unwrap();
+    assert_eq!(minted, 3, "the day's allowance is used up");
 
     // 4th request exceeds MAX_RESETS_PER_DAY -> service returns
     // Err(RateLimited), which the handler must swallow into the SAME
@@ -565,4 +574,44 @@ async fn request_reset_rate_limited_after_max_per_day_still_returns_sent_true() 
     let body: Value = test::read_body_json(resp).await;
     assert_eq!(body["sent"], true);
     assert!(body.get("token").is_none());
+    settle().await;
+    let minted = tokens.count_today(f.tenant_id, f.user_id).await.unwrap();
+    assert_eq!(minted, 3, "the fourth request minted nothing");
+}
+
+/// A link that cannot be written is the server's trouble, not the answer's:
+/// only an account that qualifies reaches the write (H-134).
+#[actix_rt::test]
+async fn request_reset_answers_200_when_the_token_cannot_be_written() {
+    let f = setup().await;
+    let auth = test_auth_config();
+    let app = test_app!(f.db, auth);
+    f.db.query(
+        "DEFINE FIELD OVERWRITE token_hash ON TABLE password_reset_token TYPE string \
+         ASSERT false",
+    )
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+
+    let mut answers = Vec::new();
+    for email in ["reset-gaps-user@example.com", "nobody@example.com"] {
+        let req = test::TestRequest::post()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri("/api/v1/auth/reset")
+            .set_json(json!({ "tenant_id": f.tenant_id, "email": email }))
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        let status = resp.status().as_u16();
+        answers.push((status, test::read_body(resp).await));
+    }
+    assert_eq!(answers[0].0, 200);
+    assert_eq!(answers[0], answers[1], "the same bytes");
+    settle().await;
+    let minted = SurrealPasswordResetTokenRepository::new(f.db.clone())
+        .count_today(f.tenant_id, f.user_id)
+        .await
+        .unwrap();
+    assert_eq!(minted, 0, "the write did fail");
 }

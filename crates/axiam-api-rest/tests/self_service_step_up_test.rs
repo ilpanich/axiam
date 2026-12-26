@@ -50,6 +50,10 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
 use uuid::Uuid;
 
+#[path = "support/after_answer.rs"]
+mod after_answer;
+use after_answer::{settle, wait_until};
+
 type TestDb = surrealdb::engine::local::Db;
 
 const TEST_PEER: &str = "127.0.0.1:12345";
@@ -382,6 +386,7 @@ async fn n1_chain_a_session_alone_cannot_take_the_account_over() {
     )
     .await;
     assert_eq!(resp.status().as_u16(), 200, "reset answers uniformly");
+    settle().await;
     let tokens = reset_mails_to(&recorder.sent, ATTACKER_EMAIL);
 
     // 4. Confirm it, and sign in with the new password and the attacker's TOTP.
@@ -556,6 +561,7 @@ async fn self_email_change_requires_the_current_password_and_reverification() {
     };
     let resp = test::call_service(&app, reset("new@example.test")).await;
     assert_eq!(resp.status().as_u16(), 200);
+    settle().await;
     assert!(reset_mails_to(&recorder.sent, "new@example.test").is_empty());
 
     // Following the link verifies the new address; recovery then reaches it.
@@ -574,6 +580,7 @@ async fn self_email_change_requires_the_current_password_and_reverification() {
     assert_eq!(resp.status().as_u16(), 200, "the verification link works");
     let resp = test::call_service(&app, reset("new@example.test")).await;
     assert_eq!(resp.status().as_u16(), 200);
+    wait_until(|| !reset_mails_to(&recorder.sent, "new@example.test").is_empty()).await;
     assert_eq!(reset_mails_to(&recorder.sent, "new@example.test").len(), 1);
 }
 
@@ -661,6 +668,7 @@ async fn password_reset_is_not_mailed_to_an_unverified_address() {
     assert_eq!(resp.status().as_u16(), 200, "uniform answer (D-15)");
     let body: Value = test::read_body_json(resp).await;
     assert_eq!(body["sent"], json!(true));
+    settle().await;
     assert!(
         reset_mails_to(&recorder.sent, VICTIM_EMAIL).is_empty(),
         "an Active account whose address was never verified is not sent a reset link"
@@ -680,6 +688,7 @@ async fn password_reset_is_not_mailed_to_an_unverified_address() {
         .unwrap();
     let resp = test::call_service(&app, reset()).await;
     assert_eq!(resp.status().as_u16(), 200);
+    wait_until(|| !reset_mails_to(&recorder.sent, VICTIM_EMAIL).is_empty()).await;
     assert_eq!(reset_mails_to(&recorder.sent, VICTIM_EMAIL).len(), 1);
 }
 

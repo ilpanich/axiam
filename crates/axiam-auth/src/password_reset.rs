@@ -2,10 +2,11 @@
 //! update with policy enforcement and fail2ban counter reset.
 
 use axiam_core::error::{AxiamError, AxiamResult};
+use axiam_core::models::federation::LinkProtocols;
 use axiam_core::models::password_history::CreatePasswordHistoryEntry;
 use axiam_core::models::password_reset::CreatePasswordResetToken;
 use axiam_core::models::settings::PasswordPolicy;
-use axiam_core::models::user::UpdateUser;
+use axiam_core::models::user::{UpdateUser, User};
 use axiam_core::repository::{
     FederationLinkRepository, PasswordHistoryRepository, PasswordResetTokenRepository,
     RefreshTokenRepository, SessionRepository, UserRepository,
@@ -23,6 +24,28 @@ use crate::token;
 
 /// Maximum password reset requests per user per day.
 const MAX_RESETS_PER_DAY: u64 = 3;
+
+/// Whether a password may be set by reset mail (H-134, decided 2026-12-25).
+///
+/// - A status that shuts the account out refuses: a link minted now would wait
+///   for the account to be reactivated. A failed-login lockout is
+///   `locked_until` on an `Active` account, so the reset stays its way back in.
+/// - A directory account's password belongs to its directory (G-3).
+/// - Every provider link must be to a plain OAuth2 provider. An OpenID Connect
+///   or SAML provider is typically an organization's own, and a person removed
+///   there must not keep access with a password. Whether the account already
+///   has a password makes no difference.
+/// - The address must have been verified by AXIAM's own mail (SB-08): neither a
+///   mailbox a stolen session typed in, nor what a provider reports, is the
+///   account's recovery address.
+#[must_use]
+pub fn may_reset(user: &User, links: LinkProtocols) -> bool {
+    !user.status.shuts_out()
+        && !user.is_directory_account()
+        && links != LinkProtocols::Other
+        && !user.has_placeholder_email()
+        && user.email_verified_at.is_some()
+}
 
 /// What a reset that reached the credential write reports (QR12-2).
 ///
@@ -80,7 +103,7 @@ where
     /// 503 backpressure error. Threaded from `AuthConfig::hash_acquire_timeout_secs`.
     hash_acquire_timeout_secs: u64,
     /// Test-only: how many times `dummy_hash_wait` ran, so a test can assert
-    /// every `initiate_reset` outcome pays the same Argon2id cost (N24).
+    /// every `find_resettable` outcome pays the same Argon2id cost (N24).
     #[cfg(test)]
     dummy_verify_count: Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -124,7 +147,7 @@ where
     /// exactly: acquire the shared `crypto_semaphore`, run a dummy
     /// Argon2id verify against the process-wide dummy hash (`password::equalising_dummy_verify`) inside
     /// `spawn_blocking`, and discard the result. Called once, up front, on EVERY
-    /// `initiate_reset` outcome (N24) — including the one that mints a token —
+    /// `find_resettable` outcome (N24) — including the one that finds an account —
     /// so no outcome is distinguishable by the presence of the Argon2id cost.
     /// No hand-tuned fixed-duration sleep.
     async fn dummy_hash_wait(&self, peppers: &Peppers) {
@@ -156,92 +179,54 @@ where
         }
     }
 
-    /// Initiate a password reset for the given email.
+    /// The account a reset mail may go to for `email` ([`may_reset`]), or
+    /// `None`: unknown address, and every account the rule excludes, alike.
     ///
-    /// Returns `Ok(Some((raw_token, user_id, expires_at)))` on success,
-    /// `Ok(None)` if the email doesn't exist, the account is locked, disabled,
-    /// deleted or anonymized by status, the user is federated or a directory
-    /// account, or the address is not verified (SB-08) — all answered alike to
-    /// prevent user enumeration.
+    /// Every request does the same work before it is decided, so that neither
+    /// the answer nor its cost tells an account from an unknown address or one
+    /// kind of account from another: one Argon2id verify (N24 / T-24-91), one
+    /// user lookup, one read of the provider links (H-134).
     ///
-    /// Returns `Err(RateLimited)` if the daily limit is exceeded.
-    ///
-    /// `peppers` is threaded through so the T-24-91 dummy Argon2 verify, which
-    /// every outcome pays (N24), uses the same peppers as the real
-    /// hashing/verification call sites.
-    pub async fn initiate_reset(
+    /// `peppers` gives the dummy verify the cost of a real one.
+    pub async fn find_resettable(
         &self,
         tenant_id: Uuid,
         email: &str,
-        expiry_hours: u32,
         peppers: &Peppers,
-    ) -> AxiamResult<Option<(String, Uuid, chrono::DateTime<chrono::Utc>)>> {
-        // N24 / T-24-91: every outcome pays exactly one Argon2id verify, taken
-        // here before the branches diverge. The dummy used to run only on the
-        // refusal branches while the branch that mints a token did no
-        // Argon2 work, so an unknown address answered one verify slower than a
-        // registered one: the equaliser was the oracle. Running it on all of
-        // them (unknown, federated, directory, unverified, and the one that
-        // mints) makes the dominant cost identical; what remains is DB work
-        // that is small beside an Argon2id verify.
+    ) -> AxiamResult<Option<Uuid>> {
         self.dummy_hash_wait(peppers).await;
 
-        // Look up user — silently return None if not found.
         let user = match self.user_repo.get_by_email(tenant_id, email).await {
-            Ok(u) => u,
-            Err(AxiamError::NotFound { .. }) => {
-                return Ok(None);
-            }
+            Ok(user) => Some(user),
+            Err(AxiamError::NotFound { .. }) => None,
             Err(e) => return Err(e),
         };
-
-        // A status that shuts the account out is answered exactly as the
-        // unknown address above, after the same reads: a link minted now would
-        // wait for the account to be reactivated, and the requests would use
-        // up its daily allowance. A failed-login lockout is `locked_until` on
-        // an `Active` account, so the reset stays its way back in.
-        if user.status.shuts_out() {
-            return Ok(None);
-        }
-
-        // Federated users cannot reset passwords — return None to
-        // prevent enumeration.
+        let user_id = user.as_ref().map_or(Uuid::nil(), |u| u.id);
         let links = self
             .federation_repo
-            .get_by_user_id(tenant_id, user.id)
+            .link_protocols(tenant_id, user_id)
             .await?;
-        if !links.is_empty() {
-            return Ok(None);
-        }
 
-        // G-3 (T23.3.2): neither can a directory account — its password belongs
-        // to the tenant's directory, and a reset link would mint a local
-        // credential beside it. Answered exactly as the unknown address above,
-        // dummy verify included, so the request reveals no more about a
-        // directory account than about whether an address exists.
-        if user.is_directory_account() {
-            return Ok(None);
-        }
+        Ok(user.filter(|u| may_reset(u, links)).map(|u| u.id))
+    }
 
-        // SB-08 (audit lead N1; maintainer decision D-1): a reset link is
-        // mailed only to an address the account has verified. A self-service
-        // email change clears `email_verified_at` (SEC-050) and sends the new
-        // address the first-verification mail; until that link is followed the
-        // address is not the account's recovery address, so a session that
-        // pointed the account at a mailbox it controls cannot turn that into a
-        // new password. An account that never verified its address (created
-        // `Active` by an administrator, say) verifies it first —
-        // `POST /auth/resend-verification` mails the link to the same address.
-        // Answered exactly as an unknown address is, dummy verify included.
-        if user.email_verified_at.is_none() {
-            return Ok(None);
-        }
-
+    /// Mint the reset link of an account [`Self::find_resettable`] found.
+    ///
+    /// Returns the raw token, the user id and the expiry; `Ok(None)` if the
+    /// account went since; `Err(RateLimited)` past the daily cap. This does
+    /// work only an account that qualifies causes, so a public caller does not
+    /// let its own answer wait for it.
+    pub async fn mint_reset(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        expiry_hours: u32,
+    ) -> AxiamResult<Option<(String, Uuid, chrono::DateTime<chrono::Utc>)>> {
         // Rate limit: max resets per day. This count is the early refusal; the
         // cap itself is counted again inside the mint below (item 7 of the
         // 1.1.0 atomicity audit), because requests sent together each read a
         // count under the cap here.
-        let count = self.token_repo.count_today(tenant_id, user.id).await?;
+        let count = self.token_repo.count_today(tenant_id, user_id).await?;
         if count >= MAX_RESETS_PER_DAY {
             return Err(AxiamError::RateLimited);
         }
@@ -260,7 +245,7 @@ where
             .replace_within_daily_cap(
                 CreatePasswordResetToken {
                     tenant_id,
-                    user_id: user.id,
+                    user_id,
                     token_hash,
                     expires_at,
                 },
@@ -268,12 +253,26 @@ where
             )
             .await
         {
-            Ok(Some(_)) => Ok(Some((raw_token, user.id, expires_at))),
+            Ok(Some(_)) => Ok(Some((raw_token, user_id, expires_at))),
             Ok(None) => Err(AxiamError::RateLimited),
-            // The account went between the lookup and the mint: answered as an
-            // unknown address is, so the race reveals nothing either.
+            // The account went between the lookup and the mint.
             Err(AxiamError::NotFound { .. }) => Ok(None),
             Err(e) => Err(e),
+        }
+    }
+
+    /// [`Self::find_resettable`] and [`Self::mint_reset`] in one, for a caller
+    /// whose answer may depend on the account (a reviewer's unlock).
+    pub async fn initiate_reset(
+        &self,
+        tenant_id: Uuid,
+        email: &str,
+        expiry_hours: u32,
+        peppers: &Peppers,
+    ) -> AxiamResult<Option<(String, Uuid, chrono::DateTime<chrono::Utc>)>> {
+        match self.find_resettable(tenant_id, email, peppers).await? {
+            Some(user_id) => self.mint_reset(tenant_id, user_id, expiry_hours).await,
+            None => Ok(None),
         }
     }
 
@@ -382,20 +381,23 @@ where
             return Err(AuthError::ResetTokenInvalid.into());
         }
 
-        // Federated users cannot reset passwords.
-        let links = self
-            .federation_repo
-            .get_by_user_id(tenant_id, user.id)
-            .await?;
-        if !links.is_empty() {
-            return Err(AuthError::FederatedUserPasswordReset.into());
-        }
-
         // G-3 (T23.3.2): a token for a directory account can only predate the
         // account becoming one (the request path issues none). It is spent,
         // and nothing is written: no hash, no history row, no OPAQUE record.
         if user.is_directory_account() {
             return Err(AuthError::DirectoryAccountPassword.into());
+        }
+
+        // H-134: the rule of the request, judged again: a provider linked, or a
+        // verification lost, since the mail was sent counts. An account without
+        // a link is not asked for its verification here. The link is spent, and
+        // whoever holds the mail does not learn why it is refused.
+        let links = self
+            .federation_repo
+            .link_protocols(tenant_id, user.id)
+            .await?;
+        if links != LinkProtocols::None && !may_reset(&user, links) {
+            return Err(AuthError::ResetTokenInvalid.into());
         }
 
         // T-24-92 / RESEARCH Pitfall 4: explicit current-password-reuse
@@ -793,7 +795,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn initiate_reset_returns_none_for_federated_user() {
+    async fn initiate_reset_returns_none_for_an_oidc_linked_user() {
         let db = surrealdb::Surreal::new::<surrealdb::engine::local::Mem>(())
             .await
             .unwrap();
@@ -1781,13 +1783,12 @@ mod tests {
         );
     }
 
-    /// A token belonging to a now-federated user must be rejected by
-    /// `confirm_reset` even though the token itself is valid and
-    /// unexpired: federated users cannot reset a local password (line
-    /// ~249, `AuthError::FederatedUserPasswordReset`). This exercises the
-    /// `confirm_reset`-side federation check, distinct from the
-    /// `initiate_reset`-side check covered by
-    /// `initiate_reset_returns_none_for_federated_user` above.
+    /// A token of a user who has since been linked to an OpenID Connect
+    /// provider is refused by `confirm_reset`, although the token itself is
+    /// valid and unexpired, and as an invalid link: the holder of the mail does
+    /// not learn why. The `confirm_reset` side of
+    /// `initiate_reset_returns_none_for_an_oidc_linked_user` above; the full
+    /// table of links is in `link_tests`.
     #[tokio::test]
     async fn confirm_reset_rejects_federated_user() {
         let db = surrealdb::Surreal::new::<surrealdb::engine::local::Mem>(())
@@ -1884,10 +1885,13 @@ mod tests {
             )
             .await;
 
-        assert!(result.is_err());
         assert!(
-            matches!(result, Err(AxiamError::Validation { .. })),
-            "expected AuthError::FederatedUserPasswordReset (-> Validation), got: {result:?}"
+            matches!(
+                &result,
+                Err(AxiamError::Validation { message })
+                    if *message == AuthError::ResetTokenInvalid.to_string()
+            ),
+            "answered as an invalid link: {result:?}"
         );
     }
 
@@ -2239,3 +2243,7 @@ mod tests {
         assert_eq!(after.status, axiam_core::models::user::UserStatus::Deleted);
     }
 }
+
+#[cfg(test)]
+#[path = "password_reset/link_rule/tests.rs"]
+mod link_tests;

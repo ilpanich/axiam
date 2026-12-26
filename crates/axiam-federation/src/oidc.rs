@@ -15,7 +15,7 @@ use axiam_core::models::federation::{
 };
 use axiam_core::models::federation_claims::{MappedIdentity, map_identity};
 use axiam_core::models::tenant::SharedTenantAdmission;
-use axiam_core::models::user::User;
+use axiam_core::models::user::{PLACEHOLDER_EMAIL_DOMAIN, User};
 use axiam_core::repository::{
     FederationConfigRepository, FederationLinkRepository, UserRepository,
 };
@@ -1201,7 +1201,7 @@ where
                 email: identity
                     .email
                     .clone()
-                    .unwrap_or_else(|| format!("{subject}.{config_id}@federated.local")),
+                    .unwrap_or_else(|| format!("{subject}.{config_id}@{PLACEHOLDER_EMAIL_DOMAIN}")),
                 link_email: identity.email.clone(),
                 metadata,
             },
@@ -1874,6 +1874,13 @@ MC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n\
             })
         }
         async fn get_by_user_id(&self, _: Uuid, _: Uuid) -> AxiamResult<Vec<FederationLink>> {
+            unimplemented!()
+        }
+        async fn link_protocols(
+            &self,
+            _: Uuid,
+            _: Uuid,
+        ) -> AxiamResult<axiam_core::models::federation::LinkProtocols> {
             unimplemented!()
         }
         async fn delete(&self, _: Uuid, _: Uuid) -> AxiamResult<()> {

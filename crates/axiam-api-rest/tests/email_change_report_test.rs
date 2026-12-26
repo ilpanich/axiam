@@ -37,6 +37,10 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
 use uuid::Uuid;
 
+#[path = "support/after_answer.rs"]
+mod after_answer;
+use after_answer::settle;
+
 type TestDb = surrealdb::engine::local::Db;
 
 const TEST_PEER: &str = "127.0.0.1:12345";
@@ -681,6 +685,7 @@ async fn a_locked_user_cannot_sign_in_or_unlock_through_a_password_reset() {
     )
     .await;
     assert_eq!(resp.status().as_u16(), 200);
+    settle().await;
     assert!(
         reset_tokens(&recorder.sent).is_empty(),
         "a locked account is sent no reset mail"
@@ -1607,6 +1612,7 @@ async fn h2b_an_old_address_held_by_another_account_is_not_restored() {
     assert_eq!(resp.status().as_u16(), 200);
     let pending_resets = "SELECT * FROM password_reset_token WHERE user_id = $u \
                           AND consumed_at IS NONE";
+    settle().await;
     assert_eq!(count_rows(&f.db, pending_resets, f.user_id).await, 1);
 
     // Another account of the tenant takes the old address.

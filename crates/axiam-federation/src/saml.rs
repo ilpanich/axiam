@@ -13,6 +13,7 @@ use axiam_core::error::AxiamError;
 use axiam_core::models::federation::{FederationConfig, FederationProtocol};
 use axiam_core::models::federation_claims::{MappedIdentity, map_identity};
 use axiam_core::models::tenant::SharedTenantAdmission;
+use axiam_core::models::user::PLACEHOLDER_EMAIL_DOMAIN;
 use axiam_core::repository::{
     AssertionReplayRepository, FederationConfigRepository, FederationLinkRepository, UserRepository,
 };
@@ -934,7 +935,7 @@ where
         let user_email = email
             .map(String::from)
             .or_else(|| name_id.contains('@').then(|| name_id.to_string()))
-            .unwrap_or_else(|| format!("{name_id}.{config_id}@federated.local"));
+            .unwrap_or_else(|| format!("{name_id}.{config_id}@{PLACEHOLDER_EMAIL_DOMAIN}"));
 
         Provisioning {
             link_repo: &self.federation_link_repo,
@@ -1905,6 +1906,13 @@ pub(crate) mod tests {
         ) -> axiam_core::error::AxiamResult<Vec<FederationLink>> {
             unimplemented!()
         }
+        async fn link_protocols(
+            &self,
+            _: Uuid,
+            _: Uuid,
+        ) -> axiam_core::error::AxiamResult<axiam_core::models::federation::LinkProtocols> {
+            unimplemented!()
+        }
         async fn delete(&self, _: Uuid, _: Uuid) -> axiam_core::error::AxiamResult<()> {
             unimplemented!()
         }
@@ -2417,6 +2425,13 @@ pub(crate) mod tests {
             _: Uuid,
             _: Uuid,
         ) -> axiam_core::error::AxiamResult<Vec<FederationLink>> {
+            unimplemented!()
+        }
+        async fn link_protocols(
+            &self,
+            _: Uuid,
+            _: Uuid,
+        ) -> axiam_core::error::AxiamResult<axiam_core::models::federation::LinkProtocols> {
             unimplemented!()
         }
         async fn delete(&self, _: Uuid, _: Uuid) -> axiam_core::error::AxiamResult<()> {

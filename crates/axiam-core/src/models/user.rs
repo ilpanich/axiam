@@ -93,6 +93,10 @@ impl Address {
     }
 }
 
+/// The domain of the address a federated sign-in makes up for an account whose
+/// provider reported none (`<subject>.<provider id>@federated.local`).
+pub const PLACEHOLDER_EMAIL_DOMAIN: &str = "federated.local";
+
 #[derive(Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct User {
     pub id: Uuid,
@@ -289,6 +293,16 @@ impl User {
     #[must_use]
     pub fn credential_version_stale(&self, version: Option<i64>) -> bool {
         version.is_some_and(|v| v != self.credential_version)
+    }
+
+    /// Whether the address is the placeholder a federated sign-in makes up for
+    /// a provider that reported none ([`PLACEHOLDER_EMAIL_DOMAIN`]). No mail
+    /// can arrive there.
+    #[must_use]
+    pub fn has_placeholder_email(&self) -> bool {
+        self.email
+            .rsplit_once('@')
+            .is_some_and(|(_, domain)| domain.eq_ignore_ascii_case(PLACEHOLDER_EMAIL_DOMAIN))
     }
 
     /// Whether the tenant's directory, not AXIAM, holds this account's

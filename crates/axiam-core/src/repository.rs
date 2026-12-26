@@ -27,7 +27,8 @@ use crate::models::{
     },
     federation::{
         CreateFederationConfig, CreateFederationLink, CreateFederationLinkInvitation,
-        FederationConfig, FederationLink, FederationLinkInvitation, UpdateFederationConfig,
+        FederationConfig, FederationLink, FederationLinkInvitation, LinkProtocols,
+        UpdateFederationConfig,
     },
     gdpr::{
         AccountDeletion, Consent, CreateAccountDeletion, CreateConsent, CreateErasureProof,
@@ -3516,6 +3517,15 @@ pub trait FederationLinkRepository: Send + Sync {
         tenant_id: Uuid,
         user_id: Uuid,
     ) -> impl Future<Output = AxiamResult<Vec<FederationLink>>> + Send;
+
+    /// What the user's links are, by the stored protocol of each provider
+    /// (H-134), in one statement. The configuration is read by its id alone:
+    /// an inherited provider belongs to another tenant than the link.
+    fn link_protocols(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+    ) -> impl Future<Output = AxiamResult<LinkProtocols>> + Send;
 
     /// Delete a federation link.
     fn delete(&self, tenant_id: Uuid, id: Uuid) -> impl Future<Output = AxiamResult<()>> + Send;

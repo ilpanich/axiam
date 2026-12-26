@@ -22,8 +22,9 @@ and OAuth2 providers. SAML providers cannot be linked this way.
 1. *Link Okta* asks for the **current password**, because linking adds a way
    into the account. For a directory (LDAP / Active Directory) account it is
    the directory password, checked by a bind to the directory. An account a
-   provider created, which never set a password of its own, is told to set one
-   first (a password reset) — it cannot link or unlink until it has.
+   provider created, which never set a password of its own, must
+   [set one first](#an-account-without-a-password-of-its-own) — it cannot link
+   or unlink until it has.
 2. The browser goes to the provider and comes back to the same
    `/auth/sso/callback` URL a sign-in uses — nothing new to register at the
    provider.
@@ -39,9 +40,43 @@ and OAuth2 providers. SAML providers cannot be linked this way.
 *Unlink* removes a link, after the same password check as a link, and mails the
 account holder. It is refused when the link is the account's **last way in** —
 no password the person chose (an account a provider created), no other link, no
-directory binding and no passkey. The message tells them to set a password or
-add a passkey first. Whether an account "has no password it chose" is recorded
+directory binding and no passkey. The person
+[sets a password](#an-account-without-a-password-of-its-own) first. Whether an account "has no password it chose" is recorded
 when a provider creates it and cannot be changed by its owner.
+
+## An account without a password of its own
+
+An account a provider created has no password until its owner sets one. Whether
+the owner can do that alone depends on the protocol of the linked providers:
+
+| Linked providers | First password |
+|---|---|
+| all plain OAuth2 (GitHub, Facebook or another provider set up as `OAuth2`) | the person verifies their address (*Profile → Resend verification email*), then signs out and uses *Forgot password* |
+| any OpenID Connect or SAML provider, a disabled one included | not by mail; an administrator helps, see below |
+
+Only a verification mail AXIAM sent counts: what the provider says about the
+address does not. The links stay, and signing in through them still works. *Forgot password* follows the
+same rule for an account that does have a password. A request it refuses is
+answered like any other (`sent: true`), and no mail is sent.
+
+An organization that relies on GitHub or another plain OAuth2 provider as its
+only way in should know that its people can set an AXIAM password too. Removing
+somebody at the provider is not enough: disable the AXIAM account as well.
+
+**What an administrator does** for an account the mail excludes:
+
+1. If the account has no address the person can read (a provider that sent
+   none leaves one ending in `@federated.local`), set a real one.
+2. Remove **all** provider links of the account: *Users → the user → Federated
+   Identities* (`federation:delete`). Until step 4 the person cannot sign in,
+   so agree on the moment with them.
+3. The person verifies the address: `POST /api/v1/auth/resend-verification`
+   mails the link.
+4. The person uses *Forgot password*, signs in with the new password and links
+   the providers again from the profile.
+
+An identity management system can set the password with a SCIM `PATCH` instead,
+unless the tenant requires OPAQUE.
 
 ## Inviting a user to link (administrators)
 

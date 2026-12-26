@@ -48,6 +48,10 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
 use uuid::Uuid;
 
+#[path = "support/after_answer.rs"]
+mod after_answer;
+use after_answer::{settle, wait_until};
+
 type TestDb = surrealdb::engine::local::Db;
 
 const TEST_PEER: &str = "127.0.0.1:12345";
@@ -309,6 +313,7 @@ async fn reset_at_organization_scope_enqueues_a_mail() {
     let resp = test::call_service(&app, req).await;
     assert_eq!(resp.status().as_u16(), 200);
 
+    wait_until(|| !sent.lock().unwrap().is_empty()).await;
     let sent = sent.lock().unwrap();
     assert_eq!(
         sent.len(),
@@ -349,6 +354,7 @@ async fn reset_treats_a_blank_tenant_slug_as_organization_scope() {
     let resp = test::call_service(&app, req).await;
     assert_eq!(resp.status().as_u16(), 200);
 
+    wait_until(|| !sent.lock().unwrap().is_empty()).await;
     assert_eq!(
         sent.lock().unwrap().len(),
         1,
@@ -381,6 +387,7 @@ async fn reset_without_any_workspace_stays_a_silent_no_op() {
     assert_eq!(resp.status().as_u16(), 200);
     let body: Value = test::read_body_json(resp).await;
     assert_eq!(body["sent"], json!(true));
+    settle().await;
     assert!(sent.lock().unwrap().is_empty());
 }
 
@@ -405,6 +412,7 @@ async fn reset_with_an_unknown_org_slug_stays_a_silent_no_op() {
     assert_eq!(resp.status().as_u16(), 200);
     let body: Value = test::read_body_json(resp).await;
     assert_eq!(body["sent"], json!(true));
+    settle().await;
     assert!(sent.lock().unwrap().is_empty());
 }
 

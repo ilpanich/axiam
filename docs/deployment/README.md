@@ -1157,8 +1157,9 @@ If the old value is lost, each password has to be set again:
   It needs working e-mail delivery and a **verified** address. An unverified
   account, such as the bootstrap administrator's until it is verified, must
   first request `POST /auth/resend-verification`.
-- An account with a federation link cannot use password reset. A SCIM-managed
-  account can get a new password from a SCIM `PATCH` (refused where OPAQUE is
+- An account linked to an OpenID Connect or SAML provider cannot use password
+  reset; one whose providers are all plain OAuth2 can, once its address is
+  verified. A SCIM-managed account can get a new password from a SCIM `PATCH` (refused where OPAQUE is
   required). The `PATCH` does **not** clear a lockout: a locked user is still
   refused until the lock expires, or until an administrator holding
   `users:admin` calls `POST /api/v1/users/{user_id}/unlock`.
@@ -1315,6 +1316,16 @@ password reset included. See
   `metadata_url`, `token_endpoint` or **`userinfo_endpoint`** moves to a new
   value without `client_secret` in the same request. Re-supply the secret with
   the move.
+
+- **H-134.** *Forgot password* now also works for accounts whose providers are
+  all plain OAuth2 (GitHub, Facebook or another provider set up as `OAuth2`),
+  with or without a password of their own, once AXIAM's own mail has verified
+  the address; until now it silently sent nothing. Accounts with an OpenID
+  Connect or SAML provider, and directory accounts, get no reset mail, as
+  before. **Act** if your organization relies on such a provider as its only
+  way in: its people can now also set an AXIAM password, so removing somebody at
+  the provider is not enough; disable the AXIAM account. See
+  [an account without a password of its own](../admin/federation-account-linking.md#an-account-without-a-password-of-its-own).
 
 ### OAuth2, UMA and token exchange
 

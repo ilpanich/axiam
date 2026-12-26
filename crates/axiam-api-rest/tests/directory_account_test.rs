@@ -49,6 +49,10 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
 use uuid::Uuid;
 
+#[path = "support/after_answer.rs"]
+mod after_answer;
+use after_answer::settle;
+
 type TestDb = surrealdb::engine::local::Db;
 
 const TEST_PEER: &str = "127.0.0.1:12345";
@@ -436,6 +440,7 @@ async fn a_reset_request_answers_a_directory_account_like_an_unknown_address() {
         answers[0], answers[1],
         "a directory account and an unknown address must be answered alike"
     );
+    settle().await;
     let tokens = SurrealPasswordResetTokenRepository::new(db.clone());
     assert_eq!(
         tokens.count_today(ids.tenant_id, ids.alice).await.unwrap(),

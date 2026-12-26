@@ -2562,7 +2562,18 @@ impl<
             .authenticate(tenant_id, &user.username, password)
             .await
         {
-            Ok(identity) if identity.external_id.eq_ignore_ascii_case(&marker) => Ok(()),
+            Ok(identity) if identity.external_id.eq_ignore_ascii_case(&marker) => {
+                // Asked again after the bind, as in `verify_current_password`.
+                if self
+                    .user_repo
+                    .admit_unless_locked(tenant_id, user_id, false)
+                    .await?
+                {
+                    Ok(())
+                } else {
+                    Err(AuthError::InvalidCredentials.into())
+                }
+            }
             Ok(_) | Err(DirectoryAuthError::InvalidCredentials) => {
                 self.record_failed_login(tenant_id, &user, lockout_policy)
                     .await?;

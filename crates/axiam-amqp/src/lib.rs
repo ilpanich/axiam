@@ -14,12 +14,13 @@ pub mod messages;
 pub mod notification_publisher;
 pub mod outbound;
 pub mod reactor;
+mod reconnect;
 pub mod trust_anchor_reload;
 pub mod webhook_publisher;
 
 pub use cache_invalidation::{
     CacheInvalidationPublisher, HEARTBEAT_MISS_THRESHOLD, InvalidationLiveness,
-    PublisherChannelFactory, run_cache_invalidation_consumer,
+    PublisherChannelFactory, keep_cache_invalidation_consumer, run_cache_invalidation_consumer,
 };
 pub use config::{AmqpConfig, AmqpTlsConfig, InternalQueuesConfig};
 pub use connection::AmqpManager;
@@ -48,5 +49,7 @@ pub use reactor::{
     ReactorTransport, ReplyDecision, ReplyRejection, RepositoryAuditSink, RepositoryReactorSource,
     UnavailableReactorTransport, recent_health, run_chain,
 };
-pub use trust_anchor_reload::{TrustAnchorReloadPublisher, run_trust_anchor_reload_consumer};
+pub use trust_anchor_reload::{
+    TrustAnchorReloadPublisher, keep_trust_anchor_reload_consumer, run_trust_anchor_reload_consumer,
+};
 pub use webhook_publisher::WebhookPublisher;

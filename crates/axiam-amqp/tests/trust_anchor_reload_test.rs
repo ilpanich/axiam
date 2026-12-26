@@ -20,7 +20,7 @@ use axiam_amqp::internal_envelope::Rejection;
 use axiam_amqp::trust_anchor_reload::{ReloadOutcome, build_signed_reload, process_reload};
 use axiam_amqp::{
     AmqpConfig, AmqpManager, AmqpTlsConfig, InternalSigner, PublisherChannelFactory,
-    TrustAnchorReloadPublisher, run_trust_anchor_reload_consumer,
+    TrustAnchorReloadPublisher, keep_trust_anchor_reload_consumer,
 };
 use axiam_authz::invalidation::InvalidationEvent;
 use chrono::Utc;
@@ -193,8 +193,8 @@ async fn the_broadcast_reaches_the_other_replica_over_a_real_broker() {
     let mut wakes = Vec::new();
     for replica in [sender, receiver] {
         let wake = Arc::new(Notify::new());
-        tokio::spawn(run_trust_anchor_reload_consumer(
-            manager.create_channel().await.unwrap(),
+        tokio::spawn(keep_trust_anchor_reload_consumer(
+            Arc::clone(&manager) as Arc<dyn PublisherChannelFactory>,
             Arc::clone(&wake),
             MASTER_KEY.to_vec(),
             replica,

@@ -2147,36 +2147,13 @@ where
                 replica_id,
             ),
         ));
-        let amqp = Arc::clone(amqp);
-        let signing_key = signing_key.clone();
-        let wake = trust_anchor_reload.wake();
-        let skew = config.amqp.replay_skew();
-        tokio::spawn(async move {
-            let mut backoff = Duration::from_secs(1);
-            loop {
-                let ended = match amqp.create_channel().await {
-                    Ok(channel) => {
-                        backoff = Duration::from_secs(1);
-                        axiam_amqp::run_trust_anchor_reload_consumer(
-                            channel,
-                            Arc::clone(&wake),
-                            signing_key.clone(),
-                            replica_id,
-                            skew,
-                        )
-                        .await
-                    }
-                    Err(e) => Err(e),
-                };
-                tracing::warn!(
-                    error = ?ended.err(),
-                    "the mTLS trust-anchor reload consumer is not running; this replica follows \
-                     changes made on others by its periodic read; reconnecting"
-                );
-                tokio::time::sleep(backoff).await;
-                backoff = (backoff * 2).min(Duration::from_secs(30));
-            }
-        });
+        tokio::spawn(axiam_amqp::keep_trust_anchor_reload_consumer(
+            Arc::clone(amqp) as Arc<dyn axiam_amqp::PublisherChannelFactory>,
+            trust_anchor_reload.wake(),
+            signing_key.clone(),
+            replica_id,
+            config.amqp.replay_skew(),
+        ));
     }
     let trust_anchor_reload = Arc::new(trust_anchor_reload);
     let trust_anchor_reloader: Option<Arc<dyn axiam_api_rest::TrustAnchorReloader>> =
@@ -2323,61 +2300,16 @@ where
             // whether our own broadcasts still come back to us.
             let liveness = Arc::new(axiam_amqp::InvalidationLiveness::new());
 
-            // Consumer supervisor. The consumer marks the cache TRUSTED once it
-            // is subscribed and UNTRUSTED on every exit path, so a replica that
-            // cannot hear invalidations falls back to full DB evaluation
-            // (correct, slower) instead of serving allows it can no longer
-            // invalidate. It must NOT take the process down: that would turn a
-            // broker blip into an availability outage, which is precisely the
-            // trade §4.2 refuses to make.
-            let consumer_amqp = Arc::clone(amqp);
-            let consumer_cache = Arc::clone(cache);
-            let consumer_key = amqp_signing_key.clone();
-            let consumer_liveness = Arc::clone(&liveness);
-            tokio::spawn(async move {
-                let mut backoff = Duration::from_secs(1);
-                let max_backoff = Duration::from_secs(30);
-                loop {
-                    match consumer_amqp.create_channel().await {
-                        Ok(channel) => {
-                            backoff = Duration::from_secs(1);
-                            if let Err(e) = axiam_amqp::run_cache_invalidation_consumer(
-                                channel,
-                                Arc::clone(&consumer_cache),
-                                consumer_key.clone(),
-                                replica_id,
-                                broadcast_skew,
-                                Some(Arc::clone(&consumer_liveness)),
-                            )
-                            .await
-                            {
-                                tracing::error!(
-                                    error = %e,
-                                    "AuthZ cache-invalidation consumer failed — the decision \
-                                     cache is now UNTRUSTED on this replica; reconnecting"
-                                );
-                            } else {
-                                tracing::error!(
-                                    "AuthZ cache-invalidation consumer exited — the decision \
-                                     cache is now UNTRUSTED on this replica; reconnecting"
-                                );
-                            }
-                        }
-                        Err(e) => {
-                            tracing::error!(
-                                error = %e,
-                                "Failed to (re)create the AuthZ cache-invalidation channel — the \
-                                 decision cache stays UNTRUSTED on this replica; retrying"
-                            );
-                        }
-                    }
-                    // Belt and braces: the consumer's own Drop guard already did
-                    // this, but a failure to even open a channel never reached it.
-                    consumer_cache.set_trusted(false);
-                    tokio::time::sleep(backoff).await;
-                    backoff = (backoff * 2).min(max_backoff);
-                }
-            });
+            // The consumer grants the cache its trust, and takes it back on every
+            // exit; this keeps it running.
+            tokio::spawn(axiam_amqp::keep_cache_invalidation_consumer(
+                Arc::clone(amqp) as Arc<dyn axiam_amqp::PublisherChannelFactory>,
+                Arc::clone(cache),
+                amqp_signing_key.clone(),
+                replica_id,
+                broadcast_skew,
+                Some(Arc::clone(&liveness)),
+            ));
 
             // §13.4 observation 1 — liveness watchdog. Publishes a
             // self-addressed heartbeat on an interval and revokes cache trust if

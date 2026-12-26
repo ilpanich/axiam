@@ -1355,6 +1355,17 @@ password reset included. See
   until a CA is flagged again, and the next boot in that state refuses to start,
   as before. The gRPC listener is reloaded even when the REST reload fails.
   See [the gRPC listener](#the-grpc-listener-tls-and-client-certificates).
+- **H-140 — act** if CAs are flagged as mTLS trust anchors and more than one replica
+  runs. Un-flag and revoke CAs before or after the rolling upgrade, **not during
+  it**: a 1.7 replica does not hear of a change made on a 1.8 one and keeps trusting
+  the CA until its next restart. If you must do it meanwhile, restart the 1.7
+  replicas. See [Every replica follows](../pki/README.md#every-replica-follows).
+- **H-140, S4-AB8 — act** if the broker user AXIAM connects as is limited to named
+  exchanges and queues. It must also be allowed to declare, bind, write to and read
+  from the exchange `axiam.mtls.trust_anchors.reload`, and to declare and read
+  the queues `axiam.mtls.trust_anchors.reload.<replica id>`. Without that, nothing
+  stops: each replica logs that the reload consumer is not running, tries again at
+  growing intervals up to 30 seconds, and follows changes only by its periodic read.
 - **S4-AB1 — act** if you imported a CA together with other certificates.
   `POST .../ca-certificates/import` takes exactly one certificate and answers
   `400` for more than one PEM block. Of a CA stored before, the listeners trust

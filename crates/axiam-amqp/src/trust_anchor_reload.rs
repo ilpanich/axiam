@@ -49,6 +49,7 @@ use crate::connection::exchanges;
 use crate::error::AmqpError;
 use crate::internal_envelope::{InternalSigner, Rejection, verify_envelope};
 use crate::messages::is_fresh;
+use crate::reconnect::ReconnectBackoff;
 
 /// The `purpose` of the reload message's envelope, mixed into its key.
 pub const TRUST_ANCHOR_RELOAD_PURPOSE: &str = "mtls.trust_anchors.reload";
@@ -209,11 +210,48 @@ impl TrustAnchorReloadPublisher {
     }
 }
 
+/// Keep [`run_trust_anchor_reload_consumer`] running: whenever it ends, open a
+/// channel and start it again, after a wait that grows until it subscribes.
+/// Never returns.
+pub async fn keep_trust_anchor_reload_consumer(
+    channels: Arc<dyn PublisherChannelFactory>,
+    wake: Arc<Notify>,
+    master_key: Vec<u8>,
+    replica_id: Uuid,
+    skew: chrono::Duration,
+) {
+    let mut backoff = ReconnectBackoff::new();
+    loop {
+        let ended = match channels.open().await {
+            Ok(channel) => {
+                run_trust_anchor_reload_consumer(
+                    channel,
+                    Arc::clone(&wake),
+                    master_key.clone(),
+                    replica_id,
+                    skew,
+                    || backoff.subscribed(),
+                )
+                .await
+            }
+            Err(e) => Err(e),
+        };
+        let wait = backoff.wait();
+        warn!(
+            error = ?ended.err(),
+            retry_in_secs = wait.as_secs(),
+            "the mTLS trust-anchor reload consumer is not running; this replica follows changes \
+             made on others by its periodic read; reconnecting"
+        );
+        tokio::time::sleep(wait).await;
+    }
+}
+
 /// Consume this replica's reload queue until the stream ends, setting `wake`
 /// for every verified message, and once on subscribing: a broadcast sent while
-/// this replica was not subscribed is gone.
+/// this replica was not subscribed is gone. `on_subscribed` is called then too.
 ///
-/// Callers supervise this in a reconnect loop with backoff.
+/// [`keep_trust_anchor_reload_consumer`] runs this again whenever it ends.
 ///
 /// # Errors
 ///
@@ -224,6 +262,7 @@ pub async fn run_trust_anchor_reload_consumer(
     master_key: Vec<u8>,
     replica_id: Uuid,
     skew: chrono::Duration,
+    on_subscribed: impl FnOnce() + Send,
 ) -> Result<(), AmqpError> {
     declare_exchange(&channel).await?;
     let queue = reload_queue_name(replica_id);
@@ -257,6 +296,7 @@ pub async fn run_trust_anchor_reload_consumer(
         .await
         .map_err(AmqpError::Channel)?;
     info!(queue = %queue, "mTLS trust-anchor reload consumer subscribed");
+    on_subscribed();
     wake.notify_one();
 
     let guard = NonceGuard::new();

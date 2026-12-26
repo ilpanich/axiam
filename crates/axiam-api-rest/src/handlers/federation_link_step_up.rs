@@ -258,7 +258,7 @@ fn no_provider_can(first_password: FirstPassword) -> AxiamError {
 
 /// The session of the caller, as a refresh keeps it. A token whose session was
 /// never recorded stands for itself, as at sign-out.
-async fn lineage_of_caller<C: Connection + Clone>(
+pub(crate) async fn lineage_of_caller<C: Connection + Clone>(
     state: &AppState<C>,
     user: &AuthenticatedUser,
 ) -> Result<Uuid, AxiamApiError> {

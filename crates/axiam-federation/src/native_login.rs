@@ -207,6 +207,8 @@ pub struct NativeLinkIdentity {
     pub audience: String,
     /// When the provider says the user authenticated, if it did.
     pub upstream_auth_time: Option<chrono::DateTime<chrono::Utc>>,
+    /// The ID token's `iat`: when the provider issued it.
+    pub issued_at: chrono::DateTime<chrono::Utc>,
     /// The ID token's `exp`.
     pub id_token_exp: i64,
 }
@@ -524,7 +526,11 @@ fn issued_to(
 
 /// Step 4's age rule: `iat` neither in the future beyond the leeway nor older
 /// than the provider allows. The bound is inclusive.
-fn check_iat(iat: Option<u64>, now: i64, max_age_secs: i64) -> Result<(), NativeLoginError> {
+fn check_iat(
+    iat: Option<u64>,
+    now: i64,
+    max_age_secs: i64,
+) -> Result<chrono::DateTime<chrono::Utc>, NativeLoginError> {
     let iat = iat
         .and_then(|v| i64::try_from(v).ok())
         .ok_or_else(|| NativeLoginError::ClaimRejected("no usable 'iat'".into()))?;
@@ -534,7 +540,8 @@ fn check_iat(iat: Option<u64>, now: i64, max_age_secs: i64) -> Result<(), Native
     if now - iat > max_age_secs {
         return Err(NativeLoginError::TooOld);
     }
-    Ok(())
+    chrono::DateTime::from_timestamp(iat, 0)
+        .ok_or_else(|| NativeLoginError::ClaimRejected("no usable 'iat'".into()))
 }
 
 /// Step 5: the token is an ID token bound to this request's nonce.
@@ -704,6 +711,7 @@ where
             issuer,
             audience,
             upstream_auth_time,
+            issued_at: _,
             id_token_exp,
         } = self
             .verify_native_identity(tenants, replay, tenant_id, request, now)
@@ -804,7 +812,7 @@ where
             claims.aud.as_ref(),
             raw.get("azp"),
         )?;
-        check_iat(claims.iat, now, trust.max_token_age_secs)?;
+        let issued_at = check_iat(claims.iat, now, trust.max_token_age_secs)?;
         // H-089: `exp` is bounded; `nbf` is honoured by the core above.
         let id_token_exp = numeric_date(raw.get("exp"), f64::floor)
             .ok()
@@ -868,8 +876,23 @@ where
             issuer,
             audience,
             upstream_auth_time,
+            issued_at,
             id_token_exp,
         })
+    }
+
+    /// The provider a native link names, by its id or slug, before any ID token
+    /// exists (H-136): the same resolution [`Self::verify_native_id_token_for_link`]
+    /// starts with, so one that accepts no native token is refused here too.
+    pub async fn native_provider_for_link<TR: TenantRepository>(
+        &self,
+        tenants: &TR,
+        tenant_id: Uuid,
+        provider: &str,
+    ) -> Result<FederationConfig, NativeLoginError> {
+        self.resolve_native_provider(tenants, tenant_id, provider)
+            .await
+            .map(|(config, _)| config)
     }
 
     /// Step 2: the effective provider the request names, re-read in full from

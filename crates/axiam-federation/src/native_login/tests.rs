@@ -1657,12 +1657,13 @@ fn native_requires_a_marker_x4_refuses() {
 
 #[test]
 fn the_iat_bounds_are_inclusive_and_the_future_has_the_leeway() {
-    assert_eq!(check_iat(Some(1_000), 1_300, 300), Ok(()));
+    let at = |secs| Ok(chrono::DateTime::from_timestamp(secs, 0).unwrap());
+    assert_eq!(check_iat(Some(1_000), 1_300, 300), at(1_000));
     assert_eq!(
         check_iat(Some(1_000), 1_301, 300),
         Err(NativeLoginError::TooOld)
     );
-    assert_eq!(check_iat(Some(1_060), 1_000, 300), Ok(()));
+    assert_eq!(check_iat(Some(1_060), 1_000, 300), at(1_060));
     assert_eq!(
         check_iat(Some(1_061), 1_000, 300),
         Err(NativeLoginError::IssuedInFuture)

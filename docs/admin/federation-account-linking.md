@@ -146,6 +146,13 @@ linked), `federation_unlinked` ("*{{provider_name}} was unlinked from your
 {{provider_name}} to your {{tenant_name}} account*"). The recipient is always
 re-read from the user record.
 
+## Apps
+
+An app that links a provider with a native ID token should start on the server
+(`/native/start`): AXIAM then chooses the nonce and refuses an ID token, or a
+sign-in the provider dates, from before the start. An app that does not is
+served as before, without these two checks.
+
 ## Not covered
 
 A directory account that a directory administrator disables keeps its provider

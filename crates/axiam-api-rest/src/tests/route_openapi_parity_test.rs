@@ -54,6 +54,7 @@ const AUTHENTICATED_SELF_SERVICE_PATHS: &[&str] = &[
     "/api/v1/users/me/federation-links/start",
     "/api/v1/users/me/federation-links/complete",
     "/api/v1/users/me/federation-links/native",
+    "/api/v1/users/me/federation-links/native/start",
     "/api/v1/users/me/federation-links/step-up/start",
     "/api/v1/users/me/federation-links/step-up/complete",
     "/api/v1/users/me/federation-links/{link_id}",

@@ -24,7 +24,8 @@
 //!    single-use, seven-day link that opens their profile on that provider.
 //!    It grants nothing: the user still signs in, re-enters their password and
 //!    completes flow 1. The invitation is spent when that flow starts.
-//! 3. **Native ID-token link** (`/api/v1/users/me/federation-links/native`).
+//! 3. **Native ID-token link** (`/api/v1/users/me/federation-links/native`,
+//!    after `/native/start`, which chooses the nonce and dates the attempt).
 //!    A signed-in app presents the ID token the provider's mobile SDK
 //!    produced. Verified exactly as a native sign-in is
 //!    ([`axiam_federation::native_login`]: listed client IDs, signature,
@@ -63,7 +64,8 @@ use axiam_core::models::user::{User, UserStatus};
 use axiam_core::repository::{
     AuditLogRepository, FederationConfigRepository, FederationLinkInvitationRepository,
     FederationLinkRepository, FederationLoginState, FederationLoginStateRepository,
-    LOGIN_STATE_LINK_STEP_UP, TenantRepository, UserRepository, WebauthnCredentialRepository,
+    LOGIN_STATE_LINK_STEP_UP, LOGIN_STATE_NATIVE_LINK, TenantRepository, UserRepository,
+    WebauthnCredentialRepository,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -78,8 +80,8 @@ use crate::state::AppState;
 
 use super::federation::{random_base64url, validate_redirect_uri, validation_err};
 use super::federation_link_step_up::{
-    FirstPassword, LinkStepUpKind, can_step_up, config_of, first_password, require_link_step_up,
-    step_up_of,
+    FirstPassword, LinkStepUpKind, can_step_up, config_of, first_password, lineage_of_caller,
+    require_link_step_up, step_up_of,
 };
 use super::federation_login::{
     EffectiveProvider, browser_binding_for_start, effective_providers, idp_redirect_uri_for,
@@ -289,8 +291,14 @@ pub struct NativeFederationLinkRequest {
     pub provider: String,
     /// The ID token the provider's mobile SDK issued to the app.
     pub id_token: String,
-    /// The raw nonce the app generated (the SDK was given its SHA-256 hex).
+    /// The raw nonce whose SHA-256 hex the SDK was given: the one
+    /// `/native/start` answered, or, without a `state`, one the app generated.
     pub nonce: String,
+    /// The `state` of `/native/start` (H-136). With it, the ID token must have
+    /// been issued, for a sign-in made, after that start. Without it neither is
+    /// checked.
+    #[serde(default)]
+    pub state: Option<String>,
     /// The caller's current password (step-up). Required, or `step_up_token`.
     #[serde(default)]
     pub current_password: Option<String>,
@@ -304,6 +312,35 @@ impl std::fmt::Debug for NativeFederationLinkRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NativeFederationLinkRequest")
             .field("provider", &self.provider)
+            .finish_non_exhaustive()
+    }
+}
+
+/// `POST /api/v1/users/me/federation-links/native/start`.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct StartNativeFederationLinkRequest {
+    /// The provider: its id or its `provider_slug`.
+    pub provider: String,
+}
+
+/// Answer to `native/start` (H-136).
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct StartNativeFederationLinkResponse {
+    /// Send it back to `/native` with the ID token.
+    pub state: String,
+    /// Send it back to `/native` as `nonce`. Not for the provider.
+    pub nonce: String,
+    /// The lower-case SHA-256 hex of `nonce`: give this one to the provider's
+    /// SDK.
+    pub nonce_sha256: String,
+    /// Seconds until the link attempt expires.
+    pub expires_in_secs: i64,
+}
+
+impl std::fmt::Debug for StartNativeFederationLinkResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StartNativeFederationLinkResponse")
+            .field("expires_in_secs", &self.expires_in_secs)
             .finish_non_exhaustive()
     }
 }
@@ -1163,13 +1200,186 @@ pub async fn complete_link<C: Connection + Clone>(
     }))
 }
 
+/// `POST /api/v1/users/me/federation-links/native/start`
+///
+/// Start a native link (H-136): the server chooses the nonce, so that the ID
+/// token presented to `/native` is one the app asked for in this attempt. Give
+/// `nonce_sha256` to the provider's SDK and ask it for a **new** sign-in.
+#[utoipa::path(
+    post,
+    path = "/api/v1/users/me/federation-links/native/start",
+    tag = "federation",
+    request_body = StartNativeFederationLinkRequest,
+    responses(
+        (status = 200, description = "Started; ten minutes, single use",
+         body = StartNativeFederationLinkResponse),
+        (status = 400, description = "No such provider, or it accepts no native ID token"),
+    ),
+    security(("bearer" = []))
+)]
+pub async fn start_native_link<C: Connection + Clone>(
+    ConsoleSignIn(user): ConsoleSignIn,
+    state: web::Data<AppState<C>>,
+    body: web::Json<StartNativeFederationLinkRequest>,
+) -> Result<HttpResponse, AxiamApiError> {
+    let config = native_provider(&state, user.principal_tenant_id, &body.provider).await?;
+    let (state_value, nonce) = (random_base64url(), random_base64url());
+    state
+        .federation
+        .federation_login_state_repo
+        .insert(&FederationLoginState {
+            state: state_value.clone(),
+            nonce: nonce.clone(),
+            tenant_id: user.principal_tenant_id,
+            federation_config_id: config.id,
+            redirect_uri: String::new(),
+            expires_at: Utc::now() + chrono::Duration::minutes(LINK_STATE_TTL_MINUTES),
+            request_id: String::new(),
+            code_verifier: None,
+            idp_redirect_uri: None,
+            // An app, not a browser: the session binds the attempt.
+            browser_binding_hash: None,
+            reauthenticate_after: Some(Utc::now()),
+            link_user_id: Some(user.user_id),
+            purpose: Some(LOGIN_STATE_NATIVE_LINK.to_owned()),
+            step_up_link_id: None,
+            lineage_id: Some(lineage_of_caller(&state, &user).await?),
+        })
+        .await?;
+    Ok(HttpResponse::Ok().json(StartNativeFederationLinkResponse {
+        nonce_sha256: super::gdpr::sha256_hex(&nonce),
+        state: state_value,
+        nonce,
+        expires_in_secs: LINK_STATE_TTL_MINUTES * 60,
+    }))
+}
+
+/// The one description of a refused native ID token or provider; the reason is
+/// in the audit row only.
+fn native_refusal() -> AxiamApiError {
+    validation_err(axiam_federation::native_login::PUBLIC_REFUSAL_DESCRIPTION)
+}
+
+fn native_error(e: &axiam_federation::native_login::NativeLoginError) -> AxiamApiError {
+    match e.refusal() {
+        axiam_federation::native_login::NativeLoginRefusal::ServerError => {
+            AxiamError::Internal("native ID-token link: datastore failure".into()).into()
+        }
+        axiam_federation::native_login::NativeLoginRefusal::InvalidGrant => native_refusal(),
+    }
+}
+
+/// The provider a native link names, if it accepts native ID tokens.
+async fn native_provider<C: Connection + Clone>(
+    state: &AppState<C>,
+    tenant_id: Uuid,
+    provider: &str,
+) -> Result<FederationConfig, AxiamApiError> {
+    let Some(service) = state.federation.oidc_federation_service.as_ref() else {
+        return Err(native_refusal());
+    };
+    service
+        .native_provider_for_link(&state.tenant_repo, tenant_id, provider)
+        .await
+        .map_err(|e| native_error(&e))
+}
+
+/// Consume the attempt a native link names, refused unless the caller started
+/// it in this session, for this provider, and presents its nonce.
+async fn consume_native_attempt<C: Connection + Clone>(
+    state: &AppState<C>,
+    http_req: &HttpRequest,
+    user: &AuthenticatedUser,
+    state_value: &str,
+    provider: &str,
+    nonce: &str,
+) -> Result<FederationLoginState, AxiamApiError> {
+    use subtle::ConstantTimeEq;
+
+    let config = native_provider(state, user.principal_tenant_id, provider).await?;
+    let row = consume_link_state(
+        state,
+        http_req,
+        user,
+        state_value,
+        Some(config.id),
+        Some(LOGIN_STATE_NATIVE_LINK),
+    )
+    .await?;
+    let refused = if row.lineage_id != Some(lineage_of_caller(state, user).await?) {
+        Some((
+            "another_session",
+            "this link attempt was started in another session; start it again",
+        ))
+    } else if !bool::from(nonce.as_bytes().ct_eq(row.nonce.as_bytes())) {
+        Some((
+            "nonce_mismatch",
+            "the nonce is not the one of this link attempt; start it again",
+        ))
+    } else {
+        None
+    };
+    if let Some((reason, message)) = refused {
+        audit_native_refusal(state, http_req, user, reason).await;
+        return Err(AxiamError::AuthenticationFailed {
+            reason: message.into(),
+        }
+        .into());
+    }
+    Ok(row)
+}
+
+async fn audit_native_refusal<C: Connection + Clone>(
+    state: &AppState<C>,
+    http_req: &HttpRequest,
+    user: &AuthenticatedUser,
+    reason: &str,
+) {
+    audit(
+        state,
+        http_req,
+        user.principal_tenant_id,
+        user.user_id,
+        AUDIT_IDENTITY_LINK_REFUSED,
+        user.user_id,
+        AuditOutcome::Failure,
+        serde_json::json!({
+            "user_id": user.user_id,
+            "reason": reason,
+            "flow": "native",
+        }),
+    )
+    .await;
+}
+
+/// Refuse an ID token issued before the attempt was started, or for a sign-in
+/// made before it where the provider says when it was; sixty seconds of clock
+/// difference are forgiven.
+fn native_answer_is_new(
+    config: &FederationConfig,
+    started: Option<DateTime<Utc>>,
+    issued_at: DateTime<Utc>,
+    upstream_auth_time: Option<DateTime<Utc>>,
+) -> Result<(), AxiamApiError> {
+    if axiam_federation::reauth::check_fresh(started, Some(issued_at)).is_err() {
+        return Err(AxiamError::AuthenticationFailed {
+            reason: "the ID token was issued before this link attempt was started; start it \
+                     again and ask the provider for a new sign-in"
+                .into(),
+        }
+        .into());
+    }
+    super::federation_login::require_fresh_upstream(config, started, upstream_auth_time).map(|_| ())
+}
+
 /// `POST /api/v1/users/me/federation-links/native`
 ///
 /// Link the identity behind a provider ID token an app obtained from the
 /// provider's mobile SDK. Requires the caller's current password or a
 /// step-up token. Verified
 /// exactly as native sign-in verifies (see `docs/api/native-sign-in.md`); the
-/// token is single-use across both.
+/// token is single-use across both. With the `state` of `/native/start` it must
+/// also answer that attempt.
 #[utoipa::path(
     post,
     path = "/api/v1/users/me/federation-links/native",
@@ -1180,7 +1390,8 @@ pub async fn complete_link<C: Connection + Clone>(
          body = FederationLinkResultResponse),
         (status = 400, description = "Missing step-up, or the ID token is not acceptable"),
         (status = 401, description = "Wrong current password, or a step-up token that is \
-         unknown, spent or expired"),
+         unknown, spent or expired; with `state`, an attempt that is unknown, expired, used or \
+         another's, or an ID token or sign-in from before its start"),
         (status = 403, description = "The account has no password of its own: \
          `step_up_required` (confirm at a linked provider, `/step-up/start`) or \
          `step_up_unavailable` (with `reason_code`; `message` says what to do instead)"),
@@ -1195,6 +1406,9 @@ pub async fn native_link<C: Connection + Clone>(
     body: web::Json<NativeFederationLinkRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     let b = body.into_inner();
+    if b.state.as_deref() == Some("") {
+        return Err(validation_err("state must not be empty"));
+    }
     require_link_step_up(
         &state,
         &user,
@@ -1203,9 +1417,14 @@ pub async fn native_link<C: Connection + Clone>(
         "link a sign-in provider",
     )
     .await?;
-    let refusal = || validation_err(axiam_federation::native_login::PUBLIC_REFUSAL_DESCRIPTION);
     let Some(service) = state.federation.oidc_federation_service.as_ref() else {
-        return Err(refusal());
+        return Err(native_refusal());
+    };
+    let attempt = match b.state.as_deref() {
+        Some(value) => Some(
+            consume_native_attempt(&state, &http_req, &user, value, &b.provider, &b.nonce).await?,
+        ),
+        None => None,
     };
     let tenant_id = user.principal_tenant_id;
     let request = axiam_federation::native_login::NativeIdTokenRequest {
@@ -1225,29 +1444,21 @@ pub async fn native_link<C: Connection + Clone>(
     {
         Ok(v) => v,
         Err(e) => {
-            audit(
-                &state,
-                &http_req,
-                tenant_id,
-                user.user_id,
-                AUDIT_IDENTITY_LINK_REFUSED,
-                user.user_id,
-                AuditOutcome::Failure,
-                serde_json::json!({
-                    "user_id": user.user_id,
-                    "reason": e.reason_code(),
-                    "flow": "native",
-                }),
-            )
-            .await;
-            return Err(match e.refusal() {
-                axiam_federation::native_login::NativeLoginRefusal::ServerError => {
-                    AxiamError::Internal("native ID-token link: datastore failure".into()).into()
-                }
-                axiam_federation::native_login::NativeLoginRefusal::InvalidGrant => refusal(),
-            });
+            audit_native_refusal(&state, &http_req, &user, e.reason_code()).await;
+            return Err(native_error(&e));
         }
     };
+    if let Some(attempt) = &attempt
+        && let Err(e) = native_answer_is_new(
+            &verified.config,
+            attempt.reauthenticate_after,
+            verified.issued_at,
+            verified.upstream_auth_time,
+        )
+    {
+        audit_native_refusal(&state, &http_req, &user, "before_the_start").await;
+        return Err(e);
+    }
     let (link, already_linked) = bind_identity(
         &state,
         &http_req,

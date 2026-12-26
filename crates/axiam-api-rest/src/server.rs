@@ -1175,6 +1175,14 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
                     .route(web::post().to(handlers::federation_account_links::native_link::<C>)),
             )
             .service(
+                web::resource("/users/me/federation-links/native/start")
+                    .wrap(build_principal_governor(rate_limit_cfg.end_session_per_min))
+                    .wrap(build_federation_flow_backstop(rate_limit_cfg.end_session_per_min))
+                    .route(
+                        web::post().to(handlers::federation_account_links::start_native_link::<C>),
+                    ),
+            )
+            .service(
                 web::resource("/users/me/federation-links/step-up/start")
                     .wrap(build_principal_governor(rate_limit_cfg.end_session_per_min))
                     .wrap(build_federation_flow_backstop(rate_limit_cfg.end_session_per_min))

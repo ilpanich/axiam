@@ -143,9 +143,26 @@ invitation revokes the user's earlier unused ones for that provider.
 ## 3. Native ID-token link
 
 ```http
+POST /api/v1/users/me/federation-links/native/start
+{ "provider": "google" }
+
+{ "state": "…", "nonce": "…", "nonce_sha256": "…", "expires_in_secs": 600 }
+
 POST /api/v1/users/me/federation-links/native
-{ "provider": "google", "id_token": "…", "nonce": "…", "current_password": "…" }
+{ "provider": "google", "id_token": "…", "nonce": "…", "state": "…", "current_password": "…" }
 ```
+
+Start on the server: give `nonce_sha256` to the provider's SDK, ask it for a
+**new** sign-in, and send the raw `nonce` and the `state` back with the ID
+token. The attempt is single-use, lives ten minutes and belongs to the account,
+the session and the provider it was started for. An ID token issued before the
+start is refused, and so is a sign-in the provider dates before it (`401`, with
+sixty seconds of clock difference forgiven; a provider that states no time can
+still be linked). A refused attempt is spent.
+
+`state` is optional for apps written before it existed. Without it the app
+generates the `nonce` itself, and neither the age of the sign-in nor the attempt
+is checked; new code should send it.
 
 `step_up_token` in place of `current_password`, as above.
 

@@ -1074,3 +1074,28 @@ OpenSSL 3.5 with X25519 in the same plain list takes X25519, which is classical.
 two groups in the server's list, or the opt-in.
 **Tests.** Red first. Executor's run: 2,757 passed, 0 failed, 2 ignored. The Go and OpenSSL measurements came from a temporary test.
 **Not checked.** The first message of AMQPS, SMTP and datastore connections separately; `cargo deny` and `cargo audit`.
+
+### REVIEW of S4c, S4d and S4e (2026-12-26)
+
+Independent, by reading only: 0 high, 1 medium, 6 low, 3 notes. The findings of the first review are closed, except S4-AB4 in two rare cases (CD-1, CD-2).
+Found sound: gRPC with an empty trust set, simultaneous changes, CA import, who may create an organization, the key-exchange orders, and the
+rewritten tests.
+
+### EXECUTED batches S4f and S4g (2026-12-26)
+
+- **S4f, outbound consumers** `f0eb94a` (#1089): the consumers for webhooks, SSF push, SCIM push and CIBA ping wait longer after every failed attempt, up to
+  30 seconds, and start again at one second only once they are subscribed. Acknowledgement, retry count and dead letters are unchanged. The test needs no broker.
+  The mail consumer never had the flaw: it has no loop of its own and stops the server when it ends.
+- **S4g, CD-1, CD-2, CD-3, CD-5** `c99571b` (Refs #1085): one rule for all. A bundle file whose owner cannot be determined is never read into the gRPC
+  listener. A 1.7 file recognised as AXIAM's is replaced by a marked, empty one about 5 seconds after the start.
+- **S4g, CD-4, CD-6, CD-8** `9af883f` (Refs #1084): a file without AXIAM's mark is copied to `<name>.replaced` before it is overwritten; the upgrade note and a
+  warning at start say that the gRPC setting has to move with the file; no write overtakes one that boot gave up on.
+- **S4g, CD-7, CD-9, CD-10** `d12404f` (Refs #1086): texts. REST does not start under `required`, `optional` or `optional_self_signed` with nothing flagged; that is
+  unchanged and now documented and held by tests.
+
+**Residuals.** If the flagged CAs cannot be read at start, gRPC uses the file until the first read that works. An import in any organization can make AXIAM take a
+hand-written file at the managed path for its own (gRPC then refuses clients, the copy remains); such a file belongs at a path of its own. An outbound
+queue deleted while the server runs is not declared again before the next start.
+**Found, not repaired here.** The ignored test `webhook_consumer_retries_then_dlqs_and_audits_end_to_end` fails against a real broker, because it reads the signed
+message as plain JSON. Planned with S5b.
+**Not checked.** A volume that hangs at a real start; a 1.7 replica beside a 1.8 one; a real compose or Kubernetes start.

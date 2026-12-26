@@ -190,6 +190,8 @@ const en = {
   linkOfferPasswordPrompt: "Confirm with your password to link {provider} to your account.",
   linkOfferPasswordSubmit: "Link {provider}",
   linkOfferUnreachable: "{provider} could not be linked just now. Try again, or continue without linking.",
+  linkOfferOtherAccountUnnamed: "You are signed in as {username}, which is not the account {provider} is to be linked to.",
+  linkOfferAnotherIdentity: "You signed in at {provider} with another account than the one linked here, so nothing was linked. Try again with the linked account.",
 } as const;
 
 /** Every message the authentication surface can render. */
@@ -326,6 +328,8 @@ const it: Bundle = {
   linkOfferPasswordPrompt: "Conferma con la tua password per collegare {provider} al tuo account.",
   linkOfferPasswordSubmit: "Collega {provider}",
   linkOfferUnreachable: "Al momento non è stato possibile collegare {provider}. Riprova oppure continua senza collegare.",
+  linkOfferOtherAccountUnnamed: "Hai effettuato l'accesso come {username}, che non è l'account a cui collegare {provider}.",
+  linkOfferAnotherIdentity: "Hai effettuato l'accesso a {provider} con un account diverso da quello collegato qui, quindi nulla è stato collegato. Riprova con l'account collegato.",
 };
 
 /**
@@ -462,6 +466,8 @@ const fr: Bundle = {
   linkOfferPasswordPrompt: "Confirmez avec votre mot de passe pour associer {provider} à votre compte.",
   linkOfferPasswordSubmit: "Associer {provider}",
   linkOfferUnreachable: "{provider} n’a pas pu être associé pour le moment. Réessayez ou continuez sans associer.",
+  linkOfferOtherAccountUnnamed: "Vous êtes connecté en tant que {username}, qui n’est pas le compte auquel {provider} doit être associé.",
+  linkOfferAnotherIdentity: "Vous vous êtes connecté à {provider} avec un autre compte que celui associé ici, rien n’a donc été associé. Réessayez avec le compte associé.",
 };
 
 /**
@@ -601,6 +607,8 @@ const de: Bundle = {
   linkOfferPasswordPrompt: "Bestätigen Sie mit Ihrem Passwort, um {provider} mit Ihrem Konto zu verknüpfen.",
   linkOfferPasswordSubmit: "{provider} verknüpfen",
   linkOfferUnreachable: "{provider} konnte gerade nicht verknüpft werden. Versuchen Sie es erneut oder fahren Sie ohne Verknüpfung fort.",
+  linkOfferOtherAccountUnnamed: "Sie sind als {username} angemeldet. Das ist nicht das Konto, mit dem {provider} verknüpft werden soll.",
+  linkOfferAnotherIdentity: "Sie haben sich bei {provider} mit einem anderen Konto als dem hier verknüpften angemeldet, daher wurde nichts verknüpft. Versuchen Sie es mit dem verknüpften Konto erneut.",
 };
 
 /**
@@ -736,6 +744,8 @@ const es: Bundle = {
   linkOfferPasswordPrompt: "Confirme con su contraseña para vincular {provider} a su cuenta.",
   linkOfferPasswordSubmit: "Vincular {provider}",
   linkOfferUnreachable: "No se ha podido vincular {provider} en este momento. Inténtelo de nuevo o continúe sin vincular.",
+  linkOfferOtherAccountUnnamed: "Ha iniciado sesión como {username}, que no es la cuenta a la que se va a vincular {provider}.",
+  linkOfferAnotherIdentity: "Ha iniciado sesión en {provider} con una cuenta distinta de la vinculada aquí, así que no se vinculó nada. Inténtelo de nuevo con la cuenta vinculada.",
 };
 
 /**

@@ -182,6 +182,13 @@ describe("SsoCallbackPage — a link offer", () => {
     ["a cancellation", "state=step&error=access_denied", undefined, /Okta could not confirm/, true],
     ["no code", "state=step", undefined, /Okta could not confirm/, true],
     [
+      "another account at the provider",
+      "state=step&error=another_identity",
+      undefined,
+      /signed in at Okta with another account than the one linked here/,
+      true,
+    ],
+    [
       "a sign-in too old",
       "code=c&state=step",
       refusal(403, { error: "step_up_unavailable", reason_code: "sign_in_too_old", message: "Old." }),

@@ -129,7 +129,8 @@ export type LinkOfferResult = { hop?: SsoLoginHop } & (
   | { kind: "none" }
   | { kind: "linked"; providerName: string }
   | { kind: "not_linked"; providerName?: string }
-  | { kind: "other_account"; providerName: string; email: string }
+  /** `email` is missing when the offer could not be described. */
+  | { kind: "other_account"; providerName?: string; email?: string }
   | { kind: "step_up_required"; message: string; proofLinks: LinkedProvider[] }
   /** `error` is the server's sentence about the last password tried. */
   | { kind: "password_required"; providerName?: string; error?: string }
@@ -185,23 +186,19 @@ export async function finishWithLinkOffer(proof?: LinkProof): Promise<LinkOfferR
     if (status === 401 && getApiErrorReasonCode(err) === "link_offer_invalid") {
       return done({ kind: "not_linked", providerName, hop });
     }
-    // No answer, or a failure of the server: nothing was decided.
-    if (status === undefined || status >= 500) {
+    const passwordSent = proof !== undefined && "current_password" in proof;
+    // No answer, a failure of the server or a rate limit: nothing was decided.
+    // A rate-limited password is asked for again instead (below).
+    if (status === undefined || status >= 500 || (status === 429 && !passwordSent)) {
       return { kind: "retry", providerName, hop };
     }
     // With a password sent and the offer just described, these are about the
     // password: ask again.
-    const passwordSent = proof !== undefined && "current_password" in proof;
     if (passwordSent && (status === 400 || status === 401 || status === 429)) {
       return { kind: "password_required", providerName, error: message, hop };
     }
-    if (status === 409 && getApiErrorReasonCode(err) === "signed_in_to_another_account" && info) {
-      return {
-        kind: "other_account",
-        providerName: info.provider_name,
-        email: info.email,
-        hop,
-      };
+    if (status === 409 && getApiErrorReasonCode(err) === "signed_in_to_another_account") {
+      return { kind: "other_account", providerName, ...(info && { email: info.email }), hop };
     }
     if (status === 403 && getApiErrorCode(err) === "step_up_required") {
       if (getApiErrorReasonCode(err) === "current_password") {

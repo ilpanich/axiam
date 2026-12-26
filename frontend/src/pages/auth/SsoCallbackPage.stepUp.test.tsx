@@ -162,6 +162,7 @@ describe("SsoCallbackPage — step-up return", () => {
     ["sign_in_time_missing", /Entra did not say when you signed in/],
     ["provider_cannot_prove_sign_in", /Entra cannot confirm that you signed in just now/],
     ["access_denied", /Confirming with Entra was cancelled/],
+    ["another_identity", /signed in at Entra with another account than the one linked here/],
     ["login_required", /sign in there first/],
     ["<b>raw</b>", /Entra could not confirm your sign-in. Nothing was changed./],
   ])("words ?error=%s itself and removes the pending action", async (code, expected) => {

@@ -141,6 +141,32 @@ describe("finishWithLinkOffer", () => {
     expect(readLinkOffer()).not.toBeNull();
   });
 
+  it("keeps the offer when the first complete is rate limited", async () => {
+    rememberLinkOffer(OFFER, HOP);
+    server(refusal(429), true);
+    await expect(finishWithLinkOffer()).resolves.toEqual({
+      kind: "retry",
+      providerName: "GitHub",
+      hop: HOP,
+    });
+    expect(readLinkOffer()).not.toBeNull();
+  });
+
+  it("keeps the offer for another account when it could not be described", async () => {
+    rememberLinkOffer(OFFER, HOP, "GitHub");
+    server(
+      refusal(409, { error: "conflict", reason_code: "signed_in_to_another_account" }),
+      true,
+      429,
+    );
+    await expect(finishWithLinkOffer()).resolves.toEqual({
+      kind: "other_account",
+      providerName: "GitHub",
+      hop: HOP,
+    });
+    expect(readLinkOffer()).not.toBeNull();
+  });
+
   it("does not call complete when the offer has expired already", async () => {
     rememberLinkOffer(OFFER, HOP);
     server(linked, false, 401);

@@ -23,9 +23,11 @@ export type StepUpOutcome =
   | { kind: "offer"; result: LinkOfferResult }
   | { kind: "failed"; message: string; canRetry: boolean };
 
-/** The `reason_code`s of `step_up_unavailable`, in our words. */
+/** The `reason_code`s of a refused step-up, in our words. */
 export function stepUpReasonMessage(code: string, providerName: string): string | undefined {
   switch (code) {
+    case "another_identity":
+      return `You signed in at ${providerName} with another account than the one linked here. Nothing was changed. Try again with the linked account.`;
     case "provider_cannot_prove_sign_in":
       return `${providerName} cannot confirm that you signed in just now. Use another provider that is linked to this account.`;
     case "sign_in_time_missing":
@@ -84,6 +86,9 @@ async function confirmOffer(
   const failed = format(m.linkOfferConfirmFailed, { provider: proofName });
 
   const code = params.get("code");
+  if (params.get("error") === "another_identity") {
+    return again(format(m.linkOfferAnotherIdentity, { provider: proofName }), true);
+  }
   if (params.get("error") || !code) return again(failed, true);
   try {
     const { step_up_token } = await federationLinksService.completeStepUp(state, code);

@@ -57,10 +57,11 @@ export function LinkOfferOutcome({
       provider: result.providerName ?? m.linkOfferYourProvider,
     });
   } else if (result.kind === "other_account") {
-    message = format(m.linkOfferOtherAccount, {
+    const { email } = result;
+    message = format(email ? m.linkOfferOtherAccount : m.linkOfferOtherAccountUnnamed, {
       username,
-      email: result.email,
-      provider: result.providerName,
+      email: email ?? "",
+      provider: result.providerName ?? m.linkOfferYourProvider,
     });
   } else if (result.kind === "password_required") {
     message = format(m.linkOfferPasswordPrompt, {

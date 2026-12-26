@@ -483,6 +483,30 @@ describe("LoginPage with a stored link offer", () => {
     expect(readLinkOffer()).not.toBeNull();
   });
 
+  it("offers to switch account when the offer could not be described", async () => {
+    server({
+      [COMPLETE_URL]: () =>
+        Promise.reject(refusal(409, { reason_code: "signed_in_to_another_account" })),
+    });
+    rememberLinkOffer(OFFER, HOP, "GitHub");
+    open();
+    await panel();
+    apiMock.post.mockImplementation(
+      (
+        (before) => (url: string, body?: unknown) =>
+          url === OFFER_URL ? Promise.reject(refusal(429)) : before(url, body)
+      )(apiMock.post.getMockImplementation()!),
+    );
+    await signIn();
+    expect(
+      await screen.findByRole("button", { name: "Sign in to the other account" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "You are signed in as bob, which is not the account GitHub is to be linked to.",
+    );
+    expect(readLinkOffer()).not.toBeNull();
+  });
+
   it("stops asking for the password once the offer is gone", async () => {
     await reachPassword(() =>
       Promise.reject(refusal(401, { reason_code: "link_offer_invalid", message: "x" })),

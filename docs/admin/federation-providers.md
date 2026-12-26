@@ -34,11 +34,21 @@ the `.p8` signing key, without them it is sent to the provider as it is.
 A first sign-in through a provider, OIDC, OAuth2 or SAML, creates an AXIAM user
 from the provider's verified email (for SAML, the address in the signed
 assertion). If a **local account already uses that email**, nothing is
-created and the sign-in answers `409` with: "This account is not linked to this
-identity provider. Sign in with your password and link it from your profile, or
-ask your administrator." The SPA callback page shows the same sentence naming
-the provider. The message is produced only after the provider has authenticated
-the caller and vouched for the email, and it does not repeat the address.
+created and nobody is signed in: an address alone never joins two accounts. The
+sign-in answers `409` with "This account is not linked to this identity
+provider. Sign in with your password and link it from your profile, or ask your
+administrator." and, for a browser, an **offer**: the person signs in to the
+existing account, and the provider is linked then. The answer is produced only
+after the provider has authenticated the caller and reported the email. It is
+the same whatever the state or kind of the account, and tells nothing else
+about it.
+
+No offer is made for a made-up address (`@federated.local`), for an address a
+`user.pre_create` reactor put in place of the provider's, or for a SAML provider
+that sends a `transient` NameID: such a subject is another one at the next
+sign-in, so a link to it would never be found. The server logs a warning; let
+the provider send a persistent NameID. Native sign-in and token exchange make no
+offer.
 
 If only the **username** is taken, by an account with another address, the new
 account gets a variant of it: the username, a hyphen and eight random

@@ -43,7 +43,8 @@ struct ErrorBody {
     /// A closed, machine-readable sub-code beside `error`, for the routes
     /// that document one: today the network routes' `409`
     /// (`sdks/CONTRACT.md` §36.4; `handlers::network::NetworkConflictReason`)
-    /// and the `403` `step_up_unavailable` of the provider links.
+    /// the `403` `step_up_unavailable` of the provider links, and the link
+    /// offers of a sign-in (`handlers::federation_link_offer`).
     /// `message` stays for a human and is never the thing to branch on.
     /// Omitted from the JSON body otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]

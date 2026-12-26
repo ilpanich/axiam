@@ -251,7 +251,10 @@ access token carries `client_id` and `sid` (see [Session](#the-session-it-create
 or replayed token, a provider that is switched off, a provider that does not
 exist, an account that may not sign in, a first sign-in whose mapped username
 or email is already taken by another account, and a `login.post_auth` veto are
-all the same `invalid_grant` with the same description. A caller cannot tell a wrong token from a wrong
+all the same `invalid_grant` with the same description. The browser sign-in's
+offer to link the provider to the existing account
+([linking during a sign-in](federation-account-linking.md#4-during-a-sign-in))
+is not made here. A caller cannot tell a wrong token from a wrong
 configuration. The reason is in the server log and the audit record
 (`reason_code`), where an operator can read it.
 

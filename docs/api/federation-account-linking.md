@@ -1,6 +1,6 @@
 # Linking a provider identity to the signed-in account (API)
 
-Three flows link a provider identity to an account that already exists. All of
+Four flows link a provider identity to an account that already exists. All of
 them act on the **caller's own** account (an administrator's invitation only
 starts the first flow for someone else). Contract: `sdks/CONTRACT.md` §38
 (contract 1.74). Operator view: [`docs/admin/federation-account-linking.md`](../admin/federation-account-linking.md).
@@ -174,6 +174,76 @@ claim, a token is accepted once, and it must not be expired. Every refusal of
 the token is the same `400` description; the reason is in the audit row only.
 The rules of the browser link (step-up first, `409`, idempotency, audit, mail)
 apply unchanged.
+
+## 4. During a sign-in
+
+```http
+POST /api/v1/auth/federation/link-offer
+POST /api/v1/auth/federation/link-offer/decline
+POST /api/v1/users/me/federation-links/offer/complete
+```
+
+A first sign-in through a provider whose address already has an account is
+refused with `409`. At the browser callbacks (`/api/v1/auth/federation/oidc/callback`,
+`/oauth2/callback` and `/saml/acs`) the body then carries an offer:
+
+```json
+{ "error": "conflict", "message": "…", "link_offer": "…" }
+```
+
+A client that does not know `link_offer` shows the message as before. One that
+does lets the person sign in to the existing account by the ordinary sign-in
+routes, and then completes the offer. Every request must come from the browser
+(cookie jar) that made the provider sign-in, with its `__Host-axiam_fed_bind`
+cookie.
+
+**`link-offer`** takes `{ "offer": "…" }` and answers what the provider said:
+
+```json
+{
+  "provider_name": "Okta",
+  "provider_kind": "generic_oidc",
+  "federation_config_id": "…",
+  "external_account": "ada@example.com",
+  "external_name": "Ada L.",
+  "email": "ada@example.com",
+  "org_slug": "acme",
+  "tenant_slug": "shop",
+  "expires_in_secs": 893
+}
+```
+
+It needs no sign-in, can be repeated, and says nothing about the existing
+account. `external_name` is absent when the provider gave no name;
+`external_account` is then the masked subject, because the address is the
+existing account's too. `tenant_slug` is absent for the organization's own
+scope. Show the person who is about to be linked.
+
+**`link-offer/decline`** takes the same body, removes the offer and answers `204`,
+also when it is gone already.
+
+**`offer/complete`** (console sign-in) takes
+`{ "offer": "…", "current_password": "…", "step_up_token": "…" }`, normally the
+offer alone, and answers as `complete` of the browser link:
+`{ "link": {...}, "already_linked": false }`. The session must be the account's
+own and come from a complete sign-in made after the offer: password, OPAQUE,
+directory or passkey, with the second factor where one is asked for. A `202` or
+`403` `mfa_setup_required` is not a session yet. A refresh does not renew the
+sign-in.
+
+| Answer | Meaning | The offer |
+|---|---|---|
+| `401`, `reason_code` `link_offer_invalid` | unknown, expired, used or declined, another browser, or the provider or the account can no longer be used. One answer for all, on all three routes | is of no use |
+| `409`, `reason_code` `signed_in_to_another_account` | the session is not the account's | stays |
+| `403` `step_up_required`, `reason_code` `current_password` | the session is older than the offer or comes from a provider: send `current_password` | stays |
+| `403` `step_up_required`, no `reason_code` | the same, for an account without a password: [step up](#step-up-at-a-linked-provider) and send `step_up_token` | stays |
+| `403` `step_up_unavailable` | the same, and no linked provider can prove a new sign-in | stays |
+| `400`, or `401` without `reason_code` | the proof is of the wrong kind, or wrong. Wrong passwords count towards the lockout | stays |
+| `409` without `reason_code` | the provider account is linked to another account | is spent |
+
+The offer is valid for fifteen minutes and once. If the answer of a `complete`
+is lost, the list of links tells whether it worked. Native sign-in and token
+exchange make no offer.
 
 ## The legacy authenticated pair
 

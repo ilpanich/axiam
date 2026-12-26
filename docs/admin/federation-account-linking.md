@@ -8,7 +8,8 @@ never creates an account and never moves an identity between accounts.
 This is the answer to the `409` a first provider sign-in gives when the
 provider's verified email already belongs to a local account
 ([Federation providers](federation-providers.md#an-email-that-already-belongs-to-a-local-account)):
-the person signs in with their password and links the provider from their
+the person signs in to that account, and links the provider either on the way,
+from the [offer the sign-in makes](#during-a-sign-in), or later from their
 profile.
 
 ## What the person does
@@ -43,6 +44,26 @@ no password the person chose (an account a provider created), no other link, no
 directory binding and no passkey. The person
 [sets a password](#an-account-without-a-password-of-its-own) first. Whether an account "has no password it chose" is recorded
 when a provider creates it and cannot be changed by its owner.
+
+## During a sign-in
+
+When a first sign-in through a provider meets an account that already has the
+address, the page offers to link the two. The person signs in to the existing
+account as always, with everything the tenant asks for (password, second factor
+or its set-up, passkey, directory password), and the provider is linked after
+that. SAML providers can be linked this way too.
+
+- The offer lives **fifteen minutes**, works once and only in the browser of the
+  provider sign-in. The person can decline it.
+- The sign-in must be complete and made **after** the offer. Somebody who was
+  signed in already, or who signs in through another linked provider, confirms
+  as for a link from the profile.
+- A session of another account links nothing.
+- The offer ends when the provider is disabled or no longer shared with the
+  tenant, or when the account is locked, disabled or has another address by
+  then.
+
+The owner gets the same mail as for any link.
 
 ## An account without a password of its own
 
@@ -127,7 +148,11 @@ a browser; `409` when the user already has that provider linked.
 
 | Action | When |
 |---|---|
-| `federation.identity_linked` | a link was made (browser, native, the legacy authenticated pair, or the signed-in SAML ACS); `metadata.external_account` names the provider account |
+| `federation.identity_linked` | a link was made (browser, native, an offer at sign-in, the legacy authenticated pair, or the signed-in SAML ACS; `metadata.flow` says which); `metadata.external_account` names the provider account |
+| `federation.link_offered` | a first provider sign-in met the account the row names and offered to link it. Nobody is signed in yet, so the actor is the system |
+| `federation.link_offer_completed` | its owner signed in and accepted |
+| `federation.link_offer_declined` | the person declined |
+| `federation.link_offer_refused` | it was not honoured (`reason`: `another_account`, `another_browser`, `expired`, `provider_unavailable`, `account_unavailable`, `address_changed`, or `step_up` when the session did not prove enough) |
 | `federation.identity_link_refused` | a link was refused: identity owned by another account, state of another account, refused native ID token |
 | `federation.identity_unlinked` | the person removed a link, or an administrator did (`by_administrator: true`) |
 | `federation.link_step_up_started` | an account without a password started a new sign-in at the linked provider `federation_link_id` |
@@ -162,7 +187,7 @@ person's password). Disable the AXIAM account as well, or remove its links.
 
 ## What is not offered
 
-Linking by matching a verified email, an administrator entering a provider
+Linking by a matching email alone, an administrator entering a provider
 subject by hand, and per-provider sign-in policy are deliberately not part of
 this feature.
 

@@ -32,6 +32,8 @@ use crate::extractors::auth::{AuthenticatedUser, ConsoleSignIn};
 use crate::extractors::client_info::client_ip;
 use crate::state::AppState;
 
+use super::federation_link_offer::{LinkOfferConflictResponse, refuse_with_offer};
+
 /// Audit action: a SAML federation config was set to accept SHA-1-signed IdP
 /// responses (#531, D-3) — at creation, or by an update that turned it on.
 pub const AUDIT_SHA1_SIGNATURES_ALLOWED: &str = "federation.sha1_signatures_allowed";
@@ -2970,6 +2972,9 @@ pub async fn oidc_start_public<C: Connection + Clone>(
         (status = 200, description = "OIDC callback: cookies set",
          body = SsoLoginSuccessResponse),
         (status = 401, description = "State not found or expired"),
+        (status = 409, description = "The address already has an account that is not linked to \
+         this provider; `link_offer`, when present, offers to link it",
+         body = LinkOfferConflictResponse),
     )
 )]
 #[allow(clippy::too_many_arguments)]
@@ -3016,7 +3021,7 @@ pub async fn oidc_callback_public<C: Connection + Clone>(
 
     let service = oidc_service(&state)?;
 
-    let callback_result = service
+    let callback_result = match service
         .handle_callback_for(
             &resolved.config,
             tenant_id,
@@ -3031,7 +3036,12 @@ pub async fn oidc_callback_public<C: Connection + Clone>(
             &sso_new_account_gate(&state, &http_req),
         )
         .await
-        .map_err(axiam_core::error::AxiamError::from)?;
+    {
+        Ok(result) => result,
+        Err(e) => {
+            return refuse_with_offer(&state, &http_req, &login_state, e).await;
+        }
+    };
 
     let callback_upstream_auth_time =
         verified_upstream_auth_time(&resolved.config, callback_result.upstream_auth_time);
@@ -3213,6 +3223,9 @@ pub async fn saml_login_public<C: Connection + Clone>(
         (status = 200, description = "SAML ACS: cookies set",
          body = SsoLoginSuccessResponse),
         (status = 401, description = "State not found or expired"),
+        (status = 409, description = "The address already has an account that is not linked to \
+         this provider; `link_offer`, when present, offers to link it",
+         body = LinkOfferConflictResponse),
     )
 )]
 #[allow(clippy::too_many_arguments)]
@@ -3258,7 +3271,7 @@ pub async fn saml_acs_public<C: Connection + Clone>(
 
     // QUAL-07: SamlFederationService is now a hoisted AppState singleton.
     // Run the verified SAML flow (04-03): signature verify + replay check.
-    let callback_result = state
+    let callback_result = match state
         .federation
         .saml_federation_service
         .handle_saml_response_for(
@@ -3285,7 +3298,12 @@ pub async fn saml_acs_public<C: Connection + Clone>(
             &sso_new_account_gate(&state, &http_req),
         )
         .await
-        .map_err(axiam_core::error::AxiamError::from)?;
+    {
+        Ok(result) => result,
+        Err(e) => {
+            return refuse_with_offer(&state, &http_req, &login_state, e).await;
+        }
+    };
 
     let callback_upstream_auth_time =
         verified_upstream_auth_time(&resolved.config, callback_result.upstream_auth_time);

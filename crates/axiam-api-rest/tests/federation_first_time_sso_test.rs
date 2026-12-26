@@ -1784,6 +1784,8 @@ async fn pc1_a_mutation_onto_a_held_address_is_a_conflict() {
         )
         .await;
         assert_eq!(out.status, 409, "{door}: {}", out.body);
+        // Not the address the provider vouched for: nothing to offer.
+        assert!(out.body.get("link_offer").is_none(), "{door}");
         assert_eq!((out.users, out.federation_links), (0, 0), "{door}");
         assert!(!out.sets_session, "{door}");
     }

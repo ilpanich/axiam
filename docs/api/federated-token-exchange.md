@@ -179,7 +179,9 @@ AXIAM user — because they logged in through this provider's browser flow at
 least once, or because an admin created the link. Unknown subject ⇒ refused.
 
 `jit_provision`: AXIAM creates the user on first sight, through the same
-provisioning path a browser SSO login uses, audited as such.
+provisioning path a browser SSO login uses, audited as such. An address that
+already has an account is refused; the browser's offer to link the two is not
+made here.
 
 **A JIT-provisioned user holds no roles, so their first exchange still yields
 nothing.** Provisioning an identity is not granting it anything — the user

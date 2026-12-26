@@ -852,6 +852,88 @@ async fn opaque_required_refuses_password_login_for_everyone_with_a_distinct_cod
     );
 }
 
+/// LINK-AT-SIGN-IN: an OPAQUE sign-in made after a link offer proves the
+/// account's owner as a password sign-in does, also where the tenant accepts
+/// no other.
+#[actix_web::test]
+async fn an_opaque_sign_in_after_a_link_offer_links_the_provider() {
+    use axiam_core::repository::{
+        FederationLinkOffer, FederationLinkOfferRepository, FederationLinkRepository,
+    };
+    let (db, org_id, tenant_id, user_id, app) = enrolled_app!("offer");
+    let config_id = Uuid::new_v4();
+    db.query(
+        "CREATE type::record('federation_config', $id) SET \
+         tenant_id = $tenant_id, provider = 'MockIdP', protocol = 'OidcConnect', \
+         metadata_url = 'https://idp.example.com', client_id = 'c', client_secret = '', \
+         attribute_map = {}, enabled = true, allowed_algorithms = ['RS256'], \
+         created_at = time::now(), updated_at = time::now()",
+    )
+    .bind(("id", config_id.to_string()))
+    .bind(("tenant_id", tenant_id.to_string()))
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+    let sha256 = |v: &str| hex::encode(<sha2::Sha256 as sha2::Digest>::digest(v.as_bytes()));
+    let browser = "A".repeat(43);
+    let links = axiam_db::repository::SurrealFederationLinkRepository::new(db.clone());
+
+    for (n, mode) in [OpaqueMode::Optional, OpaqueMode::Required]
+        .into_iter()
+        .enumerate()
+    {
+        set_opaque_mode(&db, org_id, mode).await;
+        let token = format!("offer-{n}");
+        let now = chrono::Utc::now();
+        axiam_db::SurrealFederationLinkOfferRepository::new(db.clone())
+            .replace(FederationLinkOffer {
+                id: Uuid::new_v4(),
+                token_hash: sha256(&token),
+                tenant_id,
+                target_user_id: user_id,
+                federation_config_id: config_id,
+                external_subject: format!("subject-{n}"),
+                external_email: "alice@example.com".into(),
+                external_name: None,
+                browser_binding_hash: sha256(&browser),
+                created_at: now,
+                expires_at: now + chrono::Duration::minutes(15),
+            })
+            .await
+            .unwrap();
+        let (_, _, status, body, cookies) =
+            opaque_login(&app, org_id, tenant_id, USERNAME, new_password()).await;
+        assert_eq!(status, 200, "{mode:?}: {body}");
+        let csrf = cookies.iter().find(|c| c.name() == "axiam_csrf").unwrap();
+        let mut request = test::TestRequest::post()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri("/api/v1/users/me/federation-links/offer/complete")
+            .insert_header(("X-CSRF-Token", csrf.value().to_owned()))
+            .set_json(serde_json::json!({ "offer": token }));
+        for name in ["axiam_fed_bind", "__Host-axiam_fed_bind"] {
+            request =
+                request.cookie_0_18(actix_web::cookie_0_18::Cookie::new(name, browser.clone()));
+        }
+        for cookie in &cookies {
+            request = request.cookie_0_18(actix_web::cookie_0_18::Cookie::new(
+                cookie.name().to_owned(),
+                cookie.value().to_owned(),
+            ));
+        }
+        let response = test::call_service(&app, request.to_request()).await;
+        let status = response.status().as_u16();
+        let body: serde_json::Value = test::read_body_json(response).await;
+        assert_eq!(status, 200, "{mode:?}: {body}");
+        assert_eq!(body["already_linked"], false, "{mode:?}");
+        let linked = links
+            .get_by_external_subject(tenant_id, config_id, &format!("subject-{n}"))
+            .await
+            .unwrap();
+        assert_eq!(linked.user_id, user_id, "{mode:?}");
+    }
+}
+
 #[actix_web::test]
 async fn a_record_is_refused_when_the_tenant_has_opaque_disabled() {
     let (db, org_id, tenant_id, _user_id) = setup_db("refused").await;

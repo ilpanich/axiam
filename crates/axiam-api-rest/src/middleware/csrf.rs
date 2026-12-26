@@ -129,6 +129,10 @@ const CSRF_EXEMPT_PATHS: &[&str] = &[
     // Redeeming a handoff code is same-origin but pre-session: the response
     // being requested is the one that *sets* the CSRF cookie.
     "/api/v1/auth/federation/handoff",
+    // LINK-AT-SIGN-IN: before the sign-in, so no CSRF cookie. The binding
+    // cookie both need is `SameSite=Strict`, and the token is not guessable.
+    "/api/v1/auth/federation/link-offer",
+    "/api/v1/auth/federation/link-offer/decline",
 ];
 
 /// Path prefixes that are exempt from CSRF validation (OAuth2).

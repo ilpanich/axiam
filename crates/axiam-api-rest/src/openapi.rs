@@ -396,6 +396,10 @@ use crate::handlers;
         handlers::federation_account_links::native_link,
         handlers::federation_link_step_up::start_step_up,
         handlers::federation_link_step_up::complete_step_up,
+        // LINK-AT-SIGN-IN — linking a provider during a sign-in.
+        handlers::federation_link_offer::describe_offer,
+        handlers::federation_link_offer::decline_offer,
+        handlers::federation_link_offer::complete_offer,
         handlers::federation_account_links::unlink,
         handlers::federation_account_links::create_invitation,
         // First-time SSO — public OIDC start/callback (FUNC-01 / D-12). The
@@ -646,6 +650,10 @@ use crate::handlers;
         handlers::federation_link_step_up::StartLinkStepUpRequest,
         handlers::federation_link_step_up::CompleteLinkStepUpRequest,
         handlers::federation_link_step_up::LinkStepUpResponse,
+        handlers::federation_link_offer::LinkOfferConflictResponse,
+        handlers::federation_link_offer::LinkOfferRequest,
+        handlers::federation_link_offer::LinkOfferResponse,
+        handlers::federation_link_offer::CompleteLinkOfferRequest,
         handlers::federation_account_links::FederationLinkResultResponse,
         handlers::federation_account_links::StartNativeFederationLinkRequest,
         handlers::federation_account_links::StartNativeFederationLinkResponse,

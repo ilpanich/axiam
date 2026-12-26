@@ -34,6 +34,7 @@ use super::federation::{
     SsoLoginSuccessResponse, random_base64url, sso_login_post_auth, sso_new_account_gate,
     validate_redirect_uri, validation_err,
 };
+use super::federation_link_offer::{LinkOfferConflictResponse, refuse_with_offer};
 
 /// How long a federation login state row lives.
 ///
@@ -1086,6 +1087,9 @@ pub async fn oauth2_start_public<C: Connection + Clone>(
          body = SsoLoginSuccessResponse),
         (status = 401, description = "State not found or expired, or the provider \
             returned no verified email"),
+        (status = 409, description = "The address already has an account that is not linked to \
+         this provider; `link_offer`, when present, offers to link it",
+         body = LinkOfferConflictResponse),
     )
 )]
 pub async fn oauth2_callback_public<C: Connection + Clone>(
@@ -1113,7 +1117,7 @@ pub async fn oauth2_callback_public<C: Connection + Clone>(
         resolve_config_for_login(&state, workspace, login_state.federation_config_id).await?;
 
     let service = oidc_service(&state)?;
-    let result = service
+    let result = match service
         .handle_oauth2_callback(
             &resolved.config,
             login_state.tenant_id,
@@ -1123,7 +1127,12 @@ pub async fn oauth2_callback_public<C: Connection + Clone>(
             &sso_new_account_gate(&state, &http_req),
         )
         .await
-        .map_err(AxiamError::from)?;
+    {
+        Ok(result) => result,
+        Err(e) => {
+            return refuse_with_offer(&state, &http_req, &login_state, e).await;
+        }
+    };
     let upstream_auth_time = require_fresh_upstream(
         &resolved.config,
         login_state.reauthenticate_after,

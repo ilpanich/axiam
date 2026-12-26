@@ -636,6 +636,33 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
                             .to(handlers::federation_login::sso_handoff_public::<C>),
                     ),
             )
+            // LINK-AT-SIGN-IN: what a link offer is about. The page reads it on
+            // arrival and again before it accepts, so its budget is its own and
+            // takes nothing from the sign-ins'.
+            .service(
+                web::resource("/federation/link-offer")
+                    .wrap(build_governor(rate_limit_cfg.login_per_min))
+                    .wrap(RateLimitShared::<C>::new(
+                        "federation_link_offer",
+                        rate_limit_cfg.login_per_min,
+                    ))
+                    .route(
+                        web::post()
+                            .to(handlers::federation_link_offer::describe_offer::<C>),
+                    ),
+            )
+            .service(
+                web::resource("/federation/link-offer/decline")
+                    .wrap(build_governor(rate_limit_cfg.login_per_min))
+                    .wrap(RateLimitShared::<C>::new(
+                        "federation_link_offer_decline",
+                        rate_limit_cfg.login_per_min,
+                    ))
+                    .route(
+                        web::post()
+                            .to(handlers::federation_link_offer::decline_offer::<C>),
+                    ),
+            )
             // Which sign-in buttons to render. Unauthenticated by necessity —
             // the caller is at a login page — and rate-limited on the login
             // budget, which is what bounds organization-slug guessing.
@@ -1193,6 +1220,12 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
                     .wrap(build_principal_governor(rate_limit_cfg.end_session_per_min))
                     .wrap(build_federation_flow_backstop(rate_limit_cfg.end_session_per_min))
                     .route(web::post().to(handlers::federation_link_step_up::complete_step_up::<C>)),
+            )
+            .service(
+                web::resource("/users/me/federation-links/offer/complete")
+                    .wrap(build_principal_governor(rate_limit_cfg.end_session_per_min))
+                    .wrap(build_federation_flow_backstop(rate_limit_cfg.end_session_per_min))
+                    .route(web::post().to(handlers::federation_link_offer::complete_offer::<C>)),
             )
             .service(
                 web::resource("/users/me/federation-links/{link_id}")

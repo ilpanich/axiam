@@ -3,7 +3,7 @@
 //! Until this module, a federation link (external subject to AXIAM user) was
 //! only ever created by JIT provisioning of a **new** user, so a person who
 //! already had a local account could not add "Sign in with Google" to it: their
-//! first federated sign-in answered `409` (U-2a). Three ways in now exist, and
+//! first federated sign-in answered `409` (U-2a). Four ways in now exist, and
 //! every one binds the provider identity to the account that is **already
 //! signed in** — never to an account chosen by the request:
 //!
@@ -31,6 +31,9 @@
 //!    ([`axiam_federation::native_login`]: listed client IDs, signature,
 //!    issuer, audience, age, nonce, shape, single-use replay guard), after the
 //!    password step-up.
+//! 4. **Offer at sign-in** ([`super::federation_link_offer`]). A first provider
+//!    sign-in that is refused because its address has an account carries an
+//!    offer; the person signs in to that account and redeems it.
 //!
 //! In every case the same rules decide ([`bind_identity`]): a provider identity
 //! already linked to **another** account is a `409` (audited); one already
@@ -162,7 +165,7 @@ pub(crate) fn external_account(email: Option<&str>, subject: &str) -> String {
     format!("account ****{tail}")
 }
 
-fn linked_response(
+pub(crate) fn linked_response(
     link: FederationLink,
     config: Option<&FederationConfig>,
 ) -> LinkedProviderResponse {

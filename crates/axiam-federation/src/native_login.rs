@@ -720,7 +720,9 @@ where
             .provision_or_link_identity(tenant_id, config.id, &identity, new_account)
             .await
             .map_err(|e| match e {
-                FederationError::ProvisioningConflict(_) => NativeLoginError::ProvisioningConflict,
+                FederationError::ProvisioningConflict { .. } => {
+                    NativeLoginError::ProvisioningConflict
+                }
                 FederationError::SignInRefused(_) => NativeLoginError::ReactorDenied,
                 other => NativeLoginError::Server(other.to_string()),
             })?;

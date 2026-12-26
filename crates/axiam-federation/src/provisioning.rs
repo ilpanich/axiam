@@ -2,17 +2,19 @@
 //! create an account for one: OIDC (Apple, native sign-in and external token
 //! exchange included), OAuth2 social sign-in and SAML. A name or an address
 //! that is taken is therefore answered the same way through each of them, and
-//! none joins an account that is there already.
+//! none joins an account that is there already. The refusal names that account
+//! to the caller ([`LinkCandidate`]), so that a browser callback can offer the
+//! person to sign in to it and link the provider then.
 
 use axiam_auth::new_account::NewAccountGate;
 use axiam_core::error::AxiamError;
 use axiam_core::models::federation::CreateFederationLink;
-use axiam_core::models::user::CreateUser;
+use axiam_core::models::user::{CreateUser, PLACEHOLDER_EMAIL_DOMAIN};
 use axiam_core::repository::{FederationLinkRepository, UserRepository};
-use tracing::info;
+use tracing::{info, warn};
 use uuid::Uuid;
 
-use crate::error::FederationError;
+use crate::error::{FederationError, LinkCandidate};
 use crate::oidc::FederationCallbackResult;
 
 /// How many variants of a taken username a first federated sign-in tries.
@@ -42,6 +44,11 @@ pub(crate) struct NewAccount {
     pub(crate) email: String,
     /// The address recorded on the link.
     pub(crate) link_email: Option<String>,
+    /// The provider's name for the person, for an offer to link instead.
+    pub(crate) person: Option<String>,
+    /// Whether the provider says that the subject changes with each sign-in (a
+    /// `transient` SAML NameID). A link to it would never be found again.
+    pub(crate) transient_subject: bool,
     pub(crate) metadata: serde_json::Value,
 }
 
@@ -116,8 +123,38 @@ where
             username,
             email,
             link_email,
+            person,
+            transient_subject,
             metadata,
         } = account;
+        let conflict = |reason: String, holder: Uuid, address: &str| {
+            // Only the address the provider reported can be offered: not one a
+            // `user.pre_create` reactor put in its place, and not a made-up one.
+            let made_up = address
+                .rsplit_once('@')
+                .is_some_and(|(_, domain)| domain.eq_ignore_ascii_case(PLACEHOLDER_EMAIL_DOMAIN));
+            let candidate = if address != email || made_up {
+                None
+            } else if transient_subject {
+                warn!(
+                    %tenant_id,
+                    federation_config_id = %self.config_id,
+                    "the SAML provider sent a transient NameID although a persistent one was \
+                     asked for; a link to it could not be found again, so none is offered"
+                );
+                None
+            } else {
+                Some(Box::new(LinkCandidate {
+                    target_user_id: holder,
+                    external_subject: self.external_subject.to_owned(),
+                    email: email.clone(),
+                    display_name: person.clone().filter(|p| {
+                        !p.trim().is_empty() && !p.trim().eq_ignore_ascii_case(email.trim())
+                    }),
+                }))
+            };
+            FederationError::ProvisioningConflict { reason, candidate }
+        };
 
         // Deliberately v4, not `new_id()`: a non-usable password must still be
         // unguessable, and v7 trades randomness for a sortable timestamp.
@@ -134,9 +171,11 @@ where
         // PC-1: `gate` is asked about the account as it would be stored,
         // so what is already known to be taken is settled first, and its
         // mutation is held to the same uniqueness as every account.
-        if self.email_in_use(&email).await? {
-            return Err(FederationError::ProvisioningConflict(
+        if let Some(holder) = self.holder_of(&email).await? {
+            return Err(conflict(
                 "the address is another account's".into(),
+                holder,
+                &email,
             ));
         }
         let mut candidate = username.clone();
@@ -168,9 +207,17 @@ where
             };
             match created {
                 Ok(user) => break user,
-                Err(AxiamError::AlreadyExists { .. })
-                    if !self.email_in_use(&create_user.email).await? =>
-                {
+                Err(e @ AxiamError::AlreadyExists { .. }) => {
+                    // The mapped email is another account's. Its own variant so
+                    // native sign-in can answer it as a refusal (F4-W2-10) and
+                    // the browser callback as a 409 (U-2a).
+                    if let Some(holder) = self.holder_of(&create_user.email).await? {
+                        return Err(conflict(
+                            format!("Failed to create user: {e}"),
+                            holder,
+                            &create_user.email,
+                        ));
+                    }
                     if renamed == USERNAME_VARIANT_ATTEMPTS {
                         return Err(FederationError::ProvisioningFailed(
                             "no free variant of the mapped username was found".into(),
@@ -178,14 +225,6 @@ where
                     }
                     renamed += 1;
                     candidate = username_variant(&username);
-                }
-                // The mapped email is another account's. Its own variant so
-                // native sign-in can answer it as a refusal (F4-W2-10) and the
-                // browser callback as a 409 (U-2a).
-                Err(e @ AxiamError::AlreadyExists { .. }) => {
-                    return Err(FederationError::ProvisioningConflict(format!(
-                        "Failed to create user: {e}"
-                    )));
                 }
                 Err(e) => {
                     return Err(FederationError::ProvisioningFailed(format!(
@@ -231,13 +270,13 @@ where
         })
     }
 
-    /// Whether `email` is already an account's address — what tells a
+    /// The account whose address `email` is, if any — what tells a
     /// provisioning conflict on the address (refused) from one on the username
     /// alone (renamed).
-    async fn email_in_use(&self, email: &str) -> Result<bool, FederationError> {
+    async fn holder_of(&self, email: &str) -> Result<Option<Uuid>, FederationError> {
         match self.user_repo.get_by_email(self.tenant_id, email).await {
-            Ok(_) => Ok(true),
-            Err(AxiamError::NotFound { .. }) => Ok(false),
+            Ok(holder) => Ok(Some(holder.id)),
+            Err(AxiamError::NotFound { .. }) => Ok(None),
             Err(e) => Err(FederationError::ProvisioningFailed(format!(
                 "Failed to look up the address: {e}"
             ))),

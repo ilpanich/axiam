@@ -723,6 +723,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "federation_link_step_up",
         sql: SCHEMA_V138,
     },
+    Migration {
+        version: 139,
+        name: "federation_link_offer",
+        sql: SCHEMA_V139,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -6568,9 +6573,48 @@ DEFINE INDEX IF NOT EXISTS idx_fed_link_step_up_expires ON TABLE federation_link
     COLUMNS expires_at;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v139 — offers to link a provider during a sign-in (LINK-AT-SIGN-IN)
+// -----------------------------------------------------------------------
+//
+// Additive DDL only, nothing backfilled. One row per provider sign-in that met
+// an address which already has an account: the account, the verified identity,
+// the browser, and the SHA-256 hash of the token that names the row. It holds a
+// person's address and name, so it leaves with the account (the two erasure
+// paths) and with the tenant (`TENANT_PURGE_ORDER`); rows past `expires_at` are
+// swept, and an accepted or declined one is deleted at once.
+const SCHEMA_V139: &str = "\
+DEFINE TABLE IF NOT EXISTS federation_link_offer SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS token_hash ON TABLE federation_link_offer TYPE string;
+DEFINE FIELD IF NOT EXISTS tenant_id ON TABLE federation_link_offer TYPE string;
+DEFINE FIELD IF NOT EXISTS target_user_id ON TABLE federation_link_offer TYPE string;
+DEFINE FIELD IF NOT EXISTS federation_config_id ON TABLE federation_link_offer TYPE string;
+DEFINE FIELD IF NOT EXISTS external_subject ON TABLE federation_link_offer TYPE string;
+DEFINE FIELD IF NOT EXISTS external_email ON TABLE federation_link_offer TYPE string;
+DEFINE FIELD IF NOT EXISTS external_name ON TABLE federation_link_offer TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS browser_binding_hash ON TABLE federation_link_offer TYPE string;
+DEFINE FIELD IF NOT EXISTS created_at ON TABLE federation_link_offer TYPE datetime;
+DEFINE FIELD IF NOT EXISTS expires_at ON TABLE federation_link_offer TYPE datetime;
+DEFINE INDEX IF NOT EXISTS idx_fed_link_offer_token ON TABLE federation_link_offer
+    COLUMNS token_hash UNIQUE;
+DEFINE INDEX IF NOT EXISTS idx_fed_link_offer_target ON TABLE federation_link_offer
+    COLUMNS tenant_id, target_user_id;
+DEFINE INDEX IF NOT EXISTS idx_fed_link_offer_expires ON TABLE federation_link_offer
+    COLUMNS expires_at;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// LINK-AT-SIGN-IN — v139 adds one table and touches nothing else.
+    #[test]
+    fn v139_is_additive() {
+        assert!(is_additive(SCHEMA_V139));
+        for statement in SCHEMA_V139.split(';').filter(|s| !s.trim().is_empty()) {
+            assert!(statement.contains("federation_link_offer"), "{statement}");
+        }
+    }
 
     /// H-134 — v138 adds a table and three optional fields and touches
     /// nothing else.
@@ -9124,8 +9168,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&138),
-            "v138 is the newest migration (H-134: the `federation_link_step_up` table and three \
+            Some(&139),
+            "v139 is the newest migration (LINK-AT-SIGN-IN: the `federation_link_offer` table, \
+             additive, no backfill); \
+             v138 was (H-134: the `federation_link_step_up` table and three \
              optional fields on `federation_login_state`, additive, no backfill); \
              v137 was (H-105: the optional `bootstrap_lock.admin_user_id`, \
              additive, no backfill); \

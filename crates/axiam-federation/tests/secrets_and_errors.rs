@@ -152,10 +152,16 @@ fn error_maps_to_expected_axiam_variants() {
             matches!(e, AxiamError::Internal(_))
         }),
         // U-2a: an existing local account is a 409 the person can act on.
-        (FederationError::ProvisioningConflict("m".into()), |e| {
-            matches!(e, AxiamError::Conflict { reason }
+        (
+            FederationError::ProvisioningConflict {
+                reason: "m".into(),
+                candidate: None,
+            },
+            |e| {
+                matches!(e, AxiamError::Conflict { reason }
                 if reason == axiam_federation::error::UNLINKED_ACCOUNT_MESSAGE)
-        }),
+            },
+        ),
         (FederationError::TenantSuspended, |e| {
             matches!(e, AxiamError::TenantSuspended)
         }),

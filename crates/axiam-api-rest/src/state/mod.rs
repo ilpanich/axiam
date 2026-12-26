@@ -1055,6 +1055,9 @@ impl<C: Connection + Clone> AppState<C> {
                 ),
                 federation_link_invitation_repo:
                     axiam_db::SurrealFederationLinkInvitationRepository::new(db.clone()),
+                federation_link_offer_repo: axiam_db::SurrealFederationLinkOfferRepository::new(
+                    db.clone(),
+                ),
                 federation_link_step_up_repo: axiam_db::SurrealFederationLinkStepUpRepository::new(
                     db.clone(),
                 ),

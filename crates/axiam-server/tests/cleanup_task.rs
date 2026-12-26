@@ -169,6 +169,36 @@ async fn cleanup_sweeps_expired_link_step_ups() {
     assert_eq!(repo.cleanup_expired().await.unwrap(), 0);
 }
 
+fn link_offer(token: &str, seconds: i64) -> axiam_core::repository::FederationLinkOffer {
+    axiam_core::repository::FederationLinkOffer {
+        id: Uuid::new_v4(),
+        token_hash: token.into(),
+        tenant_id: Uuid::new_v4(),
+        target_user_id: Uuid::new_v4(),
+        federation_config_id: Uuid::new_v4(),
+        external_subject: token.into(),
+        external_email: "ada@example.com".into(),
+        external_name: None,
+        browser_binding_hash: "browser".into(),
+        created_at: Utc::now(),
+        expires_at: Utc::now() + chrono::Duration::seconds(seconds),
+    }
+}
+
+/// LINK-AT-SIGN-IN: the sweep removes the offers past their fifteen
+/// minutes and leaves the others.
+#[tokio::test]
+async fn cleanup_sweeps_expired_link_offers() {
+    use axiam_core::repository::FederationLinkOfferRepository;
+    let repo = axiam_db::SurrealFederationLinkOfferRepository::new(setup_db().await);
+    for (token, seconds) in [("expired", -2), ("fresh", 900)] {
+        repo.replace(link_offer(token, seconds)).await.unwrap();
+    }
+    assert_eq!(repo.cleanup_expired().await.unwrap(), 1);
+    assert!(repo.find("expired").await.unwrap().is_none());
+    assert!(repo.find("fresh").await.unwrap().is_some());
+}
+
 // ---------------------------------------------------------------------------
 // Graceful-shutdown via watch channel (unit-style, no DB required)
 // ---------------------------------------------------------------------------

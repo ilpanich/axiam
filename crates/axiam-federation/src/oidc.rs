@@ -1203,6 +1203,11 @@ where
                     .clone()
                     .unwrap_or_else(|| format!("{subject}.{config_id}@{PLACEHOLDER_EMAIL_DOMAIN}")),
                 link_email: identity.email.clone(),
+                person: identity
+                    .display_name
+                    .clone()
+                    .or_else(|| identity.username.clone()),
+                transient_subject: false,
                 metadata,
             },
             new_account,

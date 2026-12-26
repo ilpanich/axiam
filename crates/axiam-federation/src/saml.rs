@@ -46,6 +46,9 @@ use crate::saml_metadata::{
 /// SAML success status URI.
 const SAML_STATUS_SUCCESS: &str = "urn:oasis:names:tc:SAML:2.0:status:Success";
 
+/// Transient NameID format URI.
+const NAMEID_FORMAT_TRANSIENT: &str = "urn:oasis:names:tc:SAML:2.0:nameid-format:transient";
+
 /// Persistent NameID format URI.
 const NAMEID_FORMAT_PERSISTENT: &str = "urn:oasis:names:tc:SAML:2.0:nameid-format:persistent";
 
@@ -105,6 +108,9 @@ pub struct SamlAuthnRequestResult {
 pub struct VerifiedSamlAssertion {
     /// The assertion's `NameID` — the key a federation link is stored under.
     pub name_id: String,
+    /// Whether the provider marked the `NameID` as `transient`: another one
+    /// comes with each sign-in.
+    pub transient_name_id: bool,
     /// The email the `attribute_map` resolved, if any.
     pub email: Option<String>,
     /// The display name the `attribute_map` resolved, if any.
@@ -633,13 +639,7 @@ where
         // X7.2 — attached where the assertion is still in hand, exactly as the
         // OIDC path attaches `auth_time`.
         let mut result = self
-            .provision_or_link_user(
-                requesting_tenant_id,
-                config.id,
-                &verified.name_id,
-                verified.email.as_deref(),
-                new_account,
-            )
+            .provision_or_link_user(requesting_tenant_id, config.id, &verified, new_account)
             .await?;
         result.upstream_auth_time = verified.authn_instant;
         Ok(result)
@@ -894,12 +894,19 @@ where
 
         // Extract claims from assertion.
         let claims = extract_assertion_claims(assertion)?;
+        let transient_name_id = assertion
+            .subject
+            .as_ref()
+            .and_then(|s| s.name_id.as_ref())
+            .and_then(|n| n.format.as_deref())
+            .is_some_and(|format| format.trim() == NAMEID_FORMAT_TRANSIENT);
 
         // Apply attribute_map to resolve email and display name.
         let (email, display_name) = apply_attribute_map(&claims, &config.attribute_map);
 
         Ok(VerifiedSamlAssertion {
             name_id: claims.name_id,
+            transient_name_id,
             email,
             display_name,
             authn_instant: claims.authn_instant,
@@ -988,10 +995,12 @@ where
         &self,
         tenant_id: Uuid,
         config_id: Uuid,
-        name_id: &str,
-        email: Option<&str>,
+        verified: &VerifiedSamlAssertion,
         new_account: &NewAccountGate,
     ) -> Result<FederationCallbackResult, FederationError> {
+        let name_id = verified.name_id.as_str();
+        let email = verified.email.as_deref();
+
         // Prefer the email as the username (likely unique per tenant),
         // otherwise use config_id + name_id. Display names are neither stable
         // nor unique, so they are not used.
@@ -1021,6 +1030,8 @@ where
                 username,
                 email: user_email.clone(),
                 link_email: Some(user_email),
+                person: verified.display_name.clone(),
+                transient_subject: verified.transient_name_id,
                 metadata: serde_json::json!({
                     "federation_config_id": config_id.to_string(),
                     "external_subject": name_id,
@@ -2793,11 +2804,77 @@ pub(crate) mod tests {
         let (svc, result) = first_sign_in_beside("other", "user@example.com").await;
         let error = result.map(|_| ()).unwrap_err();
         assert!(
-            matches!(error, FederationError::ProvisioningConflict(_)),
+            matches!(error, FederationError::ProvisioningConflict { .. }),
             "{error:?}"
         );
         assert!(svc.user_repo.created.lock().unwrap().is_empty());
         assert!(svc.federation_link_repo.created.lock().unwrap().is_empty());
+    }
+
+    /// LINK-AT-SIGN-IN: whom the refusal names. The address must be the
+    /// provider's own, and the subject one that comes again.
+    #[tokio::test]
+    async fn the_conflict_names_a_candidate_only_for_an_address_and_subject_that_last() {
+        use crate::error::LinkCandidate;
+
+        async fn candidate(verified: VerifiedSamlAssertion) -> Option<Box<LinkCandidate>> {
+            let svc = make_acs_service(
+                Some(acs_config()),
+                RecordingLinkRepo::provisioning(),
+                RecordingUserRepo {
+                    taken: vec![
+                        ("ada", "ada@example.com"),
+                        ("made-up", "x@federated.local"),
+                        ("made-up-2", "x@FEDERATED.local"),
+                    ],
+                    ..RecordingUserRepo::provisioning()
+                },
+            );
+            let result = svc
+                .provision_or_link_user(
+                    Uuid::new_v4(),
+                    Uuid::new_v4(),
+                    &verified,
+                    &NewAccountGate::open(),
+                )
+                .await;
+            match result.map(|_| ()) {
+                Err(FederationError::ProvisioningConflict { candidate, .. }) => candidate,
+                other => panic!("expected a conflict: {other:?}"),
+            }
+        }
+        let assertion =
+            |name_id: &str, email: Option<&str>, name: Option<&str>| VerifiedSamlAssertion {
+                name_id: name_id.into(),
+                transient_name_id: false,
+                email: email.map(Into::into),
+                display_name: name.map(Into::into),
+                authn_instant: None,
+            };
+
+        let by_attribute = assertion("nid-1", Some("ada@example.com"), Some("Ada L."));
+        let found = candidate(by_attribute.clone()).await.expect("a candidate");
+        assert_eq!(found.external_subject, "nid-1");
+        assert_eq!(found.email, "ada@example.com");
+        assert_eq!(found.display_name.as_deref(), Some("Ada L."));
+
+        // The address may be the NameID itself; the address again is no name.
+        for name in [None, Some("ADA@example.com"), Some(" ")] {
+            let found = candidate(assertion("ada@example.com", None, name))
+                .await
+                .expect("a candidate");
+            assert_eq!(found.external_subject, "ada@example.com");
+            assert_eq!(found.display_name, None, "{name:?}");
+        }
+
+        let transient = VerifiedSamlAssertion {
+            transient_name_id: true,
+            ..by_attribute
+        };
+        assert_eq!(candidate(transient).await, None);
+        for made_up in ["x@federated.local", "x@FEDERATED.local"] {
+            assert_eq!(candidate(assertion("n", Some(made_up), None)).await, None);
+        }
     }
 
     // ----- handle_saml_response: existing link returns the linked user -----

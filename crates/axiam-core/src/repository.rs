@@ -3641,6 +3641,73 @@ pub trait FederationLinkStepUpRepository: Send + Sync {
     fn cleanup_expired(&self) -> impl Future<Output = AxiamResult<u64>> + Send;
 }
 
+/// An offer to link the provider of a first sign-in to the account that
+/// already has the address the provider reported (LINK-AT-SIGN-IN).
+///
+/// It links nothing by itself: the account's owner has to sign in to the
+/// account, in the browser the provider sign-in was made in.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FederationLinkOffer {
+    pub id: Uuid,
+    /// Lowercase hex SHA-256 of the offer token.
+    pub token_hash: String,
+    /// The tenant of the sign-in and of the account, which need not be the
+    /// provider configuration's.
+    pub tenant_id: Uuid,
+    /// The account that has the address.
+    pub target_user_id: Uuid,
+    pub federation_config_id: Uuid,
+    pub external_subject: String,
+    /// The address, as the provider reported it.
+    pub external_email: String,
+    /// The provider's name for the person, if it gave one.
+    pub external_name: Option<String>,
+    /// The browser the provider sign-in was made in.
+    pub browser_binding_hash: String,
+    /// A sign-in made after it is a proof, one made before it is not.
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Names no person: the row holds a subject, an address and a name.
+impl std::fmt::Debug for FederationLinkOffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FederationLinkOffer")
+            .field("id", &self.id)
+            .field("tenant_id", &self.tenant_id)
+            .field("target_user_id", &self.target_user_id)
+            .field("federation_config_id", &self.federation_config_id)
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Storage for the offers to link a provider during a sign-in
+/// (LINK-AT-SIGN-IN).
+pub trait FederationLinkOfferRepository: Send + Sync {
+    /// Store an offer in place of an earlier one for the same account,
+    /// provider, subject and browser.
+    fn replace(&self, offer: FederationLinkOffer) -> impl Future<Output = AxiamResult<()>> + Send;
+
+    /// Read the offer with this hash, expired or not; the caller judges it.
+    fn find(
+        &self,
+        token_hash: &str,
+    ) -> impl Future<Output = AxiamResult<Option<FederationLinkOffer>>> + Send;
+
+    /// Remove the unexpired offer with this hash, if it is this account's.
+    /// Answers whether it was there; of two concurrent calls one is told so.
+    fn spend(
+        &self,
+        tenant_id: Uuid,
+        target_user_id: Uuid,
+        token_hash: &str,
+    ) -> impl Future<Output = AxiamResult<bool>> + Send;
+
+    /// Remove offers past their expiry. Returns how many.
+    fn cleanup_expired(&self) -> impl Future<Output = AxiamResult<u64>> + Send;
+}
+
 // ---------------------------------------------------------------------------
 // Federation Login State (D-24) — first-time SSO state + nonce correlation
 // ---------------------------------------------------------------------------

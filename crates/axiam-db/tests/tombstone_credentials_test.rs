@@ -233,9 +233,10 @@ async fn plant_late_credentials(db: &Surreal<TestDb>, tenant_id: Uuid, user_id: 
         CreateWebauthnCredential, WebauthnCredentialType,
     };
     use axiam_core::repository::{
-        CreateFederationLinkStepUp, EmailVerificationTokenRepository, FederationLinkRepository,
-        FederationLinkStepUpRepository, PasswordResetTokenRepository, RefreshTokenRepository,
-        SessionRepository, SsoHandoffCode, SsoHandoffCodeRepository, WebauthnCredentialRepository,
+        CreateFederationLinkStepUp, EmailVerificationTokenRepository, FederationLinkOffer,
+        FederationLinkOfferRepository, FederationLinkRepository, FederationLinkStepUpRepository,
+        PasswordResetTokenRepository, RefreshTokenRepository, SessionRepository, SsoHandoffCode,
+        SsoHandoffCodeRepository, WebauthnCredentialRepository,
     };
     use chrono::{Duration, Utc};
     let hex = || format!("{:064x}", Uuid::new_v4().as_u128());
@@ -341,12 +342,45 @@ async fn plant_late_credentials(db: &Surreal<TestDb>, tenant_id: Uuid, user_id: 
         })
         .await
         .unwrap();
+    // LINK-AT-SIGN-IN: and an offer to link a provider to the account.
+    axiam_db::SurrealFederationLinkOfferRepository::new(db.clone())
+        .replace(FederationLinkOffer {
+            id: Uuid::new_v4(),
+            token_hash: hex(),
+            tenant_id,
+            target_user_id: user_id,
+            federation_config_id: Uuid::new_v4(),
+            external_subject: format!("sub-{}", Uuid::new_v4()),
+            external_email: "late@example.com".into(),
+            external_name: Some("Late".into()),
+            browser_binding_hash: hex(),
+            created_at: Utc::now(),
+            expires_at: Utc::now() + Duration::minutes(15),
+        })
+        .await
+        .unwrap();
+}
+
+/// The link offers that name the account, whose column has a name of its own.
+async fn offers_of(db: &Surreal<TestDb>, tenant_id: Uuid, user_id: Uuid) -> u64 {
+    let rows: Vec<String> = db
+        .query(
+            "SELECT VALUE token_hash FROM federation_link_offer \
+             WHERE tenant_id = $t AND target_user_id = $u",
+        )
+        .bind(("t", tenant_id.to_string()))
+        .bind(("u", user_id.to_string()))
+        .await
+        .unwrap()
+        .take(0)
+        .unwrap();
+    rows.len() as u64
 }
 
 /// What is left of [`plant_late_credentials`]: (reset links, verification
 /// links, sessions, live refresh tokens, handoff codes, passkeys, links,
-/// link step-ups).
-async fn late_credentials_left(db: &Surreal<TestDb>, tenant_id: Uuid, user_id: Uuid) -> [u64; 8] {
+/// link step-ups, link offers).
+async fn late_credentials_left(db: &Surreal<TestDb>, tenant_id: Uuid, user_id: Uuid) -> [u64; 9] {
     [
         rows_of(db, "password_reset_token", tenant_id, user_id, "").await,
         rows_of(db, "email_verification_token", tenant_id, user_id, "").await,
@@ -363,6 +397,7 @@ async fn late_credentials_left(db: &Surreal<TestDb>, tenant_id: Uuid, user_id: U
         rows_of(db, "webauthn_credential", tenant_id, user_id, "").await,
         rows_of(db, "federation_link", tenant_id, user_id, "").await,
         rows_of(db, "federation_link_step_up", tenant_id, user_id, "").await,
+        offers_of(db, tenant_id, user_id).await,
     ]
 }
 
@@ -393,11 +428,11 @@ async fn m2c_l3_the_tombstone_and_the_anonymization_remove_late_credentials() {
         "m2c/l3 observed (reset, verify, session, refresh, handoff, passkey, link, step-up): \
          delete {after_delete:?}, anonymize {after_erasure:?}"
     );
-    assert_eq!(after_delete, [0; 8], "left by the tombstone");
-    assert_eq!(after_erasure, [0; 8], "left by the anonymization");
+    assert_eq!(after_delete, [0; 9], "left by the tombstone");
+    assert_eq!(after_erasure, [0; 9], "left by the anonymization");
     assert_eq!(
         late_credentials_left(&db, tenant_id, bystander).await,
-        [1; 8],
+        [1; 9],
         "another account's rows are untouched"
     );
 }

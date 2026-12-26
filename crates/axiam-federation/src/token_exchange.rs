@@ -684,7 +684,7 @@ where
             // The synthetic address is this identity's own, so a conflict on it
             // is another request that has just created the account; its link is
             // written next. Look once more.
-            Err(FederationError::ProvisioningConflict(_)) => provision().await,
+            Err(FederationError::ProvisioningConflict { .. }) => provision().await,
             other => other,
         }?;
         let user = resolved.user;

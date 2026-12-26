@@ -83,7 +83,8 @@ const SAML_ERASURE_STATEMENTS: &str = "\
     DELETE webauthn_credential WHERE tenant_id = $tenant_id AND user_id = $id; \
     DELETE federation_link WHERE tenant_id = $tenant_id AND user_id = $id; \
     DELETE federation_link_invitation WHERE tenant_id = $tenant_id AND user_id = $id; \
-    DELETE federation_link_step_up WHERE tenant_id = $tenant_id AND user_id = $id; ";
+    DELETE federation_link_step_up WHERE tenant_id = $tenant_id AND user_id = $id; \
+    DELETE federation_link_offer WHERE tenant_id = $tenant_id AND target_user_id = $id; ";
 
 /// DB-side row struct for queries where the UUID is already known.
 ///

@@ -294,6 +294,9 @@ pub struct FederationState<C: Connection + Clone> {
     /// H-134 — proven sign-ins at a linked provider, which confirm a change to
     /// the links of an account without a password of its own.
     pub federation_link_step_up_repo: axiam_db::SurrealFederationLinkStepUpRepository<C>,
+    /// LINK-AT-SIGN-IN — offers to link the provider of a first sign-in to the
+    /// account that already has its address.
+    pub federation_link_offer_repo: axiam_db::SurrealFederationLinkOfferRepository<C>,
     /// `None` when `AXIAM__AUTH__FEDERATION_ENCRYPTION_KEY` is unset — the
     /// OIDC federation encryption key is baked into `OidcFederationService`
     /// at construction, so absence is resolved once at startup rather than

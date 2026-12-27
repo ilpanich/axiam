@@ -352,7 +352,7 @@ async fn erasure_and_admin_delete_keep_the_consent_and_drop_its_address_and_user
         .unwrap();
     users.delete(tenant_id, deleted.id).await.unwrap();
 
-    for (before, stays) in given.iter().zip([false, false, true, true]) {
+    for (i, (before, stays)) in given.iter().zip([false, false, true, true]).enumerate() {
         let rows = consents
             .list_by_user(before.tenant_id, before.user_id)
             .await
@@ -366,8 +366,7 @@ async fn erasure_and_admin_delete_keep_the_consent_and_drop_its_address_and_user
         assert_eq!(
             after.ip_address,
             stays.then(|| "192.0.2.7".into()),
-            "{}",
-            before.user_id
+            "consent #{i}: the address"
         );
         assert_eq!(after.user_agent, stays.then(|| "test-agent".into()));
     }

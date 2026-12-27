@@ -201,7 +201,7 @@ async fn a_role_is_held_once_per_scope_and_unassigned_one_scope_at_a_time() {
                 .await;
                 assert!(
                     matches!(again, Err(AxiamError::AlreadyExists { .. })),
-                    "{kind} at {resource:?}: {again:?}"
+                    "{kind}: the same scope is refused as existing"
                 );
             }
         }
@@ -425,7 +425,7 @@ async fn upgrading_keeps_every_edge_and_enforces_the_new_key_on_it() {
             let again = assign(&repo, kind, tenant, who, a.role.id, a.resource_id.into()).await;
             assert!(
                 matches!(again, Err(AxiamError::AlreadyExists { .. })),
-                "{kind}: {again:?}"
+                "{kind}: an older edge is refused as existing"
             );
             // And no longer stands in the way of another scope.
             assign(

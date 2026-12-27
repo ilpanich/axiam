@@ -108,7 +108,10 @@ async fn spending_names_the_account_and_the_tenant_and_works_once() {
 #[test]
 fn debug_names_no_person_and_no_token() {
     let shown = format!("{:?}", offer("the-hash"));
-    for secret in ["the-hash", "octo-1", "ada@example.com", "Ada", "browser\""] {
-        assert!(!shown.contains(secret), "{secret}: {shown}");
+    for (i, hidden) in ["the-hash", "octo-1", "ada@example.com", "Ada", "browser\""]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(!shown.contains(hidden), "value #{i} is not shown");
     }
 }

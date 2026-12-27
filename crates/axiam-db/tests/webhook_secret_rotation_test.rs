@@ -70,7 +70,7 @@ async fn one_update_moves_the_secret_to_the_previous_one() {
         let grace = w.previous_secret_expires_at.unwrap() - before;
         assert!(
             grace >= Duration::seconds(3600) && grace < Duration::seconds(3610),
-            "{grace}"
+            "the grace window is the requested hour"
         );
     }
 

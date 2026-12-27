@@ -128,22 +128,23 @@ async fn password_with_pepper() {
     let repo =
         SurrealUserRepository::with_peppers(db, Peppers::new(Some(pepper.as_str().into()), None));
 
+    let password = fixture_password();
     let user = repo
         .create(CreateUser {
             tenant_id,
             username: "carol".into(),
             email: "carol@example.com".into(),
-            password: "PepperedPass!".into(),
+            password: password.clone(),
             metadata: None,
         })
         .await
         .unwrap();
 
     // Verify with pepper should succeed.
-    assert!(verify_password("PepperedPass!", &user.password_hash, Some(&pepper)).unwrap());
+    assert!(verify_password(&password, &user.password_hash, Some(&pepper)).unwrap());
 
     // Verify without pepper should fail.
-    assert!(!verify_password("PepperedPass!", &user.password_hash, None).unwrap());
+    assert!(!verify_password(&password, &user.password_hash, None).unwrap());
 }
 
 /// CA-02: the hash of the same password made anew. Only `password_hash` moves,
@@ -928,12 +929,14 @@ async fn every_hash_written_here_follows_the_1_7_setting() {
             .await
             .unwrap();
         let form = if compat { "$argon2id$" } else { "v2." };
-        for id in [created.id, consenting.id, marked.id, provisioned.id] {
+        for (i, id) in [created.id, consenting.id, marked.id, provisioned.id]
+            .into_iter()
+            .enumerate()
+        {
             let user = repo.get_by_id(tenant_id, id).await.unwrap();
             assert!(
                 user.password_hash.starts_with(form),
-                "{}: not in the form {form}",
-                user.username
+                "account #{i}: not in the form {form}"
             );
         }
     }

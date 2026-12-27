@@ -112,8 +112,11 @@ async fn the_marker_is_copied_only_where_a_link_corroborates_it() {
 
     assert!(w.marked(&oidc).await);
     assert!(w.marked(&saml).await);
-    for user in [&forged, &linked_later, &with_history, &unmarked, &other] {
-        assert!(!w.marked(user).await, "{}", user.username);
+    for (i, user) in [&forged, &linked_later, &with_history, &unmarked, &other]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(!w.marked(user).await, "row #{i} is not marked");
     }
     let after = w.users.get_by_id(w.tenant_id, oidc.id).await.unwrap();
     assert_eq!(after.metadata, oidc.metadata, "the metadata is not touched");

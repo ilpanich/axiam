@@ -1328,9 +1328,17 @@ pub async fn device_auth<C: Connection + Clone>(
             return Err(error.into());
         }
     };
-    // The answers can take seconds: a suspension or a disable in the meantime
-    // counts.
+    // The answers can take seconds: a suspension, a disable, or a certificate
+    // revoked, expired or bound elsewhere in the meantime counts (B2).
     if verdict.asked {
+        let now = CertificateAuthenticated::extract::<C>(&req).await?;
+        if (now.certificate_id, now.service_account_id)
+            != (cert_auth.certificate_id, cert_auth.service_account_id)
+        {
+            return Err(AxiamApiError(AxiamError::AuthenticationFailed {
+                reason: "the certificate was bound to another service account".into(),
+            }));
+        }
         admit_device(&req, &state, &cert_auth).await?;
     }
 

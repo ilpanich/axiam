@@ -1493,6 +1493,60 @@ async fn device_auth_asks_the_reactors() {
         assert_eq!(status, 401, "disabled during {event}: {body}");
         set_account(UserStatus::Active).await;
     }
+    // B2: so is the certificate: revoked, expired, or bound to nobody any more.
+    for (change, refusal, undo) in [
+        (
+            "UPDATE type::record('certificate', $id) SET status = 'Revoked'",
+            "certificate is not active",
+            "UPDATE type::record('certificate', $id) SET status = 'Active'",
+        ),
+        (
+            "UPDATE type::record('certificate', $id) SET not_after = time::now() - 1s",
+            "expired",
+            "UPDATE type::record('certificate', $id) SET not_after = time::now() + 1d",
+        ),
+        (
+            "DELETE cert_bound_to WHERE in = type::record('certificate', $id)",
+            "not bound",
+            "",
+        ),
+    ] {
+        let (db, id) = (db.clone(), cert_id.clone());
+        let run = move |statement: &'static str| {
+            let (db, id) = (db.clone(), id.clone());
+            async move {
+                db.query(statement)
+                    .bind(("id", id))
+                    .await
+                    .unwrap()
+                    .check()
+                    .unwrap();
+            }
+        };
+        let during = {
+            let run = run.clone();
+            move || run(change)
+        };
+        let (status, body) = sign_in(event_gate::meanwhile(PRE_ISSUE, during).0).await;
+        assert_eq!(status, 401, "{change}: {body}");
+        assert!(body.to_string().contains(refusal), "{change}: {body}");
+        if !undo.is_empty() {
+            run(undo).await;
+            let (status, body) = sign_in(event_gate::allowing().0).await;
+            assert_eq!(status, 200, "{undo}: {body}");
+        }
+    }
+    let req = test::TestRequest::post()
+        .uri(&format!(
+            "/api/v1/service-accounts/{sa_id}/bind-certificate"
+        ))
+        .insert_header(("Authorization", format!("Bearer {token}")))
+        .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+        .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+        .set_json(serde_json::json!({ "certificate_id": cert_id }))
+        .to_request();
+    assert_eq!(test::call_service(&app, req).await.status().as_u16(), 200);
+
     let (status, body) = sign_in(event_gate::meanwhile(PRE_ISSUE, suspend).0).await;
     assert_eq!(status, 403, "{body}");
     assert_eq!(body["error"], "tenant_suspended", "{body}");

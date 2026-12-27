@@ -117,8 +117,11 @@ OAuth2 grant sends:
   device token has no such limit. A refresh does not copy the claims of the
   earlier token: the reactor sends them each time.
 - **The wait counts.** AXIAM reads the account and the tenant again after a
-  reactor answered, so an account locked or a tenant suspended in the meantime
-  gets no token.
+  reactor answered, and for a device its certificate, so an account locked, a
+  tenant suspended or a certificate revoked in the meantime gets no token.
+- **The holder of a refresh token can tell that a reactor was asked**: the
+  answer is the one an unknown token gets, but it takes as long as the reactor
+  does. That says nothing new to somebody who holds a live token.
 
 > **Upgrade note.** A reactor already registered on `token.pre_issue` now sees
 > first-party sign-ins and every refresh, and one registered on

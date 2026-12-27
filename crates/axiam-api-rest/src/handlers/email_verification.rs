@@ -38,6 +38,10 @@ pub struct ResendVerificationRequest {
 // Shared enqueue helper
 // ---------------------------------------------------------------------------
 
+/// The longest a write waits for its verification mail to be enqueued, as for
+/// the notice to the previous address. The link can be asked for again.
+const VERIFICATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Mint a verification token for `user_id` and enqueue the activation email.
 ///
 /// Its callers must produce the same email: `POST /api/v1/users` (an
@@ -48,7 +52,8 @@ pub struct ResendVerificationRequest {
 /// `PendingVerification`, and nobody was ever told — the account simply could
 /// not be activated unless someone knew to call the resend endpoint by hand.
 ///
-/// Best-effort by construction: it returns `()` and logs its failures. A user
+/// Best-effort by construction: it returns `()` and logs its failures, and the
+/// caller waits at most [`VERIFICATION_TIMEOUT`]. A user
 /// row that has already been committed must not be reported as a failed
 /// creation because the mail queue was unreachable, and the resend endpoint
 /// must answer identically whatever happened (D-15). The account stays
@@ -58,6 +63,25 @@ pub struct ResendVerificationRequest {
 /// tenant id, matching the `VerifyEmailPage` route (`/auth/verify-email?token=…
 /// &tenant_id=…`) and the shape `gdpr.rs` uses for its cancel link.
 pub async fn enqueue_verification_email<C: Connection + Clone>(
+    state: &AppState<C>,
+    tenant_id: Uuid,
+    user_id: Uuid,
+    email: &str,
+) {
+    let mail = mint_and_send_verification_email(state, tenant_id, user_id, email);
+    if tokio::time::timeout(VERIFICATION_TIMEOUT, mail)
+        .await
+        .is_err()
+    {
+        tracing::warn!(
+            %tenant_id,
+            %user_id,
+            "the verification mail was not enqueued in time and is given up"
+        );
+    }
+}
+
+async fn mint_and_send_verification_email<C: Connection + Clone>(
     state: &AppState<C>,
     tenant_id: Uuid,
     user_id: Uuid,

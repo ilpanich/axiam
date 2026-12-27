@@ -306,6 +306,36 @@ async fn the_change_stands_without_the_mail() {
     }
 }
 
+/// An administrator's request that sends the link verifying an address waits a
+/// few seconds for a mail queue that never answers, and is answered.
+#[actix_rt::test]
+async fn an_administrators_request_waits_for_no_mail_queue() {
+    let w = world().await;
+    let app = app!(
+        w,
+        Arc::new(AllowAllAuthzChecker) as Arc<dyn AuthzChecker>,
+        |s: &mut AppState<TestDb>| s.mail.mail_outbound_publisher = Arc::new(Stuck)
+    );
+    let admin = w.user(w.tenant_id, "admin", None).await;
+    let token = w.token(admin, w.tenant_id);
+    let mut path = "/api/v1/users".to_owned();
+    for (method, body, status) in [
+        (
+            "POST",
+            json!({ "username": "new", "email": "new@example.com", "password": NEW_PASSWORD }),
+            201,
+        ),
+        ("PUT", json!({ "email": "other@example.com" }), 200),
+    ] {
+        let request = call(&app, req(method, &path, &token, "", Some(body)));
+        let (answered, body, _) = tokio::time::timeout(std::time::Duration::from_secs(20), request)
+            .await
+            .expect("answered without the queue");
+        assert_eq!(answered, status, "{body}");
+        path = format!("/api/v1/users/{}", body["id"].as_str().unwrap());
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Everything that writes a password
 // ---------------------------------------------------------------------------

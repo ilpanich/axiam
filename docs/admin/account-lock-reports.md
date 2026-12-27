@@ -11,7 +11,8 @@ control is not given the power to take the account back. If a SCIM `PATCH` also
 set a password, the notice says so.
 
 A notice that cannot be queued within five seconds is given up and logged. The
-change of address stands either way. The notices of a directory run are sent
+change of address stands either way. The same limit holds for the mail that
+verifies the new address. The notices of a directory run are sent
 beside it, a few at a time; those still waiting when the server stops are lost.
 
 An administrator's change through `PUT /api/v1/users/{id}`, and a change through

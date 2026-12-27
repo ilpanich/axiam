@@ -87,6 +87,8 @@ enum Notices {
     Queued,
     Refused,
     NeverAnswered,
+    /// Neither is any other mail.
+    NothingAnswered,
 }
 
 /// The mail queue: records what is published.
@@ -98,9 +100,12 @@ struct RecordingMail {
 
 impl MailPublisher for RecordingMail {
     async fn publish(&self, msg: OutboundMailMessage) -> AxiamResult<()> {
+        if matches!(self.notices, Notices::NothingAnswered) {
+            return std::future::pending().await;
+        }
         if msg.mail_type == MailType::EmailChangeNotice {
             match self.notices {
-                Notices::Queued => {}
+                Notices::Queued | Notices::NothingAnswered => {}
                 Notices::Refused => return Err(AxiamError::Internal("queue down".into())),
                 Notices::NeverAnswered => std::future::pending().await,
             }
@@ -710,6 +715,21 @@ async fn the_change_stands_without_the_notice() {
         assert_eq!(f.user().await.email, NEW);
         assert_eq!(f.sent_of(MailType::EmailVerification).len(), 1);
         assert!(f.notice_rows().await.is_empty());
+    }
+}
+
+/// Nor does the verification mail of the new address, through either door.
+#[actix_rt::test]
+async fn a_change_waits_for_no_mail_queue() {
+    for put in [true, false] {
+        let mut f = Fixture::new().await;
+        f.mail.notices = Notices::NothingAnswered;
+        let limit = std::time::Duration::from_secs(20);
+        let (status, body) = tokio::time::timeout(limit, f.write(put, NEW))
+            .await
+            .expect("answered without the queue");
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(f.user().await.email, NEW);
     }
 }
 

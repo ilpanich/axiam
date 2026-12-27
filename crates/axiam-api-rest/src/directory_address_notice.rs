@@ -13,7 +13,6 @@
 //! written by then, and the next run finds nothing to change.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use axiam_core::models::audit::ActorType;
 use axiam_core::models::user::{AddressChangeSink, ReplacedAddress, User};
@@ -27,10 +26,6 @@ use crate::state::AppState;
 
 /// Changes whose mails are being sent at the same time.
 const CONCURRENT: usize = 8;
-
-/// How long the verification mail of one change may take; the notice has the
-/// same limit of its own.
-const VERIFICATION_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The [`AddressChangeSink`] of the running server.
 pub struct DirectoryAddressNotices<C: Connection + Clone> {
@@ -66,17 +61,7 @@ impl<C: Connection + Clone> AddressChangeSink for DirectoryAddressNotices<C> {
             if after.email_verified_at.is_some() {
                 return;
             }
-            let mail = enqueue_verification_email(&state, after.tenant_id, after.id, &after.email);
-            if tokio::time::timeout(VERIFICATION_TIMEOUT, mail)
-                .await
-                .is_err()
-            {
-                tracing::warn!(
-                    tenant_id = %after.tenant_id,
-                    user_id = %after.id,
-                    "the verification mail of a changed address was not enqueued in time"
-                );
-            }
+            enqueue_verification_email(&state, after.tenant_id, after.id, &after.email).await;
         });
     }
 }

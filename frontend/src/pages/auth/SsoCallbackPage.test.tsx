@@ -450,6 +450,20 @@ describe("SsoCallbackPage — the login hop", () => {
     );
   });
 
+  it("explains a link completion refused for a managed account", async () => {
+    rememberPendingLink({ state: "link-state", providerName: "Okta" });
+    apiMock.post.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 403, data: { reason_code: "managed_by_provider", message: "x" } },
+    });
+    renderWithProviders(<SsoCallbackPage />, {
+      route: "/auth/sso/callback?code=c&state=link-state",
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /organization manages your sign-in providers/,
+    );
+  });
+
   it("explains an identity already linked to another account", async () => {
     rememberPendingLink({ state: "link-state", providerName: "Okta" });
     apiMock.post.mockRejectedValue({

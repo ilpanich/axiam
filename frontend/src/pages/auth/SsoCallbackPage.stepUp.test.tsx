@@ -255,7 +255,7 @@ describe("SsoCallbackPage — step-up return", () => {
     pend(action);
     arrive();
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent(/organization manages how you sign in/);
+    expect(alert).toHaveTextContent(/organization manages your sign-in providers/);
     expect(screen.queryByRole("link", { name: "Try again" })).toBeNull();
     expect(assign).not.toHaveBeenCalled();
   });
@@ -265,7 +265,25 @@ describe("SsoCallbackPage — step-up return", () => {
     pend(UNLINK);
     arrive();
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      /organization manages how you sign in/,
+      /organization manages your sign-in providers/,
     );
+  });
+
+  it.each([
+    [400, { message: "this invitation is not valid" }],
+    [403, { reason_code: "managed_by_provider" }],
+  ])("drops an invitation the start after the step-up answers %s to", async (status, data) => {
+    rememberInvitation({ federationConfigId: OKTA, token: TOKEN });
+    apiMock.post.mockImplementation((url: string) =>
+      url === `${BASE}/start` ? Promise.reject(refusal(status, data)) : answer(url),
+    );
+    pend(LINK);
+    arrive();
+    await screen.findByRole("alert");
+    expect(apiMock.post).toHaveBeenCalledWith(
+      `${BASE}/start`,
+      expect.objectContaining({ invitation_token: TOKEN }),
+    );
+    expect(peekInvitation()).toBeNull();
   });
 });

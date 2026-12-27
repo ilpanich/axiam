@@ -386,7 +386,8 @@ export interface FederationConfig {
   allow_tenant_inheritance?: boolean;
   /**
    * People linked to this provider can neither add nor remove sign-in
-   * providers themselves (LINK-MANAGED). Absent on an older server: off.
+   * providers themselves, unless an administrator invites them to link one
+   * (LINK-MANAGED). Absent on an older server: off.
    */
   manages_accounts?: boolean;
   /** As stored. Empty means "use the per-kind default". */

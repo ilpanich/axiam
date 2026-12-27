@@ -1345,7 +1345,7 @@ describe("FederationPage — edit refusals and dialog dismissal", () => {
     const box = within(dialog).getByLabelText(MANAGES);
     expect(box).not.toBeChecked();
     expect(box).toHaveAccessibleDescription(
-      /neither add nor remove sign-in providers.*does not replace disabling an account/,
+      /neither add nor remove sign-in providers themselves, unless an administrator invites them.*does not replace disabling an account/,
     );
     await userEvent.type(within(dialog).getByLabelText("Display name *"), "Corp");
     await userEvent.type(within(dialog).getByLabelText("Client ID *"), "corp");

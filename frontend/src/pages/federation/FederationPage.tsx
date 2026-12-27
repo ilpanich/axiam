@@ -745,7 +745,7 @@ function ConfigFields(props: ConfigFieldsProps) {
         label="This provider manages its accounts"
         checked={managesAccounts}
         onChange={props.onManagesAccountsChange}
-        description="People linked to this provider can neither add nor remove sign-in providers themselves. Turn it on for your company's provider. It does not replace disabling an account when someone leaves."
+        description="People linked to this provider can neither add nor remove sign-in providers themselves, unless an administrator invites them to link one. Turn it on for your company's provider. It does not replace disabling an account when someone leaves."
       />
 
       {canOfferInheritance && (

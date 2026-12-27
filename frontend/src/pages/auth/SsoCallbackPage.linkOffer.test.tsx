@@ -210,4 +210,15 @@ describe("SsoCallbackPage — a link offer", () => {
     expect(screen.getByRole("button", { name: "Continue without linking" })).toBeInTheDocument();
     expect(readLinkOffer()).not.toBeNull();
   });
+
+  it("goes on signed in when the step-up of an offer is refused as managed", async () => {
+    apiMock.post.mockRejectedValue(refusal(403, { reason_code: "managed_by_provider" }));
+    returnFromStepUp("code=c&state=step");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Your organization manages your sign-in providers, so nothing was linked.",
+    );
+    expect(screen.queryByRole("button", { name: "Confirm with Okta" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeInTheDocument();
+    expect(readLinkOffer()).toBeNull();
+  });
 });

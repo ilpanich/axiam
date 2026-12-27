@@ -67,15 +67,16 @@ export interface MyFederationLinks {
   step_up?: StepUpMethod;
   first_password?: FirstPassword;
   /**
-   * The account is managed by a provider (LINK-MANAGED): the person can neither
-   * add nor remove one. Absent on an older server, which means `false`.
+   * The account is managed by a provider (LINK-MANAGED): the person removes no
+   * provider, and adds one only with an administrator's invitation. Absent on
+   * an older server, which means `false`.
    */
   managed?: boolean;
 }
 
 /** What a managed account is told, on the listing and on a refused change. */
 export const MANAGED_ACCOUNT_MESSAGE =
-  "Your organization manages how you sign in. Only an administrator can add or remove your sign-in providers; ask yours.";
+  "Your organization manages your sign-in providers. An administrator can remove one, or invite you to link another.";
 
 /** The `403` every change of a managed account's providers answers with. */
 export function isManagedRefusal(err: unknown): boolean {

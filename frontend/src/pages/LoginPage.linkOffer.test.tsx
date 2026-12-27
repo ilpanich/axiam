@@ -588,7 +588,7 @@ describe("LoginPage with a stored link offer", () => {
   });
 
   const managed = refusal(403, { reason_code: "managed_by_provider", message: "server text" });
-  const MANAGED = "Your organization manages how you sign in, so nothing was linked.";
+  const MANAGED = "Your organization manages your sign-in providers, so nothing was linked. An administrator can remove one, or invite you to link another.";
 
   it.each([
     ["on completing the offer", { [COMPLETE_URL]: () => Promise.reject(managed) }],

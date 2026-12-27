@@ -1,4 +1,9 @@
-import { getApiErrorCode, getApiErrorMessage, getApiErrorReasonCode } from "@/lib/apiError";
+import {
+  getApiErrorCode,
+  getApiErrorMessage,
+  getApiErrorReasonCode,
+  getApiErrorStatus,
+} from "@/lib/apiError";
 import {
   clearInvitation,
   federationLinksService,
@@ -171,6 +176,11 @@ export async function finishStepUp(
     });
     return { kind: "link", authorizeUrl: started.authorize_url };
   } catch (err) {
+    // The start refused the invitation (or nothing but one would have done):
+    // the profile must not offer it again.
+    if (action.kind === "link" && (isManagedRefusal(err) || getApiErrorStatus(err) === 400)) {
+      clearInvitation();
+    }
     return {
       kind: "failed",
       message: failureMessage(err),

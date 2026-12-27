@@ -155,7 +155,7 @@ test.describe("Linked providers without a password", () => {
     await page.goto("/profile");
     const section = page.getByRole("region", { name: "Linked sign-in providers" });
     await expect(section.getByRole("status")).toContainText(
-      "Your organization manages how you sign in.",
+      "Your organization manages your sign-in providers.",
     );
     await expect(section.getByRole("button")).toHaveCount(0);
   });

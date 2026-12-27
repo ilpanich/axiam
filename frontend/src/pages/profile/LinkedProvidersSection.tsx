@@ -48,13 +48,16 @@ export interface LinkOutcomeState {
  *
  * An administrator's invitation, carried here from the mail by `/link-provider`,
  * preselects its provider and is sent with the start request, which spends it.
+ *
+ * An account managed by a provider (LINK-MANAGED) changes nothing here, except
+ * that an invitation still links the invited provider, and only that one.
  */
 export function LinkedProvidersSection() {
   const queryClient = useQueryClient();
   const location = useLocation();
   const outcome = (location.state ?? null) as LinkOutcomeState | null;
 
-  const [invitation] = useState(peekInvitation);
+  const [invitation, setInvitation] = useState(peekInvitation);
   const [retryAction] = useState(() => parseStepUpAction(outcome?.retryStepUp));
   const [linkingId, setLinkingId] = useState<string | null>(
     retryAction?.kind === "link" ? retryAction.federationConfigId : null,
@@ -88,16 +91,25 @@ export function LinkedProvidersSection() {
   // A server without the step-up sends nothing, which is the password form.
   const stepUp = data?.step_up ?? "password";
   const linkedConfigIds = new Set(links.map((l) => l.federation_config_id));
-  const linkable = managed
-    ? []
-    : (data?.providers ?? []).filter(
-        (p) => p.linkable_in_browser && !linkedConfigIds.has(p.id),
-      );
+  const linkable = (data?.providers ?? []).filter(
+    (p) =>
+      p.linkable_in_browser &&
+      !linkedConfigIds.has(p.id) &&
+      (!managed || p.id === invitation?.federationConfigId),
+  );
   const invitedProvider =
     invitation && stepUp !== "unavailable"
       ? linkable.find((p) => p.id === invitation.federationConfigId)
       : undefined;
   const linking = linkable.find((p) => p.id === linkingId) ?? null;
+  // A managed account hears why it cannot confirm only when it was invited.
+  const cannotConfirm = stepUp === "unavailable" && (!managed || linkable.length > 0);
+
+  /** The invitation is of no further use, here or after a reload. */
+  const dropInvitation = () => {
+    clearInvitation();
+    setInvitation(null);
+  };
 
   /** A refusal that means the listing is out of date. */
   const refreshOnRefusal = (err: unknown) => {
@@ -111,6 +123,8 @@ export function LinkedProvidersSection() {
     links,
     onStart: () => setStepUpError(null),
     onError: (message, err) => {
+      // The step-up is open to a managed account while an invitation is.
+      if (isManagedRefusal(err)) dropInvitation();
       refreshOnRefusal(err);
       setStepUpError(message);
     },
@@ -139,11 +153,17 @@ export function LinkedProvidersSection() {
     onError: (err: unknown, provider) => {
       refreshOnRefusal(err);
       const status = getApiErrorStatus(err);
-      if (status === 400 && invitation?.federationConfigId === provider.id) {
+      const refusedOutright = isManagedRefusal(err);
+      if (
+        (status === 400 || refusedOutright) &&
+        invitation?.federationConfigId === provider.id
+      ) {
         // Expired, used, or not for this account: drop it so the next attempt
         // is an ordinary self-service link.
-        clearInvitation();
+        dropInvitation();
       }
+      // The managed notice says it.
+      if (refusedOutright) return;
       setStartError(
         status === 401
           ? "Your current password was not accepted."
@@ -233,7 +253,7 @@ export function LinkedProvidersSection() {
         </p>
       )}
 
-      {stepUp === "unavailable" && !managed && !error && (
+      {cannotConfirm && !error && (
         <div className="mb-4 rounded-md border border-amber-400/30 bg-amber-400/10 p-3 text-sm">
           <p role="status" className="text-foreground">
             {unavailableText(data?.first_password)}
@@ -364,6 +384,13 @@ export function LinkedProvidersSection() {
             </ul>
           )}
 
+          {/* The form that would show it went with the invitation. */}
+          {managed && !linking && startError && (
+            <p role="alert" className="text-sm text-destructive">
+              {startError}
+            </p>
+          )}
+
           {unlinkError && !managed && (
             <p role="alert" className="flex items-start gap-2 text-sm text-destructive">
               <AlertCircle size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
@@ -445,6 +472,8 @@ export function LinkedProvidersSection() {
               </div>
             </form>
           ) : (
+            // A managed account has the invitation's own button, and no other.
+            !managed &&
             linkable.length > 0 && (
               <div className="flex flex-wrap gap-2">
                 {linkable.map((p) => (

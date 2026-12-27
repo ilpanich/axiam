@@ -218,10 +218,10 @@ describe("LinkedProvidersSection", () => {
     isAxiosError: true,
     response: { status: 403, data: { reason_code: "managed_by_provider", message: "server text" } },
   };
-  const NOTICE = /organization manages how you sign in.*administrator/i;
+  const NOTICE =
+    "Your organization manages your sign-in providers. An administrator can remove one, or invite you to link another.";
 
   it("shows the notice and no add or remove buttons for a managed account", async () => {
-    rememberInvitation({ federationConfigId: OKTA, token: TOKEN });
     apiMock.get.mockResolvedValue(
       res({ ...listing, managed: true, step_up: "unavailable", first_password: "reset_mail" }),
     );
@@ -229,8 +229,104 @@ describe("LinkedProvidersSection", () => {
     expect(await screen.findByRole("status")).toHaveTextContent(NOTICE);
     expect(screen.getByText("ada@example.com", { exact: false })).toBeInTheDocument();
     expect(screen.queryByRole("button")).toBeNull();
-    expect(screen.queryByText(/invited you/)).toBeNull();
     expect(screen.queryByText(/Forgot password/)).toBeNull();
+  });
+
+  // An administrator's invitation is the one way a managed account adds a link.
+  const GITLAB = "99999999-2222-4333-8444-555555555555";
+  const invitedListing = {
+    ...listing,
+    managed: true,
+    links: [{ ...listing.links[0], can_step_up: true }],
+    providers: [...listing.providers, { ...listing.providers[0], id: GITLAB, provider_name: "GitLab" }],
+  };
+  const buttonNames = () => screen.queryAllByRole("button").map((b) => b.textContent);
+
+  function invited(extra: Record<string, unknown> = {}) {
+    rememberInvitation({ federationConfigId: OKTA, token: TOKEN });
+    apiMock.get.mockResolvedValue(res({ ...invitedListing, ...extra }));
+  }
+
+  it("lets a managed account use an invitation, and offers nothing else", async () => {
+    invited();
+    apiMock.post.mockResolvedValue(
+      res({ authorize_url: "https://idp.example/auth", state: "st", expires_in_secs: 600 }),
+    );
+    renderWithProviders(<LinkedProvidersSection />);
+    expect(await screen.findByText(/invited you to link Okta/)).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(NOTICE);
+    expect(buttonNames()).toEqual(["Link Okta"]);
+    await userEvent.click(screen.getByRole("button", { name: "Link Okta" }));
+    await userEvent.type(screen.getByLabelText("Current password"), "pw");
+    await userEvent.click(screen.getByRole("button", { name: "Continue to Okta" }));
+    await vi.waitFor(() =>
+      expect(apiMock.post).toHaveBeenCalledWith("/api/v1/users/me/federation-links/start", {
+        federation_config_id: OKTA,
+        redirect_uri: "https://spa.example/auth/sso/callback",
+        current_password: "pw",
+        invitation_token: TOKEN,
+      }),
+    );
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith("https://idp.example/auth"));
+  });
+
+  it("confirms an invited link at a linked provider for a managed account", async () => {
+    invited({ step_up: "provider" });
+    apiMock.post.mockResolvedValue(
+      res({ authorize_url: "https://idp.example/x", state: "st", expires_in_secs: 600 }),
+    );
+    renderWithProviders(<LinkedProvidersSection />);
+    await userEvent.click(await screen.findByRole("button", { name: "Link Okta" }));
+    expect(buttonNames()).toEqual(["Confirm with GitHub", "Cancel"]);
+    await userEvent.click(screen.getByRole("button", { name: "Confirm with GitHub" }));
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith("https://idp.example/x"));
+    expect(takePendingStepUp("st")?.action).toEqual({ kind: "link", federationConfigId: OKTA });
+    expect(peekInvitation()?.token).toBe(TOKEN);
+  });
+
+  it("reopens the invited confirmation on a retry", async () => {
+    invited({ step_up: "provider" });
+    renderAt({ retryStepUp: { kind: "link", federationConfigId: OKTA } });
+    expect(
+      await screen.findByRole("group", { name: "Confirm linking Okta" }),
+    ).toBeInTheDocument();
+  });
+
+  it("says why an invitation cannot be used when nothing can confirm", async () => {
+    invited({ step_up: "unavailable", first_password: "administrator" });
+    renderWithProviders(<LinkedProvidersSection />);
+    expect(await screen.findByText(/Please ask your administrator/)).toBeInTheDocument();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByText(/invited you/)).toBeNull();
+  });
+
+  it.each([
+    [400, { message: "this invitation is not valid: it has expired" }, /invitation is not valid/],
+    [403, { reason_code: "managed_by_provider", message: "server text" }, null],
+  ])("leaves no dead form when the invited start answers %s", async (status, data, shown) => {
+    invited();
+    apiMock.post.mockRejectedValue({ isAxiosError: true, response: { status, data } });
+    renderWithProviders(<LinkedProvidersSection />);
+    await userEvent.click(await screen.findByRole("button", { name: "Link Okta" }));
+    await userEvent.type(screen.getByLabelText("Current password"), "pw");
+    await userEvent.click(screen.getByRole("button", { name: "Continue to Okta" }));
+    if (shown) expect(await screen.findByRole("alert")).toHaveTextContent(shown);
+    await vi.waitFor(() => expect(screen.queryByRole("button")).toBeNull());
+    expect(screen.queryByLabelText("Current password")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent(NOTICE);
+    expect(screen.queryByText("server text")).toBeNull();
+    expect(peekInvitation()).toBeNull();
+  });
+
+  it("drops an invitation that no longer opens the confirmation", async () => {
+    invited({ step_up: "provider" });
+    apiMock.post.mockRejectedValue(managedRefusal);
+    renderWithProviders(<LinkedProvidersSection />);
+    await userEvent.click(await screen.findByRole("button", { name: "Link Okta" }));
+    await userEvent.click(screen.getByRole("button", { name: "Confirm with GitHub" }));
+    await vi.waitFor(() => expect(screen.queryByRole("button")).toBeNull());
+    expect(screen.getByRole("status")).toHaveTextContent(NOTICE);
+    expect(peekInvitation()).toBeNull();
   });
 
   it("shows no notice when the server says nothing about management", async () => {

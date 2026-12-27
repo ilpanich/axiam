@@ -7,13 +7,214 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+The items marked **Breaking** can turn a request or a configuration that works on 1.7.1 into a refusal.
+What to do about each, in which order, is in the
+[upgrade notes](docs/deployment/README.md#upgrading-from-171-to-180). Schema migrations v129 to v145 run
+at the first start.
+
+### Security
+
+**Accounts, sessions and recovery**
+
+- Disabling or locking an account ends its sessions and refresh tokens over REST too, also for a sign-in
+  or refresh that is under way, and drops its pending reset link; a directory deactivation does the same
+  ([#971](https://github.com/ilpanich/axiam/issues/971), [#972](https://github.com/ilpanich/axiam/issues/972),
+  [#992](https://github.com/ilpanich/axiam/issues/992), [#993](https://github.com/ilpanich/axiam/issues/993),
+  [#994](https://github.com/ilpanich/axiam/issues/994)). Completing a setup token checks the account again
+  ([#969](https://github.com/ilpanich/axiam/issues/969)).
+- **Breaking.** The token of a service account that is disabled or deleted, and of an OAuth2 client that is
+  deleted, is refused at the next request instead of living until it expires
+  ([#975](https://github.com/ilpanich/axiam/issues/975)). A session must belong to the token's subject
+  ([#976](https://github.com/ilpanich/axiam/issues/976)).
+- **Breaking.** `max_failed_login_attempts: 0` is refused with `400`; a stored `0` counts as 1. It told known
+  names from unknown ones ([#970](https://github.com/ilpanich/axiam/issues/970)).
+- Wrong current passwords count towards the lockout, and a lock that begins during the check is noticed
+  ([#1070](https://github.com/ilpanich/axiam/issues/1070), [#1077](https://github.com/ilpanich/axiam/issues/1077)).
+  An account without a password of its own can no longer be locked by guessing
+  ([#1038](https://github.com/ilpanich/axiam/issues/1038), [#1058](https://github.com/ilpanich/axiam/issues/1058),
+  [#1103](https://github.com/ilpanich/axiam/issues/1103)).
+- **Breaking.** Only an administrator lifts a lock: SCIM and the directory sync neither unlock an account nor
+  change the name, address or password of a locked one ([#1014](https://github.com/ilpanich/axiam/issues/1014),
+  [#1024](https://github.com/ilpanich/axiam/issues/1024), [#1025](https://github.com/ilpanich/axiam/issues/1025),
+  [#1039](https://github.com/ilpanich/axiam/issues/1039), [#1059](https://github.com/ilpanich/axiam/issues/1059)).
+  Unlocking after a lock report returns the account to its earlier status
+  ([#1101](https://github.com/ilpanich/axiam/issues/1101)).
+- The password pepper can be rotated without locking everybody out. It is now Argon2id's secret input, in a
+  stored form that 1.7 cannot read; `AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT` keeps the way back open
+  ([#1076](https://github.com/ilpanich/axiam/issues/1076)).
+- OPAQUE: every start answer has the same size, and a finished sign-in takes back only its own failed attempt
+  ([#1074](https://github.com/ilpanich/axiam/issues/1074), [#1071](https://github.com/ilpanich/axiam/issues/1071)).
+  The C library consumes its state on every failure and clears its output pointers
+  ([#978](https://github.com/ilpanich/axiam/issues/978)).
+- User writes and removals of access drop cached accounts and decisions everywhere; some of them can now
+  answer `503` until that is confirmed ([#973](https://github.com/ilpanich/axiam/issues/973),
+  [#1054](https://github.com/ilpanich/axiam/issues/1054), [#1061](https://github.com/ilpanich/axiam/issues/1061)).
+
+**Organizations, roles and provisioning**
+
+- **Breaking.** Only a deployment operator creates organizations: the bootstrap account, or a user ID listed in
+  `AXIAM__DEPLOYMENT_OPERATORS`, with their own sign-in to AXIAM. Before, any organization's `super-admin`
+  could ([#1078](https://github.com/ilpanich/axiam/issues/1078), [#1088](https://github.com/ilpanich/axiam/issues/1088)).
+- **Breaking.** Removing a role that the subject does not hold on the named scope answers `404`, no longer `204`
+  ([#1050](https://github.com/ilpanich/axiam/issues/1050)). A tenant outside the organization in the path is
+  `404` ([#974](https://github.com/ilpanich/axiam/issues/974)).
+- SCIM: a changed address must be verified again; `PUT` and "remove all" reach every member of a large group;
+  `externalId` searches the whole tenant ([#1067](https://github.com/ilpanich/axiam/issues/1067),
+  [#1069](https://github.com/ilpanich/axiam/issues/1069), [#1075](https://github.com/ilpanich/axiam/issues/1075)).
+- The previous address gets the notice with the lock link also after a change by SCIM or by the directory sync,
+  and an address the sync changes is no longer marked as verified
+  ([#1096](https://github.com/ilpanich/axiam/issues/1096)).
+- **Breaking** for new configurations: a directory's `external_id` cannot be mapped to an attribute users write
+  themselves ([#1015](https://github.com/ilpanich/axiam/issues/1015)). The links of an account whose directory
+  entry has vanished are deleted ([#1017](https://github.com/ilpanich/axiam/issues/1017)).
+
+**Federation**
+
+- A provider sign-in and a token exchange respect the failed-login lockout and leave an audit row when refused
+  ([#1032](https://github.com/ilpanich/axiam/issues/1032), [#1037](https://github.com/ilpanich/axiam/issues/1037),
+  [#1042](https://github.com/ilpanich/axiam/issues/1042), [#1043](https://github.com/ilpanich/axiam/issues/1043)).
+  `nbf` is honoured, and time claims are bounded ([#1031](https://github.com/ilpanich/axiam/issues/1031),
+  [#1041](https://github.com/ilpanich/axiam/issues/1041)).
+- A provider's stored secret is never reused for another host or purpose
+  ([#1022](https://github.com/ilpanich/axiam/issues/1022), [#1023](https://github.com/ilpanich/axiam/issues/1023)).
+  Apple's unsigned user field gives a display name and nothing else
+  ([#1016](https://github.com/ilpanich/axiam/issues/1016)). A tenant is resolved only inside the named
+  organization ([#1034](https://github.com/ilpanich/axiam/issues/1034)).
+- A native link can be bound to a start on the server ([#1091](https://github.com/ilpanich/axiam/issues/1091)).
+  Whether an account has a password of its own no longer depends on metadata its owner can write
+  ([#1018](https://github.com/ilpanich/axiam/issues/1018)).
+- **Breaking.** `user.pre_create` runs before every account made at a first sign-in and before SCIM creates one,
+  and `login.post_auth` runs before anything is written
+  ([#1000](https://github.com/ilpanich/axiam/issues/1000)).
+
+**OAuth2, OpenID Connect and UMA**
+
+- **Breaking.** A UMA permission token (RPT) is refused on gRPC, as `claim_token` and in a token exchange
+  ([#999](https://github.com/ilpanich/axiam/issues/999)). Exchange scopes count only grants that reach the
+  tenant ([#1033](https://github.com/ilpanich/axiam/issues/1033)).
+- **Breaking.** Reactors on `token.pre_issue` are asked about console sign-ins, refreshes and device sign-ins,
+  and `login.post_auth` about devices ([#1094](https://github.com/ilpanich/axiam/issues/1094)).
+- `prompt=login`, `prompt=consent`, `prompt=select_account` and `max_age=0` need a real sign-in after the
+  request, in the same browser ([#1035](https://github.com/ilpanich/axiam/issues/1035),
+  [#1046](https://github.com/ilpanich/axiam/issues/1046), [#1049](https://github.com/ilpanich/axiam/issues/1049)).
+- A client that registered itself always gets the consent question, and the page can answer it
+  ([#1055](https://github.com/ilpanich/axiam/issues/1055), [#1056](https://github.com/ilpanich/axiam/issues/1056)).
+- **Breaking.** `private_key_jwt` needs an absolute `AXIAM__AUTH__OAUTH2_ISSUER_URL`, and accepts as audience
+  what discovery publishes ([#984](https://github.com/ilpanich/axiam/issues/984)).
+- **Breaking.** Client metadata over plain `http` needs `AXIAM__OAUTH2__CIMD_ALLOW_HTTP` besides the tenant's
+  setting ([#989](https://github.com/ilpanich/axiam/issues/989)). An update cannot give a public client a grant
+  that its creation would refuse ([#985](https://github.com/ilpanich/axiam/issues/985)).
+- An error before the redirect URI is validated is never redirected, and server errors no longer show internal text
+  ([#979](https://github.com/ilpanich/axiam/issues/979), [#998](https://github.com/ilpanich/axiam/issues/998)).
+  Replays of codes, DPoP proofs, client assertions and CIBA requests are recognised over their whole window
+  ([#981](https://github.com/ilpanich/axiam/issues/981), [#982](https://github.com/ilpanich/axiam/issues/982),
+  [#983](https://github.com/ilpanich/axiam/issues/983), [#997](https://github.com/ilpanich/axiam/issues/997)).
+- An initial access token that has not been used can be revoked
+  ([#1099](https://github.com/ilpanich/axiam/issues/1099)).
+- `network/decide` judges the caller before the body ([#1001](https://github.com/ilpanich/axiam/issues/1001)).
+
+**PKI, mTLS and network**
+
+- A change of the mTLS trust anchors reaches every replica, ends TLS session resumption, and holds even when
+  the bundle file cannot be written; the last CA leaves the gRPC listener too
+  ([#1079](https://github.com/ilpanich/axiam/issues/1079), [#1080](https://github.com/ilpanich/axiam/issues/1080),
+  [#1084](https://github.com/ilpanich/axiam/issues/1084), [#1085](https://github.com/ilpanich/axiam/issues/1085)),
+  and the answers say what happened ([#1081](https://github.com/ilpanich/axiam/issues/1081),
+  [#1086](https://github.com/ilpanich/axiam/issues/1086)).
+- **Breaking.** A CA import takes exactly one certificate, and only the certificate AXIAM shows is trusted
+  ([#1083](https://github.com/ilpanich/axiam/issues/1083)).
+- **Breaking.** Certificate requests: O and OU only when they equal the organization's and the tenant's name, no
+  unverified identity attributes under Vault, no `system:` common name, no `=` in a name, RSA of at least
+  4096 bits for an intermediate ([#987](https://github.com/ilpanich/axiam/issues/987),
+  [#990](https://github.com/ilpanich/axiam/issues/990), [#995](https://github.com/ilpanich/axiam/issues/995),
+  [#1044](https://github.com/ilpanich/axiam/issues/1044)). `tls_client_auth` compares the parsed name.
+- Moving a CA's key to another custodian is refused for a CA that may not sign, happens once at a time, and
+  leaves no issuer behind ([#986](https://github.com/ilpanich/axiam/issues/986),
+  [#996](https://github.com/ilpanich/axiam/issues/996), [#1051](https://github.com/ilpanich/axiam/issues/1051)).
+- The guard for outgoing requests also refuses the Azure platform address, IPv6 metadata addresses, and private
+  IPv4 addresses embedded in IPv6 ([#988](https://github.com/ilpanich/axiam/issues/988)).
+
+**AMQP and webhooks**
+
+- **Breaking.** An authorization answer goes to the request's `reply_to` only if the broker named that queue or
+  `AXIAM__AMQP__AUTHZ_REPLY_QUEUES` lists it ([#1098](https://github.com/ilpanich/axiam/issues/1098)).
+- **Breaking** for a receiver that compares the whole header: webhook deliveries carry a second signature, `v2`,
+  which also covers the event type and the delivery id. A replaced secret keeps signing for 24 hours
+  ([#1097](https://github.com/ilpanich/axiam/issues/1097)).
+- Audit events for a suspended or deleted tenant are dead-lettered
+  ([#977](https://github.com/ilpanich/axiam/issues/977)). Consumers that the broker refuses wait longer between
+  attempts ([#1087](https://github.com/ilpanich/axiam/issues/1087),
+  [#1089](https://github.com/ilpanich/axiam/issues/1089)).
+
+**Personal data**
+
+- Erasure also removes export jobs, session participations, and the address and browser of consents it keeps;
+  expired sessions and mailed links are swept; replaying the audit dead-letter file no longer restores an erased
+  person ([#1062](https://github.com/ilpanich/axiam/issues/1062), [#1063](https://github.com/ilpanich/axiam/issues/1063),
+  [#1064](https://github.com/ilpanich/axiam/issues/1064), [#1065](https://github.com/ilpanich/axiam/issues/1065),
+  [#1072](https://github.com/ilpanich/axiam/issues/1072), [#1073](https://github.com/ilpanich/axiam/issues/1073)).
+
+**Release pipeline**
+
+- The published image is the one that was scanned, moving tags change only after the signature is verified, and
+  the OPAQUE C libraries carry build provenance (`gh attestation verify`)
+  ([#968](https://github.com/ilpanich/axiam/issues/968)).
+
 ### Added
 
+- **One role on several scopes**: a user, group or service account can hold the same role on several resources, and
+  the admin UI assigns and removes each by itself. Making a role global asks for confirmation and says how many
+  assignments widen.
+- **Linking a provider while signing in**: when the address already has an account, AXIAM offers to link the
+  provider after a sign-in to that account. Nothing is joined by address alone
+  ([#1092](https://github.com/ilpanich/axiam/issues/1092)).
+- **Provider changes without a password**: an account without one confirms a change by a new sign-in at a linked
+  provider; an account linked only to plain OAuth2 providers can set a first password by reset mail
+  ([#1090](https://github.com/ilpanich/axiam/issues/1090)).
+- **Accounts managed by a provider**: `manages_accounts` on a provider, off by default, keeps its people from
+  changing their sign-in providers ([#1100](https://github.com/ilpanich/axiam/issues/1100)).
+- A mail tells the owner of an account that its password changed
+  ([#1093](https://github.com/ilpanich/axiam/issues/1093)).
+- `axiam_client_ip` on a token exchange records the end user's address as the backend states it, marked as
+  unverified ([#1095](https://github.com/ilpanich/axiam/issues/1095)). `token_exchange.allowed_client_ids` and
+  `single_use` restrict who exchanges a provider's tokens, and how often.
+- Two more hybrid key-exchange groups, SecP256r1MLKEM768 and SecP384r1MLKEM1024, and
+  `AXIAM__OUTBOUND_TLS__PREFER_STRONGEST_KEX` for outgoing connections
+  ([#1082](https://github.com/ilpanich/axiam/issues/1082)).
+- The admin UI shows the current tenant when there is no other to pick (`tenant_name` in the sign-in answer).
 - SDK contract **1.75** (`sdks/CONTRACT.md` §34.19): webhook signature `v2` and the grace window of a
   changed secret, provider step-up, native link attempts, link offers and accounts managed by their
   provider (§38), one role on several scopes in the manifest (§27.6.1), guards that state their
   audience, and `oauth2_clients.revoke_registration_token` (registry 206 → 207 operations, §27.1). The
   SDKs vendor one more file, `sdks/webhook-signature-vectors.json`.
+
+### Changed
+
+- SCIM accepts bodies of 256 KiB and 1,000 operations; at most 1,000 members per request, now also for `POST`
+  and `PUT` ([#1068](https://github.com/ilpanich/axiam/issues/1068)).
+- **Breaking.** `PUT` on a user refuses the statuses `Deleted` and `Anonymized` with `400`; delete an account with
+  `DELETE`. On a service account they answered `500` and are now `400`
+  ([#1040](https://github.com/ilpanich/axiam/issues/1040)).
+- SAML providers and Sign in with Apple return to the application's callback page with `error=account_exists`
+  when the address is taken, instead of showing JSON.
+
+### Fixed
+
+- `GET /api/v1/organizations` honours `offset` ([#1036](https://github.com/ilpanich/axiam/issues/1036)).
+- A pushed authorization request that demands a sign-in or consent works while the user is signed in
+  ([#1048](https://github.com/ilpanich/axiam/issues/1048)), and so does one through a provider whose clock runs
+  up to a minute behind ([#1047](https://github.com/ilpanich/axiam/issues/1047)).
+- gRPC strict revocation accepts valid tokens that name their session elsewhere than in `jti`, such as those of
+  the code grant and of machines ([#991](https://github.com/ilpanich/axiam/issues/991)).
+- An organization-level user can redeem the code of an authorization request
+  ([#980](https://github.com/ilpanich/axiam/issues/980)); linking works with a SAML provider inherited from the
+  organization ([#1021](https://github.com/ilpanich/axiam/issues/1021)); a first SAML sign-in answers `409` when
+  the address is taken ([#1057](https://github.com/ilpanich/axiam/issues/1057)).
+- An organization whose deletion was interrupted can create tenants again
+  ([#1066](https://github.com/ilpanich/axiam/issues/1066)).
+- The admin UI names the action when a role is unassigned
+  ([#1052](https://github.com/ilpanich/axiam/issues/1052)), and a build without SAML works again
+  ([#1060](https://github.com/ilpanich/axiam/issues/1060)).
 
 ## [1.7.1] - 2026-12-22
 

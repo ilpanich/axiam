@@ -25,7 +25,8 @@ the providers they could link (`linkable_in_browser`,
 to its links: `password`, `provider` (a new sign-in at a link whose
 `can_step_up` is `true`, see [below](#step-up-at-a-linked-provider)) or
 `unavailable`. With `unavailable`, `first_password` says how it can get a
-password: `reset_mail`, `verify_email_first` or `administrator`.
+password: `reset_mail`, `verify_email_first` or `administrator`. `managed` is
+`true` when a [provider manages the account](#managed-accounts).
 
 `start` body:
 
@@ -123,6 +124,28 @@ answers with a URL. Without one the start is refused with
 `403` `step_up_required`, without a `reason_code`, means that a linked provider
 can confirm the change. The state of a step-up is refused by `complete` and by
 every sign-in, and the other way round.
+
+### Managed accounts
+
+An account linked to a provider with `manages_accounts` (a member of the
+federation config, default `false`) changes none of its links itself. `start`,
+`complete`, `native/start`, `native`, `step-up/start`, `step-up/complete`,
+`DELETE`, [`offer/complete`](#4-during-a-sign-in) and the two legacy pairs below
+then answer `403` with
+
+```json
+{ "error": "step_up_unavailable", "reason_code": "managed_by_provider", "message": "…" }
+```
+
+whatever proof the request carries; no password is checked and no token is spent.
+A link that was started before the account became managed is refused at
+`complete`, where the account is checked again as the link is written. Show the
+`message`, and offer no other way to confirm.
+
+The one exception is an administrator's [invitation](#2-administrator-invitation):
+`start` with its `invitation_token`, and `complete` of that start, work as for
+any account, and so do `step-up/start` and `step-up/complete` while an unused
+invitation waits for the caller.
 
 ## 2. Administrator invitation
 
@@ -249,6 +272,7 @@ sign-in.
 | `403` `step_up_required`, `reason_code` `current_password` | the session is older than the offer or comes from a provider: send `current_password` | stays |
 | `403` `step_up_required`, no `reason_code` | the same, for an account without a password: [step up](#step-up-at-a-linked-provider) and send `step_up_token` | stays |
 | `403` `step_up_unavailable` | the same, and no linked provider can prove a new sign-in | stays |
+| `403` `step_up_unavailable`, `reason_code` `managed_by_provider` | a [provider manages the account](#managed-accounts) | stays |
 | `400`, or `401` without `reason_code` | the proof is of the wrong kind, or wrong. Wrong passwords count towards the lockout | stays |
 | `409` without `reason_code` | the provider account is linked to another account | is spent |
 

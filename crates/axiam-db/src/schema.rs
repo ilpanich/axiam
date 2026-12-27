@@ -738,6 +738,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "registration_token_revocation",
         sql: SCHEMA_V141,
     },
+    Migration {
+        version: 142,
+        name: "federation_manages_accounts",
+        sql: SCHEMA_V142,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -6639,9 +6644,32 @@ DEFINE FIELD IF NOT EXISTS revoked_at ON TABLE oauth2_registration_token TYPE op
 DEFINE FIELD IF NOT EXISTS revoked_by ON TABLE oauth2_registration_token TYPE option<string>;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v142 — LINK-MANAGED: a provider that manages its accounts
+// -----------------------------------------------------------------------
+//
+// `manages_accounts` on `federation_config`. While an account is linked to a
+// provider where it is `true`, the person changes none of the account's
+// provider links. Optional: a row without it, and a row written by a release
+// that does not know it, manages nothing.
+const SCHEMA_V142: &str = "\
+DEFINE FIELD IF NOT EXISTS manages_accounts ON TABLE federation_config TYPE option<bool>;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// LINK-MANAGED — v142 adds one optional field.
+    #[test]
+    fn v142_is_additive() {
+        assert!(is_additive(SCHEMA_V142));
+        assert_eq!(
+            SCHEMA_V142,
+            "DEFINE FIELD IF NOT EXISTS manages_accounts ON TABLE federation_config \
+             TYPE option<bool>;\n"
+        );
+    }
 
     /// H-063 — v141 adds two optional fields and touches nothing else.
     #[test]
@@ -9228,8 +9256,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&141),
-            "v141 is the newest migration (H-063: two optional fields on \
+            Some(&142),
+            "v142 is the newest migration (LINK-MANAGED: the optional \
+             `federation_config.manages_accounts`, additive, no backfill); \
+             v141 was (H-063: two optional fields on \
              `oauth2_registration_token`, additive, no backfill); \
              v140 was (CA-08: two optional fields on `webhook`, \
              additive, no backfill); \

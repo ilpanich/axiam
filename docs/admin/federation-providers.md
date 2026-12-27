@@ -59,6 +59,12 @@ characters. The existing account is not touched.
 How the person links it, and how an administrator can invite them to:
 [Linking a sign-in provider to an existing account](federation-account-linking.md).
 
+## A provider that manages its accounts
+
+Set `manages_accounts` on your company's own provider so that the people who sign
+in through it cannot add a private provider beside it, or remove it:
+[Accounts managed by the company's provider](federation-account-linking.md#accounts-managed-by-the-companys-provider).
+
 ## A locked account
 
 An account that is locked, inactive or deleted, or under a running failed-login

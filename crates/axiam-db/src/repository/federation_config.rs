@@ -64,6 +64,8 @@ struct FederationConfigRow {
     button_icon: Option<String>,
     // #531 (schema v92) — absent on a pre-v92 row, which reads as `false`.
     allow_sha1_signatures: Option<bool>,
+    // LINK-MANAGED (schema v142) — absent on an older row: manages nothing.
+    manages_accounts: Option<bool>,
     // #530 (schema v93) — absent on a pre-v93 row: no metadata signature check.
     idp_metadata_signing_cert_pem: Option<String>,
     // G-A native sign-in trust (schema v111) — absent on a pre-v111 row,
@@ -120,6 +122,8 @@ struct FederationConfigRowWithId {
     button_icon: Option<String>,
     // #531 (schema v92) — absent on a pre-v92 row, which reads as `false`.
     allow_sha1_signatures: Option<bool>,
+    // LINK-MANAGED (schema v142) — absent on an older row: manages nothing.
+    manages_accounts: Option<bool>,
     // #530 (schema v93) — absent on a pre-v93 row: no metadata signature check.
     idp_metadata_signing_cert_pem: Option<String>,
     // G-A native sign-in trust (schema v111) — absent on a pre-v111 row,
@@ -176,6 +180,8 @@ struct FederationConfigListRow {
     button_icon: Option<String>,
     // #531 (schema v92) — absent on a pre-v92 row, which reads as `false`.
     allow_sha1_signatures: Option<bool>,
+    // LINK-MANAGED (schema v142) — absent on an older row: manages nothing.
+    manages_accounts: Option<bool>,
     // #530 (schema v93) — absent on a pre-v93 row: no metadata signature check.
     idp_metadata_signing_cert_pem: Option<String>,
     // G-A native sign-in trust (schema v111) — absent on a pre-v111 row,
@@ -419,6 +425,7 @@ impl FederationConfigRow {
             require_pkce: lp.require_pkce,
             button_icon: lp.button_icon,
             allow_sha1_signatures: self.allow_sha1_signatures.unwrap_or(false),
+            manages_accounts: self.manages_accounts.unwrap_or(false),
             idp_metadata_signing_cert_pem: self.idp_metadata_signing_cert_pem,
             created_at: self.created_at,
             updated_at: self.updated_at,
@@ -495,6 +502,7 @@ impl FederationConfigListRow {
             require_pkce: lp.require_pkce,
             button_icon: lp.button_icon,
             allow_sha1_signatures: self.allow_sha1_signatures.unwrap_or(false),
+            manages_accounts: self.manages_accounts.unwrap_or(false),
             idp_metadata_signing_cert_pem: self.idp_metadata_signing_cert_pem,
             created_at: self.created_at,
             updated_at: self.updated_at,
@@ -567,6 +575,7 @@ impl FederationConfigRowWithId {
             require_pkce: lp.require_pkce,
             button_icon: lp.button_icon,
             allow_sha1_signatures: self.allow_sha1_signatures.unwrap_or(false),
+            manages_accounts: self.manages_accounts.unwrap_or(false),
             idp_metadata_signing_cert_pem: self.idp_metadata_signing_cert_pem,
             created_at: self.created_at,
             updated_at: self.updated_at,
@@ -615,7 +624,8 @@ impl<C: Connection> SurrealFederationConfigRepository<C> {
              allow_tenant_inheritance, scopes, authorization_endpoint, \
              token_endpoint, userinfo_endpoint, allowed_issuer_tenants, \
              apple_team_id, apple_key_id, require_pkce, button_icon, \
-             allow_sha1_signatures, idp_metadata_signing_cert_pem, native_login_enabled, \
+             allow_sha1_signatures, manages_accounts, idp_metadata_signing_cert_pem, \
+             native_login_enabled, \
              native_login_client_ids, native_login_max_token_age_secs, created_at, updated_at \
              FROM federation_config \
              WHERE tenant_id = $tenant_id \
@@ -701,6 +711,7 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
                  require_pkce = $require_pkce, \
                  button_icon = $button_icon, \
                  allow_sha1_signatures = $allow_sha1_signatures, \
+                 manages_accounts = $manages_accounts, \
                  idp_metadata_signing_cert_pem = $idp_metadata_signing_cert_pem, \
                  native_login_enabled = $nl_enabled, \
                  native_login_client_ids = $nl_client_ids, \
@@ -754,6 +765,7 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
                 "allow_sha1_signatures",
                 input.allow_sha1_signatures.unwrap_or(false),
             ))
+            .bind(("manages_accounts", input.manages_accounts.unwrap_or(false)))
             .bind((
                 "idp_metadata_signing_cert_pem",
                 input.idp_metadata_signing_cert_pem,
@@ -1005,6 +1017,10 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
             set_clauses.push("allow_sha1_signatures = $allow_sha1_signatures".into());
             binds.push(("allow_sha1_signatures".into(), serde_json::json!(v)));
         }
+        if let Some(v) = input.manages_accounts {
+            set_clauses.push("manages_accounts = $manages_accounts".into());
+            binds.push(("manages_accounts".into(), serde_json::json!(v)));
+        }
         set_nullable(
             &mut set_clauses,
             &mut binds,
@@ -1104,7 +1120,8 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
                  allow_tenant_inheritance, scopes, authorization_endpoint, \
                  token_endpoint, userinfo_endpoint, allowed_issuer_tenants, \
                  apple_team_id, apple_key_id, require_pkce, button_icon, \
-             allow_sha1_signatures, idp_metadata_signing_cert_pem, native_login_enabled, \
+             allow_sha1_signatures, manages_accounts, idp_metadata_signing_cert_pem, \
+             native_login_enabled, \
              native_login_client_ids, native_login_max_token_age_secs, created_at, updated_at \
                  FROM federation_config \
                  WHERE tenant_id = $tenant_id \
@@ -1152,7 +1169,8 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
                  allow_tenant_inheritance, scopes, authorization_endpoint, \
                  token_endpoint, userinfo_endpoint, allowed_issuer_tenants, \
                  apple_team_id, apple_key_id, require_pkce, button_icon, \
-             allow_sha1_signatures, idp_metadata_signing_cert_pem, native_login_enabled, \
+             allow_sha1_signatures, manages_accounts, idp_metadata_signing_cert_pem, \
+             native_login_enabled, \
              native_login_client_ids, native_login_max_token_age_secs, created_at, updated_at \
                  FROM federation_config \
                  WHERE tenant_id = $tenant_id \

@@ -332,7 +332,7 @@ const HAS_OPEN_LOCK_REPORT: &str = "array::len((SELECT VALUE meta::id(id) \
 /// nothing about it. A directory account's password is its directory's and is
 /// guessed there, so it is not one of these. The same rule as
 /// `is_federated_only` of the account-link handlers, and as [`lockout_state`].
-const NO_OWN_PASSWORD: &str = "(federation_provisioned_at != NONE \
+pub(crate) const NO_OWN_PASSWORD: &str = "(federation_provisioned_at != NONE \
      AND credential_changed_at = NONE AND directory_external_id = NONE)";
 
 /// Whether an administrator's lock stands on the account of `$tenant_id` and

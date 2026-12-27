@@ -66,8 +66,8 @@ use crate::state::AppState;
 
 use super::federation::random_base64url;
 use super::federation_account_links::{
-    FederationLinkResultResponse, bind_identity, external_account, is_federated_only,
-    linked_response,
+    FederationLinkResultResponse, MANAGED_BY_PROVIDER, bind_identity, external_account,
+    is_federated_only, is_managed, linked_response, managed_by_provider,
 };
 use super::federation_link_step_up::require_link_step_up;
 use super::federation_login::{
@@ -573,7 +573,9 @@ async fn signed_in_since<C: Connection + Clone>(
          is wrong"),
         (status = 403, description = "`step_up_required` with `reason_code` `current_password`: \
          send the current password. `step_up_required` without one: confirm by a new sign-in at \
-         a linked provider. `step_up_unavailable`: neither is possible. The offer stays"),
+         a linked provider. `step_up_unavailable`: neither is possible, or, with `reason_code` \
+         `managed_by_provider`, only an administrator changes the account's providers. The offer \
+         stays"),
         (status = 409, description = "`reason_code` `signed_in_to_another_account`: the session is \
          not the account's, and the offer stays. Without one: the provider account is linked to \
          another account"),
@@ -611,6 +613,10 @@ pub async fn complete_offer<C: Connection + Clone>(
             reason: "you are signed in to another account than the one this offer is for".into(),
         })
         .error_response_with_reason_code(Some(ANOTHER_ACCOUNT)));
+    }
+    if is_managed(&state, &user).await? {
+        refused(MANAGED_BY_PROVIDER).await;
+        return Err(managed_by_provider());
     }
 
     if !signed_in_since(&state, &user, &offer).await? {
@@ -676,7 +682,7 @@ pub async fn complete_offer<C: Connection + Clone>(
         email_verified: false,
         display_name: offer.external_name.clone(),
     };
-    let (link, already_linked) = bind_identity(
+    let bound = bind_identity(
         &state,
         &http_req,
         tenant_id,
@@ -684,8 +690,18 @@ pub async fn complete_offer<C: Connection + Clone>(
         &provider.config,
         &identity,
         "sign_in_offer",
+        false,
     )
-    .await?;
+    .await;
+    if let Err(AxiamApiError(AxiamError::StepUpUnavailable { .. })) = &bound {
+        // Managed since the check above: the offer stays, as after that one.
+        state
+            .federation
+            .federation_link_offer_repo
+            .replace((*offer).clone())
+            .await?;
+    }
+    let (link, already_linked) = bound?;
     audit_offer(
         &state,
         &http_req,

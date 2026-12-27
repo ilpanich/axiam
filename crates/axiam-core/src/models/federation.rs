@@ -43,7 +43,10 @@ pub enum LinkProtocols {
     /// Every link is to a [`FederationProtocol::OAuth2`] provider.
     OnlyOAuth2,
     /// At least one link is to an OpenID Connect or SAML provider, enabled or
-    /// not, or to a provider whose configuration cannot be found or read.
+    /// not, or to a provider whose configuration cannot be found or read. Also,
+    /// for an account that no password was ever set for, a link to a provider
+    /// of any protocol that manages its accounts
+    /// ([`FederationConfig::manages_accounts`]).
     Other,
 }
 
@@ -1129,6 +1132,11 @@ pub struct FederationConfig {
     /// (`federation.sha1_signatures_allowed`) whenever it is turned on.
     #[serde(default)]
     pub allow_sha1_signatures: bool,
+    /// LINK-MANAGED: an account linked to this provider is managed by it: the
+    /// person changes none of its provider links and sets no first password by
+    /// reset mail. Holds while the provider is disabled too.
+    #[serde(default)]
+    pub manages_accounts: bool,
     /// SAML only: the PEM certificate that signs the IdP's **metadata
     /// document** (#530, P23W3-07). Distinct from [`Self::idp_signing_cert_pem`],
     /// which verifies assertions: many IdPs sign their metadata with a
@@ -1242,6 +1250,7 @@ impl std::fmt::Debug for FederationConfig {
             .field("apple_key_id", &self.apple_key_id)
             .field("require_pkce", &self.require_pkce)
             .field("allow_sha1_signatures", &self.allow_sha1_signatures)
+            .field("manages_accounts", &self.manages_accounts)
             .field(
                 "idp_metadata_signing_cert_pem",
                 &self.idp_metadata_signing_cert_pem,
@@ -1302,6 +1311,8 @@ pub struct CreateFederationConfig {
     pub button_icon: Option<String>,
     /// SAML only: accept SHA-1 signatures (#531). Omitted ⇒ `false`.
     pub allow_sha1_signatures: Option<bool>,
+    /// See [`FederationConfig::manages_accounts`]. Omitted ⇒ `false`.
+    pub manages_accounts: Option<bool>,
     /// SAML only: the certificate that signs the IdP's metadata (#530).
     /// Omitted ⇒ the metadata is not signature-checked.
     pub idp_metadata_signing_cert_pem: Option<String>,
@@ -1377,6 +1388,8 @@ pub struct UpdateFederationConfig {
     pub button_icon: Option<Option<String>>,
     /// SAML only: accept SHA-1 signatures (#531).
     pub allow_sha1_signatures: Option<bool>,
+    /// See [`FederationConfig::manages_accounts`].
+    pub manages_accounts: Option<bool>,
     /// SAML only: the certificate that signs the IdP's metadata (#530).
     /// `Some(None)` clears it.
     pub idp_metadata_signing_cert_pem: Option<Option<String>>,
@@ -1518,6 +1531,7 @@ mod tests {
             created_at: Utc::now(),
             updated_at: Utc::now(),
             allow_sha1_signatures: false,
+            manages_accounts: false,
             idp_metadata_signing_cert_pem: None,
         };
 
@@ -1770,6 +1784,7 @@ mod tests {
             created_at: Utc::now(),
             updated_at: Utc::now(),
             allow_sha1_signatures: false,
+            manages_accounts: false,
             idp_metadata_signing_cert_pem: None,
         }
     }

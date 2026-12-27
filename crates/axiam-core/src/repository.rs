@@ -3835,8 +3835,8 @@ pub struct FederationLoginState {
     /// written before v127.
     pub link_user_id: Option<uuid::Uuid>,
     /// H-134 — what a link row is for when it is not a browser link
-    /// (schema v138): [`LOGIN_STATE_LINK_STEP_UP`] or
-    /// [`LOGIN_STATE_NATIVE_LINK`].
+    /// (schema v138): [`LOGIN_STATE_LINK_STEP_UP`],
+    /// [`LOGIN_STATE_NATIVE_LINK`] or [`LOGIN_STATE_INVITED_LINK`].
     ///
     /// Each completion takes only rows of its own purpose, so a `state` of one
     /// flow is never spent in another. `None` — a sign-in or a browser link,
@@ -3857,6 +3857,11 @@ pub const LOGIN_STATE_LINK_STEP_UP: &str = "link_step_up";
 /// [`FederationLoginState::purpose`]: an app links a provider with the ID token
 /// of a sign-in the server asked for (H-136).
 pub const LOGIN_STATE_NATIVE_LINK: &str = "native_link";
+
+/// [`FederationLoginState::purpose`]: a browser link of an account that is
+/// managed by its provider, started with an administrator's invitation: the one
+/// link such a person completes (LINK-MANAGED).
+pub const LOGIN_STATE_INVITED_LINK: &str = "invited_link";
 
 impl FederationLoginState {
     /// The `redirect_uri` to echo at the token endpoint.

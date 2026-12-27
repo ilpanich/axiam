@@ -11,7 +11,23 @@ use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::handle::DbHandle;
-use crate::helpers::{classify_conflict_write_error, parse_uuid, take_first_or_not_found};
+use crate::helpers::{
+    classify_conflict_write_error, classify_write_error, parse_uuid, retry_hot_row,
+    take_first_or_not_found,
+};
+use crate::repository::user::NO_OWN_PASSWORD;
+
+/// Whether the account of `$tenant_id` and `$user_id` is linked to a provider
+/// that manages its accounts (LINK-MANAGED), enabled or not. The configuration
+/// is read by its id alone, as in `link_protocols`: an inherited provider
+/// belongs to another tenant than the link.
+const IS_MANAGED: &str = "array::len((SELECT VALUE meta::id(id) FROM federation_link \
+     WHERE tenant_id = $tenant_id AND user_id = $user_id \
+     AND type::record('federation_config', federation_config_id).manages_accounts = true \
+     LIMIT 1)) > 0";
+
+/// What the conditional writes `THROW` for a managed account.
+const MANAGED_ACCOUNT: &str = "axiam:managed_account";
 
 // ---------------------------------------------------------------------------
 // Row structs
@@ -44,6 +60,9 @@ struct FederationLinkRowWithId {
 struct LinkProtocolRow {
     /// `None` when the link's configuration does not exist.
     protocol: Option<String>,
+    /// The provider manages its accounts, and this one has no password of its
+    /// own.
+    managed_without_password: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -215,13 +234,19 @@ impl<C: Connection> FederationLinkRepository for SurrealFederationLinkRepository
         let result = self
             .db
             .current()
-            .query(
-                "SELECT type::record('federation_config', federation_config_id).protocol \
-                        AS protocol \
-                 FROM federation_link \
-                 WHERE tenant_id = $tenant_id \
-                 AND user_id = $user_id",
-            )
+            .query(format!(
+                "LET $no_own_password = array::len((SELECT VALUE meta::id(id) \
+                         FROM type::record('user', $user_id) \
+                         WHERE tenant_id = $tenant_id AND {NO_OWN_PASSWORD})) > 0; \
+                     SELECT type::record('federation_config', federation_config_id).protocol \
+                            AS protocol, \
+                            ($no_own_password AND type::record('federation_config', \
+                                federation_config_id).manages_accounts = true) \
+                            AS managed_without_password \
+                     FROM federation_link \
+                     WHERE tenant_id = $tenant_id \
+                     AND user_id = $user_id"
+            ))
             .bind(("tenant_id", tenant_id.to_string()))
             .bind(("user_id", user_id.to_string()))
             .await
@@ -230,7 +255,10 @@ impl<C: Connection> FederationLinkRepository for SurrealFederationLinkRepository
         let mut result = result
             .check()
             .map_err(|e| DbError::Migration(e.to_string()))?;
-        let rows: Vec<LinkProtocolRow> = result.take(0).map_err(DbError::from)?;
+        let rows: Vec<LinkProtocolRow> = result.take(1).map_err(DbError::from)?;
+        if rows.iter().any(|r| r.managed_without_password) {
+            return Ok(LinkProtocols::Other);
+        }
         Ok(LinkProtocols::of(
             rows.iter().map(|r| r.protocol.as_deref()),
         ))
@@ -242,6 +270,108 @@ impl<C: Connection> FederationLinkRepository for SurrealFederationLinkRepository
 }
 
 impl<C: Connection> SurrealFederationLinkRepository<C> {
+    /// Whether the account is linked to a provider that manages its accounts
+    /// (LINK-MANAGED), enabled or not, the tenant's own or inherited.
+    pub async fn is_managed(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<bool> {
+        let mut result = self
+            .db
+            .current()
+            .query(format!("RETURN {IS_MANAGED}"))
+            .bind(("tenant_id", tenant_id.to_string()))
+            .bind(("user_id", user_id.to_string()))
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(DbError::from)?;
+        let managed: Option<bool> = result.take(0).map_err(DbError::from)?;
+        Ok(managed.unwrap_or(false))
+    }
+
+    /// [`FederationLinkRepository::create`] for a link the person makes, unless
+    /// the account is managed at this moment, decided in the transaction of the
+    /// write. `None`: it is, and nothing was written.
+    pub async fn create_unless_managed(
+        &self,
+        input: CreateFederationLink,
+    ) -> AxiamResult<Option<FederationLink>> {
+        let id = new_id();
+        let query = format!(
+            "BEGIN TRANSACTION; \
+             IF {IS_MANAGED} {{ THROW '{MANAGED_ACCOUNT}' }}; \
+             CREATE type::record('federation_link', $id) SET \
+                 tenant_id = $tenant_id, user_id = $user_id, \
+                 federation_config_id = $federation_config_id, \
+                 external_subject = $external_subject, \
+                 external_email = $external_email, \
+                 created_at = time::now(), updated_at = time::now(); \
+             COMMIT TRANSACTION"
+        );
+        let rows = retry_hot_row(|| async {
+            let mut result = self
+                .db
+                .current()
+                .query(query.as_str())
+                .bind(("id", id.to_string()))
+                .bind(("tenant_id", input.tenant_id.to_string()))
+                .bind(("user_id", input.user_id.to_string()))
+                .bind((
+                    "federation_config_id",
+                    input.federation_config_id.to_string(),
+                ))
+                .bind(("external_subject", input.external_subject.clone()))
+                .bind(("external_email", input.external_email.clone()))
+                .await
+                .map_err(DbError::from)?;
+            if refused_as_managed(result.take_errors(), "federation_link.external_subject")? {
+                return Ok(None);
+            }
+            let rows: Vec<FederationLinkRow> = result.take(2).map_err(DbError::from)?;
+            Ok::<_, DbError>(Some(rows))
+        })
+        .await?;
+        let Some(rows) = rows else { return Ok(None) };
+        let row = take_first_or_not_found(rows, "federation_link", &id.to_string())?;
+        Ok(Some(row.try_into_entry(id)?))
+    }
+
+    /// Remove a link the person removes, unless the account is managed at this
+    /// moment, as [`Self::create_unless_managed`]. `false`: it is, and nothing
+    /// was removed.
+    pub async fn delete_unless_managed(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        id: Uuid,
+    ) -> AxiamResult<bool> {
+        let query = format!(
+            "BEGIN TRANSACTION; \
+             IF {IS_MANAGED} {{ THROW '{MANAGED_ACCOUNT}' }}; \
+             DELETE type::record('federation_link', $id) \
+                 WHERE tenant_id = $tenant_id AND user_id = $user_id RETURN BEFORE; \
+             COMMIT TRANSACTION"
+        );
+        let rows = retry_hot_row(|| async {
+            let mut result = self
+                .db
+                .current()
+                .query(query.as_str())
+                .bind(("id", id.to_string()))
+                .bind(("tenant_id", tenant_id.to_string()))
+                .bind(("user_id", user_id.to_string()))
+                .await
+                .map_err(DbError::from)?;
+            if refused_as_managed(result.take_errors(), "federation_link")? {
+                return Ok(None);
+            }
+            let rows: Vec<FederationLinkRow> = result.take(2).map_err(DbError::from)?;
+            Ok::<_, DbError>(Some(rows))
+        })
+        .await?;
+        let Some(rows) = rows else { return Ok(false) };
+        take_first_or_not_found(rows, "federation_link", &id.to_string())?;
+        Ok(true)
+    }
+
     /// [`FederationLinkRepository::delete`], answering the link it removed —
     /// in the same statement, so an administrator's unlink can audit whose
     /// link it was without a read that could race the delete.
@@ -271,4 +401,25 @@ impl<C: Connection> SurrealFederationLinkRepository<C> {
         };
         Ok(row.try_into_entry(id)?)
     }
+}
+
+/// Read the errors of a conditional write: `Ok(true)` when it refused a managed
+/// account, `Ok(false)` when it succeeded. The refusal is told apart first: the
+/// other statements then report a failed transaction, which reads as a conflict.
+fn refused_as_managed(
+    errors: std::collections::HashMap<usize, surrealdb::Error>,
+    entity: &str,
+) -> Result<bool, DbError> {
+    if errors.is_empty() {
+        return Ok(false);
+    }
+    let combined = errors
+        .into_values()
+        .map(|e| e.to_string())
+        .collect::<Vec<_>>()
+        .join("; ");
+    if combined.contains(MANAGED_ACCOUNT) {
+        return Ok(true);
+    }
+    Err(classify_write_error(combined, entity))
 }

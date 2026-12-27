@@ -358,6 +358,7 @@ impl Fx {
             require_pkce: None,
             button_icon: None,
             allow_sha1_signatures: None,
+            manages_accounts: None,
             idp_metadata_signing_cert_pem: None,
         };
         tweak(&mut c);

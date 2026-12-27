@@ -1341,6 +1341,19 @@ password reset included. See
   the provider is not enough; disable the AXIAM account. See
   [an account without a password of its own](../admin/federation-account-linking.md#an-account-without-a-password-of-its-own).
 
+- **LINK-MANAGED — act** if your people sign in through your company's own
+  provider. With the changes of this release (H-134 above) such a person can
+  link a private provider beside it, and remove the company's; up to 1.7.1 an
+  account without a password of its own could not change its links. Somebody you
+  remove at the provider can then still sign in to AXIAM. Once every replica is
+  upgraded, set `manages_accounts` on that provider
+  (`PUT /api/v1/federation-configs/{id}`): the people linked to it then change
+  no provider themselves, and get no first password by mail. The setting is off
+  by default and removes no way in that exists already, so still disable the
+  AXIAM account of everybody who leaves. An older replica does not know the
+  setting. Schema migration v142 (additive). See
+  [accounts managed by the company's provider](../admin/federation-account-linking.md#accounts-managed-by-the-companys-provider).
+
 - **H-136.** An app can start a native link on the server
   (`POST /api/v1/users/me/federation-links/native/start`) and send the `state`
   back with the ID token. AXIAM then accepts only an ID token issued after that

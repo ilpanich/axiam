@@ -116,6 +116,58 @@ somebody at the provider is not enough: disable the AXIAM account as well.
 An identity management system can set the password with a SCIM `PATCH` instead,
 unless the tenant requires OPAQUE.
 
+## Accounts managed by the company's provider
+
+If your people sign in through your own OpenID Connect, SAML or OAuth2 provider,
+you usually expect that removing somebody there ends their access. By itself a
+link does not promise that: a person can link a private provider beside yours,
+remove yours, and set a password, and then keeps signing in after you removed
+them at your provider.
+
+**Turn on `manages_accounts`** on that provider: `PUT
+/api/v1/federation-configs/{id}` with `{ "manages_accounts": true }`
+(`federation:update`), or when you create it. It is off by default, and each
+change is audited (`federation.manages_accounts_changed`). Turn it on for the
+company's provider, not for Google or GitHub as a convenience. A provider that
+tenants inherit from the organization carries the setting for all of them.
+
+An account is *managed* as long as it is linked to a provider with the setting,
+whether that provider is enabled or not.
+
+| | For a managed account |
+|---|---|
+| adding or removing a provider, from the profile, an app, or an offer during a sign-in | refused; the page asks the person to turn to an administrator. An offer that was refused stays valid until it expires |
+| signing in | as before, through every link the account already has |
+| a first password by *Forgot password* | refused, for a plain OAuth2 provider too |
+| a password the account already has | stays: signing in with it, changing it, and *Forgot password* where [the table above](#an-account-without-a-password-of-its-own) allows it |
+
+A person who is not managed yet can link the company's provider themselves, and
+is managed from then on.
+
+**What administrators can do** for a managed account:
+
+- see its links and remove any of them (*Users → the user → Federated
+  Identities*). Once no managing provider is linked, the person decides alone
+  again;
+- [invite the person](#inviting-a-user-to-link-administrators) to link one
+  further provider. The invitation is the one exception: with it the person
+  completes this one link, and nothing else. It works for providers that can be
+  linked in a browser, so not for SAML or Sign in with Apple;
+- not add a link on their own: there is no such operation. Only a sign-in at the
+  provider proves whose account it is.
+
+**This does not replace disabling the account when somebody leaves.** The
+setting keeps people from adding ways in; it removes none. A password, a passkey
+or a second provider from before still works after the removal at your provider,
+and so does the session the person has open. When you turn the setting on, look
+at the accounts that have such a way in, and disable the AXIAM account of
+everybody who leaves. Two more limits:
+
+- Deleting the provider's configuration ends the management. To stop sign-ins,
+  disable the provider instead.
+- During a rolling upgrade, a replica of an earlier release does not know the
+  setting. Turn it on once every replica is upgraded.
+
 ## Inviting a user to link (administrators)
 
 **Users → a user → Federated Identities → Invite to link** (`users:update`, the
@@ -156,8 +208,9 @@ a browser; `409` when the user already has that provider linked.
 | `federation.link_offered` | a first provider sign-in met the account the row names and offered to link it. Nobody is signed in yet, so the actor is the system |
 | `federation.link_offer_completed` | its owner signed in and accepted |
 | `federation.link_offer_declined` | the person declined |
-| `federation.link_offer_refused` | it was not honoured (`reason`: `another_account`, `another_browser`, `expired`, `provider_unavailable`, `account_unavailable`, `address_changed`, or `step_up` when the session did not prove enough) |
-| `federation.identity_link_refused` | a link was refused: identity owned by another account, state of another account, refused native ID token |
+| `federation.link_offer_refused` | it was not honoured (`reason`: `another_account`, `another_browser`, `expired`, `provider_unavailable`, `account_unavailable`, `address_changed`, `managed_by_provider`, or `step_up` when the session did not prove enough) |
+| `federation.identity_link_refused` | a link was refused: identity owned by another account, state of another account, refused native ID token, or an account managed by its provider (`reason`: `managed_by_provider`), whose attempt to remove a link is recorded here too |
+| `federation.manages_accounts_changed` | a provider starts or stops managing its accounts, with both values |
 | `federation.identity_unlinked` | the person removed a link, or an administrator did (`by_administrator: true`) |
 | `federation.link_step_up_started` | an account without a password started a new sign-in at the linked provider `federation_link_id` |
 | `federation.link_step_up_completed` | the provider confirmed it |

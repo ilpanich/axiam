@@ -1174,6 +1174,40 @@ async fn what_changed_since_the_offer_ends_it() {
     }
 }
 
+/// LINK-MANAGED — an account that a provider manages links no other one, and
+/// the refusal costs the person nothing: the offer is there when an
+/// administrator releases the account.
+#[actix_rt::test]
+async fn an_offer_refused_to_a_managed_account_stays() {
+    set_up!(w, idp, app, okta, alice);
+    let admin = w.user_id_by_email("admin@example.com").await;
+    let token = w.token(admin, w.tenant_id);
+    let corp = create_oauth2_provider(&app, &token, &idp, "Corp").await;
+    w.add_link(alice, &corp, "alice-work").await;
+    let manages = async |on: bool| {
+        let uri = format!("/api/v1/federation-configs/{corp}");
+        let body = json!({ "manages_accounts": on });
+        let (status, body, _) = call(&app, req("PUT", &uri, &token, "", Some(body))).await;
+        assert_eq!(status, 200, "{body}");
+    };
+    let (offer, jar) = offered(&app, &w, &idp, &okta).await;
+    let jar = sign_in(&app, &w, &jar, "alice", PASSWORD).await;
+
+    manages(true).await;
+    let answer = complete(&app, &jar, &offer, json!({})).await;
+    assert_eq!(answer.status, 403, "{}", answer.body);
+    assert_eq!(answer.body["error"], "step_up_unavailable");
+    assert_eq!(answer.body["reason_code"], "managed_by_provider");
+    assert_eq!(w.links_of(alice).await, 1);
+    assert_eq!(rows(&w, "federation_link_offer").await, 1);
+    assert_eq!(refusal_reasons(&w).await, ["managed_by_provider"]);
+
+    manages(false).await;
+    let answer = complete(&app, &jar, &offer, json!({})).await;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(w.links_of(alice).await, 2);
+}
+
 /// The same identity was linked in the meantime: to another account it stays
 /// there, to this one it is what the person wanted.
 #[actix_rt::test]

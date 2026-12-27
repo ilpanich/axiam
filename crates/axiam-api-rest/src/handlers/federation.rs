@@ -68,6 +68,10 @@ pub const AUDIT_SAML_SSO_HOST_CHANGED: &str = "federation.saml_sso_host_changed"
 pub const AUDIT_TOKEN_EXCHANGE_RESTRICTIONS_CHANGED: &str =
     "federation.token_exchange_restrictions_changed";
 
+/// Audit action: a provider starts or stops managing its accounts
+/// (LINK-MANAGED).
+pub const AUDIT_MANAGES_ACCOUNTS_CHANGED: &str = "federation.manages_accounts_changed";
+
 // ---------------------------------------------------------------------------
 // Request / response DTOs
 // ---------------------------------------------------------------------------
@@ -336,6 +340,13 @@ pub struct CreateFederationConfigRequest {
     /// a non-SAML config, and audited (`federation.sha1_signatures_allowed`)
     /// when set to `true`.
     pub allow_sha1_signatures: Option<bool>,
+    /// The provider manages its accounts: a person whose account is linked to
+    /// it adds and removes no provider link themselves (`403`, `reason_code`
+    /// `managed_by_provider`), and gets no first password by reset mail.
+    /// Default `false`. For an organization's own provider. Holds while the
+    /// provider is disabled; a change is audited
+    /// (`federation.manages_accounts_changed`).
+    pub manages_accounts: Option<bool>,
     /// SAML only: the PEM certificate the IdP signs its metadata document
     /// with (#530). When set, the metadata must carry one SHA-2 signature on
     /// its `EntityDescriptor` root that verifies against it, or no sign-in
@@ -417,6 +428,9 @@ pub struct UpdateFederationConfigRequest {
     /// non-SAML config; turning it on is audited
     /// (`federation.sha1_signatures_allowed`).
     pub allow_sha1_signatures: Option<bool>,
+    /// The provider manages its accounts; see the create request. Omitted
+    /// leaves it.
+    pub manages_accounts: Option<bool>,
     /// SAML only: the IdP metadata signing certificate (#530). Explicit
     /// `null` clears it; omitted leaves it. Clearing it is audited
     /// (`federation.metadata_signing_cert_cleared`), and so is replacing it
@@ -487,6 +501,9 @@ pub struct FederationConfigResponse {
     /// SAML only: whether IdP responses signed with SHA-1 are accepted
     /// (default `false`; #531).
     pub allow_sha1_signatures: bool,
+    /// Whether the provider manages its accounts: the people linked to it
+    /// change none of their provider links themselves (default `false`).
+    pub manages_accounts: bool,
     /// SAML only: the certificate the IdP's metadata must be signed with
     /// (#530); `null` when the metadata is not signature-checked.
     pub idp_metadata_signing_cert_pem: Option<String>,
@@ -527,6 +544,7 @@ impl From<FederationConfig> for FederationConfigResponse {
             has_bundled_mark: c.provider_kind.has_bundled_mark(),
             button_icon: c.button_icon.clone(),
             allow_sha1_signatures: c.allow_sha1_signatures,
+            manages_accounts: c.manages_accounts,
             idp_metadata_signing_cert_pem: c.idp_metadata_signing_cert_pem.clone(),
             token_exchange: c.token_exchange.into(),
             native_login: c.native_login.into(),
@@ -974,6 +992,47 @@ async fn audit_exchange_restrictions<C: Connection + Clone>(
     }
 }
 
+/// LINK-MANAGED: the audit row for a provider that starts or stops managing its
+/// accounts. Never fails the request: the write it describes has been done.
+async fn audit_manages_accounts<C: Connection + Clone>(
+    state: &AppState<C>,
+    http_req: &HttpRequest,
+    user: &AuthenticatedUser,
+    config: &FederationConfig,
+    previous: bool,
+) {
+    if previous == config.manages_accounts {
+        return;
+    }
+    if let Err(error) = state
+        .audit_repo
+        .append(CreateAuditLogEntry {
+            tenant_id: user.tenant_id,
+            actor_id: user.user_id,
+            actor_type: ActorType::User,
+            action: AUDIT_MANAGES_ACCOUNTS_CHANGED.to_string(),
+            resource_id: Some(config.id),
+            outcome: AuditOutcome::Success,
+            ip_address: client_ip(http_req),
+            metadata: Some(serde_json::json!({
+                "federation_config_id": config.id,
+                "provider": config.provider,
+                "previous_manages_accounts": previous,
+                "manages_accounts": config.manages_accounts,
+            })),
+            organization_id: None,
+        })
+        .await
+    {
+        tracing::error!(
+            tenant_id = %user.tenant_id,
+            config_id = %config.id,
+            %error,
+            "the audit row of a changed manages_accounts could not be written"
+        );
+    }
+}
+
 /// Which of a SAML config's two signing certificates an audit row is about.
 #[derive(Clone, Copy)]
 enum SigningCertKind {
@@ -1257,6 +1316,7 @@ pub async fn create<C: Connection + Clone>(
             require_pkce: req.require_pkce,
             button_icon: req.button_icon,
             allow_sha1_signatures: req.allow_sha1_signatures,
+            manages_accounts: req.manages_accounts,
             idp_metadata_signing_cert_pem: req.idp_metadata_signing_cert_pem,
         })
         .await?;
@@ -1285,6 +1345,7 @@ pub async fn create<C: Connection + Clone>(
         audit_sha1_allowed(&state, &http_req, &user, &config).await;
     }
     audit_exchange_restrictions(&state, &http_req, &user, &config, &unrestricted).await;
+    audit_manages_accounts(&state, &http_req, &user, &config, false).await;
 
     Ok(HttpResponse::Created().json(FederationConfigResponse::from(config)))
 }
@@ -1616,6 +1677,7 @@ pub async fn update<C: Connection + Clone>(
                 require_pkce: req.require_pkce,
                 button_icon: req.button_icon,
                 allow_sha1_signatures: req.allow_sha1_signatures,
+                manages_accounts: req.manages_accounts,
                 idp_metadata_signing_cert_pem: req.idp_metadata_signing_cert_pem,
             },
         )
@@ -1631,6 +1693,7 @@ pub async fn update<C: Connection + Clone>(
         audit_sha1_allowed(&state, &http_req, &user, &config).await;
     }
     audit_exchange_restrictions(&state, &http_req, &user, &config, &existing.token_exchange).await;
+    audit_manages_accounts(&state, &http_req, &user, &config, existing.manages_accounts).await;
     if let Some(action) = metadata_cert_change {
         audit_signing_cert_change(
             &state,
@@ -1730,6 +1793,7 @@ pub async fn delete<C: Connection + Clone>(
 pub async fn oidc_authorize<C: Connection + Clone>(
     ConsoleSignIn(user): ConsoleSignIn,
     state: web::Data<AppState<C>>,
+    http_req: HttpRequest,
     body: web::Json<OidcAuthorizeRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     let req = body.into_inner();
@@ -1742,6 +1806,7 @@ pub async fn oidc_authorize<C: Connection + Clone>(
     }
     validate_redirect_uri(&req.redirect_uri)?;
     super::federation_login::require_deployment_spa_origin(&state, &req.redirect_uri)?;
+    super::federation_account_links::refuse_if_managed(&state, &http_req, &user).await?;
     // Linking adds a way into the account: the current password first, before
     // anything is stored or any provider is contacted (U-2b, H1).
     super::federation_link_step_up::require_link_step_up(
@@ -1766,6 +1831,7 @@ pub async fn oidc_authorize<C: Connection + Clone>(
         &req.redirect_uri,
         random_base64url(),
         None,
+        false,
     )
     .await?;
 
@@ -1819,6 +1885,7 @@ pub async fn oidc_callback<C: Connection + Clone>(
     }
     // An unconfigured deployment says so before any state is spent.
     super::federation_login::oidc_service(&state)?;
+    super::federation_account_links::refuse_if_managed(&state, &http_req, &user).await?;
 
     let row = super::federation_account_links::consume_link_state(
         &state,
@@ -1826,7 +1893,7 @@ pub async fn oidc_callback<C: Connection + Clone>(
         &user,
         &req.state,
         Some(req.config_id),
-        None,
+        &[None],
     )
     .await?;
     let (link, _already, _config) = super::federation_account_links::complete_browser_link(
@@ -2069,6 +2136,7 @@ pub async fn saml_authn_request<C: Connection + Clone>(
     if req.acs_url.is_empty() {
         return Err(validation_err("acs_url must not be empty"));
     }
+    super::federation_account_links::refuse_if_managed(&state, &http_req, &user).await?;
     super::federation_link_step_up::require_link_step_up(
         &state,
         &user,
@@ -2177,6 +2245,7 @@ pub async fn saml_acs<C: Connection + Clone>(
     if req.acs_url.is_empty() {
         return Err(validation_err("acs_url must not be empty"));
     }
+    super::federation_account_links::refuse_if_managed(&state, &http_req, &user).await?;
     let unanswered = || {
         AxiamApiError(AxiamError::AuthenticationFailed {
             reason: "this SAML response answers no request issued to the signed-in account; \
@@ -2196,7 +2265,7 @@ pub async fn saml_acs<C: Connection + Clone>(
         &user,
         &saml_link_state_key(&in_response_to),
         Some(req.config_id),
-        None,
+        &[None],
     )
     .await?;
     let acs_url = row.idp_redirect_uri.clone().unwrap_or_default();
@@ -2253,6 +2322,7 @@ pub async fn saml_acs<C: Connection + Clone>(
         &config,
         &identity,
         "saml",
+        false,
     )
     .await?;
     Ok(HttpResponse::Ok().json(OidcCallbackResponse {

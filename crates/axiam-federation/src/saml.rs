@@ -1857,6 +1857,7 @@ pub(crate) mod tests {
             require_pkce: false,
             button_icon: None,
             allow_sha1_signatures: false,
+            manages_accounts: false,
             idp_metadata_signing_cert_pem: None,
         }
     }

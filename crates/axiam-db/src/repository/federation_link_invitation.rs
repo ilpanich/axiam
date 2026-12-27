@@ -63,6 +63,30 @@ impl<C: Connection> SurrealFederationLinkInvitationRepository<C> {
     }
 }
 
+impl<C: Connection> SurrealFederationLinkInvitationRepository<C> {
+    /// Whether an administrator's invitation waits for this user: unused, not
+    /// replaced and not expired. Says nothing about who holds its secret.
+    pub async fn has_open(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<bool> {
+        let mut result = self
+            .db
+            .current()
+            .query(
+                "SELECT VALUE meta::id(id) FROM federation_link_invitation \
+                 WHERE tenant_id = $tenant_id AND user_id = $user_id \
+                 AND used_at = NONE AND revoked_at = NONE \
+                 AND expires_at > time::now() LIMIT 1",
+            )
+            .bind(("tenant_id", tenant_id.to_string()))
+            .bind(("user_id", user_id.to_string()))
+            .await
+            .map_err(DbError::from)?
+            .check()
+            .map_err(DbError::from)?;
+        let open: Vec<String> = result.take(0).map_err(DbError::from)?;
+        Ok(!open.is_empty())
+    }
+}
+
 const RETURN_FIELDS: &str = "meta::id(id) AS record_id, tenant_id, user_id, \
      federation_config_id, token_hash, invited_by, created_at, expires_at, used_at";
 

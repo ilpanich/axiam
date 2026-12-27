@@ -50,8 +50,9 @@ use crate::state::AppState;
 
 use super::federation::{random_base64url, validate_redirect_uri, validation_err};
 use super::federation_account_links::{
-    LINK_STATE_TTL_MINUTES, StartFederationLinkResponse, StartedLink, StepUpTarget, audit,
-    consume_link_state, is_federated_only, start_browser_flow, verify_browser_answer,
+    BrowserFlow, LINK_STATE_TTL_MINUTES, StartFederationLinkResponse, StartedLink, StepUpTarget,
+    audit, consume_link_state, is_federated_only, refuse_step_up_if_managed, start_browser_flow,
+    verify_browser_answer,
 };
 use super::federation_login::{
     EffectiveProvider, browser_binding_for_start, effective_providers, redirect_with_code,
@@ -410,7 +411,8 @@ async fn audit_step_up<C: Connection + Clone>(
         (status = 200, description = "Authorization URL built", body = StartFederationLinkResponse),
         (status = 400, description = "The account has a password to use instead, or invalid redirect"),
         (status = 403, description = "`step_up_unavailable`: the provider cannot confirm a new \
-         sign-in (`reason_code` `provider_cannot_prove_sign_in`)"),
+         sign-in (`reason_code` `provider_cannot_prove_sign_in`), or manages the account \
+         (`managed_by_provider`) and no administrator's invitation waits for the caller"),
         (status = 404, description = "No such link on the caller's account"),
     ),
     security(("bearer" = []))
@@ -422,6 +424,7 @@ pub async fn start_step_up<C: Connection + Clone>(
     body: web::Json<StartLinkStepUpRequest>,
 ) -> Result<HttpResponse, AxiamApiError> {
     let b = body.into_inner();
+    refuse_step_up_if_managed(&state, &http_req, &user).await?;
     let tenant_id = user.principal_tenant_id;
     let account = state.user_repo.get_by_id(tenant_id, user.user_id).await?;
     if !is_federated_only(&state, &account).await? {
@@ -514,7 +517,7 @@ pub async fn start_step_up<C: Connection + Clone>(
                 &b.redirect_uri,
                 random_base64url(),
                 Some(binding.hash),
-                Some(target),
+                BrowserFlow::StepUp(target),
             )
             .await?,
         )
@@ -824,7 +827,8 @@ async fn return_to_browser<C: Connection + Clone>(
         (status = 401, description = "Unknown, expired, used or another session's attempt, or a \
          sign-in with another identity than the linked one"),
         (status = 403, description = "`step_up_unavailable`: the provider did not prove a new \
-         sign-in (`reason_code` `sign_in_time_missing` or `sign_in_too_old`)"),
+         sign-in (`reason_code` `sign_in_time_missing` or `sign_in_too_old`), or a provider \
+         manages the account (`managed_by_provider`)"),
     ),
     security(("bearer" = []))
 )]
@@ -841,6 +845,7 @@ pub async fn complete_step_up<C: Connection + Clone>(
     if b.code.is_empty() {
         return Err(validation_err("code must not be empty"));
     }
+    refuse_step_up_if_managed(&state, &http_req, &user).await?;
     let tenant_id = user.principal_tenant_id;
     // Proven at a form return already: only whose it is remains to be judged.
     if let Some(returned) = state
@@ -877,7 +882,7 @@ pub async fn complete_step_up<C: Connection + Clone>(
         &user,
         &b.state,
         None,
-        Some(LOGIN_STATE_LINK_STEP_UP),
+        &[Some(LOGIN_STATE_LINK_STEP_UP)],
     )
     .await?;
     let (Some(link_id), Some(started)) = (row.step_up_link_id, row.reauthenticate_after) else {

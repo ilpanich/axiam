@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { loginAsAdmin } from "./helpers/auth";
+import { loginAsAdmin, loginAsOrgAdmin } from "./helpers/auth";
 
 // ---------------------------------------------------------------------------
 // Renewing the session once the access cookie has expired — live backend.
@@ -38,3 +38,27 @@ test("two tabs that need a renewal at once both stay signed in", async ({ page, 
   await expect(other).not.toHaveURL(/\/login/);
   expect(refreshes.count).toBe(1);
 });
+
+for (const [who, login] of [
+  ["a tenant user", loginAsAdmin],
+  ["an organization-level administrator", loginAsOrgAdmin],
+] as const) {
+  test(`${who} stays signed in on reload and in a new tab`, async ({ page, context }) => {
+    await login(page);
+    const refreshes = countRefreshes(page);
+
+    await context.clearCookies({ name: "axiam_access" });
+    await page.reload({ waitUntil: "networkidle" });
+    await expect(page.getByRole("button", { name: "User menu" })).toBeVisible();
+    await expect(page).not.toHaveURL(/\/login/);
+    expect(refreshes.count).toBe(1);
+
+    // A new tab starts with an empty store and empty `sessionStorage`.
+    await context.clearCookies({ name: "axiam_access" });
+    const tab = await context.newPage();
+    await tab.goto("/", { waitUntil: "networkidle" });
+    await expect(tab.getByRole("button", { name: "User menu" })).toBeVisible();
+    await expect(tab).not.toHaveURL(/\/login/);
+    expect(refreshes.count).toBe(2);
+  });
+}

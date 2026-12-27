@@ -630,6 +630,11 @@ test.describe("Silent refresh CSRF contract", () => {
       },
     ]);
 
+    // ...and the tenant an earlier visit left behind: the boot refresh names it.
+    await page.addInitScript(() => {
+      localStorage.setItem("axiam.sessionTenant", "00000000-0000-0000-0000-000000000001");
+    });
+
     // Make the first /auth/me return 401 so fetchCurrentUser() returns null,
     // which triggers the single boot refresh in useAuthInit.
     await page.route("**/api/v1/auth/me", (route) => {

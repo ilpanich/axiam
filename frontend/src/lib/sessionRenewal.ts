@@ -11,6 +11,7 @@
  * cycle, and so that a test mocking `@/lib/api` mocks these requests too.
  */
 import type { AxiosInstance, AxiosRequestConfig } from "axios";
+import { forgetSessionTenant } from "@/lib/sessionHint";
 
 const LOCK_NAME = "axiam.session-refresh";
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -87,6 +88,8 @@ export async function renewSession(
       await new Promise((resolve) => setTimeout(resolve, delay));
       if (await isSessionCurrent(client)) return;
     }
+    // Refused for good: the next boot need not try again.
+    if (status === 401) forgetSessionTenant();
     throw error;
   }
 }

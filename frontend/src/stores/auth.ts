@@ -1,6 +1,7 @@
 import { create } from "zustand";
 
 import { restoredActiveTenant, setActiveTenant } from "@/lib/activeTenant";
+import { rememberSessionTenant } from "@/lib/sessionHint";
 
 export interface AuthUser {
   id: string;
@@ -148,12 +149,15 @@ const initialState: AuthState = {
 export const useAuthStore = create<AuthState & AuthActions>()((set) => ({
   ...initialState,
 
-  setUser: (user) =>
+  setUser: (user) => {
+    // The tenant the caller lives in, not the one it acts on.
+    rememberSessionTenant(user.principal_tenant_id ?? user.tenant_id);
     set({
       user,
       isAuthenticated: true,
       isInitializing: false,
-    }),
+    });
+  },
 
   clearAuth: () => {
     // Clear the header too. A stale active tenant surviving a logout would be

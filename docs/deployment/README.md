@@ -1421,6 +1421,12 @@ password reset included. See
   that was not registered with an initial access token. Clients registered
   through an IAT before migration v123 are recorded as not, so they cannot
   newly add CIBA through RFC 7592 either; grant it through the admin API.
+- **H-063.** An initial access token that has not been used can be revoked:
+  `DELETE /api/v1/oauth2-clients/registration-tokens/{token_id}`, permission
+  `oauth2_clients:delete`. Additive, with schema migration v141; an older server
+  answers `404`. During a rolling upgrade an older replica refuses a revoked
+  token too. See
+  [Initial-access-token mode](../admin/dynamic-client-registration.md#initial-access-token-mode).
 
 ### PKI and mTLS
 

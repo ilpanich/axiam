@@ -424,6 +424,7 @@ export const OAUTH2_PAGES: DocPage[] = [
           { method: "DELETE", path: "/api/v1/oauth2-clients/{id}", summary: "Delete it." },
           { method: "POST", path: "/api/v1/oauth2-clients/registration-tokens", summary: "Mint a single-use initial access token for dynamic registration. Shown once." },
           { method: "GET", path: "/api/v1/oauth2-clients/registration-tokens", summary: "List them — metadata only; the handle is not stored." },
+          { method: "DELETE", path: "/api/v1/oauth2-clients/registration-tokens/{token_id}", summary: "End one that has not been used. `409` once a client was registered with it." },
         ],
       },
       {
@@ -526,7 +527,7 @@ export const OAUTH2_PAGES: DocPage[] = [
       {
         type: "list",
         items: [
-          "**Initial access tokens** are minted and listed at `/api/v1/oauth2-clients/registration-tokens` (`oauth2_clients:create` / `oauth2_clients:list`), single-use — also under concurrent redemption — TTL-bounded, shown once, and refused for a tenant not in that mode. Its quota cannot be spent by somebody with no credential, which is the reason to prefer this mode that matters most.",
+          "**Initial access tokens** are minted, listed and, before their use, revoked at `/api/v1/oauth2-clients/registration-tokens` (`oauth2_clients:create` / `oauth2_clients:list` / `oauth2_clients:delete`), single-use — also under concurrent redemption — TTL-bounded, shown once, and refused for a tenant not in that mode. Its quota cannot be spent by somebody with no credential, which is the reason to prefer this mode that matters most.",
           "**A self-registered client cannot choose its own audiences** (D3): it inherits the tenant's `external_client_allowed_resources` verbatim, and AXIAM refuses to store a policy that enables `anonymous` registration while that list is empty — an empty list would leave a stranger's client able to obtain the `axiam:user` tokens AXIAM's own APIs accept.",
           "**It always gets a consent screen** (D4): the first authorization per end user goes through the consent hop whatever scopes it asked for, recorded as an ordinary OIDC-scope consent the user can withdraw from the account page.",
           "**What it may say is narrowed.** Redirect URIs pass the admin API's validator and then the tenant's `dcr_allowed_redirect_hosts` globs (the loopback hosts are always allowed); grants are limited to the authorization code and refresh; scopes to `dcr_allowed_scopes`, which may not contain `address` or `phone` and which binds again at every authorization and token request, so a scope the tenant withdraws is gone at the client's next request ([T-289](#/security/diagram/2/T-289)); the profile is forced to `standard`; a `software_statement` is refused.",

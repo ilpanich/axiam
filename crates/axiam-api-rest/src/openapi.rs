@@ -226,6 +226,7 @@ use crate::handlers;
         // T21.4 — RFC 7591 initial access tokens (the admin half).
         handlers::dcr::create_registration_token,
         handlers::dcr::list_registration_tokens,
+        handlers::dcr::revoke_registration_token,
         // OAuth2 Flow
         handlers::oauth2::authorize,
         handlers::oauth2::token,

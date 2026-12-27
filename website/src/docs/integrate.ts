@@ -147,6 +147,7 @@ export const INTEGRATE_PAGES: DocPage[] = [
           { method: "POST", path: "/oauth2/register", summary: "In `1.0.0-beta16`: RFC 7591 dynamic client registration. Off by default on every tenant, in which case it answers `403` and discovery carries no `registration_endpoint`.", public: true },
           { method: "POST", path: "/api/v1/oauth2-clients/registration-tokens", summary: "Mint the single-use credential RFC 7591 §1.2's protected registration profile requires." },
           { method: "GET", path: "/api/v1/oauth2-clients/registration-tokens", summary: "List them. Metadata only — the handle is not stored, so it cannot be listed." },
+          { method: "DELETE", path: "/api/v1/oauth2-clients/registration-tokens/{token_id}", summary: "End one that has not been used." },
         ],
       },
       {

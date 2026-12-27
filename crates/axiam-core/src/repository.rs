@@ -45,7 +45,9 @@ use crate::models::{
         DcrRegistrationReplacement, DeviceGrant, ManagedBy, OAuth2Client, PushedAuthRequest,
         RefreshToken, ReplayedCode, SessionClient, UpdateOAuth2Client,
     },
-    oauth2_registration_token::{CreateOAuth2RegistrationToken, OAuth2RegistrationToken},
+    oauth2_registration_token::{
+        CreateOAuth2RegistrationToken, OAuth2RegistrationToken, RegistrationTokenRevocation,
+    },
     opaque::{CreateOpaqueCredential, OpaqueCredential, OpaqueServerSetup, OpaqueSuite},
     organization::{CreateOrganization, Organization, UpdateOrganization},
     password_history::{CreatePasswordHistoryEntry, PasswordHistoryEntry},
@@ -2673,8 +2675,9 @@ pub trait OAuth2RegistrationTokenRepository: Send + Sync {
     /// Spend a token, atomically.
     ///
     /// Returns the row **only** when this call is the one that spent it: an
-    /// expired token, a token belonging to another tenant, and a token a
-    /// concurrent request already spent all return `None`, indistinguishably.
+    /// expired token, a revoked one, a token belonging to another tenant, and a
+    /// token a concurrent request already spent all return `None`,
+    /// indistinguishably.
     /// The `tenant_id` is part of the condition rather than checked
     /// afterwards, so a handle minted for one tenant cannot register a client
     /// in another even for the instant between the read and the write.
@@ -2697,6 +2700,20 @@ pub trait OAuth2RegistrationTokenRepository: Send + Sync {
         token_hash: &str,
         now: chrono::DateTime<chrono::Utc>,
     ) -> impl Future<Output = AxiamResult<Option<OAuth2RegistrationToken>>> + Send;
+
+    /// End a token that has not been used, atomically (H-063).
+    ///
+    /// One conditional write, as [`Self::consume_by_token_hash`] is: of a
+    /// registration and a revocation at the same moment one wins, and the other
+    /// is told so. Another tenant's token is
+    /// [`RegistrationTokenRevocation::NotFound`].
+    fn revoke(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        revoked_by: Uuid,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> impl Future<Output = AxiamResult<RegistrationTokenRevocation>> + Send;
 
     /// The tenant's tokens, newest first, for the admin list. Never includes a
     /// handle — the row does not hold one.

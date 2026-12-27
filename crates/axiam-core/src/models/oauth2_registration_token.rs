@@ -103,6 +103,15 @@ pub struct OAuth2RegistrationToken {
     /// `oauth2.client_registered` with the `client_id`, the source address and
     /// the time, and is append-only.
     pub used_by_client_id: Option<String>,
+    /// When an administrator ended it before it was used (H-063). Its
+    /// [`Self::expires_at`] was cut to the same moment, so a replica that does
+    /// not know this field refuses the token too, and so the row leaves with
+    /// the next sweep of expired tokens. The audit log keeps the act.
+    #[serde(default)]
+    pub revoked_at: Option<DateTime<Utc>>,
+    /// Who ended it.
+    #[serde(default)]
+    pub revoked_by: Option<Uuid>,
     /// Row creation time.
     pub created_at: DateTime<Utc>,
 }
@@ -110,12 +119,26 @@ pub struct OAuth2RegistrationToken {
 impl OAuth2RegistrationToken {
     /// Whether this token may still authorise a registration, as of `now`.
     ///
-    /// Spent and expired are checked together and answer the same way, because
+    /// Spent, revoked and expired are checked together and answer the same way, because
     /// the wire response does not distinguish them either: a caller probing
     /// handles must not learn which arm rejected them.
     pub fn is_usable(&self, now: DateTime<Utc>) -> bool {
-        self.used_at.is_none() && self.expires_at > now
+        self.used_at.is_none() && self.revoked_at.is_none() && self.expires_at > now
     }
+}
+
+/// What ending an initial access token came to (H-063).
+#[derive(Debug, Clone)]
+pub enum RegistrationTokenRevocation {
+    /// This call ended it.
+    Revoked(OAuth2RegistrationToken),
+    /// It had been revoked before, or had expired unused: there was nothing to
+    /// end.
+    AlreadyEnded,
+    /// It has admitted a registration, which ending it would not undo.
+    Used,
+    /// The tenant has no such token.
+    NotFound,
 }
 
 /// Input for minting a token. `token_hash` is computed by the caller so this

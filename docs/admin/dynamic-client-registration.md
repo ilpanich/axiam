@@ -253,6 +253,29 @@ curl -X POST "https://id.example.com/oauth2/register?tenant_id=$TENANT_ID" \
 Outstanding and spent tokens are listed — metadata only, never a handle — at
 `GET /api/v1/oauth2-clients/registration-tokens`.
 
+A token that has not been used can be ended, for example when its handle reached
+the wrong hands:
+
+```bash
+curl -X DELETE "https://id.example.com/api/v1/oauth2-clients/registration-tokens/$TOKEN_ID" \
+  -H "Authorization: Bearer $ADMIN_TOKEN"
+```
+
+It takes the `oauth2_clients:delete` permission and the token's `id` from the
+list, not the handle.
+
+| Answer | When |
+| --- | --- |
+| `204` | It is revoked now, was revoked before, or had expired unused. |
+| `409` | It has been used. Revoking it would not remove the client registered with it: delete that client. |
+| `404` | The tenant has no such token. |
+
+A registration that presents a revoked token is refused as with any unusable
+one. The list shows `revoked_at` until the next cleanup run, which removes
+revoked tokens together with expired ones; after that the same request answers
+`404`. The act stays in the audit log as `oauth2.registration_token_revoked`,
+with the token's id, name and `created_by`.
+
 The mint endpoint refuses while the tenant is not in `initial_access_token`
 mode, rather than issuing a credential that would authorise nothing.
 

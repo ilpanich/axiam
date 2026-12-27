@@ -1596,6 +1596,10 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
                     .route(web::get().to(handlers::dcr::list_registration_tokens::<C>)),
             )
             .service(
+                web::resource("/oauth2-clients/registration-tokens/{token_id}")
+                    .route(web::delete().to(handlers::dcr::revoke_registration_token::<C>)),
+            )
+            .service(
                 web::resource("/oauth2-clients/{id}")
                     .route(web::get().to(handlers::oauth2_clients::get::<C>))
                     .route(web::put().to(handlers::oauth2_clients::update::<C>))

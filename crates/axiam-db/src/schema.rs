@@ -733,6 +733,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "webhook_previous_secret",
         sql: SCHEMA_V140,
     },
+    Migration {
+        version: 141,
+        name: "registration_token_revocation",
+        sql: SCHEMA_V141,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -6622,9 +6627,33 @@ DEFINE FIELD IF NOT EXISTS previous_secret ON TABLE webhook TYPE option<string>;
 DEFINE FIELD IF NOT EXISTS previous_secret_expires_at ON TABLE webhook TYPE option<datetime>;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v141 — ending an initial access token before its use (H-063)
+// -----------------------------------------------------------------------
+//
+// Additive DDL only, nothing backfilled: no stored token has been revoked. A
+// revocation also cuts `expires_at`, so an older replica in a rolling upgrade
+// refuses the token without knowing either field.
+const SCHEMA_V141: &str = "\
+DEFINE FIELD IF NOT EXISTS revoked_at ON TABLE oauth2_registration_token TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS revoked_by ON TABLE oauth2_registration_token TYPE option<string>;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// H-063 — v141 adds two optional fields and touches nothing else.
+    #[test]
+    fn v141_is_additive() {
+        assert!(is_additive(SCHEMA_V141));
+        for statement in SCHEMA_V141.split(';').filter(|s| !s.trim().is_empty()) {
+            assert!(
+                statement.contains("ON TABLE oauth2_registration_token TYPE option<"),
+                "{statement}"
+            );
+        }
+    }
 
     /// CA-08 — v140 adds two optional fields and touches nothing else.
     #[test]
@@ -9199,8 +9228,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&140),
-            "v140 is the newest migration (CA-08: two optional fields on `webhook`, \
+            Some(&141),
+            "v141 is the newest migration (H-063: two optional fields on \
+             `oauth2_registration_token`, additive, no backfill); \
+             v140 was (CA-08: two optional fields on `webhook`, \
              additive, no backfill); \
              v139 was (LINK-AT-SIGN-IN: the `federation_link_offer` table, \
              additive, no backfill); \

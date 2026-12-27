@@ -1198,6 +1198,11 @@ pub const ROUTE_PERMISSION_MAP: &[(&str, &str, &str)] = &[
         "/api/v1/oauth2-clients/registration-tokens",
         "oauth2_clients:list",
     ),
+    (
+        "DELETE",
+        "/api/v1/oauth2-clients/registration-tokens/{token_id}",
+        "oauth2_clients:delete",
+    ),
     ("GET", "/api/v1/oauth2-clients/{id}", "oauth2_clients:get"),
     (
         "PUT",

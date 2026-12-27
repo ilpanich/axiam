@@ -419,6 +419,8 @@ NAMESPACES: dict[str, dict[str, Any]] = {
              "/api/v1/oauth2-clients/registration-tokens"),
             ("list_registration_tokens", "GET",
              "/api/v1/oauth2-clients/registration-tokens"),
+            ("revoke_registration_token", "DELETE",
+             "/api/v1/oauth2-clients/registration-tokens/{token_id}"),
         ],
     },
     "federation": {

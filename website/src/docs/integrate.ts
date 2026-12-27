@@ -2197,7 +2197,7 @@ app.post('/webhooks/axiam', (req, res) => {
     const event = verifyWebhook(secret, req.header('X-Axiam-Signature') ?? '', req.rawBody, {
       deliveryId: req.header('X-Axiam-Delivery'),
       eventType: req.header('X-Axiam-Event'),
-      requireV2: true,                 // needs a server of contract 1.75
+      requireV2: true,                 // needs AXIAM 1.8.0 or later
     });
     handle(event);                     // event.event, event.body; dedup on event.deliveryId
   } catch (err) {
@@ -2241,7 +2241,7 @@ event, err := webhook.Verify(
     r.Header.Get("X-Axiam-Signature"),
     body,
     webhook.WithDelivery(r.Header.Get("X-Axiam-Delivery"), r.Header.Get("X-Axiam-Event")),
-    webhook.WithRequireV2(),   // needs a server of contract 1.75
+    webhook.WithRequireV2(),   // needs AXIAM 1.8.0 or later
 )
 if err != nil {
     http.Error(w, "invalid webhook signature", http.StatusUnauthorized)

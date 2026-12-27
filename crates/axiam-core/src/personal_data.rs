@@ -369,6 +369,17 @@ pub const USER_COLUMNS: &[UserColumn] = &[
                `credential_changed_at`).",
     },
     UserColumn {
+        name: "no_password_version",
+        erasure: Some(Erasure::ToNone),
+        export: None,
+        note: "S5g-M2 (schema v145): the `credential_version` at which the \
+               lock or the unlock of an account-lock report wrote a random \
+               hash to an account that had no password of its own, so that it \
+               still counts as one. Written only by the server; a counter's \
+               value, which says nothing about the subject. Not exported, like \
+               `federation_provisioned_at`, which it qualifies.",
+    },
+    UserColumn {
         name: "directory_withdrawn_at",
         erasure: Some(Erasure::ToNone),
         export: None,
@@ -580,6 +591,7 @@ mod tests {
              address = NONE, \
              directory_external_id = NONE, \
              federation_provisioned_at = NONE, \
+             no_password_version = NONE, \
              directory_withdrawn_at = NONE"
         );
     }

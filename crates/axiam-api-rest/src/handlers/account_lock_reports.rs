@@ -610,6 +610,7 @@ async fn wipe_credentials<C: Connection + Clone>(
                             user_id,
                             UpdateUser {
                                 password_hash: Some(hash),
+                                password_unusable: true,
                                 ..Default::default()
                             },
                         )
@@ -848,6 +849,7 @@ pub async fn unlock<C: Connection + Clone>(
         ..Default::default()
     };
     if !account.is_directory_account() {
+        update.password_unusable = true;
         update.password_hash = Some(
             peppers
                 .hash(&generate_token())

@@ -1413,7 +1413,20 @@ password reset included. See
   an administrator used to become active; it now stays as it was, and gets no
   reset mail until you activate or unlock it. The report shows the earlier
   status (`previous_status`); reports from before the upgrade have none and are
-  resolved as before. Schema migration v144 (additive).
+  resolved as before. Schema migration v144 (additive). Resolve no lock report
+  until every replica is upgraded: one of 1.7.1 still activates the account, and
+  a report it files does not record the status. If the erasure of the account is
+  pending, the unlock leaves it `Inactive` until the erasure is cancelled.
+
+- **S5g-M2.** The lock and the unlock of a lock report write a random password. An
+  account that a provider sign-in or SCIM created without a password was treated
+  as one with a password afterwards: wrong passwords counted and could lock it,
+  and it could no longer confirm a change to its providers with a sign-in there.
+  It is now still an account without a password. Schema migration v145
+  (additive). An account that an earlier release locked this way cannot be told
+  from one whose owner set a password, and stays as it is; with
+  `manages_accounts` its owner can still get a reset mail. Look at the resolved
+  reports if that matters to you.
 
 ### OAuth2, UMA and token exchange
 

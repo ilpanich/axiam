@@ -67,7 +67,7 @@ impl World {
 
     async fn marked(&self, user: &User) -> bool {
         self.users
-            .is_federation_provisioned(self.tenant_id, user.id)
+            .has_no_own_password(self.tenant_id, user.id)
             .await
             .unwrap()
     }

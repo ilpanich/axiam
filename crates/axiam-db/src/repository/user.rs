@@ -127,6 +127,8 @@ pub(crate) struct UserRow {
     /// Schema v128: a federated sign-in created the account. Read only to tell
     /// whether the account has a password of its own ([`lockout_state`]).
     federation_provisioned_at: Option<DateTime<Utc>>,
+    /// Schema v145, read for the same.
+    no_password_version: Option<i64>,
     metadata: serde_json::Value,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -217,6 +219,8 @@ struct UserRowWithId {
     /// Schema v128: a federated sign-in created the account. Read only to tell
     /// whether the account has a password of its own ([`lockout_state`]).
     federation_provisioned_at: Option<DateTime<Utc>>,
+    /// Schema v145, read for the same.
+    no_password_version: Option<i64>,
     metadata: serde_json::Value,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -328,12 +332,17 @@ const HAS_OPEN_LOCK_REPORT: &str = "array::len((SELECT VALUE meta::id(id) \
 /// Whether a `user` row is an account without a password of its own (S2-R1): a
 /// federated sign-in created it (schema v128) and no credential was set since
 /// (v117), nor has a password of it ever verified (`note_own_password` clears
-/// the marker). Its hash is of a random value nobody holds, so a wrong password says
-/// nothing about it. A directory account's password is its directory's and is
+/// the marker). The random hash that the lock and the unlock of an account-lock
+/// report write is no credential (S5g-M2): `no_password_version` (v145) names
+/// the `credential_version` of that write, and any later credential moves the
+/// version past it. Its hash is of a random value nobody holds, so a wrong
+/// password says nothing about it. A directory account's password is its directory's and is
 /// guessed there, so it is not one of these. The same rule as
-/// `is_federated_only` of the account-link handlers, and as [`lockout_state`].
+/// [`has_no_own_password`], for a row already read.
 pub(crate) const NO_OWN_PASSWORD: &str = "(federation_provisioned_at != NONE \
-     AND credential_changed_at = NONE AND directory_external_id = NONE)";
+     AND directory_external_id = NONE \
+     AND (credential_changed_at = NONE \
+          OR (no_password_version != NONE AND no_password_version = credential_version)))";
 
 /// Whether an administrator's lock stands on the account of `$tenant_id` and
 /// `$id`, whose status the transaction has read as `$standing`: `Locked`, or
@@ -482,20 +491,29 @@ fn decode_address(row: Option<AddressRow>) -> Option<Address> {
     row.map(Address::from).filter(|a| !a.is_empty())
 }
 
+/// [`NO_OWN_PASSWORD`], for the columns of a row already read.
+pub(crate) fn has_no_own_password(
+    federation_provisioned_at: Option<DateTime<Utc>>,
+    directory_external_id: Option<&str>,
+    credential_changed_at: Option<DateTime<Utc>>,
+    credential_version: Option<i64>,
+    no_password_version: Option<i64>,
+) -> bool {
+    federation_provisioned_at.is_some()
+        && directory_external_id.is_none()
+        && (credential_changed_at.is_none()
+            || (no_password_version.is_some() && no_password_version == credential_version))
+}
+
 /// The failure counter and the lock an account is read with (S2-R1): what the
 /// row stores, and nothing for an account without a password of its own
-/// ([`NO_OWN_PASSWORD`]). Nothing is counted for such an account any more, and
+/// ([`has_no_own_password`]). Nothing is counted for such an account any more, and
 /// what an earlier version counted must not keep its owner out.
 pub(crate) fn lockout_state(
-    federation_provisioned_at: Option<DateTime<Utc>>,
-    credential_changed_at: Option<DateTime<Utc>>,
-    directory_external_id: Option<&str>,
+    no_own_password: bool,
     failed_login_attempts: u32,
     locked_until: Option<DateTime<Utc>>,
 ) -> (u32, Option<DateTime<Utc>>) {
-    let no_own_password = federation_provisioned_at.is_some()
-        && credential_changed_at.is_none()
-        && directory_external_id.is_none();
     if no_own_password {
         (0, None)
     } else {
@@ -507,9 +525,13 @@ impl UserRow {
     fn into_user(self, id: Uuid) -> Result<User, DbError> {
         let tenant_id = parse_uuid(&self.tenant_id, "tenant_id")?;
         let (failed_login_attempts, locked_until) = lockout_state(
-            self.federation_provisioned_at,
-            self.credential_changed_at,
-            self.directory_external_id.as_deref(),
+            has_no_own_password(
+                self.federation_provisioned_at,
+                self.directory_external_id.as_deref(),
+                self.credential_changed_at,
+                self.credential_version,
+                self.no_password_version,
+            ),
             self.failed_login_attempts,
             self.locked_until,
         );
@@ -547,9 +569,13 @@ impl UserRowWithId {
         let id = parse_uuid(&self.record_id, "record_id")?;
         let tenant_id = parse_uuid(&self.tenant_id, "tenant_id")?;
         let (failed_login_attempts, locked_until) = lockout_state(
-            self.federation_provisioned_at,
-            self.credential_changed_at,
-            self.directory_external_id.as_deref(),
+            has_no_own_password(
+                self.federation_provisioned_at,
+                self.directory_external_id.as_deref(),
+                self.credential_changed_at,
+                self.credential_version,
+                self.no_password_version,
+            ),
             self.failed_login_attempts,
             self.locked_until,
         );
@@ -830,7 +856,7 @@ impl<C: Connection> SurrealUserRepository<C> {
                         deletion_pending, scheduled_purge_at, \
                         phone_number, phone_number_verified_at, address, \
                         directory_external_id, credential_changed_at, credential_version, \
-                        federation_provisioned_at, \
+                        federation_provisioned_at, no_password_version, \
                         metadata, created_at, updated_at \
                  FROM user \
                  WHERE tenant_id = $tenant_id AND status != 'Deleted'{filter} \
@@ -1075,7 +1101,16 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
             );
             let deactivates_unless_locked =
                 input.hold_while_locked && input.status == Some(UserStatus::Inactive);
+            let marks_unusable = format!(
+                "no_password_version = IF {NO_OWN_PASSWORD} \
+                 THEN (credential_version ?? 0) + 1 ELSE NONE END"
+            );
             let mut sets: Vec<&str> = Vec::new();
+            // First, so that it reads the row before this write changes the
+            // credential, however the `SET` list is evaluated (S5g-M2).
+            if input.password_hash.is_some() && input.password_unusable {
+                sets.push(&marks_unusable);
+            }
             if input.username.is_some() {
                 sets.push("username = $username");
             }
@@ -1098,6 +1133,10 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 // `Inactive` is what that writer could reactivate afterwards.
                 sets.push(if deactivates_unless_locked {
                     "status = IF $keeps_lock THEN status ELSE $status END"
+                } else if input.resolves_lock_report {
+                    // S5g-L2: a pending erasure keeps its account `Inactive`;
+                    // the request records `$status`, and its cancel restores it.
+                    "status = IF deletion_pending = true THEN 'Inactive' ELSE $status END"
                 } else {
                     "status = $status"
                 });
@@ -1925,7 +1964,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                         deletion_pending, scheduled_purge_at, \
                         phone_number, phone_number_verified_at, address, \
                         directory_external_id, credential_changed_at, credential_version, \
-                        federation_provisioned_at, \
+                        federation_provisioned_at, no_password_version, \
                         metadata, created_at, updated_at \
                  FROM user \
                  WHERE tenant_id = $tenant_id AND directory_external_id = $external_id \
@@ -1965,7 +2004,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                         deletion_pending, scheduled_purge_at, \
                         phone_number, phone_number_verified_at, address, \
                         directory_external_id, credential_changed_at, credential_version, \
-                        federation_provisioned_at, \
+                        federation_provisioned_at, no_password_version, \
                         metadata, created_at, updated_at \
                  FROM user \
                  WHERE tenant_id = $tenant_id \
@@ -2787,29 +2826,25 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
 }
 
 impl<C: Connection> SurrealUserRepository<C> {
-    /// Whether `user_id` was provisioned by a federated sign-in
-    /// ([`UserRepository::mark_federation_provisioned`], schema v128). Read
-    /// from the datastore, not from the user cache: it decides a step-up.
-    pub async fn is_federation_provisioned(
-        &self,
-        tenant_id: Uuid,
-        user_id: Uuid,
-    ) -> AxiamResult<bool> {
+    /// Whether the account has no password of its own: a federated sign-in
+    /// created it and it never had one ([`NO_OWN_PASSWORD`]). Read from the
+    /// datastore, not from the user cache: it decides a step-up.
+    pub async fn has_no_own_password(&self, tenant_id: Uuid, user_id: Uuid) -> AxiamResult<bool> {
         let mut result = self
             .db
             .current()
-            .query(
-                "SELECT VALUE federation_provisioned_at != NONE \
-                 FROM type::record('user', $id) WHERE tenant_id = $tenant_id",
-            )
+            .query(format!(
+                "SELECT VALUE {NO_OWN_PASSWORD} \
+                 FROM type::record('user', $id) WHERE tenant_id = $tenant_id"
+            ))
             .bind(("id", user_id.to_string()))
             .bind(("tenant_id", tenant_id.to_string()))
             .await
             .map_err(DbError::from)?
             .check()
             .map_err(DbError::from)?;
-        let marked: Vec<bool> = result.take(0).map_err(DbError::from)?;
-        Ok(marked.first().copied().unwrap_or(false))
+        let none: Vec<bool> = result.take(0).map_err(DbError::from)?;
+        Ok(none.first().copied().unwrap_or(false))
     }
 
     /// The anonymization of [`UserRepository::anonymize_user`] and

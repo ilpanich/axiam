@@ -79,6 +79,8 @@ struct MemberRow {
     // Read only for `lockout_state`; the member's own fields are not hydrated.
     federation_provisioned_at: Option<DateTime<Utc>>,
     credential_changed_at: Option<DateTime<Utc>>,
+    credential_version: Option<i64>,
+    no_password_version: Option<i64>,
     directory_external_id: Option<String>,
     metadata: serde_json::Value,
     created_at: DateTime<Utc>,
@@ -122,9 +124,13 @@ impl MemberRow {
         let tenant_id = Uuid::parse_str(&self.tenant_id)
             .map_err(|e| DbError::Migration(format!("invalid tenant UUID: {e}")))?;
         let (failed_login_attempts, locked_until) = super::user::lockout_state(
-            self.federation_provisioned_at,
-            self.credential_changed_at,
-            self.directory_external_id.as_deref(),
+            super::user::has_no_own_password(
+                self.federation_provisioned_at,
+                self.directory_external_id.as_deref(),
+                self.credential_changed_at,
+                self.credential_version,
+                self.no_password_version,
+            ),
             self.failed_login_attempts,
             self.locked_until,
         );

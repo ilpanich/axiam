@@ -288,8 +288,9 @@ impl<C: Connection> SurrealFederationLinkRepository<C> {
     }
 
     /// [`FederationLinkRepository::create`] for a link the person makes, unless
-    /// the account is managed at this moment, decided in the transaction of the
-    /// write. `None`: it is, and nothing was written.
+    /// the account is managed, read in the transaction of the write. `None`: it
+    /// is, and nothing was written. A setting or a managing link that another
+    /// transaction commits at the same instant is not seen (snapshot isolation).
     pub async fn create_unless_managed(
         &self,
         input: CreateFederationLink,

@@ -119,6 +119,17 @@ Before you decide, also look at:
 - **The providers linked to the account** (*Users → the user → Federated
   Identities*), with the date of each link. The lock removes none. Remove one that
   was added about the time of the change and that the person does not recognise.
+- **A pending erasure of the account.** Whoever took it over may have asked for
+  its deletion. The report does not say so: look in the audit trail for a
+  `gdpr.erasure_requested` row whose resource is the account, with no later
+  `gdpr.user_pseudonymized`; its `scheduled_purge_at` is the date.
+  A cancelled erasure leaves the same row, so ask the person about it.
+  **Resolving the report does not stop the erasure.** Only the link in the mail
+  that was sent when the erasure was requested cancels it, so have the person
+  follow it first if they have it. It went to the address the account had at
+  that moment, which may be the one in dispute; an administrator has no way to
+  cancel. If the link is out of reach, let the person export what they need
+  before that date.
 
 ## Unlocking
 
@@ -143,7 +154,11 @@ to any address other than these two. The unlock:
 - completes the lock's credential wipe (TOTP, WebAuthn credentials) if the
   report says `lock_incomplete`, and ends any session the account still has;
 - puts the account on the chosen address, marked verified;
-- replaces the account's password with an unusable one;
+- replaces the account's password with an unusable one. An account that never had
+  a password of its own, because a provider sign-in created it, still has none
+  afterwards: if a provider [manages it](federation-account-linking.md#accounts-managed-by-the-companys-provider)
+  no reset mail is sent and the person signs in there, and wrong passwords do not
+  lock it;
 - returns the account to the status it had before the report, and clears its
   failed-login counters. An account that was `Active`, or waited for the
   verification of its address, is `Active` again (a directory
@@ -152,7 +167,10 @@ to any address other than these two. The unlock:
   `Inactive`, and one that was already locked stays `Locked`: no reset mail is
   sent, and you activate or unlock it on the user's page if you want it back. A
   report from a release that did not record the status makes the account
-  `Active`;
+  `Active`. An account with a pending erasure stays `Inactive`, and no reset mail
+  is sent: the status is kept with the erasure request and comes back when it is
+  cancelled. After that the person uses *Forgot password*. You can activate the
+  account on the user's page before that; the erasure still happens on its date;
 - marks the report **resolved**, recording you, your note and the outcome:
   this is the **last** step, so an unlock that fails part-way leaves the report
   open and you can simply retry;

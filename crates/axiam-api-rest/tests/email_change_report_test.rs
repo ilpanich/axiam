@@ -1019,9 +1019,11 @@ async fn an_unlock_returns_to_the_status_before_the_report() {
         // Its address was verified by the reviewer.
         (PendingVerification, true, false, Active),
         (Inactive, false, false, Active),
-        // A pending erasure request keeps the account `Inactive`; its status
-        // is the one the request will restore.
-        (Active, true, true, Active),
+        // S5g-L2: a pending erasure request keeps the account `Inactive`, with
+        // the status its cancel restores.
+        (Active, true, true, Inactive),
+        (PendingVerification, true, true, Inactive),
+        (Active, false, true, Inactive),
         (Inactive, true, true, Inactive),
     ] {
         let f = setup(true).await;
@@ -1080,7 +1082,163 @@ async fn an_unlock_returns_to_the_status_before_the_report() {
         assert_eq!(stored.status, after, "{name}");
         let resp = login(&app, &f, VICTIM_PASSWORD).await;
         assert_ne!(resp.status().as_u16(), 200, "{name}");
+        if erasing {
+            assert!(stored.deletion_pending, "{name}");
+            let deletions = axiam_db::SurrealAccountDeletionRepository::new(f.db.clone());
+            let request = deletions
+                .find_by_token_hash_global("hash")
+                .await
+                .unwrap()
+                .unwrap();
+            deletions
+                .cancel_pending(f.tenant_id, request.id)
+                .await
+                .unwrap();
+            let restored = users
+                .get_by_id(f.tenant_id, f.user_id)
+                .await
+                .unwrap()
+                .status;
+            let expected = if before == Inactive { Inactive } else { Active };
+            assert_eq!(restored, expected, "{name}");
+        }
     }
+}
+
+/// S5g-M2: the random hash the lock and the unlock write is nobody's password.
+/// An account that a sign-in through its organization's provider created, and
+/// that never had one, comes out of a lock and an unlock as it went in: the
+/// provider that manages it stays its only way in, and a stranger's wrong
+/// passwords do not lock it. One whose owner had set a password gets the reset
+/// mail, sets a new one, and is counted from then on.
+#[actix_rt::test]
+async fn a_lock_and_an_unlock_give_an_account_no_password_of_its_own() {
+    for own_password in [false, true] {
+        let f = setup(true).await;
+        let auth = test_auth_config();
+        let recorder = RecordingPublisher::default();
+        let app = test_app!(f.db, auth, recorder);
+        let users = SurrealUserRepository::new(f.db.clone());
+        // The marks of an account a federated sign-in created.
+        f.db.query(
+            "UPDATE user SET federation_provisioned_at = time::now(), \
+                 credential_changed_at = NONE; \
+             CREATE federation_config:corp SET tenant_id = $tenant, provider = 'Corp', \
+                 protocol = 'OAuth2', client_id = 'c', client_secret = '', \
+                 attribute_map = {}, enabled = true, manages_accounts = true, \
+                 created_at = time::now(), updated_at = time::now(); \
+             CREATE federation_link SET tenant_id = $tenant, user_id = $user, \
+                 federation_config_id = 'corp', external_subject = 's', \
+                 created_at = time::now(), updated_at = time::now()",
+        )
+        .bind(("tenant", f.tenant_id.to_string()))
+        .bind(("user", f.user_id.to_string()))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+        if own_password {
+            let hash = auth.peppers().hash("OwnStr0ngPassword55").unwrap(); // gitleaks:allow
+            let update = UpdateUser {
+                password_hash: Some(hash),
+                ..Default::default()
+            };
+            users.update(f.tenant_id, f.user_id, update).await.unwrap();
+        }
+        let admin = admin_session(&app, &f).await;
+        let changed = admin_put(&app, &admin, &f, json!({ "email": "new@example.test" })).await;
+        assert_eq!(changed, 200);
+        let (tenant, change, token) = notice_link(&recorder.sent);
+        test::call_service(&app, report_request(&tenant, &change, &token)).await;
+        let locked = users.get_by_id(f.tenant_id, f.user_id).await.unwrap();
+        assert_eq!(locked.status, UserStatus::Locked);
+        assert!(locked.credential_changed_at.is_some(), "the epoch moves");
+
+        recorder.sent.lock().unwrap().clear();
+        let report = the_report(&app, &admin).await;
+        let resp = unlock_with(
+            &app,
+            &admin,
+            report["id"].as_str().unwrap(),
+            json!({ "outcome": "restore_previous" }),
+        )
+        .await;
+        assert_eq!(resp.status().as_u16(), 200);
+        let body: Value = test::read_body_json(resp).await;
+        assert_eq!(body["account_status"], "Active");
+        assert_eq!(body["password_reset_sent"], own_password);
+        let mails = reset_tokens(&recorder.sent);
+        assert_eq!(mails.len(), usize::from(own_password));
+
+        // More than the policy's five.
+        for _ in 0..6 {
+            let resp = login(&app, &f, "a-strangers-guess").await;
+            assert_eq!(resp.status().as_u16(), 401);
+        }
+        let guessed = users.get_by_id(f.tenant_id, f.user_id).await.unwrap();
+        assert_eq!(guessed.locked_until.is_some(), own_password);
+        assert_eq!(guessed.failed_login_attempts > 0, own_password);
+
+        let Some(token) = mails.first() else {
+            continue;
+        };
+        let resp = test::call_service(
+            &app,
+            test::TestRequest::post()
+                .peer_addr(peer())
+                .uri("/api/v1/auth/reset/confirm")
+                .set_json(json!({
+                    "tenant_id": f.tenant_id,
+                    "token": token,
+                    "new_password": "NewStr0ngPassword66", // gitleaks:allow
+                }))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(resp.status().as_u16(), 200);
+        let resp = login(&app, &f, "NewStr0ngPassword66").await; // gitleaks:allow
+        assert_eq!(resp.status().as_u16(), 200);
+    }
+}
+
+/// S5g-M2: without a managing provider the reset mail of the unlock is such an
+/// account's first password; from it on the account counts wrong ones.
+#[actix_rt::test]
+async fn the_first_password_after_an_unlock_is_the_accounts_own() {
+    let f = setup(true).await;
+    let users = SurrealUserRepository::new(f.db.clone());
+    f.db.query(
+        "UPDATE user SET federation_provisioned_at = time::now(), credential_changed_at = NONE",
+    )
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+    let write = async |unusable: bool| {
+        let update = UpdateUser {
+            password_hash: Some("a-hash".into()),
+            password_unusable: unusable,
+            ..Default::default()
+        };
+        users.update(f.tenant_id, f.user_id, update).await.unwrap();
+        for _ in 0..2 {
+            users
+                .increment_failed_logins(f.tenant_id, f.user_id, 5, 60, 2.0, 3600)
+                .await
+                .unwrap();
+        }
+        let none = users
+            .has_no_own_password(f.tenant_id, f.user_id)
+            .await
+            .unwrap();
+        let user = users.get_by_id(f.tenant_id, f.user_id).await.unwrap();
+        (none, user.failed_login_attempts)
+    };
+    assert_eq!(write(true).await, (true, 0), "the lock");
+    assert_eq!(write(true).await, (true, 0), "the unlock");
+    assert_eq!(write(false).await, (false, 2), "the first password");
+    // Of an account that had one, the scramble leaves the mark of one.
+    assert_eq!(write(true).await, (false, 4), "locked again");
 }
 
 // ---------------------------------------------------------------------------

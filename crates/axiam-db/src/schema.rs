@@ -753,6 +753,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "lock_report_previous_status",
         sql: SCHEMA_V144,
     },
+    Migration {
+        version: 145,
+        name: "user_no_password_version",
+        sql: SCHEMA_V145,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -6689,9 +6694,33 @@ const SCHEMA_V144: &str = "\
 DEFINE FIELD IF NOT EXISTS previous_status ON TABLE account_lock_report TYPE option<string>;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v145 — S5g-M2: a random hash is no password of the account's own
+// -----------------------------------------------------------------------
+//
+// The `credential_version` at which the lock or the unlock of an account-lock
+// report wrote a random hash to an account that had no password of its own.
+// While the two are equal the account still has none; every later credential
+// write, of an earlier release too, moves the version. Optional, no backfill:
+// what an earlier release locked cannot be told from an account that set a
+// password.
+const SCHEMA_V145: &str = "\
+DEFINE FIELD IF NOT EXISTS no_password_version ON TABLE user TYPE option<int>;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// S5g-M2 — v145 adds one optional field.
+    #[test]
+    fn v145_is_additive() {
+        assert!(is_additive(SCHEMA_V145));
+        assert_eq!(
+            SCHEMA_V145,
+            "DEFINE FIELD IF NOT EXISTS no_password_version ON TABLE user TYPE option<int>;\n"
+        );
+    }
 
     /// F2 — v144 adds one optional field.
     #[test]
@@ -9309,8 +9338,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&144),
-            "v144 is the newest migration (S5 review F2: the optional \
+            Some(&145),
+            "v145 is the newest migration (S5g-M2: the optional \
+             `user.no_password_version`, additive, no backfill); \
+             v144 was (S5 review F2: the optional \
              `account_lock_report.previous_status`, additive, no backfill); \
              v143 was (S5 review F1: the optional \
              `federation_login_state.purpose_user_id`, additive, no backfill); \

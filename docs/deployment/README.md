@@ -1563,9 +1563,12 @@ password reset included. See
   requests over AMQP, or an SDK does so through a transport of your own. Before
   the upgrade, search your AMQP publishers for `reply_to`. A fixed queue name
   must be listed in `AXIAM__AMQP__AUTHZ_REPLY_QUEUES`, or its requests time out:
-  the decision is made and goes to the shared `axiam.authz.response` queue.
-  Better: declare an exclusive queue with an empty name, as the requesters
-  bundled with the SDKs do. The variable is ignored by older servers, so set it
+  the decision is made and goes to the shared `axiam.authz.response` queue, where
+  the broker drops it after 60 seconds. A fixed name can also come from the
+  library you use: Spring's `AnonymousQueue`, for example, names its queues
+  `spring.gen-…` itself. List such a prefix (`spring.gen-*`), or let the broker
+  name the queue. That is better anyway: declare an exclusive queue with an empty
+  name, as the requesters bundled with the SDKs do. The variable is ignored by older servers, so set it
   first. An entry that may not be listed stops the server at start. See
   [Reply queues of authorization requests](#reply-queues-of-authorization-requests-h-034).
 
@@ -3363,9 +3366,14 @@ answers on the queue that a request's `reply_to` names only when that is
    beginning `axiam.` or `amq.`, or is malformed, stops the server at start.
 
 Any other request is decided too, and its answer goes to the shared
-`axiam.authz.response` queue. The server then logs a warning that names the
-tenant and the queue, at most one per tenant and minute, and counts
-`axiam_authz_reply_queue_refused_total`. A requester that reads only its own
+`axiam.authz.response` queue. There the broker drops it after 60 seconds, so that
+answers nobody waits for do not pile up; the answer to a request without
+`reply_to` stays until it is read. (RabbitMQ drops an expired message when it is
+the oldest of the queue, so one behind an unread answer of the second kind stays
+as long as that one.) The server then logs a warning that names the
+tenant and the queue, at most one per tenant and minute. That warning is what you
+see: the server also counts these answers, but the count is internal and is not
+exported as a metric. A requester that reads only its own
 queue times out, which denies. List only queues that belong to consumers of
 decisions: whoever may publish requests can have the server write into every
 listed queue.

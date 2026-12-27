@@ -475,7 +475,7 @@ export const INTEGRATE_PAGES: DocPage[] = [
         headers: ["Queue", "Purpose", "Dead-letters to"],
         rows: [
           ["axiam.authz.request", "Deferred authorization requests.", "`axiam.authz.request.dlq`"],
-          ["axiam.authz.response", "The decisions for requests that name no `reply_to` queue, or one that is not honoured. A requester lets the broker name an exclusive reply queue, or the operator lists its name in `AXIAM__AMQP__AUTHZ_REPLY_QUEUES`.", "—"],
+          ["axiam.authz.response", "The decisions for requests that name no `reply_to` queue, or one that is not honoured. The latter are dropped after 60 seconds. A requester lets the broker name an exclusive reply queue, or the operator lists its name in `AXIAM__AMQP__AUTHZ_REPLY_QUEUES`.", "—"],
           ["axiam.audit.events", "Audit ingestion, off the request hot path.", "`axiam.audit.events.dlq`"],
           ["axiam.notifications", "Notification-rule delivery.", "—"],
           ["axiam.mail.outbound", "Outbound mail — verification, reset, alerts.", "`axiam.mail.outbound.dlq`"],

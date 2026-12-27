@@ -27,8 +27,8 @@ use axiam_db::repository::{
 use chrono::Utc;
 use futures_lite::StreamExt;
 use lapin::options::{
-    BasicConsumeOptions, BasicGetOptions, BasicPublishOptions, QueueDeclareOptions,
-    QueueDeleteOptions, QueuePurgeOptions,
+    BasicConsumeOptions, BasicGetOptions, BasicPublishOptions, BasicRecoverOptions,
+    QueueDeclareOptions, QueueDeleteOptions, QueuePurgeOptions,
 };
 use lapin::types::FieldTable;
 use lapin::{BasicProperties, Channel};
@@ -92,8 +92,8 @@ async fn stop(consumer: tokio::task::JoinHandle<()>) {
     let _ = consumer.await;
 }
 
-/// Publish one signed request that asks for its answer on `reply_to`; returns
-/// its correlation id.
+/// Publish one signed request that asks for its answer on `reply_to`, or names
+/// no queue when that is empty; returns its correlation id.
 async fn request(channel: &Channel, reply_to: &str) -> Uuid {
     let tenant_id = Uuid::new_v4();
     let mut request = AuthzRequest {
@@ -108,6 +108,10 @@ async fn request(channel: &Channel, reply_to: &str) -> Uuid {
         issued_at: Utc::now(),
         hmac_signature: None,
     };
+    let properties = match reply_to {
+        "" => BasicProperties::default(),
+        queue => BasicProperties::default().with_reply_to(queue.into()),
+    };
     let key = derive_tenant_key(MASTER, tenant_id, CURRENT_KEY_VERSION);
     request.hmac_signature = Some(sign_payload(&key, &serde_json::to_vec(&request).unwrap()));
     channel
@@ -116,7 +120,7 @@ async fn request(channel: &Channel, reply_to: &str) -> Uuid {
             queues::AUTHZ_REQUEST.into(),
             BasicPublishOptions::default(),
             &serde_json::to_vec(&request).unwrap(),
-            BasicProperties::default().with_reply_to(reply_to.into()),
+            properties,
         )
         .await
         .expect("publish")
@@ -275,4 +279,50 @@ async fn a_named_queue_gets_nothing_until_the_operator_lists_it() {
     let _ = channel
         .queue_delete(name.as_str().into(), QueueDeleteOptions::default())
         .await;
+}
+
+/// B5: an answer that is on the shared queue only because its `reply_to` was not
+/// honoured is dropped by the broker after a minute; the answer to a request
+/// that named no queue waits for its reader. Takes a little over a minute.
+#[tokio::test]
+#[ignore = "requires a live RabbitMQ broker (just dev-up)"]
+async fn an_answer_nobody_reads_expires_on_the_shared_queue() {
+    let (amqp, channel) = setup().await;
+    let consumer = start_consumer(&amqp, "").await;
+    // Read in the order of the queue, and put back.
+    let waiting = async || {
+        let mut waiting = Vec::new();
+        while let Some(message) = channel
+            .basic_get(queues::AUTHZ_RESPONSE.into(), BasicGetOptions::default())
+            .await
+            .expect("basic_get")
+        {
+            let response: AuthzResponse = serde_json::from_slice(&message.data).unwrap();
+            let expiration = message.properties.expiration().clone();
+            waiting.push((
+                response.correlation_id,
+                expiration.map(|ms| ms.as_str().to_owned()),
+            ));
+        }
+        channel
+            .basic_recover(BasicRecoverOptions { requeue: true })
+            .await
+            .expect("requeue");
+        waiting
+    };
+
+    let refused = request(&channel, "h034.nobody").await;
+    let shared = request(&channel, "").await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while waiting().await.len() < 2 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        waiting().await,
+        [(refused, Some("60000".into())), (shared, None)]
+    );
+
+    tokio::time::sleep(Duration::from_secs(62)).await;
+    assert_eq!(waiting().await, [(shared, None)]);
+    stop(consumer).await;
 }

@@ -37,14 +37,15 @@ const RESERVED: [&str; 2] = ["axiam.", "amq."];
 /// The shortest prefix an entry may put before its `*`.
 const MIN_PREFIX_CHARS: usize = 4;
 
-/// `axiam_authz_reply_queue_refused_total`.
+/// See [`refused_total`].
 static REFUSED: AtomicU64 = AtomicU64::new(0);
 
 /// How many authorization requests named a `reply_to` that was not honoured,
 /// so that their decision went to the shared queue.
 ///
-/// Metric name: `axiam_authz_reply_queue_refused_total`, a process-wide counter
-/// as those of [`crate::reactor::metrics`] are.
+/// A process-wide counter that nothing exports, as those of
+/// [`crate::reactor::metrics`]. An operator sees the warning of
+/// [`RefusalWarnings::record`].
 pub fn refused_total() -> u64 {
     REFUSED.load(Ordering::Relaxed)
 }

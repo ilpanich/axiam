@@ -21,6 +21,24 @@ use crate::messages::{
 };
 use crate::reply_queue::{RefusalWarnings, ReplyQueues, ReplyRoute};
 
+/// How long an answer nobody asked for on `axiam.authz.response` stays there.
+const UNREAD_ANSWER_TTL_MS: &str = "60000";
+
+/// The properties of an answer. One that is on the shared queue only because its
+/// `reply_to` was not honoured expires (S5 review B5): the requester does not
+/// read that queue, and the queue is durable and has no limit of its own. The
+/// queue's declaration stays as it is, because a broker refuses another one for
+/// a queue that exists.
+fn answer_properties(route: &ReplyRoute<'_>) -> BasicProperties {
+    let properties = BasicProperties::default()
+        .with_content_type("application/json".into())
+        .with_delivery_mode(2);
+    match route {
+        ReplyRoute::Refused(_) => properties.with_expiration(UNREAD_ANSWER_TTL_MS.into()),
+        ReplyRoute::Requested(_) | ReplyRoute::Shared => properties,
+    }
+}
+
 /// Outcome of processing a single AMQP authorization-request delivery.
 ///
 /// This is the return type of the broker-free [`process_authz_request`] seam:
@@ -423,9 +441,7 @@ pub async fn start_authz_consumer<R, P, Res, S, G, N, T>(
                 routing_key.into(),
                 BasicPublishOptions::default(),
                 &payload,
-                BasicProperties::default()
-                    .with_content_type("application/json".into())
-                    .with_delivery_mode(2),
+                answer_properties(&route),
             )
             .await
         {

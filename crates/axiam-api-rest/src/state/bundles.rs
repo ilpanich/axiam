@@ -469,24 +469,6 @@ impl<C: Connection + Clone> SsfState<C> {
     }
 }
 
-#[cfg(test)]
-mod poll_waiter_tests {
-    use super::*;
-
-    #[test]
-    fn one_slot_per_stream_released_on_drop() {
-        let waiters = Arc::new(PollWaiters::default());
-        let (a, b) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
-        let first = waiters.try_enter(a).expect("the first takes the slot");
-        assert!(waiters.try_enter(a).is_none(), "the second finds it taken");
-        assert!(waiters.try_enter(b).is_some(), "another stream is free");
-        assert_eq!(waiters.waiting(), 1, "b's guard was a temporary");
-        drop(first);
-        assert!(waiters.try_enter(a).is_some(), "released on drop");
-        assert_eq!(waiters.waiting(), 0);
-    }
-}
-
 /// What starting an on-demand SCIM reconciliation came to (G-6, T23.6.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScimReconcileStart {
@@ -542,4 +524,22 @@ pub struct ScimTargetsState<C: Connection + Clone> {
     /// test it): *reconcile now* then answers `503`, and enabling a target
     /// starts nothing.
     pub reconcile: Option<Arc<dyn ScimReconcileTrigger>>,
+}
+
+#[cfg(test)]
+mod poll_waiter_tests {
+    use super::*;
+
+    #[test]
+    fn one_slot_per_stream_released_on_drop() {
+        let waiters = Arc::new(PollWaiters::default());
+        let (a, b) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let first = waiters.try_enter(a).expect("the first takes the slot");
+        assert!(waiters.try_enter(a).is_none(), "the second finds it taken");
+        assert!(waiters.try_enter(b).is_some(), "another stream is free");
+        assert_eq!(waiters.waiting(), 1, "b's guard was a temporary");
+        drop(first);
+        assert!(waiters.try_enter(a).is_some(), "released on drop");
+        assert_eq!(waiters.waiting(), 0);
+    }
 }

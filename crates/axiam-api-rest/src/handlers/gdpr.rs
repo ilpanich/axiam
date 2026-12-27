@@ -20,6 +20,7 @@ use axiam_core::repository::{
 };
 use axiam_db::SurrealAuditLogRepository;
 use axiam_db::repository::CancelOutcome;
+use axiam_oauth2::ssf::SsfEvent;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -657,7 +658,7 @@ pub async fn request_account_delete<C: Connection + Clone>(
 /// **Public endpoint** (token-authenticated; listed in `PUBLIC_PATHS`).
 ///
 /// Validates the single-use cancel token; if the deletion is still pending
-/// and within the grace window, aborts it and re-enables the account (D-09).
+/// and within the grace window, aborts it and returns the account to its former status (D-09).
 /// A second call with the same token is rejected (single-use).
 #[utoipa::path(
     get,
@@ -665,7 +666,7 @@ pub async fn request_account_delete<C: Connection + Clone>(
     tag = "gdpr",
     params(("token" = String, Query, description = "Single-use cancel token")),
     responses(
-        (status = 200, description = "Deletion cancelled; the account is active again"),
+        (status = 200, description = "Deletion cancelled; the account is back in the status it had"),
         (status = 400, description = "Token invalid or expired"),
         (status = 403, description = "The token was already used, or the grace window has ended"),
         (status = 404, description = "No deletion request carries this token"),
@@ -694,13 +695,21 @@ pub async fn cancel_account_delete<C: Connection + Clone>(
     // the purge sweep claims a request before its first destructive step. A
     // cancel that loses to the sweep is told so; it is never answered
     // "cancelled" for an account that is being erased.
-    match state
+    let (outcome, reenabled) = state
         .gdpr
         .account_deletion_repo
-        .cancel_pending(deletion.tenant_id, deletion.id)
-        .await?
-    {
-        CancelOutcome::Cancelled => {}
+        .cancel_reporting_reenabled(deletion.tenant_id, deletion.id)
+        .await?;
+    match outcome {
+        // The receivers that were told `account-disabled` hear the end of it.
+        CancelOutcome::Cancelled => {
+            if let Some(user_id) = reenabled {
+                let emitter = &state.ssf.emitter;
+                emitter
+                    .emit_for_user(deletion.tenant_id, user_id, SsfEvent::AccountEnabled)
+                    .await;
+            }
+        }
         CancelOutcome::AlreadyCancelled => {
             return Err(AxiamError::AuthorizationDenied {
                 reason: "cancel token already used".into(),

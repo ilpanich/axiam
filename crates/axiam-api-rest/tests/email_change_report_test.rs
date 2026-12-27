@@ -21,18 +21,25 @@ use axiam_core::models::account_lock_report::AccountLockReportStatus;
 use axiam_core::models::mail::{MailType, OutboundMailMessage};
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::settings::system_defaults;
+use axiam_core::models::ssf::{
+    NewSsfStream, SsfDeliveryMethod, SsfEventType, SsfFuture, SsfOutbox, SsfOutboxError,
+    SsfPendingEvent, SsfStream, SsfStreamStatus, SsfSubjectFormat,
+};
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::{CreateUser, UpdateUser, UserStatus};
 use axiam_core::repository::{
     AccountLockReportRepository, AuditLogFilter, AuditLogRepository, MailPublisher,
-    OrganizationRepository, Pagination, SettingsRepository, TenantRepository, UserRepository,
+    OrganizationRepository, Pagination, SettingsRepository, SsfStreamRepository, TenantRepository,
+    UserRepository,
 };
 use axiam_db::SurrealAccountLockReportRepository;
 use axiam_db::repository::{
     SurrealAuditLogRepository, SurrealOrganizationRepository, SurrealSessionRepository,
-    SurrealSettingsRepository, SurrealTenantRepository, SurrealUserRepository,
+    SurrealSettingsRepository, SurrealSsfStreamRepository, SurrealTenantRepository,
+    SurrealUserRepository,
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
 use uuid::Uuid;
@@ -88,6 +95,59 @@ struct Fixture {
     org_id: Uuid,
     tenant_id: Uuid,
     user_id: Uuid,
+}
+
+/// The URIs of the events submitted to a receiver, in order.
+#[derive(Default)]
+struct RecordingOutbox {
+    submitted: Mutex<Vec<String>>,
+}
+
+impl SsfOutbox for RecordingOutbox {
+    fn submit<'a>(
+        &'a self,
+        _stream: &'a SsfStream,
+        event: &'a SsfPendingEvent,
+    ) -> SsfFuture<'a, Result<(), SsfOutboxError>> {
+        self.submitted.lock().unwrap().push(event.event_uri.clone());
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// A receiver that hears of every account disabled and enabled.
+async fn account_event_receiver(f: &Fixture) {
+    let mut settings = system_defaults();
+    settings.ssf_enabled = true;
+    SurrealSettingsRepository::new(f.db.clone())
+        .set_org_settings(f.org_id, settings)
+        .await
+        .unwrap();
+    let events = vec![SsfEventType::AccountDisabled, SsfEventType::AccountEnabled];
+    SurrealSsfStreamRepository::new(f.db.clone(), None)
+        .create(NewSsfStream {
+            tenant_id: f.tenant_id,
+            receiver_client_id: "receiver".into(),
+            audience: "https://rp.example.test/ssf".into(),
+            description: None,
+            delivery_method: SsfDeliveryMethod::Poll,
+            endpoint_url: None,
+            authorization_header: None,
+            events_allowed: events.clone(),
+            events_requested: events,
+            subject_format: SsfSubjectFormat::IssSub,
+            status: SsfStreamStatus::Enabled,
+            status_reason: None,
+        })
+        .await
+        .unwrap();
+}
+
+/// The person follows the link of the erasure mail that carries `token`.
+fn cancel_erasure(token: &str) -> actix_http::Request {
+    test::TestRequest::get()
+        .peer_addr(peer())
+        .uri(&format!("/api/v1/auth/account/delete/cancel?token={token}"))
+        .to_request()
 }
 
 /// One organization, one tenant, one `Active` user whose address is verified
@@ -165,8 +225,18 @@ macro_rules! test_app {
             axiam_core::models::reactor::noop_reactor_gate()
         )
     };
-    ($db:expr, $auth:expr, $recorder:expr, $gate:expr) => {{
+    ($db:expr, $auth:expr, $recorder:expr, $gate:expr) => {
+        test_app!(
+            $db,
+            $auth,
+            $recorder,
+            $gate,
+            Arc::new(RecordingOutbox::default())
+        )
+    };
+    ($db:expr, $auth:expr, $recorder:expr, $gate:expr, $outbox:expr) => {{
         let mut state = AppState::for_test($db.clone(), $auth.clone());
+        state.ssf.bind_outbox($outbox.clone() as Arc<dyn SsfOutbox>);
         state.auth_service = state.auth_service.clone().with_reactor_gate($gate);
         state.mail.mail_outbound_publisher = Arc::new($recorder.clone());
         test::init_service(
@@ -1029,7 +1099,11 @@ async fn an_unlock_returns_to_the_status_before_the_report() {
         let f = setup(true).await;
         let auth = test_auth_config();
         let recorder = RecordingPublisher::default();
-        let app = test_app!(f.db, auth, recorder);
+        let outbox = Arc::new(RecordingOutbox::default());
+        account_event_receiver(&f).await;
+        let gate = axiam_core::models::reactor::noop_reactor_gate();
+        let app = test_app!(f.db, auth, recorder, gate, outbox);
+        let announced = || std::mem::take(&mut *outbox.submitted.lock().unwrap());
         change_own_email(&app, &f).await;
         let (tenant, change, token) = notice_link(&recorder.sent);
         let users = SurrealUserRepository::new(f.db.clone());
@@ -1038,13 +1112,14 @@ async fn an_unlock_returns_to_the_status_before_the_report() {
             ..Default::default()
         };
         users.update(f.tenant_id, f.user_id, status).await.unwrap();
+        let cancel_token = Uuid::new_v4().to_string();
         if erasing {
             axiam_db::SurrealAccountDeletionRepository::new(f.db.clone())
                 .create_with_pending_flag(
                     f.tenant_id,
                     f.user_id,
                     chrono::Utc::now() + chrono::Duration::days(30),
-                    "hash".into(),
+                    hex::encode(Sha256::digest(&cancel_token)),
                 )
                 .await
                 .unwrap();
@@ -1052,6 +1127,8 @@ async fn an_unlock_returns_to_the_status_before_the_report() {
         test::call_service(&app, report_request(&tenant, &change, &token)).await;
         let locked = users.get_by_id(f.tenant_id, f.user_id).await.unwrap();
         assert_eq!(locked.status, Locked);
+
+        assert_eq!(announced(), [SsfEventType::AccountDisabled.uri()]);
 
         let admin = admin_session(&app, &f).await;
         if !recorded {
@@ -1084,16 +1161,9 @@ async fn an_unlock_returns_to_the_status_before_the_report() {
         assert_ne!(resp.status().as_u16(), 200, "{name}");
         if erasing {
             assert!(stored.deletion_pending, "{name}");
-            let deletions = axiam_db::SurrealAccountDeletionRepository::new(f.db.clone());
-            let request = deletions
-                .find_by_token_hash_global("hash")
-                .await
-                .unwrap()
-                .unwrap();
-            deletions
-                .cancel_pending(f.tenant_id, request.id)
-                .await
-                .unwrap();
+            assert!(announced().is_empty(), "{name}: not enabled yet");
+            let resp = test::call_service(&app, cancel_erasure(&cancel_token)).await;
+            assert_eq!(resp.status().as_u16(), 200, "{name}");
             let restored = users
                 .get_by_id(f.tenant_id, f.user_id)
                 .await
@@ -1102,7 +1172,95 @@ async fn an_unlock_returns_to_the_status_before_the_report() {
             let expected = if before == Inactive { Inactive } else { Active };
             assert_eq!(restored, expected, "{name}");
         }
+        // S5g2-R1: who heard that the account was disabled hears, once, that it
+        // is enabled: at the unlock, or at the cancel that opens it.
+        let open = users
+            .get_by_id(f.tenant_id, f.user_id)
+            .await
+            .unwrap()
+            .status
+            == Active;
+        let enabled = if open {
+            vec![SsfEventType::AccountEnabled.uri()]
+        } else {
+            vec![]
+        };
+        assert_eq!(announced(), enabled, "{name}");
     }
+}
+
+/// S5g2-R1: an erasure request parks the account without an `account-disabled`,
+/// so its cancel announces no `account-enabled`, a lock report resolved before
+/// the request or not. Nor does it when an administrator had activated the
+/// account in between, which was announced then.
+#[actix_rt::test]
+async fn an_ordinary_erasure_request_and_its_cancel_announce_nothing() {
+    let f = setup(true).await;
+    let auth = test_auth_config();
+    let recorder = RecordingPublisher::default();
+    let outbox = Arc::new(RecordingOutbox::default());
+    account_event_receiver(&f).await;
+    let gate = axiam_core::models::reactor::noop_reactor_gate();
+    let app = test_app!(f.db, auth, recorder, gate, outbox);
+    let announced = || std::mem::take(&mut *outbox.submitted.lock().unwrap());
+    let users = SurrealUserRepository::new(f.db.clone());
+    let erasures = axiam_db::SurrealAccountDeletionRepository::new(f.db.clone());
+    let request_erasure = async || {
+        let token = Uuid::new_v4().to_string();
+        let hash = hex::encode(Sha256::digest(&token));
+        let due = chrono::Utc::now() + chrono::Duration::days(30);
+        erasures
+            .create_with_pending_flag(f.tenant_id, f.user_id, due, hash)
+            .await
+            .unwrap();
+        token
+    };
+    let cancelled = async |token: &str| {
+        let resp = test::call_service(&app, cancel_erasure(token)).await;
+        assert_eq!(resp.status().as_u16(), 200);
+        let account = users.get_by_id(f.tenant_id, f.user_id).await.unwrap();
+        assert_eq!(account.status, UserStatus::Active);
+    };
+
+    let token = request_erasure().await;
+    cancelled(&token).await;
+    assert!(announced().is_empty(), "no report at all");
+
+    change_own_email(&app, &f).await;
+    let (tenant, change, link) = notice_link(&recorder.sent);
+    test::call_service(&app, report_request(&tenant, &change, &link)).await;
+    let admin = admin_session(&app, &f).await;
+    let report = the_report(&app, &admin).await;
+    let resp = unlock_with(
+        &app,
+        &admin,
+        report["id"].as_str().unwrap(),
+        json!({ "outcome": "restore_previous" }),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 200);
+    let pair = [
+        SsfEventType::AccountDisabled.uri(),
+        SsfEventType::AccountEnabled.uri(),
+    ];
+    assert_eq!(announced(), pair, "the report and its unlock");
+    let token = request_erasure().await;
+    cancelled(&token).await;
+    assert!(announced().is_empty(), "a report resolved before");
+
+    let token = request_erasure().await;
+    let resp = test::call_service(
+        &app,
+        admin
+            .request(test::TestRequest::put().uri(&format!("/api/v1/users/{}", f.user_id)))
+            .set_json(json!({ "status": "Active" }))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(announced(), [SsfEventType::AccountEnabled.uri()]);
+    cancelled(&token).await;
+    assert!(announced().is_empty(), "activated before the cancel");
 }
 
 /// S5g-M2: the random hash the lock and the unlock write is nobody's password.

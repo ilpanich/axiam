@@ -1416,7 +1416,8 @@ password reset included. See
   resolved as before. Schema migration v144 (additive). Resolve no lock report
   until every replica is upgraded: one of 1.7.1 still activates the account, and
   a report it files does not record the status. If the erasure of the account is
-  pending, the unlock leaves it `Inactive` until the erasure is cancelled.
+  pending, the unlock leaves it `Inactive` until the erasure is cancelled; the
+  SSF event `account-enabled` is sent then.
 
 - **S5g-M2.** The lock and the unlock of a lock report write a random password. An
   account that a provider sign-in or SCIM created without a password was treated

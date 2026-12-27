@@ -1737,13 +1737,13 @@ export const INTEGRATE_PAGES: DocPage[] = [
           ],
           [
             "`account-disabled`",
-            "A user becomes inactive through the admin API or SCIM (`active: false`), or a directory sync deactivates the account.",
+            "A user becomes inactive through the admin API or SCIM (`active: false`), a directory sync deactivates the account, or its owner reports an email change as not theirs.",
             "A **lockout** is not a disable.",
           ],
           [
             "`account-enabled`",
-            "The reverse, through the admin API or SCIM (`active: true`).",
-            "A directory sync never re-enables an account, so it never produces this event.",
+            "The reverse, through the admin API or SCIM (`active: true`), or the unlock of a reported account. If an erasure of that account is pending, the event follows when the person cancels it.",
+            "A directory sync never re-enables an account, so it never produces this event. An erasure request and its cancellation alone produce neither event.",
           ],
           [
             "`account-purged`",

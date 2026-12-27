@@ -66,7 +66,9 @@ Then, through the same code paths the rest of AXIAM uses:
 8. every session, session refresh token and OAuth2 refresh token is revoked
    (access tokens die with their sessions) and cached authorization decisions
    are dropped;
-9. the SSF `account-disabled` event is emitted to subscribed receivers.
+9. the SSF `account-disabled` event is emitted to subscribed receivers. They get
+   `account-enabled` when the account is `Active` again: at the unlock, or, if an
+   erasure was pending, when that is cancelled.
 
 When all of 6 to 8 succeed the report's `lock_incomplete` is cleared. If any of
 them fails, the report keeps `lock_incomplete: true`, the failure is logged and

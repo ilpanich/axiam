@@ -38,13 +38,20 @@ const BEARER_WORDS: &[&str] = &[
 
 /// Path parameters that contain a bearer word but are not bearer values. Each
 /// entry is a full `path` (as in the spec) plus the parameter name, with the
-/// reason. Empty today: every parameter in the committed spec was checked
-/// (`ca_id`, `client_id`, `credential_id`, `group_id`, `id`, `method_id`,
-/// `org_id`, `permission_id`, `request_id`, `resource_id`, `role_id`, `sa_id`,
-/// `scope_id`, `segment_id`, `service_account_id`, `sp_id`, `stream_id`,
-/// `tenant_id`, `user_id`, and `token` for the export route); none has a
-/// bearer word as a component other than `token`.
-const NOT_BEARER: &[(&str, &str)] = &[];
+/// reason. The parameters in the committed spec were checked (`ca_id`,
+/// `client_id`, `credential_id`, `group_id`, `id`, `link_id`, `method_id`,
+/// `org_id`, `permission_id`, `report_id`, `request_id`, `resource_id`,
+/// `role_id`, `sa_id`, `scope_id`, `segment_id`, `service_account_id`,
+/// `sp_id`, `stream_id`, `tenant_id`, `token`, `token_id` and `user_id`); only
+/// `token` and `token_id` have a bearer word as a component.
+const NOT_BEARER: &[(&str, &str)] = &[
+    // The row id (UUID) of an initial access token, not the handle that
+    // registers a client, which is matched by its hash only (H-063).
+    (
+        "/api/v1/oauth2-clients/registration-tokens/{token_id}",
+        "token_id",
+    ),
+];
 
 fn is_bearer_parameter(path: &str, name: &str) -> bool {
     !NOT_BEARER.contains(&(path, name))

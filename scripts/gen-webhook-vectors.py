@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
-"""AXIAM webhook signature vectors (contract 1.75, CONTRACT 13.1). Standard library only."""
-import hashlib, hmac, json
+"""AXIAM webhook signature vectors (contract 1.75, CONTRACT 13.1). Standard library only.
+
+Prints the content of sdks/webhook-signature-vectors.json. With --check, compares
+it with that file and exits 1 when they differ.
+"""
+import hashlib, hmac, json, pathlib, sys
+
+COMMITTED = pathlib.Path(__file__).resolve().parent.parent / "sdks" / "webhook-signature-vectors.json"
 
 NEW, OLD = "whsec_test_0123456789abcdef", "whsec_old_fedcba9876543210"
 T = 1785700000
@@ -78,4 +84,13 @@ for c in cases:
     got = verify(c)
     assert (got is not None) == (c["expect"] == "accept") and got == c["signed_by"], (c["name"], got)
 assert v2_input(T, D, "a", b"b\nc") == v2_input(T, D, "a\nb", b"c")  # why control characters are refused
-print(json.dumps({"contract": "1.75", "tolerance_secs": 300, "cases": cases}, indent=2, ensure_ascii=True))
+vectors = json.dumps({"contract": "1.75", "tolerance_secs": 300, "cases": cases}, indent=2, ensure_ascii=True)
+if sys.argv[1:] == ["--check"]:
+    if COMMITTED.read_text() != vectors + "\n":
+        sys.exit(f"{COMMITTED.name} is not what this script prints: run it into sdks/{COMMITTED.name}, "
+                 "or put back what was changed there")
+    print(f"{COMMITTED.name}: {len(cases)} cases, in sync")
+elif sys.argv[1:]:
+    sys.exit("usage: gen-webhook-vectors.py [--check]")
+else:
+    print(vectors)

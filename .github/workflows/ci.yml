@@ -99,6 +99,12 @@ jobs:
       - name: §27 management registry is in sync with openapi.json
         run: python3 scripts/gen-management-registry.py --check
 
+      # CONTRACT 13.1 -- every SDK tests its webhook verifier against these
+      # vectors. The script computes them independently of the server, so an
+      # edit of the file alone, or of the script alone, must not pass.
+      - name: Webhook signature vectors are what their generator computes
+        run: python3 scripts/gen-webhook-vectors.py --check
+
       # W5 -- the sign-in page's language list is written down twice: the
       # server's allow-list decides what `ui_locales` can ever select, and the
       # SPA's catalogue decides what can actually be rendered. Drift is silent

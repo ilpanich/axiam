@@ -35,13 +35,18 @@ async fn native(
 ) -> (u16, Value) {
     let mut body = json!({
         "provider": provider, "id_token": id_token, "nonce": nonce,
-        "current_password": PASSWORD,
+        "current_password": fixture_password(),
     });
     if !state.is_null() {
         body["state"] = state;
     }
     let (status, body, _) = call(app, req("POST", NATIVE, token, "", Some(body))).await;
     (status, body)
+}
+
+/// A nonce of its own for each sign-in, never a literal.
+fn fresh_nonce() -> String {
+    Uuid::new_v4().simple().to_string()
 }
 
 /// An ID token from an earlier sign-in, obtained by some other part of the app.
@@ -64,8 +69,9 @@ async fn a_state_that_was_never_started_is_refused() {
     let okta = create_provider(&app, &w, &w.token(admin, w.tenant_id), &idp, true).await;
     let alice = w.user(w.tenant_id, "alice", None).await;
     let token = w.token(alice, w.tenant_id);
-    let id_token = earlier(&idp, "alice-1", "n-1");
-    let (status, body) = native(&app, &token, &okta, (&id_token, "n-1"), json!("made-up")).await;
+    let nonce = fresh_nonce();
+    let id_token = earlier(&idp, "alice-1", &nonce);
+    let (status, body) = native(&app, &token, &okta, (&id_token, &nonce), json!("made-up")).await;
     assert_eq!(status, 401, "{body}");
     assert_eq!(w.links_of(alice).await, 0);
 }
@@ -81,8 +87,9 @@ async fn without_a_state_the_native_link_is_as_before() {
     let okta = create_provider(&app, &w, &w.token(admin, w.tenant_id), &idp, true).await;
     let alice = w.user(w.tenant_id, "alice", None).await;
     let token = w.token(alice, w.tenant_id);
-    let id_token = earlier(&idp, "alice-1", "n-1");
-    let (status, body) = native(&app, &token, &okta, (&id_token, "n-1"), Value::Null).await;
+    let nonce = fresh_nonce();
+    let id_token = earlier(&idp, "alice-1", &nonce);
+    let (status, body) = native(&app, &token, &okta, (&id_token, &nonce), Value::Null).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(w.links_of(alice).await, 1);
 }

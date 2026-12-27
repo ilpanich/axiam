@@ -1194,6 +1194,11 @@ async fn rows_of(f: &Fixture, table: &str) -> Vec<Value> {
     r.take(0).unwrap()
 }
 
+/// A nonce of its own for each sign-in, never a literal.
+fn fresh_nonce() -> String {
+    Uuid::new_v4().simple().to_string()
+}
+
 /// PC-1: both events are asked about the account a first native sign-in would
 /// create, before anything is written. Every refusal is the generic one, with
 /// its audit row, and leaves no account or link.
@@ -1207,11 +1212,12 @@ async fn pc1_a_refused_first_native_sign_in_leaves_no_account_behind() {
             let (gate, seen) = refusing(&[event]);
             let app = test_app!(@gate f, gate);
             let app_client = native_client(&f, "ios-app").await;
-            let token = id_token(&f, "nonce-pc1", "ada", json!({}));
+            let nonce = fresh_nonce();
+            let token = id_token(&f, &nonce, "ada", json!({}));
             let (status, body) = token_endpoint!(
                 app,
                 f,
-                grant_body(&app_client, SLUG, &token, "nonce-pc1", "openid")
+                grant_body(&app_client, SLUG, &token, &nonce, "openid")
             );
             assert_eq!(rows_of(&f, "user").await.len(), users_before, "{event}");
             assert!(rows_of(&f, "federation_link").await.is_empty(), "{event}");
@@ -1238,7 +1244,8 @@ async fn pc1_a_mutation_shapes_the_account_a_first_native_sign_in_creates() {
     );
     let app = test_app!(@gate f, gate);
     let app_client = native_client(&f, "ios-app").await;
-    for (nonce, asked) in [("nonce-1", 1), ("nonce-2", 1)] {
+    for asked in [1, 1] {
+        let nonce = &fresh_nonce();
         let token = id_token(&f, nonce, "ada", json!({}));
         let (status, body) = token_endpoint!(
             app,
@@ -1279,7 +1286,7 @@ async fn an_account_disabled_during_the_sign_in_gets_no_session() {
         .check()
         .unwrap();
 
-        let nonce = "nonce-in-flight";
+        let nonce = &fresh_nonce();
         let token = id_token(&f, nonce, "ada", json!({}));
         let (http, body) = token_endpoint!(
             app,
@@ -1307,7 +1314,8 @@ async fn a_native_sign_in_clears_the_failures_of_an_account_with_a_password() {
     let app = test_app!(f);
     let app_client = native_client(&f, "ios-app").await;
     let users = axiam_db::SurrealUserRepository::new(f.db.clone());
-    let sign_in = async |nonce: &str| {
+    let sign_in = async || {
+        let nonce = &fresh_nonce();
         let token = id_token(&f, nonce, "ada", json!({}));
         let (status, body): (u16, Value) = token_endpoint!(
             app,
@@ -1316,7 +1324,7 @@ async fn a_native_sign_in_clears_the_failures_of_an_account_with_a_password() {
         );
         (status, body)
     };
-    let (status, body) = sign_in("nonce-1").await;
+    let (status, body) = sign_in().await;
     assert_eq!(status, 200, "{body}");
     let user_id = users
         .list(f.tenant_id, Pagination::default())
@@ -1334,7 +1342,7 @@ async fn a_native_sign_in_clears_the_failures_of_an_account_with_a_password() {
         .await
         .unwrap();
 
-    let (status, body) = sign_in("nonce-2").await;
+    let (status, body) = sign_in().await;
     assert_eq!(status, 200, "{body}");
     let row = users.get_by_id(f.tenant_id, user_id).await.unwrap();
     assert_eq!(row.failed_login_attempts, 0);
@@ -1353,7 +1361,7 @@ async fn a_native_sign_in_clears_the_failures_of_an_account_with_a_password() {
     .check()
     .unwrap();
     let sessions = session_rows(&f).await;
-    let (status, body) = sign_in("nonce-3").await;
+    let (status, body) = sign_in().await;
     assert_generic_invalid_grant(status, &body, "locked out meanwhile");
     assert_eq!(session_rows(&f).await, sessions);
     let row = users.get_by_id(f.tenant_id, user_id).await.unwrap();

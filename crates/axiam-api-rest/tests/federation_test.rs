@@ -3793,8 +3793,7 @@ async fn h155_a_change_of_what_the_stored_secret_is_needs_a_new_one() {
         .unwrap();
     assert!(
         row.mints_client_secret(),
-        "the kept secret {:?} is now sent verbatim ({status})",
-        stored_secret(&db, tenant_id, id).await
+        "the kept secret is not sent verbatim"
     );
     assert_eq!(status, 400, "{body}");
     assert!(body.to_string().contains("client_secret"), "{body}");
@@ -3877,8 +3876,7 @@ async fn h155_the_endpoint_does_not_move_when_the_new_secret_is_not_stored() {
         assert_eq!(
             row.metadata_url.as_deref(),
             Some("https://accounts.google.com/.well-known/openid-configuration"),
-            "{case}: the endpoint moved and the stored secret is still {:?}",
-            stored_secret(&db, tenant_id, &id).await
+            "{case}: the endpoint has not moved"
         );
         assert_eq!(stored_secret(&db, tenant_id, &id).await, "google-secret");
     }

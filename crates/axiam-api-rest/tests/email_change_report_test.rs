@@ -1296,7 +1296,10 @@ async fn a_lock_and_an_unlock_give_an_account_no_password_of_its_own() {
         .check()
         .unwrap();
         if own_password {
-            let hash = auth.peppers().hash("OwnStr0ngPassword55").unwrap(); // gitleaks:allow
+            let hash = auth
+                .peppers()
+                .hash(&axiam_test_support::other_password())
+                .unwrap();
             let update = UpdateUser {
                 password_hash: Some(hash),
                 ..Default::default()
@@ -1330,7 +1333,7 @@ async fn a_lock_and_an_unlock_give_an_account_no_password_of_its_own() {
 
         // More than the policy's five.
         for _ in 0..6 {
-            let resp = login(&app, &f, "a-strangers-guess").await;
+            let resp = login(&app, &f, &axiam_test_support::other_password()).await;
             assert_eq!(resp.status().as_u16(), 401);
         }
         let guessed = users.get_by_id(f.tenant_id, f.user_id).await.unwrap();
@@ -1340,6 +1343,7 @@ async fn a_lock_and_an_unlock_give_an_account_no_password_of_its_own() {
         let Some(token) = mails.first() else {
             continue;
         };
+        let recovered = axiam_test_support::other_password();
         let resp = test::call_service(
             &app,
             test::TestRequest::post()
@@ -1348,13 +1352,13 @@ async fn a_lock_and_an_unlock_give_an_account_no_password_of_its_own() {
                 .set_json(json!({
                     "tenant_id": f.tenant_id,
                     "token": token,
-                    "new_password": "NewStr0ngPassword66", // gitleaks:allow
+                    "new_password": recovered,
                 }))
                 .to_request(),
         )
         .await;
         assert_eq!(resp.status().as_u16(), 200);
-        let resp = login(&app, &f, "NewStr0ngPassword66").await; // gitleaks:allow
+        let resp = login(&app, &f, &recovered).await;
         assert_eq!(resp.status().as_u16(), 200);
     }
 }

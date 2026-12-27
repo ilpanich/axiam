@@ -356,7 +356,7 @@ async fn update_user_refuses_the_two_terminal_statuses() {
             tenant_id,
             username: "bob".into(),
             email: "bob@example.com".into(),
-            password: "password12345".into(),
+            password: axiam_test_support::test_password(),
             metadata: None,
         })
         .await

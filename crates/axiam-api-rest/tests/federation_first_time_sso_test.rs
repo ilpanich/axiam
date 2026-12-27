@@ -1722,7 +1722,7 @@ async fn pc1_a_refused_first_sign_in_leaves_no_account_behind() {
                 (0, 0),
                 "{door}, {case}: accounts and links left behind"
             );
-            assert_eq!(out.status, 401, "{door}, {case}: {}", out.body);
+            assert_eq!(out.status, 401, "{door}, {case}");
             assert!(
                 !out.body.to_string().contains("SB-18"),
                 "{door}, {case}: the reactor's own text reached the caller"
@@ -1739,7 +1739,7 @@ async fn pc1_a_refused_first_sign_in_leaves_no_account_behind() {
 async fn a_veto_on_the_token_of_a_first_sign_in_leaves_no_session() {
     for door in ["oidc", "oauth2"] {
         let out = first_sign_in(door, event_gate::denying(&["token.pre_issue"])).await;
-        assert_eq!(out.status, 401, "{door}: {}", out.body);
+        assert_eq!(out.status, 401, "{door}");
         assert!(!out.sets_session, "{door}");
         assert_eq!((out.users, out.federation_links), (1, 1), "{door}");
         assert_eq!(out.sessions, 0, "{door}");
@@ -1767,7 +1767,7 @@ async fn pc1_a_mutation_shapes_the_account_a_first_sign_in_creates() {
             ),
         )
         .await;
-        assert!([200, 303].contains(&out.status), "{door}: {}", out.body);
+        assert!([200, 303].contains(&out.status), "{door}");
         assert_eq!((out.users, out.federation_links), (1, 1), "{door}");
         let account = &out.accounts[0];
         assert_eq!(account.username, "n.ewcomer", "{door}");
@@ -1819,12 +1819,15 @@ async fn pc1_a_mutation_onto_a_held_address_is_a_conflict() {
         // Not the address the provider vouched for: nothing to offer.
         if door == "apple form_post" {
             // LINK-AT-SIGN-IN: the browser goes back to its page.
-            assert_eq!(out.status, 303, "{door}: {}", out.body);
+            assert_eq!(out.status, 303, "{door}");
             let location = out.location.unwrap();
-            assert!(location.contains("error=account_exists"), "{location}");
-            assert!(!location.contains("axiam_link_offer"), "{location}");
+            assert!(
+                location.contains("error=account_exists"),
+                "{door}: the refusal names the reason"
+            );
+            assert!(!location.contains("axiam_link_offer"), "{door}: no offer");
         } else {
-            assert_eq!(out.status, 409, "{door}: {}", out.body);
+            assert_eq!(out.status, 409, "{door}");
             assert!(out.body.get("link_offer").is_none(), "{door}");
         }
         assert_eq!((out.users, out.federation_links), (0, 0), "{door}");
@@ -1844,7 +1847,7 @@ async fn pc1_the_reactors_see_the_username_the_account_gets() {
         Some(("newcomer@example.com", "someone-else@example.com")),
     )
     .await;
-    assert_eq!(out.status, 200, "{}", out.body);
+    assert_eq!(out.status, 200);
     let newcomer = out
         .accounts
         .iter()
@@ -1863,7 +1866,7 @@ async fn pc1_the_reactors_see_the_username_the_account_gets() {
     }
 
     let out = run_oidc_callback_as(false, IdTokenSigner::Idp, "admin@example.com").await;
-    assert_eq!(out.status, 409, "{}", out.body);
+    assert_eq!(out.status, 409);
     assert!(event_gate::events(&out.seen).is_empty());
 }
 
@@ -1940,7 +1943,7 @@ async fn the_callback_urls_are_built_by_the_server_from_issuer_and_spa_origins()
 async fn a_locked_out_account_is_refused_through(door: &str) {
     let locked_out = ReturningUser::locked_for(3600);
     let out = sign_in_through(door, event_gate::allowing(), Some(&locked_out)).await;
-    assert_eq!(out.status, 401, "{door}: {}", out.body);
+    assert_eq!(out.status, 401, "{door}");
     assert!(!out.sets_session, "{door}");
     assert_eq!(out.post_auth_calls, 0, "{door}: the reactors");
     assert_eq!((out.users, out.federation_links), (1, 1), "{door}");
@@ -1956,7 +1959,7 @@ async fn a_locked_out_account_is_refused_through(door: &str) {
 
     let served = ReturningUser::locked_for(-60);
     let out = sign_in_through(door, event_gate::allowing(), Some(&served)).await;
-    assert!([200, 303].contains(&out.status), "{door}: {}", out.body);
+    assert!([200, 303].contains(&out.status), "{door}");
 }
 
 #[actix_rt::test]

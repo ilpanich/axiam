@@ -59,7 +59,17 @@ pub type TestDb = surrealdb::engine::local::Db;
 
 pub const TEST_PEER: &str = "127.0.0.1:12345";
 pub const CSRF_TOKEN: &str = "test-csrf-token";
-pub const PASSWORD: &str = "password12345"; // gitleaks:allow
+/// The password the fixture accounts are created with.
+pub fn fixture_password() -> &'static str {
+    static VALUE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VALUE.get_or_init(axiam_test_support::test_password)
+}
+
+/// The password an account without one sets by reset mail.
+pub fn first_password() -> &'static str {
+    static VALUE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VALUE.get_or_init(axiam_test_support::other_password)
+}
 /// Test-only AES-256-GCM key — not a secret. gitleaks:allow
 pub const TEST_FED_ENC_KEY: [u8; 32] = [0x2a; 32];
 pub const KID: &str = "mock-idp-kid";
@@ -301,7 +311,7 @@ impl World {
                 tenant_id,
                 username: name.into(),
                 email: format!("{name}@example.com"),
-                password: PASSWORD.into(),
+                password: fixture_password().into(),
                 metadata,
             })
             .await
@@ -565,7 +575,7 @@ where
     let mut body = json!({
         "federation_config_id": config_id,
         "redirect_uri": SPA_CALLBACK,
-        "current_password": PASSWORD,
+        "current_password": fixture_password(),
     });
     for (k, v) in extra.as_object().unwrap() {
         body[k] = v.clone();
@@ -618,11 +628,14 @@ where
 }
 
 /// The password the stub directory accepts for the directory account.
-pub const DIRECTORY_PASSWORD: &str = "directory-secret-42"; // gitleaks:allow
+pub fn directory_password() -> &'static str {
+    static VALUE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VALUE.get_or_init(axiam_test_support::other_password)
+}
 /// The directory entry the directory account is bound to.
 pub const ENTRY: &str = "6f9619ff-8b86-d011-b42d-00c04fc964ff";
 
-/// A directory that accepts exactly [`DIRECTORY_PASSWORD`], as [`ENTRY`].
+/// A directory that accepts exactly [`directory_password()`], as [`ENTRY`].
 pub struct OnePasswordDirectory;
 
 impl DirectoryAuthenticator for OnePasswordDirectory {
@@ -639,7 +652,7 @@ impl DirectoryAuthenticator for OnePasswordDirectory {
         >,
     > {
         Box::pin(async move {
-            if password != DIRECTORY_PASSWORD {
+            if password != directory_password() {
                 return Err(DirectoryAuthError::InvalidCredentials);
             }
             Ok(DirectoryIdentity {
@@ -671,7 +684,7 @@ macro_rules! directory_app {
 
 impl World {
     /// A directory account without any second factor: its local hash is the
-    /// one it had before it was bound (`PASSWORD`), which must not count.
+    /// one it had before it was bound (`fixture_password()`), which must not count.
     pub async fn directory_user(&self, name: &str) -> Uuid {
         let id = self.user(self.tenant_id, name, None).await;
         SurrealUserRepository::new(self.db.clone())

@@ -22,9 +22,6 @@
 mod link_world;
 use link_world::*;
 
-/// The password an account without one sets by reset mail.
-const FIRST_PASSWORD: &str = "FirstStr0ngPassword77"; // gitleaks:allow
-
 // ---------------------------------------------------------------------------
 // The gap: the authenticated pair ignored the caller
 // ---------------------------------------------------------------------------
@@ -53,7 +50,7 @@ async fn the_authenticated_oidc_pair_links_to_the_caller_not_a_new_user() {
                 "redirect_uri": SPA_CALLBACK,
                 "state": "legacy-client-state-0001",
                 "nonce": "ignored",
-                "current_password": PASSWORD,
+                "current_password": fixture_password(),
             })),
         ),
     )
@@ -395,7 +392,7 @@ async fn unlinking_the_last_way_in_is_refused_and_otherwise_allowed() {
         .await
         .unwrap();
     let uri = format!("/api/v1/users/me/federation-links/{}", only.id);
-    let with_password = Some(json!({ "current_password": PASSWORD }));
+    let with_password = Some(json!({ "current_password": fixture_password() }));
     let (status, body, _) =
         call(&app, req("DELETE", &uri, &token, "", with_password.clone())).await;
     assert_eq!(status, 409, "the only way in: {body}");
@@ -422,9 +419,9 @@ async fn unlinking_the_last_way_in_is_refused_and_otherwise_allowed() {
 
     // Once the account has set a password, it passes the step-up with it.
     w.verify_email(jit).await;
-    w.reset_password(&app, "jit@example.com", FIRST_PASSWORD)
+    w.reset_password(&app, "jit@example.com", first_password())
         .await;
-    let with_password = Some(json!({ "current_password": FIRST_PASSWORD }));
+    let with_password = Some(json!({ "current_password": first_password() }));
     let (status, body, _) = call(&app, req("DELETE", &uri, &token, "", with_password)).await;
     assert_eq!(status, 204, "another link remains: {body}");
     assert_eq!(w.links_of(jit).await, 1);
@@ -466,7 +463,7 @@ async fn a_password_account_may_remove_its_only_link() {
             &uri,
             &token,
             "",
-            Some(json!({ "current_password": PASSWORD })),
+            Some(json!({ "current_password": fixture_password() })),
         ),
     )
     .await;
@@ -741,7 +738,7 @@ async fn a_native_id_token_links_once_and_is_then_spent() {
         &config_id,
         &id_token,
         "raw-nonce-1",
-        Some(PASSWORD),
+        Some(fixture_password()),
     )
     .await;
     assert_eq!(status, 200, "{body}");
@@ -755,7 +752,7 @@ async fn a_native_id_token_links_once_and_is_then_spent() {
         &config_id,
         &id_token,
         "raw-nonce-1",
-        Some(PASSWORD),
+        Some(fixture_password()),
     )
     .await;
     assert_eq!(status, 400, "a replayed ID token is refused");
@@ -781,8 +778,15 @@ async fn a_native_id_token_with_the_wrong_audience_expired_or_unlisted_is_refuse
     ] {
         let nonce = format!("nonce-{case}");
         let id_token = idp.native_token("native-sub", &nonce, overrides);
-        let (status, body) =
-            native(&app, &token, &config_id, &id_token, &nonce, Some(PASSWORD)).await;
+        let (status, body) = native(
+            &app,
+            &token,
+            &config_id,
+            &id_token,
+            &nonce,
+            Some(fixture_password()),
+        )
+        .await;
         assert_eq!(status, 400, "{case}: {body}");
     }
     // A wrong nonce, too.
@@ -793,7 +797,7 @@ async fn a_native_id_token_with_the_wrong_audience_expired_or_unlisted_is_refuse
         &config_id,
         &id_token,
         "another-nonce",
-        Some(PASSWORD),
+        Some(fixture_password()),
     )
     .await;
     assert_eq!(status, 400, "wrong nonce");
@@ -810,7 +814,15 @@ async fn a_provider_without_native_trust_accepts_no_native_link() {
     let app = app!(w);
     let config_id = create_provider(&app, &w, &token, &idp, false).await;
     let id_token = idp.native_token("native-sub", "n1", json!({ "aud": WEB_CLIENT_ID }));
-    let (status, _) = native(&app, &token, &config_id, &id_token, "n1", Some(PASSWORD)).await;
+    let (status, _) = native(
+        &app,
+        &token,
+        &config_id,
+        &id_token,
+        "n1",
+        Some(fixture_password()),
+    )
+    .await;
     assert_eq!(status, 400);
     assert_eq!(w.links_of(caller).await, 0);
 }
@@ -860,7 +872,7 @@ async fn a_token_minted_for_an_oauth2_client_cannot_use_the_legacy_pair() {
                 "redirect_uri": SPA_CALLBACK,
                 "state": "s",
                 "nonce": "n",
-                "current_password": PASSWORD,
+                "current_password": fixture_password(),
             })),
         ),
     )
@@ -912,7 +924,7 @@ async fn a_directory_account_links_only_after_a_directory_bind() {
         &app,
         &token,
         &config_id,
-        json!({ "current_password": PASSWORD }),
+        json!({ "current_password": fixture_password() }),
     )
     .await;
     assert_eq!(
@@ -931,7 +943,7 @@ async fn a_directory_account_links_only_after_a_directory_bind() {
         &app,
         &token,
         &config_id,
-        json!({ "current_password": DIRECTORY_PASSWORD }),
+        json!({ "current_password": directory_password() }),
     )
     .await;
     assert_eq!(right, 200, "the directory's password: {body}");
@@ -960,7 +972,7 @@ async fn a_directory_account_links_only_after_a_directory_bind() {
     };
     let (status, body, _) = call(&app, legacy("nope")).await;
     assert_eq!(status, 401, "legacy, wrong directory password: {body}");
-    let (status, body, _) = call(&app, legacy(DIRECTORY_PASSWORD)).await;
+    let (status, body, _) = call(&app, legacy(directory_password())).await;
     assert_eq!(status, 200, "legacy, the directory's password: {body}");
 }
 
@@ -1128,7 +1140,7 @@ async fn unlinking_needs_the_step_up_and_mails_the_owner() {
             &uri,
             &token,
             "",
-            Some(json!({ "current_password": PASSWORD })),
+            Some(json!({ "current_password": fixture_password() })),
         ),
     )
     .await;
@@ -1220,7 +1232,7 @@ async fn a_marker_in_ones_own_metadata_counts_for_nothing() {
             &format!("/api/v1/users/me/federation-links/{}", link.id),
             &token,
             "",
-            Some(json!({ "current_password": PASSWORD })),
+            Some(json!({ "current_password": fixture_password() })),
         ),
     )
     .await;
@@ -1291,7 +1303,7 @@ async fn the_legacy_authorize_refuses_a_foreign_redirect_and_makes_its_own_state
                 "redirect_uri": redirect,
                 "state": "caller-chosen-state",
                 "nonce": "n",
-                "current_password": PASSWORD,
+                "current_password": fixture_password(),
             })),
         )
     };
@@ -1566,7 +1578,7 @@ mod saml_link {
             Some(json!({
                 "config_id": config_id,
                 "acs_url": FIXTURE_ACS_URL,
-                "current_password": PASSWORD,
+                "current_password": fixture_password(),
             })),
         )
     }
@@ -1711,7 +1723,7 @@ mod saml_link {
                 Some(json!({
                     "config_id": config_id,
                     "acs_url": FIXTURE_ACS_URL,
-                    "current_password": PASSWORD,
+                    "current_password": fixture_password(),
                 })),
             ),
         )
@@ -1756,7 +1768,7 @@ mod saml_link {
         assert_eq!(status, 400, "no step-up: {body}");
         let (status, body, _) = call(&app, authn(Some("nope"))).await;
         assert_eq!(status, 401, "wrong password: {body}");
-        let (status, body, _) = call(&app, authn(Some(PASSWORD))).await;
+        let (status, body, _) = call(&app, authn(Some(fixture_password()))).await;
         assert_eq!(status, 200, "{body}");
         let rows = w
             .count(

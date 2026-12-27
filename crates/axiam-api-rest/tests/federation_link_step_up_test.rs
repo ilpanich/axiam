@@ -35,8 +35,6 @@ impl<T> TestApp for T where
 }
 
 const LINKS: &str = "/api/v1/users/me/federation-links";
-const FIRST_PASSWORD: &str = "FirstStr0ngPassword77"; // gitleaks:allow
-
 /// An access token of one session: the same `session` gives tokens of the same
 /// session.
 fn session_token(w: &World, user_id: Uuid, session: Uuid) -> String {
@@ -290,9 +288,9 @@ async fn each_operation_takes_exactly_the_proof_of_the_account() {
         let session = Uuid::new_v4();
         let token = session_token(&w, user, session);
         let password = if kind == Kind::Directory {
-            DIRECTORY_PASSWORD
+            directory_password()
         } else {
-            PASSWORD
+            fixture_password()
         };
 
         for op in [
@@ -971,12 +969,12 @@ async fn a_token_from_before_the_first_password_is_refused() {
         .await
         .unwrap();
     w.verify_email(user).await;
-    w.reset_password(&app, "new@example.com", FIRST_PASSWORD)
+    w.reset_password(&app, "new@example.com", first_password())
         .await;
     let token = session_token(&w, user, session);
     let (status, body) = unlink(&app, &token, link, json!({ "step_up_token": "old-token" })).await;
     assert_eq!(status, 400, "{body}");
-    let password = json!({ "current_password": FIRST_PASSWORD });
+    let password = json!({ "current_password": first_password() });
     let (status, body) = unlink(&app, &token, link, password).await;
     assert_eq!(status, 204, "{body}");
 }

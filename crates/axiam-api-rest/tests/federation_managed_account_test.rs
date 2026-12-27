@@ -30,8 +30,6 @@ impl<T> TestApp for T where
 
 const LINKS: &str = "/api/v1/users/me/federation-links";
 const CONFIGS: &str = "/api/v1/federation-configs";
-const NEW_PASSWORD: &str = "FirstStr0ngPassword77"; // gitleaks:allow
-
 /// Send `change` to the provider's configuration as an administrator.
 async fn change_provider(app: &impl TestApp, admin: &str, config: &str, change: Value) -> Value {
     let uri = format!("{CONFIGS}/{config}");
@@ -260,7 +258,7 @@ async fn a_managed_person_changes_none_of_the_links() {
             .await
             .unwrap();
         let proof = if own_password {
-            json!({ "current_password": PASSWORD })
+            json!({ "current_password": fixture_password() })
         } else {
             json!({ "step_up_token": name })
         };
@@ -405,7 +403,7 @@ async fn linking_the_managing_provider_is_possible_and_makes_the_account_managed
     assert_eq!(status, 200, "{body}");
     assert_eq!(my_links(&app, &token).await["managed"], true);
     let uri = format!("{LINKS}/{private}");
-    let password = json!({ "current_password": PASSWORD });
+    let password = json!({ "current_password": fixture_password() });
     let (status, body, _) = call(&app, req("DELETE", &uri, &token, "", Some(password))).await;
     assert_managed(status, &body, "unlink");
     assert_eq!(w.links_of(alice).await, 2);
@@ -419,7 +417,7 @@ async fn a_disabled_or_inherited_provider_still_manages() {
     let alice = w.user(w.tenant_id, "alice", None).await;
     let work = w.add_link(alice, &corp, "alice-work").await;
     let token = w.token(alice, w.tenant_id);
-    let password = json!({ "current_password": PASSWORD });
+    let password = json!({ "current_password": fixture_password() });
     let uri = format!("{LINKS}/{work}");
 
     let off = json!({ "manages_accounts": true, "enabled": false });
@@ -465,7 +463,7 @@ async fn an_administrator_still_lists_and_removes_the_links() {
     let token = w.token(alice, w.tenant_id);
     assert_eq!(my_links(&app, &token).await["managed"], false);
     let uri = format!("{LINKS}/{private}");
-    let password = json!({ "current_password": PASSWORD });
+    let password = json!({ "current_password": fixture_password() });
     let (status, body, _) = call(&app, req("DELETE", &uri, &token, "", Some(password))).await;
     assert_eq!(status, 204, "{body}");
 }
@@ -506,7 +504,7 @@ async fn no_first_password_by_reset_mail_beside_a_managing_provider() {
     let body = json!({
         "tenant_id": w.tenant_id,
         "token": before[0].template_context["token"],
-        "new_password": NEW_PASSWORD,
+        "new_password": first_password(),
     });
     let r = req("POST", "/api/v1/auth/reset/confirm", "", "", Some(body));
     let (status, body, _) = call(&app, r).await;

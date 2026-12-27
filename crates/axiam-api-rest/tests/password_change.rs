@@ -521,7 +521,7 @@ async fn the_per_address_limiter_still_applies() {
         match guess!(&app, session, 1, "WrongCurrentPw123") {
             401 => checked += 1,
             429 => limited += 1,
-            other => panic!("unexpected answer {other}"),
+            _ => panic!("unexpected answer to a wrong current password"),
         }
     }
     assert!(limited > 0, "one address is limited");

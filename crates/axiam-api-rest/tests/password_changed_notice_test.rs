@@ -13,7 +13,6 @@ use link_world::*;
 
 use axiam_core::models::user::User;
 
-const NEW_PASSWORD: &str = "NewStr0ngPassword123X"; // gitleaks:allow
 const OWNER: &str = "by the account's owner, while signed in";
 const MAILED_LINK: &str = "through a link sent by email, such as a password reset link";
 
@@ -51,7 +50,7 @@ fn change(w: &World, user_id: Uuid, current: &str) -> actix_http::Request {
         "/api/v1/auth/password/change",
         &w.token(user_id, w.tenant_id),
         "",
-        Some(json!({ "current_password": current, "new_password": NEW_PASSWORD })),
+        Some(json!({ "current_password": current, "new_password": first_password() })),
     )
 }
 
@@ -66,7 +65,7 @@ async fn a_change_by_the_owner_is_mailed_once() {
     let user_id = w.user(w.tenant_id, "alice", None).await;
     w.verify_email(user_id).await;
 
-    let (status, body, _) = call(&app, change(&w, user_id, PASSWORD)).await;
+    let (status, body, _) = call(&app, change(&w, user_id, fixture_password())).await;
     assert_eq!(status, 204, "{body}");
 
     let sent = notices(&w);
@@ -100,7 +99,7 @@ async fn a_reset_is_mailed_once_and_a_refused_one_not_at_all() {
             "",
             "",
             Some(json!({
-                "tenant_id": w.tenant_id, "token": token, "new_password": "Oth3rStrongPassword9",
+                "tenant_id": w.tenant_id, "token": token, "new_password": axiam_test_support::other_password(),
             })),
         )
     };
@@ -108,7 +107,7 @@ async fn a_reset_is_mailed_once_and_a_refused_one_not_at_all() {
     assert_ne!(status, 200);
     assert!(notices(&w).is_empty(), "an invalid link changes nothing");
 
-    w.reset_password(&app, "alice@example.com", NEW_PASSWORD)
+    w.reset_password(&app, "alice@example.com", first_password())
         .await;
     let sent = notices(&w);
     assert_eq!(sent.len(), 1);
@@ -146,7 +145,7 @@ async fn a_first_password_names_the_linked_providers() {
     w.add_link(user_id, &hub, "octo-2").await;
     w.add_link(user_id, &lab, "octo-3").await;
 
-    w.reset_password(&app, "octo@example.com", NEW_PASSWORD)
+    w.reset_password(&app, "octo@example.com", first_password())
         .await;
     let sent = notices(&w);
     assert_eq!(sent.len(), 1);
@@ -182,7 +181,7 @@ async fn a_provider_of_the_organization_is_named() {
     w.verify_email(user_id).await;
     w.add_link(user_id, &hub, "alice-1").await;
 
-    let (status, body, _) = call(&app, change(&w, user_id, PASSWORD)).await;
+    let (status, body, _) = call(&app, change(&w, user_id, fixture_password())).await;
     assert_eq!(status, 204, "{body}");
     assert_eq!(notices(&w)[0].template_context["linked_providers"], "Hub");
 }
@@ -194,7 +193,7 @@ async fn nothing_is_mailed_for_a_refused_change_or_an_address_nobody_verified() 
 
     // Created, never verified.
     let user_id = w.user(w.tenant_id, "alice", None).await;
-    let (status, ..) = call(&app, change(&w, user_id, PASSWORD)).await;
+    let (status, ..) = call(&app, change(&w, user_id, fixture_password())).await;
     assert_eq!(status, 204);
 
     // The address a provider sign-in makes up.
@@ -206,7 +205,7 @@ async fn nothing_is_mailed_for_a_refused_change_or_an_address_nobody_verified() 
         .check()
         .unwrap();
     w.verify_email(made_up).await;
-    let (status, ..) = call(&app, change(&w, made_up, PASSWORD)).await;
+    let (status, ..) = call(&app, change(&w, made_up, fixture_password())).await;
     assert_eq!(status, 204);
 
     // A wrong current password.
@@ -218,7 +217,7 @@ async fn nothing_is_mailed_for_a_refused_change_or_an_address_nobody_verified() 
     // A directory account has no password here to change.
     let dora = w.directory_user("dora").await;
     w.verify_email(dora).await;
-    let (status, ..) = call(&app, change(&w, dora, PASSWORD)).await;
+    let (status, ..) = call(&app, change(&w, dora, fixture_password())).await;
     assert_ne!(status, 204);
 
     assert!(notices(&w).is_empty());
@@ -243,7 +242,7 @@ async fn nothing_is_mailed_for_a_new_account_or_a_rewritten_hash() {
             &admin,
             "",
             Some(json!({
-                "username": "carol", "email": "carol@example.com", "password": NEW_PASSWORD,
+                "username": "carol", "email": "carol@example.com", "password": first_password(),
             })),
         ),
     )
@@ -251,7 +250,7 @@ async fn nothing_is_mailed_for_a_new_account_or_a_rewritten_hash() {
     assert_eq!(status, 201, "{created}");
 
     let user_id = w.user(w.tenant_id, "alice", None).await;
-    let by_old = axiam_auth::password::hash_password(PASSWORD, Some(old_pepper)).unwrap();
+    let by_old = axiam_auth::password::hash_password(fixture_password(), Some(old_pepper)).unwrap();
     SurrealUserRepository::new(w.db.clone())
         .update(
             w.tenant_id,
@@ -271,7 +270,7 @@ async fn nothing_is_mailed_for_a_new_account_or_a_rewritten_hash() {
         "",
         Some(json!({
             "tenant_id": w.tenant_id, "org_id": w.org_id,
-            "username_or_email": "alice", "password": PASSWORD,
+            "username_or_email": "alice", "password": fixture_password(),
         })),
     );
     let (status, body, _) = call(&app, r).await;
@@ -300,7 +299,7 @@ async fn the_change_stands_without_the_mail() {
         let user_id = w.user(w.tenant_id, &format!("user-{n}"), None).await;
         w.verify_email(user_id).await;
         let before = stored(&w, user_id).await.password_hash;
-        let (status, body, _) = call(&app, change(&w, user_id, PASSWORD)).await;
+        let (status, body, _) = call(&app, change(&w, user_id, fixture_password())).await;
         assert_eq!(status, 204, "{body}");
         assert!(stored(&w, user_id).await.password_hash != before, "{n}");
     }
@@ -322,7 +321,7 @@ async fn an_administrators_request_waits_for_no_mail_queue() {
     for (method, body, status) in [
         (
             "POST",
-            json!({ "username": "new", "email": "new@example.com", "password": NEW_PASSWORD }),
+            json!({ "username": "new", "email": "new@example.com", "password": first_password() }),
             201,
         ),
         ("PUT", json!({ "email": "other@example.com" }), 200),

@@ -16,8 +16,6 @@ use link_world::*;
 mod after_answer;
 use after_answer::{settle, wait_until};
 
-const FIRST_PASSWORD: &str = "FirstStr0ngPassword77"; // gitleaks:allow
-
 fn public(uri: &str, cookies: &str, body: Value) -> actix_http::Request {
     test::TestRequest::post()
         .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
@@ -59,7 +57,7 @@ where
         ),
     )
     .await;
-    assert_eq!(status, 200, "sign-in start: {started}");
+    assert_eq!(status, 200, "sign-in start");
     idp.answer_oauth2_code(code, sub).await;
     call(
         app,
@@ -90,8 +88,8 @@ async fn an_account_of_an_oauth2_provider_sets_a_password_and_links_a_second_pro
     let github = create_oauth2_provider(&app, &admin_token, &idp, "GitHub").await;
     let okta = create_provider(&app, &w, &admin_token, &idp, false).await;
 
-    let (status, body, session) = oauth2_sign_in(&app, &w, &idp, &github, "gh-1", "octo").await;
-    assert_eq!(status, 200, "{body}");
+    let (status, _, session) = oauth2_sign_in(&app, &w, &idp, &github, "gh-1", "octo").await;
+    assert_eq!(status, 200);
     let user_id = w.user_id_by_email("octo@idp.example").await;
     let token = w.token(user_id, w.tenant_id);
 
@@ -109,7 +107,7 @@ async fn an_account_of_an_oauth2_provider_sets_a_password_and_links_a_second_pro
     assert!(w.mail.of_type("password_reset").is_empty(), "not verified");
 
     // Profile, "Resend verification email", and the link in it.
-    let (status, body, _) = call(
+    let (status, _, _) = call(
         &app,
         req(
             "POST",
@@ -120,9 +118,9 @@ async fn an_account_of_an_oauth2_provider_sets_a_password_and_links_a_second_pro
         ),
     )
     .await;
-    assert_eq!(status, 200, "{body}");
+    assert_eq!(status, 200);
     let verification = token_of(&w.mail.of_type("email_verification"));
-    let (status, body, _) = call(
+    let (status, _, _) = call(
         &app,
         public(
             "/api/v1/auth/verify-email",
@@ -131,7 +129,7 @@ async fn an_account_of_an_oauth2_provider_sets_a_password_and_links_a_second_pro
         ),
     )
     .await;
-    assert_eq!(status, 200, "{body}");
+    assert_eq!(status, 200);
 
     // "Forgot password".
     let (status, body, _) = call(&app, forgot()).await;
@@ -140,7 +138,7 @@ async fn an_account_of_an_oauth2_provider_sets_a_password_and_links_a_second_pro
     let mails = w.mail.of_type("password_reset");
     assert_eq!(mails.len(), 1);
     assert_eq!(mails[0].user_id, user_id);
-    let (status, body, _) = call(
+    let (status, _, _) = call(
         &app,
         public(
             "/api/v1/auth/reset/confirm",
@@ -148,12 +146,12 @@ async fn an_account_of_an_oauth2_provider_sets_a_password_and_links_a_second_pro
             json!({
                 "tenant_id": w.tenant_id,
                 "token": token_of(&mails),
-                "new_password": FIRST_PASSWORD,
+                "new_password": first_password(),
             }),
         ),
     )
     .await;
-    assert_eq!(status, 200, "{body}");
+    assert_eq!(status, 200);
 
     // The earlier sessions are over; both ways in work, and the link is kept.
     let sessions = w
@@ -183,10 +181,10 @@ async fn an_account_of_an_oauth2_provider_sets_a_password_and_links_a_second_pro
             }),
         )
     };
-    let (status, body, _) = call(&app, login(FIRST_PASSWORD)).await;
-    assert_eq!(status, 200, "sign-in with the password: {body}");
-    let (status, body, _) = oauth2_sign_in(&app, &w, &idp, &github, "gh-2", "octo").await;
-    assert_eq!(status, 200, "sign-in with the provider: {body}");
+    let (status, _, _) = call(&app, login(first_password())).await;
+    assert_eq!(status, 200, "sign-in with the password");
+    let (status, _, _) = oauth2_sign_in(&app, &w, &idp, &github, "gh-2", "octo").await;
+    assert_eq!(status, 200, "sign-in with the provider");
 
     // A wrong password counts now.
     let (status, ..) = call(&app, login("wrong")).await;
@@ -202,17 +200,17 @@ async fn an_account_of_an_oauth2_provider_sets_a_password_and_links_a_second_pro
         &app,
         &token,
         &okta,
-        json!({ "current_password": FIRST_PASSWORD }),
+        json!({ "current_password": first_password() }),
     )
     .await;
-    assert_eq!(status, 200, "{started}");
+    assert_eq!(status, 200);
     idp.answer_code(
         "okta-1",
         "octo-at-okta",
         &query_param(started["authorize_url"].as_str().unwrap(), "nonce"),
     )
     .await;
-    let (status, body, _) = call(
+    let (status, _, _) = call(
         &app,
         req(
             "POST",
@@ -223,7 +221,7 @@ async fn an_account_of_an_oauth2_provider_sets_a_password_and_links_a_second_pro
         ),
     )
     .await;
-    assert_eq!(status, 200, "{body}");
+    assert_eq!(status, 200);
     assert_eq!(w.links_of(user_id).await, 2);
 }
 
@@ -283,8 +281,8 @@ async fn an_administrator_can_open_the_reset_by_removing_the_links() {
         .id;
 
     let uri = format!("/api/v1/federation-links/{link}");
-    let (status, body, _) = call(&app, req("DELETE", &uri, &admin_token, "", None)).await;
-    assert_eq!(status, 204, "{body}");
+    let (status, _, _) = call(&app, req("DELETE", &uri, &admin_token, "", None)).await;
+    assert_eq!(status, 204);
 
     let address = json!({ "tenant_id": w.tenant_id, "email": "worker@idp.example" });
     let r = public("/api/v1/auth/resend-verification", "", address.clone());
@@ -309,19 +307,19 @@ async fn an_administrator_can_open_the_reset_by_removing_the_links() {
         json!({
             "tenant_id": w.tenant_id,
             "token": token_of(&w.mail.of_type("password_reset")),
-            "new_password": FIRST_PASSWORD,
+            "new_password": first_password(),
         }),
     );
-    let (status, body, _) = call(&app, r).await;
-    assert_eq!(status, 200, "{body}");
+    let (status, _, _) = call(&app, r).await;
+    assert_eq!(status, 200);
 
     let token = w.token(user_id, w.tenant_id);
-    let (status, body, _) = start(
+    let (status, _, _) = start(
         &app,
         &token,
         &okta,
-        json!({ "current_password": FIRST_PASSWORD }),
+        json!({ "current_password": first_password() }),
     )
     .await;
-    assert_eq!(status, 200, "links again with the password: {body}");
+    assert_eq!(status, 200, "links again with the password");
 }

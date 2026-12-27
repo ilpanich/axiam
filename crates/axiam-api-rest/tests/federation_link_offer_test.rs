@@ -151,7 +151,7 @@ async fn begin(
         }),
     )
     .await;
-    assert_eq!(started.status, 200, "{}", started.body);
+    assert_eq!(started.status, 200);
     (started.body, started.cookies)
 }
 
@@ -191,10 +191,10 @@ async fn oidc_sign_in(
 
 /// The offer of a refused sign-in.
 fn offer_of(answer: &Answer) -> String {
-    assert_eq!(answer.status, 409, "{}", answer.body);
+    assert_eq!(answer.status, 409);
     answer.body["link_offer"]
         .as_str()
-        .unwrap_or_else(|| panic!("no offer: {}", answer.body))
+        .expect("a refused sign-in carries an offer")
         .to_owned()
 }
 
@@ -217,7 +217,7 @@ fn login_body(w: &World, tenant_id: Uuid, name: &str, password: &str) -> Value {
 async fn sign_in(app: &impl TestApp, w: &World, jar: &str, name: &str, password: &str) -> String {
     let body = login_body(w, w.tenant_id, name, password);
     let answer = post(app, "/api/v1/auth/login", jar, body).await;
-    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(answer.status, 200);
     format!("{jar}{}", answer.cookies)
 }
 
@@ -289,7 +289,7 @@ async fn set_user(w: &World, user_id: Uuid, change: UpdateUser) {
 
 /// The one answer about an offer that cannot be used.
 fn assert_offer_invalid(answer: &Answer, case: &str) {
-    assert_eq!(answer.status, 401, "{case}: {}", answer.body);
+    assert_eq!(answer.status, 401, "{case}");
     assert_eq!(
         answer.body,
         json!({
@@ -304,8 +304,7 @@ fn assert_offer_invalid(answer: &Answer, case: &str) {
             .as_str()
             .unwrap()
             .ends_with("this offer has expired; sign in with the provider again"),
-        "{case}: {}",
-        answer.body
+        "{case}"
     );
 }
 
@@ -388,7 +387,7 @@ async fn the_offer_is_the_same_for_every_kind_of_account() {
         }
         let (oidc, jar) = oidc_sign_in(&app, &w, &idp, &okta, &ALICE_AT_IDP).await;
         let mut described = post(&app, OFFER, &jar, json!({ "offer": offer_of(&oidc) })).await;
-        assert_eq!(described.status, 200, "{case}: {}", described.body);
+        assert_eq!(described.status, 200, "{case}");
         assert_eq!(cookie(&described.cookies, "axiam_access"), None);
         described.body["expires_in_secs"] = json!(0);
 
@@ -473,9 +472,9 @@ async fn no_offer_for_a_made_up_address() {
     };
     set_user(&w, alice, change).await;
     let (answer, _) = oidc_sign_in(&app, &w, &idp, &okta, &person).await;
-    assert_eq!(answer.status, 409, "{}", answer.body);
+    assert_eq!(answer.status, 409);
     assert_eq!(answer.body["error"], "conflict");
-    assert_eq!(answer.body.as_object().unwrap().len(), 2, "{}", answer.body);
+    assert_eq!(answer.body.as_object().unwrap().len(), 2);
     assert_eq!(rows(&w, "federation_link_offer").await, 0);
     assert!(w.audit_rows("federation.link_offered").await.is_empty());
 }
@@ -488,7 +487,7 @@ async fn the_description_repeats_what_the_provider_said() {
     let (offer, jar) = offered(&app, &w, &idp, &okta).await;
     for _ in 0..2 {
         let answer = post(&app, OFFER, &jar, json!({ "offer": offer })).await;
-        assert_eq!(answer.status, 200, "{}", answer.body);
+        assert_eq!(answer.status, 200);
         let left = answer.body["expires_in_secs"].as_i64().unwrap();
         assert!((840..=900).contains(&left), "{left}");
         assert_eq!(
@@ -528,12 +527,11 @@ async fn the_description_repeats_what_the_provider_said() {
     let answer = post(&app, OFFER, &jar, body).await;
     assert!(
         answer.body.get("external_name").is_none(),
-        "{}",
-        answer.body
+        "the request is answered as expected"
     );
     let account = answer.body["external_account"].as_str().unwrap();
-    assert!(account.ends_with("4711"), "{account}");
-    assert!(!account.contains("subject"), "{account}");
+    assert!(account.ends_with("4711"), "the end of the id is shown");
+    assert!(!account.contains("subject"), "the start of the id is not");
 }
 
 /// Every reason an offer cannot be used gives the same answer, on all three
@@ -636,10 +634,10 @@ async fn reading_an_offer_does_not_count_against_sign_ins() {
     }
     assert_eq!(last, 429, "it is limited");
     let answer = post_from(&app, peer, DECLINE, &jar, json!({ "offer": "x" })).await;
-    assert_eq!(answer.status, 204, "{}", answer.body);
-    let body = login_body(&w, w.tenant_id, "alice", PASSWORD);
+    assert_eq!(answer.status, 204);
+    let body = login_body(&w, w.tenant_id, "alice", fixture_password());
     let answer = post_from(&app, peer, "/api/v1/auth/login", &jar, body).await;
-    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(answer.status, 200);
 }
 
 // ---------------------------------------------------------------------------
@@ -653,11 +651,11 @@ async fn a_password_sign_in_after_the_offer_links_the_provider() {
     set_up!(w, idp, app, okta, alice);
     let (offer, jar) = offered(&app, &w, &idp, &okta).await;
     assert_eq!(w.links_of(alice).await, 0, "the offer links nothing");
-    let jar = sign_in(&app, &w, &jar, "alice", PASSWORD).await;
+    let jar = sign_in(&app, &w, &jar, "alice", fixture_password()).await;
     assert_eq!(w.links_of(alice).await, 0, "nor does the sign-in");
 
     let answer = complete(&app, &jar, &offer, json!({})).await;
-    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(answer.status, 200);
     assert_eq!(answer.body["already_linked"], false);
     let link = &answer.body["link"];
     assert_eq!(link["federation_config_id"], okta.as_str());
@@ -668,7 +666,7 @@ async fn a_password_sign_in_after_the_offer_links_the_provider() {
     assert_offer_invalid(&again, "used");
 
     let (answer, _) = oidc_sign_in(&app, &w, &idp, &okta, &ALICE_AT_IDP).await;
-    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(answer.status, 200);
     assert_eq!(answer.body["user_id"], alice.to_string());
     assert_eq!(rows(&w, "user").await, 2);
 
@@ -724,9 +722,9 @@ async fn nothing_is_linked_before_the_second_factor() {
 
     // The policy wants a factor the account does not have yet.
     let (offer, jar) = offered(&app, &w, &idp, &okta).await;
-    let login = login_body(&w, w.tenant_id, "alice", PASSWORD);
+    let login = login_body(&w, w.tenant_id, "alice", fixture_password());
     let answer = post(&app, "/api/v1/auth/login", &jar, login.clone()).await;
-    assert_eq!(answer.status, 403, "{}", answer.body);
+    assert_eq!(answer.status, 403);
     assert_eq!(answer.body["mfa_setup_required"], true);
     let early = complete(
         &app,
@@ -735,7 +733,7 @@ async fn nothing_is_linked_before_the_second_factor() {
         json!({}),
     )
     .await;
-    assert_eq!(early.status, 401, "{}", early.body);
+    assert_eq!(early.status, 401);
     let setup_token = &answer.body["setup_token"];
     let as_bearer = format!(
         "{jar}; axiam_access={}; axiam_csrf={CSRF_TOKEN}",
@@ -751,17 +749,17 @@ async fn nothing_is_linked_before_the_second_factor() {
     assert_eq!(w.links_of(alice).await, 0);
     let body = json!({ "setup_token": setup_token, "totp_code": totp_code(&secret, 0) });
     let confirmed = post(&app, "/api/v1/auth/mfa/setup/confirm", &jar, body).await;
-    assert_eq!(confirmed.status, 200, "{}", confirmed.body);
+    assert_eq!(confirmed.status, 200);
     let signed_in = format!("{jar}{}", confirmed.cookies);
     let answer = complete(&app, &signed_in, &offer, json!({})).await;
-    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(answer.status, 200);
     assert_eq!(w.links_of(alice).await, 1);
 
     // The factor is there: the password alone is half a sign-in.
     run(&w, "DELETE federation_link").await;
     let (offer, jar) = offered(&app, &w, &idp, &okta).await;
     let answer = post(&app, "/api/v1/auth/login", &jar, login).await;
-    assert_eq!(answer.status, 202, "{}", answer.body);
+    assert_eq!(answer.status, 202);
     let early = complete(
         &app,
         &format!("{jar}{}; axiam_csrf={CSRF_TOKEN}", answer.cookies),
@@ -769,7 +767,7 @@ async fn nothing_is_linked_before_the_second_factor() {
         json!({}),
     )
     .await;
-    assert_eq!(early.status, 401, "{}", early.body);
+    assert_eq!(early.status, 401);
     let challenge = &answer.body["challenge_token"];
     let as_bearer = format!(
         "{jar}; axiam_access={}; axiam_csrf={CSRF_TOKEN}",
@@ -780,10 +778,10 @@ async fn nothing_is_linked_before_the_second_factor() {
     assert_eq!(w.links_of(alice).await, 0);
     let body = json!({ "challenge_token": challenge, "totp_code": totp_code(&secret, 1) });
     let verified = post(&app, "/api/v1/auth/mfa/verify", &jar, body).await;
-    assert_eq!(verified.status, 200, "{}", verified.body);
+    assert_eq!(verified.status, 200);
     let signed_in = format!("{jar}{}", verified.cookies);
     let answer = complete(&app, &signed_in, &offer, json!({})).await;
-    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(answer.status, 200);
     assert_eq!(w.links_of(alice).await, 1);
 }
 
@@ -799,9 +797,9 @@ async fn a_directory_sign_in_after_the_offer_links_the_provider() {
     };
     let (answer, jar) = oidc_sign_in(&app, &w, &idp, &okta, &person).await;
     let offer = offer_of(&answer);
-    let jar = sign_in(&app, &w, &jar, "dora", DIRECTORY_PASSWORD).await;
+    let jar = sign_in(&app, &w, &jar, "dora", directory_password()).await;
     let answer = complete(&app, &jar, &offer, json!({})).await;
-    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(answer.status, 200);
     assert_eq!(w.links_of(dora).await, 1);
 }
 
@@ -836,23 +834,23 @@ async fn an_inherited_provider_and_an_organization_account_link_too() {
             oidc_sign_in_at(&app, &w, tenant_id, &idp, &shared, &ALICE_AT_IDP).await;
         let offer = offer_of(&answer);
         let described = post(&app, OFFER, &jar, json!({ "offer": offer })).await;
-        assert_eq!(described.status, 200, "{}", described.body);
+        assert_eq!(described.status, 200);
         assert_eq!(
             described.body.get("tenant_slug").and_then(Value::as_str),
             slug
         );
-        let mut login = login_body(&w, tenant_id, "alice", PASSWORD);
+        let mut login = login_body(&w, tenant_id, "alice", fixture_password());
         if slug.is_none() {
             login.as_object_mut().unwrap().remove("tenant_id");
         }
         let signed_in = post(&app, "/api/v1/auth/login", &jar, login).await;
-        assert_eq!(signed_in.status, 200, "{}", signed_in.body);
+        assert_eq!(signed_in.status, 200);
         let jar = format!("{jar}{}", signed_in.cookies);
         let answer = complete(&app, &jar, &offer, json!({})).await;
-        assert_eq!(answer.status, 200, "{slug:?}: {}", answer.body);
+        assert_eq!(answer.status, 200, "{slug:?}");
         assert_eq!(w.links_of(alice).await, 1);
         let (answer, _) = oidc_sign_in_at(&app, &w, tenant_id, &idp, &shared, &ALICE_AT_IDP).await;
-        assert_eq!(answer.status, 200, "{}", answer.body);
+        assert_eq!(answer.status, 200);
         assert_eq!(answer.body["user_id"], alice.to_string());
     }
 
@@ -888,17 +886,17 @@ async fn only_the_accounts_own_session_completes_the_offer() {
     let bob = w.user(w.tenant_id, "bob", None).await;
     let (offer, jar) = offered(&app, &w, &idp, &okta).await;
 
-    let as_bob = sign_in(&app, &w, &jar, "bob", PASSWORD).await;
-    let proof = json!({ "current_password": PASSWORD });
+    let as_bob = sign_in(&app, &w, &jar, "bob", fixture_password()).await;
+    let proof = json!({ "current_password": fixture_password() });
     let answer = complete(&app, &as_bob, &offer, proof.clone()).await;
-    assert_eq!(answer.status, 409, "{}", answer.body);
+    assert_eq!(answer.status, 409);
     assert_eq!(answer.body["error"], "conflict");
     assert_eq!(answer.body["reason_code"], "signed_in_to_another_account");
     assert!(!answer.body.to_string().contains("alice"));
 
     // The same person in another browser, who even has the token.
     let elsewhere = begin(&app, &w, w.tenant_id, &okta, "oidc").await.1;
-    let elsewhere = sign_in(&app, &w, &elsewhere, "alice", PASSWORD).await;
+    let elsewhere = sign_in(&app, &w, &elsewhere, "alice", fixture_password()).await;
     let answer = complete(&app, &elsewhere, &offer, proof).await;
     assert_offer_invalid(&answer, "another browser");
     assert_eq!((w.links_of(alice).await, w.links_of(bob).await), (0, 0));
@@ -907,9 +905,9 @@ async fn only_the_accounts_own_session_completes_the_offer() {
         ["another_account", "another_browser"]
     );
 
-    let as_alice = sign_in(&app, &w, &jar, "alice", PASSWORD).await;
+    let as_alice = sign_in(&app, &w, &jar, "alice", fixture_password()).await;
     let answer = complete(&app, &as_alice, &offer, json!({})).await;
-    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(answer.status, 200);
     assert_eq!((w.links_of(alice).await, w.links_of(bob).await), (1, 0));
 }
 
@@ -920,12 +918,12 @@ async fn an_account_of_another_tenant_is_another_account() {
     let other_tenant = w.second_tenant().await;
     let namesake = w.user(other_tenant, "alice", None).await;
     let (offer, jar) = offered(&app, &w, &idp, &okta).await;
-    let login = login_body(&w, other_tenant, "alice", PASSWORD);
+    let login = login_body(&w, other_tenant, "alice", fixture_password());
     let signed_in = post(&app, "/api/v1/auth/login", &jar, login).await;
-    assert_eq!(signed_in.status, 200, "{}", signed_in.body);
+    assert_eq!(signed_in.status, 200);
     let jar = format!("{jar}{}", signed_in.cookies);
     let answer = complete(&app, &jar, &offer, json!({})).await;
-    assert_eq!(answer.status, 409, "{}", answer.body);
+    assert_eq!(answer.status, 409);
     assert_eq!(answer.body["reason_code"], "signed_in_to_another_account");
     assert_eq!(rows(&w, "federation_link").await, 0);
     let _ = (alice, namesake);
@@ -937,14 +935,14 @@ async fn of_two_requests_at_once_one_links() {
     set_up!(w, idp, app, okta, alice);
     for round in 1..=5 {
         let (offer, jar) = offered(&app, &w, &idp, &okta).await;
-        let jar = sign_in(&app, &w, &jar, "alice", PASSWORD).await;
+        let jar = sign_in(&app, &w, &jar, "alice", fixture_password()).await;
         let (one, two) = futures::join!(
             complete(&app, &jar, &offer, json!({})),
             complete(&app, &jar, &offer, json!({}))
         );
         let mut statuses = [one.status, two.status];
         statuses.sort_unstable();
-        assert_eq!(statuses, [200, 401], "{} {}", one.body, two.body);
+        assert_eq!(statuses, [200, 401], "one request completes the offer");
         assert_eq!(w.links_of(alice).await, 1);
         let completed = w.audit_rows("federation.link_offer_completed").await;
         assert_eq!(completed.len(), round);
@@ -974,11 +972,11 @@ async fn a_session_proves_only_a_sign_in_made_after_the_offer() {
         let jar = format!("{jar}{}", session(&w, alice, amr, age).await);
         let answer = complete(&app, &jar, &offer, json!({})).await;
         if proves {
-            assert_eq!(answer.status, 200, "{case}: {}", answer.body);
+            assert_eq!(answer.status, 200, "{case}");
             run(&w, "DELETE federation_link").await;
             continue;
         }
-        assert_eq!(answer.status, 403, "{case}: {}", answer.body);
+        assert_eq!(answer.status, 403, "{case}");
         assert_eq!(answer.body["error"], "step_up_required", "{case}");
         assert_eq!(answer.body["reason_code"], "current_password", "{case}");
         assert_eq!(w.links_of(alice).await, 0, "{case}");
@@ -986,13 +984,16 @@ async fn a_session_proves_only_a_sign_in_made_after_the_offer() {
         // A wrong password is the answer it always is, not the offer's.
         let wrong = json!({ "current_password": "not-the-password" });
         let answer = complete(&app, &jar, &offer, wrong).await;
-        assert_eq!(answer.status, 401, "{case}: {}", answer.body);
-        assert!(answer.body.get("reason_code").is_none(), "{}", answer.body);
+        assert_eq!(answer.status, 401, "{case}");
+        assert!(
+            answer.body.get("reason_code").is_none(),
+            "the request is answered as expected"
+        );
         assert_eq!(w.links_of(alice).await, 0, "{case}");
 
-        let right = json!({ "current_password": PASSWORD });
+        let right = json!({ "current_password": fixture_password() });
         let answer = complete(&app, &jar, &offer, right).await;
-        assert_eq!(answer.status, 200, "{case}: {}", answer.body);
+        assert_eq!(answer.status, 200, "{case}");
         run(&w, "DELETE federation_link").await;
     }
 }
@@ -1001,7 +1002,7 @@ async fn a_session_proves_only_a_sign_in_made_after_the_offer() {
 #[actix_rt::test]
 async fn a_refresh_after_the_offer_is_no_sign_in() {
     set_up!(w, idp, app, okta, alice);
-    let before = sign_in(&app, &w, "", "alice", PASSWORD).await;
+    let before = sign_in(&app, &w, "", "alice", fixture_password()).await;
     let (offer, jar) = offered(&app, &w, &idp, &okta).await;
     let refreshed = post(
         &app,
@@ -1010,11 +1011,11 @@ async fn a_refresh_after_the_offer_is_no_sign_in() {
         json!({ "org_id": w.org_id, "tenant_id": w.tenant_id }),
     )
     .await;
-    assert_eq!(refreshed.status, 200, "{}", refreshed.body);
+    assert_eq!(refreshed.status, 200);
     for signed_in in [before, refreshed.cookies] {
         let jar = format!("{jar}{signed_in}");
         let answer = complete(&app, &jar, &offer, json!({})).await;
-        assert_eq!(answer.status, 403, "{}", answer.body);
+        assert_eq!(answer.status, 403);
         assert_eq!(answer.body["reason_code"], "current_password");
     }
     assert_eq!(w.links_of(alice).await, 0);
@@ -1045,19 +1046,25 @@ async fn an_account_without_a_password_confirms_at_its_provider() {
         name: None,
     };
     let (answer, _) = oidc_sign_in(&app, &w, &idp, &okta, &person).await;
-    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(answer.status, 200);
     let signed_in = answer.cookies;
     let jar = format!("{jar}{signed_in}");
 
     // Through a provider: no proof, although after the offer.
     let answer = complete(&app, &jar, &offer, json!({})).await;
-    assert_eq!(answer.status, 403, "{}", answer.body);
+    assert_eq!(answer.status, 403);
     assert_eq!(answer.body["error"], "step_up_required");
-    assert!(answer.body.get("reason_code").is_none(), "{}", answer.body);
+    assert!(
+        answer.body.get("reason_code").is_none(),
+        "the request is answered as expected"
+    );
     let made_up = json!({ "step_up_token": "made-up" });
     let answer = complete(&app, &jar, &offer, made_up).await;
-    assert_eq!(answer.status, 401, "{}", answer.body);
-    assert!(answer.body.get("reason_code").is_none(), "{}", answer.body);
+    assert_eq!(answer.status, 401);
+    assert!(
+        answer.body.get("reason_code").is_none(),
+        "the request is answered as expected"
+    );
 
     // The step-up of S5c, and its token.
     let r = test::TestRequest::get()
@@ -1069,16 +1076,16 @@ async fn an_account_without_a_password_confirms_at_its_provider() {
     let link = &list["links"][0]["id"];
     let body = json!({ "link_id": link, "redirect_uri": SPA_CALLBACK });
     let started = post(&app, &format!("{LINKS}/step-up/start"), &jar, body).await;
-    assert_eq!(started.status, 200, "{}", started.body);
+    assert_eq!(started.status, 200);
     let nonce = query_param(started.body["authorize_url"].as_str().unwrap(), "nonce");
     idp.answer_code_with("su-1", "fay", &nonce, json!({ "auth_time": now_secs() }))
         .await;
     let body = json!({ "state": started.body["state"], "code": "su-1" });
     let proven = post(&app, &format!("{LINKS}/step-up/complete"), &jar, body).await;
-    assert_eq!(proven.status, 200, "{}", proven.body);
+    assert_eq!(proven.status, 200);
     let proof = json!({ "step_up_token": proven.body["step_up_token"] });
     let answer = complete(&app, &jar, &offer, proof.clone()).await;
-    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(answer.status, 200);
     assert_eq!(w.links_of(user).await, 2);
 
     run(
@@ -1089,8 +1096,11 @@ async fn an_account_without_a_password_confirms_at_its_provider() {
     let (offer, bound) = github_offer("gh-two").await;
     let jar = format!("{bound}{signed_in}");
     let answer = complete(&app, &jar, &offer, proof).await;
-    assert_eq!(answer.status, 401, "spent: {}", answer.body);
-    assert!(answer.body.get("reason_code").is_none(), "{}", answer.body);
+    assert_eq!(answer.status, 401, "spent");
+    assert!(
+        answer.body.get("reason_code").is_none(),
+        "the request is answered as expected"
+    );
 
     // Only plain OAuth2 is linked: nothing can prove it.
     let gus = w.federated_user("gus").await;
@@ -1104,7 +1114,7 @@ async fn an_account_without_a_password_confirms_at_its_provider() {
     let offer = offer_of(&answer);
     let jar = format!("{jar}{}", session(&w, gus, vec![Amr::Fed], -1).await);
     let answer = complete(&app, &jar, &offer, json!({})).await;
-    assert_eq!(answer.status, 403, "{}", answer.body);
+    assert_eq!(answer.status, 403);
     assert_eq!(answer.body["error"], "step_up_unavailable");
     assert_eq!(w.links_of(gus).await, 1);
 }
@@ -1187,15 +1197,15 @@ async fn an_offer_refused_to_a_managed_account_stays() {
     let manages = async |on: bool| {
         let uri = format!("/api/v1/federation-configs/{corp}");
         let body = json!({ "manages_accounts": on });
-        let (status, body, _) = call(&app, req("PUT", &uri, &token, "", Some(body))).await;
-        assert_eq!(status, 200, "{body}");
+        let (status, _, _) = call(&app, req("PUT", &uri, &token, "", Some(body))).await;
+        assert_eq!(status, 200);
     };
     let (offer, jar) = offered(&app, &w, &idp, &okta).await;
-    let jar = sign_in(&app, &w, &jar, "alice", PASSWORD).await;
+    let jar = sign_in(&app, &w, &jar, "alice", fixture_password()).await;
 
     manages(true).await;
     let answer = complete(&app, &jar, &offer, json!({})).await;
-    assert_eq!(answer.status, 403, "{}", answer.body);
+    assert_eq!(answer.status, 403);
     assert_eq!(answer.body["error"], "step_up_unavailable");
     assert_eq!(answer.body["reason_code"], "managed_by_provider");
     assert_eq!(w.links_of(alice).await, 1);
@@ -1204,7 +1214,7 @@ async fn an_offer_refused_to_a_managed_account_stays() {
 
     manages(false).await;
     let answer = complete(&app, &jar, &offer, json!({})).await;
-    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(answer.status, 200);
     assert_eq!(w.links_of(alice).await, 2);
 }
 
@@ -1218,7 +1228,7 @@ async fn an_account_managed_during_the_completion_links_nothing() {
     let corp = create_oauth2_provider(&app, &token, &idp, "Corp").await;
     w.add_link(alice, &corp, "alice-work").await;
     let (offer, jar) = offered(&app, &w, &idp, &okta).await;
-    let jar = sign_in(&app, &w, &jar, "alice", PASSWORD).await;
+    let jar = sign_in(&app, &w, &jar, "alice", fixture_password()).await;
 
     run(
         &w,
@@ -1227,7 +1237,7 @@ async fn an_account_managed_during_the_completion_links_nothing() {
     )
     .await;
     let answer = complete(&app, &jar, &offer, json!({})).await;
-    assert_eq!(answer.status, 403, "{}", answer.body);
+    assert_eq!(answer.status, 403);
     assert_eq!(answer.body["reason_code"], "managed_by_provider");
     assert_eq!(w.links_of(alice).await, 1);
 
@@ -1238,7 +1248,7 @@ async fn an_account_managed_during_the_completion_links_nothing() {
     )
     .await;
     let answer = complete(&app, &jar, &offer, json!({})).await;
-    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(answer.status, 200);
 }
 
 /// The same identity was linked in the meantime: to another account it stays
@@ -1251,7 +1261,7 @@ async fn an_identity_linked_meanwhile_is_not_moved() {
     let (offer, jar) = offered(&app, &w, &idp, &okta).await;
     w.add_link(bob, &okta, ALICE_AT_IDP.sub).await;
     let answer = complete(&app, &format!("{jar}{fresh}"), &offer, json!({})).await;
-    assert_eq!(answer.status, 409, "{}", answer.body);
+    assert_eq!(answer.status, 409);
     assert_ne!(answer.body["reason_code"], "signed_in_to_another_account");
     assert_eq!((w.links_of(alice).await, w.links_of(bob).await), (0, 1));
 
@@ -1259,7 +1269,7 @@ async fn an_identity_linked_meanwhile_is_not_moved() {
     let (offer, jar) = offered(&app, &w, &idp, &okta).await;
     w.add_link(alice, &okta, ALICE_AT_IDP.sub).await;
     let answer = complete(&app, &format!("{jar}{fresh}"), &offer, json!({})).await;
-    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(answer.status, 200);
     assert_eq!(answer.body["already_linked"], true);
     assert_eq!(w.links_of(alice).await, 1);
 }
@@ -1281,7 +1291,7 @@ async fn wrong_passwords_lock_the_account_as_without_an_offer() {
     for n in 1..=3 {
         let wrong = json!({ "current_password": "not-the-password" });
         let answer = complete(&app, &jar, &offer, wrong).await;
-        assert_eq!(answer.status, 401, "{}", answer.body);
+        assert_eq!(answer.status, 401);
         assert_eq!(failures().await, n);
     }
     let until = UpdateUser {
@@ -1289,9 +1299,12 @@ async fn wrong_passwords_lock_the_account_as_without_an_offer() {
         ..Default::default()
     };
     set_user(&w, alice, until).await;
-    let right = json!({ "current_password": PASSWORD });
+    let right = json!({ "current_password": fixture_password() });
     let answer = complete(&app, &jar, &offer, right).await;
-    assert!([401, 403, 423].contains(&answer.status), "{}", answer.body);
+    assert!(
+        [401, 403, 423].contains(&answer.status),
+        "the request is answered as expected"
+    );
     assert_eq!(w.links_of(alice).await, 0);
 }
 
@@ -1311,12 +1324,18 @@ async fn a_sign_in_a_reactor_denies_links_nothing() {
         )
     );
     let (offer, jar) = offered(&app, &w, &idp, &okta).await;
-    let login = login_body(&w, w.tenant_id, "alice", PASSWORD);
+    let login = login_body(&w, w.tenant_id, "alice", fixture_password());
     let answer = post(&app, "/api/v1/auth/login", &jar, login).await;
-    assert!([401, 403].contains(&answer.status), "{}", answer.body);
+    assert!(
+        [401, 403].contains(&answer.status),
+        "the request is answered as expected"
+    );
     let jar = format!("{jar}{}", answer.cookies);
     let answer = complete(&app, &jar, &offer, json!({})).await;
-    assert!([401, 403].contains(&answer.status), "{}", answer.body);
+    assert!(
+        [401, 403].contains(&answer.status),
+        "the request is answered as expected"
+    );
     assert_eq!(w.links_of(alice).await, 0);
 }
 
@@ -1331,7 +1350,7 @@ async fn a_declined_offer_is_gone() {
     let body = json!({ "offer": offer });
     for _ in 0..2 {
         let answer = post(&app, DECLINE, &jar, body.clone()).await;
-        assert_eq!(answer.status, 204, "{}", answer.body);
+        assert_eq!(answer.status, 204);
     }
     assert_eq!(rows(&w, "federation_link_offer").await, 0);
     assert_eq!(
@@ -1339,7 +1358,7 @@ async fn a_declined_offer_is_gone() {
         1
     );
     assert_offer_invalid(&post(&app, OFFER, &jar, body).await, "declined");
-    let jar = sign_in(&app, &w, &jar, "alice", PASSWORD).await;
+    let jar = sign_in(&app, &w, &jar, "alice", fixture_password()).await;
     assert_offer_invalid(&complete(&app, &jar, &offer, json!({})).await, "declined");
     assert_eq!(w.links_of(alice).await, 0);
 }
@@ -1381,7 +1400,7 @@ async fn the_token_is_in_no_log_audit_or_offer_row() {
             .unwrap();
     let stored = format!("{:?}", res.take::<Vec<Value>>(0).unwrap());
     assert!(stored.contains(&hex::encode(Sha256::digest(offer.as_bytes()))));
-    let jar = sign_in(&app, &w, &jar, "alice", PASSWORD).await;
+    let jar = sign_in(&app, &w, &jar, "alice", fixture_password()).await;
     assert_eq!(complete(&app, &jar, &offer, json!({})).await.status, 200);
     let other = "B".repeat(43);
     assert_eq!(complete(&app, &jar, &other, json!({})).await.status, 401);
@@ -1476,25 +1495,28 @@ async fn sign_in_with_apple_returns_to_the_page_with_the_offer() {
     assert_eq!(status, 303);
     assert_eq!(returned["error"], "account_exists");
     assert_eq!(returned["state"], state);
-    assert_eq!(returned.len(), 3, "{returned:?}");
+    assert_eq!(returned.len(), 3, "the parameters of the return");
     let offer = &returned["axiam_link_offer"];
     let described = post(&app, OFFER, &jar, json!({ "offer": offer })).await;
-    assert_eq!(described.status, 200, "{}", described.body);
+    assert_eq!(described.status, 200);
     assert_eq!(described.body["provider_kind"], "apple");
     assert_eq!(described.body["external_name"], "Alice Example");
-    let jar = sign_in(&app, &w, &jar, "alice", PASSWORD).await;
+    let jar = sign_in(&app, &w, &jar, "alice", fixture_password()).await;
     let answer = complete(&app, &jar, offer, json!({})).await;
-    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(answer.status, 200);
     assert_eq!(w.links_of(alice).await, 1);
     let (status, returned, ..) = back("apple-1", "alice@example.com", "").await;
     assert_eq!(status, 303);
-    assert!(returned.contains_key("axiam_handoff"), "{returned:?}");
+    assert!(
+        returned.contains_key("axiam_handoff"),
+        "the parameters of the return"
+    );
 
     let (status, returned, state, _) = back("apple-2", "u-1@federated.local", "").await;
     assert_eq!(status, 303);
     assert_eq!(returned["error"], "account_exists");
     assert_eq!(returned["state"], state);
-    assert_eq!(returned.len(), 2, "{returned:?}");
+    assert_eq!(returned.len(), 2, "the parameters of the return");
 
     // A row that names a page elsewhere sends nobody and nothing there.
     let elsewhere = "UPDATE federation_login_state \
@@ -1526,7 +1548,7 @@ mod saml {
             "redirect_uri": SPA_CALLBACK,
         });
         let started = post(app, "/api/v1/auth/federation/saml/login", "", body).await;
-        assert_eq!(started.status, 200, "{}", started.body);
+        assert_eq!(started.status, 200);
         let state = started.body["relay_state"].as_str().unwrap().to_owned();
         let acs = format!("{ISSUER}{FORM}");
         let response = saml_answer(w, &acs, &state, "alice@example.com", format, Some(0)).await;
@@ -1548,19 +1570,22 @@ mod saml {
         };
         let (answer, jar) = sign_in_with_corp(PERSISTENT).await;
         let offer = offer_of(&answer);
-        let jar = sign_in(&app, &w, &jar, "alice", PASSWORD).await;
+        let jar = sign_in(&app, &w, &jar, "alice", fixture_password()).await;
         let answer = complete(&app, &jar, &offer, json!({})).await;
-        assert_eq!(answer.status, 200, "{}", answer.body);
+        assert_eq!(answer.status, 200);
         assert_eq!(w.links_of(alice).await, 1);
         let (answer, _) = sign_in_with_corp(PERSISTENT).await;
-        assert_eq!(answer.status, 200, "{}", answer.body);
+        assert_eq!(answer.status, 200);
         assert_eq!(answer.body["user_id"], alice.to_string());
 
         // A subject that is another one the next time cannot be linked.
         run(&w, "DELETE federation_link").await;
         let (answer, _) = sign_in_with_corp(TRANSIENT).await;
-        assert_eq!(answer.status, 409, "{}", answer.body);
-        assert!(answer.body.get("link_offer").is_none(), "{}", answer.body);
+        assert_eq!(answer.status, 409);
+        assert!(
+            answer.body.get("link_offer").is_none(),
+            "the request is answered as expected"
+        );
         assert_eq!(rows(&w, "federation_link_offer").await, 0);
     }
 
@@ -1581,17 +1606,20 @@ mod saml {
         };
         let (returned, jar) = back(PERSISTENT).await;
         assert_eq!(returned["error"], "account_exists");
-        let jar = sign_in(&app, &w, &jar, "alice", PASSWORD).await;
+        let jar = sign_in(&app, &w, &jar, "alice", fixture_password()).await;
         let answer = complete(&app, &jar, &returned["axiam_link_offer"], json!({})).await;
-        assert_eq!(answer.status, 200, "{}", answer.body);
+        assert_eq!(answer.status, 200);
         assert_eq!(w.links_of(alice).await, 1);
         let (returned, _) = back(PERSISTENT).await;
-        assert!(returned.contains_key("axiam_handoff"), "{returned:?}");
+        assert!(
+            returned.contains_key("axiam_handoff"),
+            "the parameters of the return"
+        );
 
         run(&w, "DELETE federation_link").await;
         let (returned, _) = back(TRANSIENT).await;
         assert_eq!(returned["error"], "account_exists");
-        assert_eq!(returned.len(), 2, "{returned:?}");
+        assert_eq!(returned.len(), 2, "the parameters of the return");
         assert_eq!(rows(&w, "federation_link_offer").await, 0);
     }
 }

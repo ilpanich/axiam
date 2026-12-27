@@ -1889,7 +1889,7 @@ async fn a_refused_account_is_recorded_whether_subject_or_actor() {
                     Some(f.user_id),
                     serde_json::json!({ "status": recorded, "path": path })
                 )),
-                "{rows:?}"
+                "{path}: the row names the account and the path"
             );
         }
     }

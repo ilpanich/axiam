@@ -109,6 +109,13 @@ export interface LinkInvitation {
   mail_sent: boolean;
 }
 
+/**
+ * Before a completion that spends a single-use state and code, which `lib/api`
+ * therefore never replays: one cheap authenticated read, whose 401 the
+ * interceptor answers by renewing the session. If it fails, nothing is spent.
+ */
+const ensureSession = () => api.get("/api/v1/auth/me");
+
 export const federationLinksService = {
   listMine: (): Promise<MyFederationLinks> =>
     api
@@ -132,13 +139,14 @@ export const federationLinksService = {
       .post<StartLinkResponse>("/api/v1/users/me/federation-links/start", body)
       .then((r) => r.data),
 
-  complete: (state: string, code: string): Promise<LinkResult> =>
-    api
-      .post<LinkResult>("/api/v1/users/me/federation-links/complete", {
-        state,
-        code,
-      })
-      .then((r) => r.data),
+  complete: async (state: string, code: string): Promise<LinkResult> => {
+    await ensureSession();
+    const r = await api.post<LinkResult>("/api/v1/users/me/federation-links/complete", {
+      state,
+      code,
+    });
+    return r.data;
+  },
 
   /** Needs the same proof as a link (U-bundle review L3). */
   unlink: (linkId: string, proof: LinkProof): Promise<void> =>
@@ -155,13 +163,14 @@ export const federationLinksService = {
       .post<StartLinkResponse>("/api/v1/users/me/federation-links/step-up/start", body)
       .then((r) => r.data),
 
-  completeStepUp: (state: string, code: string): Promise<StepUpResponse> =>
-    api
-      .post<StepUpResponse>("/api/v1/users/me/federation-links/step-up/complete", {
-        state,
-        code,
-      })
-      .then((r) => r.data),
+  completeStepUp: async (state: string, code: string): Promise<StepUpResponse> => {
+    await ensureSession();
+    const r = await api.post<StepUpResponse>("/api/v1/users/me/federation-links/step-up/complete", {
+      state,
+      code,
+    });
+    return r.data;
+  },
 
   /** `users:update`. Mails the user; the token never reaches this client. */
   invite: (userId: string, federationConfigId: string): Promise<LinkInvitation> =>

@@ -242,7 +242,9 @@ describe("SsoCallbackPage — step-up return", () => {
   });
 
   it("still works when the listing cannot be read for the names", async () => {
-    apiMock.get.mockRejectedValue(refusal(500, {}));
+    apiMock.get.mockImplementation((url: string) =>
+      url === BASE ? Promise.reject(refusal(500, {})) : Promise.resolve(res({})),
+    );
     pend(UNLINK);
     arrive();
     await vi.waitFor(() =>

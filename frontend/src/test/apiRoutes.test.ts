@@ -53,18 +53,6 @@ const EXEMPT = new Set<string>([
   // the admin UI calls is narrower than committing a second spec — and the
   // route is covered on the server side by `federation_test.rs`.
   "/api/v1/auth/federation/saml/login",
-  // H-134: built by the server half of the same batch; `sdks/openapi.json` is
-  // regenerated in the contract-bump task. Remove both entries then.
-  "/api/v1/users/me/federation-links/step-up/start",
-  "/api/v1/users/me/federation-links/step-up/complete",
-  // LINK-AT-SIGN-IN: likewise built by the server half later. Remove these when
-  // `sdks/openapi.json` is regenerated.
-  "/api/v1/auth/federation/link-offer",
-  "/api/v1/auth/federation/link-offer/decline",
-  "/api/v1/users/me/federation-links/offer/complete",
-  // H-063: the server half of batch S5b. Remove when `sdks/openapi.json` is
-  // regenerated in the contract-bump task.
-  "/api/v1/oauth2-clients/registration-tokens/{p}",
 ]);
 
 function sourceFiles(dir: string): string[] {

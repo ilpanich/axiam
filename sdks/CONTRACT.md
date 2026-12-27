@@ -30,7 +30,8 @@ which are the three inputs every SDK builds against:
 
 **This file is the source of truth.** A copy is vendored at the root of every SDK repository
 (alongside a copy of `openapi.json`, of `management-registry.json`, of
-`webhook-signature-vectors.json` (contract 1.75), and of `proto/`); when
+`webhook-signature-vectors.json` (contract 1.75; it may be kept with the SDK's test data instead), and
+of `proto/`); when
 this file changes, the copies must be re-synced. `management-registry.json` is *generated*
 (`scripts/gen-management-registry.py`) and is re-synced downstream like the others; it is
 never edited in an SDK repository, and §27.8 requires each SDK's CI to regenerate its
@@ -6436,7 +6437,7 @@ recorded here until one exists.
   several scopes, guards that state their audience and refuse permission tokens, webhook signature
   `v2`, provider links without a password and from a refused sign-in, two further hybrid groups, the
   JWK decides the algorithm, SET age bound.** Additive: one management operation,
-  `oauth2_clients.revoke_registration_token` (registry 206 → 207, TODO(count)); six routes of §38; the
+  `oauth2_clients.revoke_registration_token` (registry 206 → 207); six routes of §38; the
   webhook helper's `require_v2`, delivery id and event type; `client_ip` of `token_exchange`;
   `link_offer` on a refused sign-in; new members on webhook, link, registration-token and sign-in
   models.
@@ -10957,7 +10958,7 @@ used. Repeating it, or revoking an expired one, is also `204` until the server's
 row, then `404`. `404`: not a token of the acting tenant. `409`: the token has already been used; if a
 client was registered with it, delete that client. (The token is spent before the client is stored, so
 there need not be one.) `list_registration_tokens` items gain `revoked_at`, `null` for a token nobody revoked. At contract 1.75 the registry holds **207
-operations in 29 namespaces** (TODO(count): 207 is expected; confirm it when the registry is regenerated).
+operations in 29 namespaces** (1.74's 206 and this one).
 
 Contract 1.60 adds **no namespace and no operation**; it adds one optional member to the
 `notification_rules` models and four server-behaviour notes
@@ -12769,7 +12770,8 @@ by §2.
   active and within its validity, and while another migration of the same CA is under way. The signing-CA routes, and the organization routes that name a
   tenant in their path, answer `404` for a tenant of another organization.
 - **(g) CSR subjects.** `certificates.sign_csr` and `ca_certificates.sign_signing_ca_csr` answer `400` for a common
-  name that contains `=` and for an RSA key below 4096 bits. Every operation that issues a certificate
+  name that contains `=` and for a key that is not Ed25519, ECDSA P-384 or P-521, or RSA of at least 4096
+  bits. Every operation that issues a certificate
   (these two, `certificates.generate`, `ca_certificates.generate` and `ca_certificates.generate_signing_ca`)
   answers `400` for a common name that starts with `system:`, in any case, unless the operator has
   allowed such names, and for a `subject` of the form `CN=…` with a second `=`. Under a `vault_pki`
@@ -12839,6 +12841,10 @@ by §2.
   `UnlockResponse.account_status` says the result, so code MUST NOT take `Active` for granted
   after a `200`. The reset mail is sent only when the account is `Active` again. `AccountLockReport` gains
   the nullable `previous_status`.
+- **(r) Status after `users.unlock` and `privacy.cancel_delete` (informative).** Neither always ends in
+  `Active`. `users.unlock` makes a locked directory account `Inactive` when its directory has disabled it
+  or no longer has it ([§30.3](#§303-server-rules-every-sdk-can-observe-normative) rule 12), and the response carries the
+  status. `privacy.cancel_delete` returns the account to the status it had before the request.
 
 ---
 
@@ -17683,7 +17689,7 @@ Contract 1.75 records what the second round of the security audit of 2026-12-16 
 Sources: [`claude_dev/security-next-round-plan.md`](../claude_dev/security-next-round-plan.md) and
 [`claude_dev/security-audit-2026-12-16-hardening-triage.md`](../claude_dev/security-audit-2026-12-16-hardening-triage.md).
 **One management operation is added** (`oauth2_clients.revoke_registration_token`; the registry goes from
-206 to 207 operations in 29 namespaces, TODO(count)), **six routes of §38 are added** (step-up
+206 to 207 operations in 29 namespaces), **six routes of §38 are added** (step-up
 start and completion, native start, and describe, decline and accept of a link offer; the three
 `_with_proof` forms call routes that existed), and several schemas gain members. `openapi.json` and
 `management-registry.json`
@@ -17753,7 +17759,7 @@ changes nothing still **correct** against a server that implements contract 1.75
 | (bb) Reactor events on the tokens issued outside OAuth2 (H-152) | §22.3, §22.5 | informative | none; the upgrade note concerns reactor authors | correct |
 | (bc) An AMQP authorization answer goes only to a broker-named queue or one the operator listed (H-034) | §8 "Requester obligations" rule 5 | normative | the seven AMQP SDKs | correct where the broker names the reply queue; **wrong** over a caller's transport with a named queue the operator has not listed: every check times out |
 | (bd) `oauth2_clients.revoke_registration_token` (H-063) | §27.1 | normative | all eleven, through §27.8 | correct |
-| (be) Webhook secret grace window, import of exactly one certificate, address notices, the mail kind `password_changed`, organization listing, `503` after a stored change, the status after a lock report's unlock | §27.1, §27.17 (j)–(o) and (q) | informative | none beyond the §27.8 regeneration | correct |
+| (be) Webhook secret grace window, import of exactly one certificate, address notices, the mail kind `password_changed`, organization listing, `503` after a stored change, the status after an unlock and after a cancelled erasure | §27.1, §27.17 (j)–(o), (q) and (r) | informative | none beyond the §27.8 regeneration | correct |
 | (bf) Creating an organization takes a deployment operator and a direct sign-in (H-105) | §27.0, §34.11 (a) | informative | none | correct: no SDK exposes it |
 | (bg) Only AXIAM's own `404` counts as "already removed" | §27.6.1 | normative | all eleven | **wrong otherwise**: a proxy's `404` hides an assignment that is still there |
 | (bh) A locked account stays locked when its directory entry goes | §30.3 rule 12 | informative | none | correct |

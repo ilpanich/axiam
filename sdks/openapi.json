@@ -10,7 +10,7 @@
       "name": "Apache-2.0"
     },
     "version": "1.7.1",
-    "x-axiam-spec-digest": "sha256:2ad07c4911224b92f498bf03b50d7469dfe3e1710cc86ee5602a7ddc8e92b324"
+    "x-axiam-spec-digest": "sha256:e6c570d9e89917da939ce153134b37e44dc8da0b81ef69f5e351337e7c03e9ab"
   },
   "paths": {
     "/.well-known/oauth-authorization-server": {
@@ -399,6 +399,17 @@
                             "type": "boolean",
                             "description": "Whether the lock put the account back on `old_email` (O-7b, H2b).\n`false` when that address belonged to another account of the tenant:\nthe account then kept `current_email`, which the lock marked unverified."
                           },
+                          "previous_status": {
+                            "oneOf": [
+                              {
+                                "$ref": "#/components/schemas/UserStatus",
+                                "description": "The status the account had when the report locked it, to which the\nunlock returns it: `Inactive` and `Locked` stay, the others become\n`Active`. `null` for a report filed by a release that did not record it\n(schema v144), whose unlock makes the account `Active`."
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "reported_at": {
                             "type": "string",
                             "format": "date-time",
@@ -525,7 +536,7 @@
           "users"
         ],
         "summary": "`POST /api/v1/account-lock-reports/{report_id}/unlock`",
-        "description": "Unlocks the account of an open report, sending the password reset to the\naddress the reviewer chose (`outcome`, O-7b D-b): the report's `old_email`\n(`restore_previous`) or its `new_email` (`reject_report`), and no other.\nIn order: the lock's credential wipe is completed (every TOTP secret and\nWebAuthn credential, every session and refresh token); the account is put\non the chosen address, marked verified, its password replaced by an\nunusable one, and a `Locked` account made `Active`; the report is resolved\nLAST (L3), so an unlock that fails part-way leaves it open and can simply\nbe retried; then the reset mail is sent.",
+        "description": "Unlocks the account of an open report, sending the password reset to the\naddress the reviewer chose (`outcome`, O-7b D-b): the report's `old_email`\n(`restore_previous`) or its `new_email` (`reject_report`), and no other.\nIn order: the lock's credential wipe is completed (every TOTP secret and\nWebAuthn credential, every session and refresh token); the account is put\non the chosen address, marked verified, its password replaced by an\nunusable one, and a `Locked` account returned to the status it had before\nthe report: `Inactive` or `Locked` stay so, any other status and one that\nwas not recorded become `Active`. An account whose erasure is pending stays\n`Inactive`, and cancelling the erasure restores that status. An account that\nhad no password of its own still has none. The report is resolved\nLAST (L3), so an unlock that fails part-way leaves it open and can simply\nbe retried; then the reset mail is sent.",
         "operationId": "unlock",
         "parameters": [
           {
@@ -551,7 +562,7 @@
         },
         "responses": {
           "200": {
-            "description": "Account unlocked on the chosen address, report resolved, reset mail enqueued to that address",
+            "description": "Account unlocked on the chosen address, report resolved, reset mail enqueued to that address if the account is `Active` again",
             "content": {
               "application/json": {
                 "schema": {
@@ -1297,7 +1308,7 @@
           "gdpr"
         ],
         "summary": "`GET /api/v1/auth/account/delete/cancel?token=<opaque>`",
-        "description": "**Public endpoint** (token-authenticated; listed in `PUBLIC_PATHS`).\n\nValidates the single-use cancel token; if the deletion is still pending\nand within the grace window, aborts it and re-enables the account (D-09).\nA second call with the same token is rejected (single-use).",
+        "description": "**Public endpoint** (token-authenticated; listed in `PUBLIC_PATHS`).\n\nValidates the single-use cancel token; if the deletion is still pending\nand within the grace window, aborts it and returns the account to its former status (D-09).\nA second call with the same token is rejected (single-use).",
         "operationId": "cancel_account_delete",
         "parameters": [
           {
@@ -1312,7 +1323,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Deletion cancelled; the account is active again"
+            "description": "Deletion cancelled; the account is back in the status it had"
           },
           "400": {
             "description": "Token invalid or expired"
@@ -1349,7 +1360,7 @@
             }
           },
           "401": {
-            "description": "The certificate is missing, unknown, untrusted, expired, revoked, or bound to no service account. A certificate bound to no principal identifies nobody, so it is unauthenticated rather than forbidden; the body says which case it was"
+            "description": "The certificate is missing, unknown, untrusted, expired, revoked, or bound to no service account. A certificate bound to no principal identifies nobody, so it is unauthenticated rather than forbidden; the body says which case it was. Also when a reactor refuses the sign-in, on `login.post_auth` or `token.pre_issue`"
           }
         }
       }
@@ -1418,8 +1429,74 @@
               }
             }
           },
+          "400": {
+            "description": "`code` is empty"
+          },
           "401": {
-            "description": "Code not found, expired, or already used"
+            "description": "Code not found, expired or already used, sent by another browser than the one that signed in, or the account may no longer sign in"
+          }
+        }
+      }
+    },
+    "/api/v1/auth/federation/link-offer": {
+      "post": {
+        "tags": [
+          "federation-sso"
+        ],
+        "summary": "`POST /api/v1/auth/federation/link-offer`",
+        "description": "Describe a link offer, for the page that asks the person to sign in to\ntheir account. Reads only, as often as needed, and renews the browser's\nbinding cookie for the time the offer lives.",
+        "operationId": "describe_offer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkOfferRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The offer, as the provider reported it. Says nothing about the account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkOfferResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The offer is unknown, expired or used, was made in another browser, or its provider is no longer available: one answer, `reason_code` `link_offer_invalid`"
+          }
+        }
+      }
+    },
+    "/api/v1/auth/federation/link-offer/decline": {
+      "post": {
+        "tags": [
+          "federation-sso"
+        ],
+        "summary": "`POST /api/v1/auth/federation/link-offer/decline`",
+        "description": "The person does not want the link. Answers `204` also when the offer is\nalready gone.",
+        "operationId": "decline_offer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkOfferRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The offer is gone"
+          },
+          "401": {
+            "description": "The offer was made in another browser, where it stays; `reason_code` `link_offer_invalid`"
           }
         }
       }
@@ -1455,6 +1532,16 @@
           },
           "401": {
             "description": "State not found or expired, or the provider returned no verified email"
+          },
+          "409": {
+            "description": "The address already has an account that is not linked to this provider; `link_offer`, when present, offers to link it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkOfferConflictResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -1528,6 +1615,16 @@
           },
           "401": {
             "description": "State not found or expired"
+          },
+          "409": {
+            "description": "The address already has an account that is not linked to this provider; `link_offer`, when present, offers to link it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkOfferConflictResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -1553,7 +1650,7 @@
         },
         "responses": {
           "303": {
-            "description": "Redirect to the SPA with a single-use handoff code"
+            "description": "Redirect to the SPA with a single-use handoff code; with `error=account_exists`, `state` and, when the provider can be linked to the existing account, `axiam_link_offer`; for a step-up at a linked provider, to its redirect URI with `state` and `code`, or with `state` and `error`"
           },
           "401": {
             "description": "State not found or expired"
@@ -2109,7 +2206,7 @@
           "auth"
         ],
         "summary": "`POST /api/v1/auth/password/change`",
-        "description": "Change the authenticated user's password. Requires the current password for\nre-verification (T-04-21: guards against session-hijack pivot). On success,\nall other sessions and OAuth2 refresh tokens are revoked; the caller's\ncurrent session is preserved (D-14, D-15).\n\nReturns 204 on success, 401 on wrong current password, 422 on policy\nviolation, 503 when the password-hash gate is saturated.",
+        "description": "Change the authenticated user's password. Requires the current password for\nre-verification (T-04-21: guards against session-hijack pivot). On success,\nall other sessions and OAuth2 refresh tokens are revoked; the caller's\ncurrent session is preserved (D-14, D-15).\n\nReturns 204 on success, 401 on wrong current password, 422 on policy\nviolation, 503 when the password-hash gate is saturated. A wrong current\npassword counts toward the account's lockout like a failed sign-in, and\nwhile the account is locked out the right one is answered 401 too (H-003).",
         "operationId": "change_password",
         "requestBody": {
           "content": {
@@ -2126,7 +2223,7 @@
             "description": "Password changed; other sessions revoked"
           },
           "401": {
-            "description": "Wrong current password or unauthenticated"
+            "description": "Wrong current password, which counts toward the account's lockout like a failed sign-in; any current password while that lockout runs; or unauthenticated"
           },
           "403": {
             "description": "`authorization_denied`: a console sign-in is required; this token was minted for an OAuth2 client"
@@ -2177,7 +2274,7 @@
             }
           },
           "401": {
-            "description": "Invalid refresh token"
+            "description": "Invalid or used refresh token, or a reactor refused the new access token on `token.pre_issue`, or the account has too many such questions open; the answer does not tell them apart, and neither of the last two uses up the refresh token. While a reactor is asked, a second request with the same token waits for the first one before it is answered"
           }
         }
       }
@@ -2213,7 +2310,7 @@
           "auth"
         ],
         "summary": "`POST /api/v1/auth/reset`",
-        "description": "Initiates a password reset by enqueuing an `OutboundMailMessage` to the\nasync mail queue.  Always returns `{\"sent\": true}` to prevent email\nenumeration (D-15) — regardless of whether the email exists, the user is\nfederated, delivery later succeeds, or the rate limit is exceeded.",
+        "description": "Initiates a password reset by enqueuing an `OutboundMailMessage` to the\nasync mail queue.  Always returns `{\"sent\": true}` to prevent email\nenumeration (D-15) — regardless of whether the email exists, the account may\nreset its password, delivery later succeeds, or the rate limit is exceeded.\nThe link is minted and mailed after the answer.",
         "operationId": "request_reset",
         "requestBody": {
           "content": {
@@ -2928,7 +3025,7 @@
             }
           },
           "400": {
-            "description": "The request is not a PEM PKCS#10 CSR, its signature does not verify against the public key it carries, its key is outside AXIAM's policy (Ed25519, or RSA with a modulus of at least 4096 bits), it asks for a `subjectAltName`, `keyUsage` or `extendedKeyUsage` extension, the validity exceeds the tenant cap, the 825-day hard cap, or the issuer's own expiry, or the names are refused (see `POST /api/v1/certificates`; a `Server` request is also refused under a `vault_pki` CA), or `user_id` is refused (as on `POST /api/v1/certificates`)"
+            "description": "The request is not a PEM PKCS#10 CSR, its signature does not verify against the public key it carries, its key is outside AXIAM's policy (Ed25519, ECDSA P-384 or P-521, or RSA with a modulus of at least 4096 bits), its subject has no common name, more than one, or a value that is not acceptable text, its common name contains `=`, under a `vault_pki` CA it states a `C` that is not one two-letter code in capitals, an `O` other than the organization's name, an `OU` other than the tenant's name, either of them starting with `system:`, or any attribute but these, `L`, `ST` and `street` (`serialNumber`, `UID`, `emailAddress`, `DC`, ...; under other CAs all of those are dropped), it requests any extension other than `basicConstraints` and a `subjectKeyIdentifier` naming its own key, the validity exceeds the tenant cap, the 825-day hard cap, or the issuer's own expiry, or the names are refused (see `POST /api/v1/certificates`; a `Server` request is also refused under a `vault_pki` CA), or `user_id` is refused (as on `POST /api/v1/certificates`)"
           },
           "401": {
             "description": "Unauthorized"
@@ -3419,6 +3516,7 @@
                           "pkce_required",
                           "has_bundled_mark",
                           "allow_sha1_signatures",
+                          "manages_accounts",
                           "created_at",
                           "updated_at"
                         ],
@@ -3505,6 +3603,10 @@
                               "null"
                             ],
                             "description": "SAML only: the certificate the IdP's metadata must be signed with\n(#530); `null` when the metadata is not signature-checked."
+                          },
+                          "manages_accounts": {
+                            "type": "boolean",
+                            "description": "Whether the provider manages its accounts: the people linked to it\nchange none of their provider links themselves (default `false`)."
                           },
                           "metadata_url": {
                             "type": [
@@ -3745,7 +3847,7 @@
             }
           },
           "400": {
-            "description": "`validation_error`: an invalid field, or a non-SAML config's `metadata_url`, `token_endpoint` or `userinfo_endpoint` moved to a new value without `client_secret` in the same request"
+            "description": "`validation_error`: an invalid field, or a non-SAML config's `metadata_url`, `token_endpoint` or `userinfo_endpoint` moved to a new value without `client_secret` in the same request, or `apple_team_id` and `apple_key_id` set or cleared without it (the stored secret is the `.p8` key with them and is sent as it is without them)"
           },
           "404": {
             "description": "Federation config not found"
@@ -3902,7 +4004,7 @@
             "description": "Wrong current password, or provider not available"
           },
           "403": {
-            "description": "Not a console sign-in, or the account has no password of its own"
+            "description": "Not a console sign-in, or the account has no password of its own (`step_up_required` or `step_up_unavailable`): this operation takes no step-up token, `/api/v1/users/me/federation-links/start` does"
           }
         },
         "security": [
@@ -6548,6 +6650,44 @@
         ]
       }
     },
+    "/api/v1/oauth2-clients/registration-tokens/{token_id}": {
+      "delete": {
+        "tags": [
+          "oauth2-clients"
+        ],
+        "summary": "`DELETE /api/v1/oauth2-clients/registration-tokens/{token_id}`",
+        "description": "Ends an initial access token that has not been used, so that a handle that\nreached the wrong hands registers nothing. Gated on `oauth2_clients:delete`.\nA registration that presents it afterwards gets the answer every unusable\ntoken gets.",
+        "operationId": "revoke_registration_token",
+        "parameters": [
+          {
+            "name": "token_id",
+            "in": "path",
+            "description": "The token's `id`, not its handle",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked, or it was already revoked or had expired unused"
+          },
+          "404": {
+            "description": "The tenant has no such token"
+          },
+          "409": {
+            "description": "The token has already been used; if a client was registered with it, delete that client"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/oauth2-clients/{id}": {
       "get": {
         "tags": [
@@ -6626,6 +6766,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "The patch is invalid, or would leave a public client (token_endpoint_auth_method: none) holding client_credentials, token exchange or CIBA; the client is unchanged."
           },
           "404": {
             "description": "OAuth2 client not found"
@@ -6804,6 +6947,7 @@
           "organizations"
         ],
         "summary": "`POST /api/v1/organizations`",
+        "description": "Only a deployment operator may create an organization: the account created at\nbootstrap, or an account whose user ID is listed in the server configuration\n(`AXIAM__DEPLOYMENT_OPERATORS`). No API makes an account one. The operator\nalso needs `organizations:create` in the scope of its own organization.\n\nIt takes the session of the operator's own sign-in to AXIAM (S4-AB9). A token\nthat AXIAM issued to an OAuth2 client, and one obtained by token exchange, is\nrefused: an application the operator signs in to cannot do this in their\nname.",
         "operationId": "create",
         "requestBody": {
           "content": {
@@ -6825,6 +6969,9 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "`authorization_denied`: the caller is not a deployment operator, lacks `organizations:create`, or is not an organization-level principal; or the token does not come from the operator's own sign-in to AXIAM but was issued to an OAuth2 client or obtained by token exchange"
           }
         },
         "security": [
@@ -7249,7 +7396,7 @@
             }
           },
           "400": {
-            "description": "Not a CA certificate, already expired, or the supplied key does not match it"
+            "description": "Not exactly one PEM certificate, not a CA certificate, not usable as a trust anchor, already expired, or the supplied key does not match it"
           },
           "409": {
             "description": "`already_exists`: a certificate with this issuer and serial number is already stored"
@@ -7359,6 +7506,9 @@
           },
           "404": {
             "description": "CA certificate not found"
+          },
+          "409": {
+            "description": "`conflict`: the CA is revoked, expired or not yet valid, or another migration of its key is under way; nothing was moved"
           }
         },
         "security": [
@@ -7374,7 +7524,7 @@
           "ca-certificates"
         ],
         "summary": "`PUT /api/v1/organizations/{org_id}/ca-certificates/{id}/mtls-trust-anchor`",
-        "description": "Offer this CA — or stop offering it — as a trust anchor for mutual TLS.\n\nWhen enabled, this CA's **public** certificate is exported into the\nclient-CA bundle and client-certificate verification is turned on in\n`optional` mode, unless the operator has configured\n`AXIAM__SERVER__TLS__CLIENT_AUTH` / `CLIENT_CA_PATH` themselves, which is\nnever overridden. The signing key is not copied and stays with its custodian.\n\nThe change applies to the **running listener**. rustls consults its client\ncertificate verifier per handshake rather than only at construction, so a\nverifier that delegates to a swappable anchor set can be updated in place;\nsee `axiam_server::tls::ReloadableClientCertVerifier`. Connections already\nestablished keep the verifier they handshook with, which is correct — a\ncertificate accepted a moment ago does not become invalid mid-connection.\n\n`restart_required` is therefore `false` on a TLS deployment, and `true` only\nwhen there is no listener to reload into.",
+        "description": "Offer this CA — or stop offering it — as a trust anchor for mutual TLS.\n\nWhen enabled, this CA's **public** certificate is exported into the\nclient-CA bundle and client-certificate verification is turned on in\n`optional` mode, unless the operator has configured\n`AXIAM__SERVER__TLS__CLIENT_AUTH` / `CLIENT_CA_PATH` themselves, which is\nnever overridden. The signing key is not copied and stays with its custodian.\n\nWhere the operator configured `CLIENT_CA_PATH`, the flag is stored and the\nlistener reads that bundle again: a CA is trusted there if the bundle holds\nit, flagged or not. A CA that is revoked or has expired can be flagged, and\nis trusted by no listener. `message` says so, and names each listener, HTTPS\nand gRPC, that a change did not reach.\n\nWith `CLIENT_AUTH=required`, un-flagging the last CA leaves the listener\nrefusing every client; otherwise it asks for no certificate. While no CA is\nflagged, the server does not start again if `CLIENT_AUTH` of the HTTPS\nlistener is set to anything but `off` and `CLIENT_CA_PATH` is not set; the gRPC\nlistener does not prevent it.\n\nThe change applies to the **running listeners**. rustls consults its client\ncertificate verifier per handshake rather than only at construction, so a\nverifier that delegates to a swappable anchor set can be updated in place;\nsee `axiam_server::tls::ReloadableClientCertVerifier`. Connections already\nestablished keep the verifier they handshook with, which is correct — a\ncertificate accepted a moment ago does not become invalid mid-connection.\nEvery other replica follows: it is told over AMQP to read the flagged CAs\nagain, and does so by itself every minute (`AXIAM__SERVER__TLS__TRUST_ANCHOR_RELOAD_INTERVAL_SECS`).\n\n`restart_required` is therefore `false` on a TLS deployment, and `true` only\nwhen there is no listener to reload into or the reload of one failed.",
         "operationId": "set_mtls_trust_anchor",
         "parameters": [
           {
@@ -7410,7 +7560,7 @@
         },
         "responses": {
           "200": {
-            "description": "Flag updated; takes effect at the next server start",
+            "description": "Flag updated. `message` says what that changed on the HTTPS and the gRPC listener: nothing on one whose trust bundle the operator configured, nor for a CA that is revoked or has expired",
             "content": {
               "application/json": {
                 "schema": {
@@ -7730,7 +7880,7 @@
             }
           },
           "400": {
-            "description": "Settings are internally inconsistent, enable OPAQUE on a server holding no OPAQUE keys, or turn ssf_enabled on while the deployment holds more than one tenant and serves no per-tenant issuers (D-55)"
+            "description": "Settings are internally inconsistent, enable OPAQUE on a server holding no OPAQUE keys, or turn ssf_enabled on while the deployment holds more than one tenant and serves no per-tenant issuers (D-55), or turn cimd.allow_http on without AXIAM__OAUTH2__CIMD_ALLOW_HTTP"
           },
           "403": {
             "description": "The caller is not an organization-level principal, is one whose role assignments are restricted to particular tenants, or lacks `organizations:update_settings`"
@@ -8359,6 +8509,9 @@
           },
           "403": {
             "description": "The path names another organization, or a tenant other than the caller's own that the caller, an organization-level principal, does not reach"
+          },
+          "404": {
+            "description": "The organization has no such tenant"
           }
         },
         "security": [
@@ -8419,6 +8572,9 @@
           },
           "400": {
             "description": "The parent CA is revoked, expired, holds no key, or is itself a tenant signing CA"
+          },
+          "404": {
+            "description": "The organization has no such tenant, or no such parent CA"
           },
           "409": {
             "description": "`already_exists`: a certificate with this issuer and serial number is already stored"
@@ -8486,7 +8642,10 @@
             }
           },
           "400": {
-            "description": "The request is not a valid PKCS#10 CSR, its signature does not verify, or the parent CA cannot sign"
+            "description": "The request is not a valid PKCS#10 CSR, its signature does not verify, its key is outside AXIAM's policy (Ed25519, ECDSA P-384 or P-521, or RSA with a modulus of at least 4096 bits), its common name contains `=`, under a `vault_pki` parent it states a `C` that is not one two-letter code in capitals, an `O` other than the organization's name, an `OU` other than the tenant's name, or either of them starting with `system:` (under other parents those are dropped), or the parent CA cannot sign"
+          },
+          "404": {
+            "description": "The organization has no such tenant, or no such parent CA"
           },
           "409": {
             "description": "`already_exists`: a certificate with this issuer and serial number is already stored"
@@ -10541,7 +10700,7 @@
             "description": "Role assigned to group"
           },
           "409": {
-            "description": "`conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale",
+            "description": "`already_exists`: the subject already holds this role on this resource, or tenant-wide when the request names none, whatever `inherit` and `tenant_scope` say; the same role on another resource is another assignment. Or `conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale",
             "content": {
               "application/json": {
                 "schema": {
@@ -10606,6 +10765,9 @@
         "responses": {
           "204": {
             "description": "Role unassigned from group"
+          },
+          "404": {
+            "description": "`not_found`: the group does not hold this role on this resource, or tenant-wide when the request names none; nothing was removed"
           },
           "409": {
             "description": "`conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale",
@@ -10857,7 +11019,7 @@
             "description": "Role or service account not found in this tenant"
           },
           "409": {
-            "description": "`conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale",
+            "description": "`already_exists`: the subject already holds this role on this resource, or tenant-wide when the request names none, whatever `inherit` and `tenant_scope` say; the same role on another resource is another assignment. Or `conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale",
             "content": {
               "application/json": {
                 "schema": {
@@ -10923,6 +11085,9 @@
           "204": {
             "description": "Role unassigned from service account"
           },
+          "404": {
+            "description": "`not_found`: the service account does not hold this role on this resource, or tenant-wide when the request names none; nothing was removed"
+          },
           "409": {
             "description": "`conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale",
             "content": {
@@ -10950,7 +11115,7 @@
           "roles"
         ],
         "summary": "`GET /api/v1/roles/{role_id}/users`",
-        "description": "Lists this role's user assignments (the inverse of\n`GET /users/{user_id}/roles`). Used by the role detail page's members panel.\n\nDirectly-assigned users only — a user who reaches this role through a group\nis not a member of it and has no grant here to revoke. `resource_id` says\nwhether the grant is global or applies only under one resource; `has_role`\nis `UNIQUE(in, out)`, so each user appears at most once.",
+        "description": "Lists this role's user assignments (the inverse of\n`GET /users/{user_id}/roles`). Used by the role detail page's members panel.\n\nDirectly-assigned users only — a user who reaches this role through a group\nis not a member of it and has no grant here to revoke. `resource_id` says\nwhether the grant is global or applies only under one resource. A user who\nholds the role on several resources appears once per assignment.",
         "operationId": "list_users",
         "parameters": [
           {
@@ -11021,7 +11186,7 @@
             "description": "Role assigned to user"
           },
           "409": {
-            "description": "`conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale",
+            "description": "`already_exists`: the subject already holds this role on this resource, or tenant-wide when the request names none, whatever `inherit` and `tenant_scope` say; the same role on another resource is another assignment. Or `conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale",
             "content": {
               "application/json": {
                 "schema": {
@@ -11086,6 +11251,9 @@
         "responses": {
           "204": {
             "description": "Role unassigned from user"
+          },
+          "404": {
+            "description": "`not_found`: the user does not hold this role on this resource, or tenant-wide when the request names none; nothing was removed"
           },
           "409": {
             "description": "`conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale",
@@ -11864,6 +12032,9 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid input, a `status` of `Deleted` or `Anonymized` among it"
+          },
           "404": {
             "description": "Service account not found"
           }
@@ -12150,7 +12321,7 @@
             }
           },
           "400": {
-            "description": "Override violates org baseline, enables OPAQUE on a server holding no OPAQUE keys, or turns ssf_enabled on while the deployment's tenants share one issuer (D-55)"
+            "description": "Override violates org baseline, enables OPAQUE on a server holding no OPAQUE keys, or turns ssf_enabled on while the deployment's tenants share one issuer (D-55), or turns cimd.allow_http on without AXIAM__OAUTH2__CIMD_ALLOW_HTTP"
           },
           "409": {
             "description": "opaque_mode `required` would coexist with an enabled directory (LDAP / Active Directory); or a tenant's directory or opaque_mode changed after this request read them, so nothing was written — reload and retry"
@@ -12254,7 +12425,7 @@
             }
           },
           "400": {
-            "description": "Validation or address-guard refusal, or the connection moved without the bind secret"
+            "description": "Validation or address-guard refusal, or the connection moved without the bind secret, or `user_attribute_map.external_id` newly set to an attribute that directory users commonly write themselves (such as `mail`)"
           },
           "403": {
             "description": "Another tenant's configuration"
@@ -12345,7 +12516,7 @@
             }
           },
           "400": {
-            "description": "Validation or address-guard refusal, or the connection moved without the bind secret"
+            "description": "Validation or address-guard refusal, or the connection moved without the bind secret, or `user_attribute_map.external_id` newly set to an attribute that directory users commonly write themselves (such as `mail`)"
           },
           "403": {
             "description": "Another tenant's configuration"
@@ -14395,6 +14566,9 @@
           "401": {
             "description": "Unknown, expired, used, or another account's link attempt"
           },
+          "403": {
+            "description": "`step_up_unavailable` with `reason_code` `managed_by_provider`: the account is linked to a provider that manages its accounts"
+          },
           "409": {
             "description": "The provider identity is linked to another account"
           }
@@ -14412,7 +14586,7 @@
           "federation"
         ],
         "summary": "`POST /api/v1/users/me/federation-links/native`",
-        "description": "Link the identity behind a provider ID token an app obtained from the\nprovider's mobile SDK. Requires the caller's current password. Verified\nexactly as native sign-in verifies (see `docs/api/native-sign-in.md`); the\ntoken is single-use across both.",
+        "description": "Link the identity behind a provider ID token an app obtained from the\nprovider's mobile SDK. Requires the caller's current password or a\nstep-up token. Verified\nexactly as native sign-in verifies (see `docs/api/native-sign-in.md`); the\ntoken is single-use across both. With the `state` of `/native/start` it must\nalso answer that attempt.",
         "operationId": "native_link",
         "requestBody": {
           "content": {
@@ -14439,10 +14613,105 @@
             "description": "Missing step-up, or the ID token is not acceptable"
           },
           "401": {
-            "description": "Wrong current password"
+            "description": "Wrong current password, or a step-up token that is unknown, spent or expired; with `state`, an attempt that is unknown, expired, used or another's, or an ID token or sign-in from before its start"
+          },
+          "403": {
+            "description": "The account has no password of its own: `step_up_required` (confirm at a linked provider, `/step-up/start`) or `step_up_unavailable` (with `reason_code`; `message` says what to do instead). `step_up_unavailable` with `reason_code` `managed_by_provider`, for any account: it is linked to a provider that manages its accounts"
           },
           "409": {
             "description": "The provider identity is linked to another account"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users/me/federation-links/native/start": {
+      "post": {
+        "tags": [
+          "federation"
+        ],
+        "summary": "`POST /api/v1/users/me/federation-links/native/start`",
+        "description": "Start a native link (H-136): the server chooses the nonce, so that the ID\ntoken presented to `/native` is one the app asked for in this attempt. Give\n`nonce_sha256` to the provider's SDK and ask it for a **new** sign-in.",
+        "operationId": "start_native_link",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartNativeFederationLinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Started; ten minutes, single use",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartNativeFederationLinkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No such provider, or it accepts no native ID token"
+          },
+          "403": {
+            "description": "`step_up_unavailable` with `reason_code` `managed_by_provider`: the account is linked to a provider that manages its accounts"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users/me/federation-links/offer/complete": {
+      "post": {
+        "tags": [
+          "federation"
+        ],
+        "summary": "`POST /api/v1/users/me/federation-links/offer/complete`",
+        "description": "Link the offer's provider account to the caller's account. The session must\nbe the account's own and, unless a proof is sent, come from a complete\nsign-in made after the offer that did not go through a provider.",
+        "operationId": "complete_offer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompleteLinkOfferRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Linked, or already linked to the caller",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FederationLinkResultResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The proof is not the one this account confirms with"
+          },
+          "401": {
+            "description": "The offer cannot be used (`reason_code` `link_offer_invalid`), or, without a `reason_code`, the password or the step-up token is wrong"
+          },
+          "403": {
+            "description": "`step_up_required` with `reason_code` `current_password`: send the current password. `step_up_required` without one: confirm by a new sign-in at a linked provider. `step_up_unavailable`: neither is possible, or, with `reason_code` `managed_by_provider`, only an administrator changes the account's providers. The offer stays"
+          },
+          "409": {
+            "description": "`reason_code` `signed_in_to_another_account`: the session is not the account's, and the offer stays. Without one: the provider account is linked to another account"
           }
         },
         "security": [
@@ -14458,7 +14727,7 @@
           "federation"
         ],
         "summary": "`POST /api/v1/users/me/federation-links/start`",
-        "description": "Start linking a provider to the caller's own account. Requires the\ncaller's current password. Sets the browser-binding cookie; the provider\nreturns the browser to `redirect_uri` with `code` and `state`, which the\nSPA posts to `/complete`.",
+        "description": "Start linking a provider to the caller's own account. Requires the\ncaller's current password or a step-up token. Sets the browser-binding cookie; the provider\nreturns the browser to `redirect_uri` with `code` and `state`, which the\nSPA posts to `/complete`.",
         "operationId": "start_link",
         "requestBody": {
           "content": {
@@ -14485,10 +14754,102 @@
             "description": "Missing step-up, invalid redirect, provider disabled or not linkable in the browser, or invitation not valid"
           },
           "401": {
-            "description": "Wrong current password"
+            "description": "Wrong current password, or a step-up token that is unknown, spent or expired"
+          },
+          "403": {
+            "description": "The account has no password of its own: `step_up_required` (confirm at a linked provider, `/step-up/start`) or `step_up_unavailable` (with `reason_code`; `message` says what to do instead). `step_up_unavailable` with `reason_code` `managed_by_provider`, for any account: it is linked to a provider that manages its accounts"
           },
           "404": {
             "description": "No such provider for the caller's tenant"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users/me/federation-links/step-up/complete": {
+      "post": {
+        "tags": [
+          "federation"
+        ],
+        "summary": "`POST /api/v1/users/me/federation-links/step-up/complete`",
+        "description": "Finish a step-up the caller started, in this browser and session: the\nprovider must name the linked identity and say that it signed in after the\nstart. Links nothing and creates nothing.",
+        "operationId": "complete_step_up",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompleteLinkStepUpRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Confirmed; use the token once within five minutes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkStepUpResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unknown, expired, used or another session's attempt, or a sign-in with another identity than the linked one"
+          },
+          "403": {
+            "description": "`step_up_unavailable`: the provider did not prove a new sign-in (`reason_code` `sign_in_time_missing` or `sign_in_too_old`), or a provider manages the account (`managed_by_provider`)"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users/me/federation-links/step-up/start": {
+      "post": {
+        "tags": [
+          "federation"
+        ],
+        "summary": "`POST /api/v1/users/me/federation-links/step-up/start`",
+        "description": "Confirm a change to the caller's links by signing in again at a provider\nthat is already linked. For an account without a password of its own; any\nother uses its password. Sets the browser-binding cookie; the browser comes\nback to `redirect_uri` with `code` and `state`, for `/step-up/complete`.",
+        "operationId": "start_step_up",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartLinkStepUpRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Authorization URL built",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartFederationLinkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The account has a password to use instead, or invalid redirect"
+          },
+          "403": {
+            "description": "`step_up_unavailable`: the provider cannot confirm a new sign-in (`reason_code` `provider_cannot_prove_sign_in`), or manages the account (`managed_by_provider`) and no administrator's invitation waits for the caller"
+          },
+          "404": {
+            "description": "No such link on the caller's account"
           }
         },
         "security": [
@@ -14504,7 +14865,7 @@
           "federation"
         ],
         "summary": "`DELETE /api/v1/users/me/federation-links/{link_id}`",
-        "description": "Remove one of the caller's own provider links. Requires the caller's\ncurrent password, as a link does (U-bundle review L3), and mails the\naccount. Refused with `409` when it is the account's last way to sign in.",
+        "description": "Remove one of the caller's own provider links. Requires the caller's\ncurrent password or a step-up token, as a link does (U-bundle review L3), and mails the\naccount. Refused with `409` when it is the account's last way to sign in.",
         "operationId": "unlink",
         "parameters": [
           {
@@ -14536,10 +14897,10 @@
             "description": "Missing step-up"
           },
           "401": {
-            "description": "Wrong current password"
+            "description": "Wrong current password, or a step-up token that is unknown, spent or expired"
           },
           "403": {
-            "description": "The account has no password of its own to step up with"
+            "description": "The account has no password of its own: `step_up_required` (confirm at a linked provider, `/step-up/start`) or `step_up_unavailable` (with `reason_code`; `message` says what to do instead). `step_up_unavailable` with `reason_code` `managed_by_provider`, for any account: it is linked to a provider that manages its accounts"
           },
           "404": {
             "description": "No such link on the caller's account"
@@ -14661,7 +15022,7 @@
             }
           },
           "400": {
-            "description": "`validation_error`, including a self-service email change without `current_password`"
+            "description": "`validation_error`, including a self-service email change without `current_password`, and `status: Deleted` or `status: Anonymized`, which only a deletion or an erasure sets"
           },
           "401": {
             "description": "A self-service email change with a wrong `current_password`"
@@ -14673,7 +15034,7 @@
             "description": "User not found"
           },
           "409": {
-            "description": "`conflict`: `status: Active` was sent for an account with an open account-lock report (resolve the report instead), or the account was deleted or anonymized, which no write changes or reactivates"
+            "description": "`conflict`: `status: Active` or `PendingVerification` was sent for an account with an open account-lock report (resolve the report instead), or the account was deleted or anonymized, which no write changes or reactivates"
           }
         },
         "security": [
@@ -14725,7 +15086,7 @@
           "users"
         ],
         "summary": "`POST /api/v1/users/{user_id}/federation-link-invitations`",
-        "description": "Mail a user a single-use, seven-day invitation to link one provider to\ntheir own account. Permission `users:update`, in the acting tenant. The\ninvitation grants nothing: the user signs in, confirms their password and\ncompletes the provider flow themselves. No subject is ever entered here.",
+        "description": "Mail a user a single-use, seven-day invitation to link one provider to\ntheir own account. Permission `users:update`, in the acting tenant. The\ninvitation grants nothing: the user signs in, confirms their password and\ncompletes the provider flow themselves. No subject is ever entered here.\nFor an account that is managed by its provider this is the only way to a\nfurther one.",
         "operationId": "create_invitation",
         "parameters": [
           {
@@ -15070,7 +15431,7 @@
           "users"
         ],
         "summary": "`POST /api/v1/users/{user_id}/unlock`",
-        "description": "Resets a locked user account: clears `locked_until`, resets\n`failed_login_attempts` to 0, and sets status back to `Active`.\n\nRefused (`409`) while the account has an open account-lock report (O-7b,\nD-a): that lock is lifted only by the report's own unlock.\n\nRefused (`409`) for a deleted or anonymized account too (SB-14, audit lead\nN12): the repository refuses to write a status over a tombstone.",
+        "description": "Resets a locked user account: clears `locked_until`, resets\n`failed_login_attempts` to 0, and sets status back to `Active`. A locked\ndirectory account that its directory has disabled or no longer has becomes\n`Inactive` instead; the response carries the status.\n\nRefused (`409`) while the account has an open account-lock report (O-7b,\nD-a): that lock is lifted only by the report's own unlock.\n\nRefused (`409`) for a deleted or anonymized account too (SB-14, audit lead\nN12): the repository refuses to write a status over a tombstone.",
         "operationId": "unlock",
         "parameters": [
           {
@@ -15086,7 +15447,7 @@
         ],
         "responses": {
           "200": {
-            "description": "User unlocked",
+            "description": "User unlocked. `status` is `Active`, or `Inactive` for a locked directory account that its directory has disabled or no longer has",
             "content": {
               "application/json": {
                 "schema": {
@@ -15197,6 +15558,14 @@
                           "id": {
                             "type": "string",
                             "format": "uuid"
+                          },
+                          "previous_secret_expires_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time",
+                            "description": "Until when the secret that was replaced last keeps signing deliveries\nbeside the current one; `null` when none does."
                           },
                           "retry_policy": {
                             "$ref": "#/components/schemas/RetryPolicy"
@@ -15361,6 +15730,12 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "An invalid value; `secret_grace_secs` without `secret`, or above 604800"
+          },
+          "409": {
+            "description": "The secret was changed by other requests at the same time"
           }
         },
         "security": [
@@ -16604,7 +16979,7 @@
           "oauth2"
         ],
         "summary": "`POST /oauth2/token` -- OAuth2 token endpoint.",
-        "description": "Accepts form-encoded body per RFC 6749. Supports authorization_code,\nclient_credentials, and refresh_token grant types. The `tenant_id` is\npassed as a query parameter since the token endpoint is unauthenticated\n(the client is authenticating itself here).\n\nAlso serves the native sign-in grant\n`urn:axiam:params:oauth:grant-type:provider-id-token`, which signs a user\nin with an ID token a mobile or desktop app obtained from a federated OIDC\nprovider's native SDK. Parameters: `provider` (federation config UUID or\nprovider slug), `id_token`, `nonce` (the raw nonce; the provider's SDK was\ngiven its SHA-256 hex, in either case, which the ID token's `nonce` claim\nmust equal), and optional `scope` and `resource`. Every refusal of the provider token is\n`invalid_grant` (\"the provider ID token is not acceptable\"); the grant is\nrate limited per tenant and client address (`rate_limit_exceeded`). This\nis not token exchange (RFC 8693).",
+        "description": "Accepts form-encoded body per RFC 6749. Supports authorization_code,\nclient_credentials, and refresh_token grant types. The `tenant_id` is\npassed as a query parameter since the token endpoint is unauthenticated\n(the client is authenticating itself here).\n\nAlso serves the native sign-in grant\n`urn:axiam:params:oauth:grant-type:provider-id-token`, which signs a user\nin with an ID token a mobile or desktop app obtained from a federated OIDC\nprovider's native SDK. Parameters: `provider` (federation config UUID or\nprovider slug), `id_token`, `nonce` (the raw nonce; the provider's SDK was\ngiven its SHA-256 hex, in either case, which the ID token's `nonce` claim\nmust equal), and optional `scope` and `resource`. Every refusal of the provider token is\n`invalid_grant` (\"the provider ID token is not acceptable\"); the grant is\nrate limited per tenant and client address (`rate_limit_exceeded`). This\nis not token exchange (RFC 8693).\n\nThe token-exchange grant (RFC 8693) also takes `axiam_client_ip`: the end\nuser's IPv4 or IPv6 address as the calling backend saw it. It is recorded as\n`client_ip_unverified` in audit and reactor events, and no decision uses it.\nA malformed or repeated value is `invalid_request`; other grants ignore the\nparameter.",
         "operationId": "token",
         "parameters": [
           {
@@ -17628,6 +18003,17 @@
           "previous_address_restored": {
             "type": "boolean",
             "description": "Whether the lock put the account back on `old_email` (O-7b, H2b).\n`false` when that address belonged to another account of the tenant:\nthe account then kept `current_email`, which the lock marked unverified."
+          },
+          "previous_status": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UserStatus",
+                "description": "The status the account had when the report locked it, to which the\nunlock returns it: `Inactive` and `Locked` stay, the others become\n`Active`. `null` for a report filed by a release that did not record it\n(schema v144), whose unlock makes the account `Active`."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "reported_at": {
             "type": "string",
@@ -18892,7 +19278,7 @@
         "properties": {
           "allow_http": {
             "type": "boolean",
-            "description": "Permit an `http://` `client_id` and an `http://` fetch.\n\n**Development only, and it does more than its name says.** AXIAM's\nshared SSRF guard couples the scheme rule to the address rule — the\nsame seam that lets an integration test point a fetch at a loopback\nmock server — so a tenant that allows `http` also allows the first hop\nto resolve to a private address. Redirect hops are validated strictly\nwhatever this says, and a public deployment that sets it has removed\nthe control that makes `169.254.169.254` unreachable."
+            "description": "Permit an `http://` `client_id` and an `http://` fetch.\n\n**Development only**, and without effect unless the server also sets\n`AXIAM__OAUTH2__CIMD_ALLOW_HTTP=true` (off by default).\n\nWhere both are on it does more than its name says. AXIAM's shared SSRF\nguard couples the scheme rule to the address rule, so the first hop may\nalso resolve to a private or loopback address. Cloud metadata endpoints\n(`169.254.169.254` among them) stay refused, and redirect hops are\nvalidated strictly whatever this says."
           },
           "confidential_only": {
             "type": "boolean",
@@ -18998,6 +19384,51 @@
           "state": {
             "type": "string",
             "description": "The `state` the provider returned."
+          }
+        }
+      },
+      "CompleteLinkOfferRequest": {
+        "type": "object",
+        "description": "`POST /api/v1/users/me/federation-links/offer/complete`.",
+        "required": [
+          "offer"
+        ],
+        "properties": {
+          "current_password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The caller's current password. Only needed when the session does not\ncome from a sign-in made after the offer, or comes from a provider."
+          },
+          "offer": {
+            "type": "string",
+            "description": "The offer."
+          },
+          "step_up_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The token of a step-up at a linked provider, in place of the password,\nfor an account without one."
+          }
+        }
+      },
+      "CompleteLinkStepUpRequest": {
+        "type": "object",
+        "description": "`POST /api/v1/users/me/federation-links/step-up/complete`.",
+        "required": [
+          "state",
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "The `code` the browser came back with."
+          },
+          "state": {
+            "type": "string",
+            "description": "The `state` the browser came back with."
           }
         }
       },
@@ -19399,6 +19830,13 @@
               "null"
             ],
             "description": "PEM-encoded X.509 certificate for verifying SAML assertions or\nOIDC signatures (CQ-B40/REQ-14 AC-5).  Required for SAML configs."
+          },
+          "manages_accounts": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "The provider manages its accounts: a person whose account is linked to\nit adds and removes no provider link themselves (`403`, `reason_code`\n`managed_by_provider`), and gets no first password by reset mail.\nDefault `false`. For an organization's own provider. Holds while the\nprovider is disabled; a change is audited\n(`federation.manages_accounts_changed`)."
           },
           "metadata_url": {
             "type": [
@@ -20453,7 +20891,7 @@
           },
           "secret": {
             "type": "string",
-            "description": "HMAC-SHA256 shared secret for signing payloads."
+            "description": "Shared secret deliveries are signed with (HMAC-SHA256 for `v1`,\nHMAC-SHA-512 for `v2`)."
           },
           "url": {
             "type": "string",
@@ -21132,6 +21570,7 @@
           "pkce_required",
           "has_bundled_mark",
           "allow_sha1_signatures",
+          "manages_accounts",
           "created_at",
           "updated_at"
         ],
@@ -21218,6 +21657,10 @@
               "null"
             ],
             "description": "SAML only: the certificate the IdP's metadata must be signed with\n(#530); `null` when the metadata is not signature-checked."
+          },
+          "manages_accounts": {
+            "type": "boolean",
+            "description": "Whether the provider manages its accounts: the people linked to it\nchange none of their provider links themselves (default `false`)."
           },
           "metadata_url": {
             "type": [
@@ -21439,6 +21882,15 @@
             "type": "string"
           }
         }
+      },
+      "FirstPassword": {
+        "type": "string",
+        "description": "How an account that has no password, and no provider that can prove a new\nsign-in, can get a password.",
+        "enum": [
+          "reset_mail",
+          "verify_email_first",
+          "administrator"
+        ]
       },
       "GeneratedCaCertificate": {
         "allOf": [
@@ -21694,7 +22146,7 @@
           },
           "public_cert_pem": {
             "type": "string",
-            "description": "PEM-encoded CA certificate."
+            "description": "PEM-encoded CA certificate: exactly one. A second PEM block is refused,\nand AXIAM stores the certificate alone, without any text around it."
           }
         }
       },
@@ -21996,6 +22448,131 @@
           }
         }
       },
+      "LinkOfferConflictResponse": {
+        "type": "object",
+        "description": "The `409` of a first provider sign-in whose address already has an account,\nwith an offer to link the provider to it.",
+        "required": [
+          "error",
+          "message"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "`conflict`."
+          },
+          "link_offer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The offer, for `/api/v1/auth/federation/link-offer`. Valid for fifteen\nminutes, once, and only in the browser (cookie jar) of this sign-in.\nAbsent when none could be made."
+          },
+          "message": {
+            "type": "string",
+            "description": "What a client that does not use the offer tells the person."
+          }
+        }
+      },
+      "LinkOfferRequest": {
+        "type": "object",
+        "description": "`POST /api/v1/auth/federation/link-offer` and `/link-offer/decline`.",
+        "required": [
+          "offer"
+        ],
+        "properties": {
+          "offer": {
+            "type": "string",
+            "description": "The offer."
+          }
+        }
+      },
+      "LinkOfferResponse": {
+        "type": "object",
+        "description": "Who is about to be linked, all of it as the provider reported it. Nothing\nhere is read from the account.",
+        "required": [
+          "provider_name",
+          "provider_kind",
+          "federation_config_id",
+          "external_account",
+          "email",
+          "org_slug",
+          "expires_in_secs"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "The address, to fill in on the sign-in page."
+          },
+          "expires_in_secs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds until the offer expires."
+          },
+          "external_account": {
+            "type": "string",
+            "description": "The account at the provider: the address it reported or, when it gave no\nname for the person, its subject identifier masked to the last four\ncharacters. The address is that of the existing account too, so alone it\nwould not show whose provider account this is."
+          },
+          "external_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The provider's name for the person, if it gave one."
+          },
+          "federation_config_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The provider's id, as in the public provider list."
+          },
+          "org_slug": {
+            "type": "string",
+            "description": "The organization to sign in to."
+          },
+          "provider_kind": {
+            "type": "string",
+            "description": "The provider's kind (`google`, `apple`, `github`, `generic_oidc`, …)."
+          },
+          "provider_name": {
+            "type": "string",
+            "description": "The provider's display name, as the sign-in page shows it."
+          },
+          "tenant_slug": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The tenant to sign in to. Absent for the organization's own scope."
+          }
+        }
+      },
+      "LinkStepUpKind": {
+        "type": "string",
+        "description": "How the account confirms a change to its provider links.",
+        "enum": [
+          "password",
+          "provider",
+          "unavailable"
+        ]
+      },
+      "LinkStepUpResponse": {
+        "type": "object",
+        "description": "A confirmed new sign-in.",
+        "required": [
+          "step_up_token",
+          "expires_in_secs"
+        ],
+        "properties": {
+          "expires_in_secs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds until the token expires."
+          },
+          "step_up_token": {
+            "type": "string",
+            "description": "Takes the place of `current_password` on one start, native link or\nunlink of this session."
+          }
+        }
+      },
       "LinkableProviderResponse": {
         "type": "object",
         "description": "A provider the caller could link.",
@@ -22044,9 +22621,14 @@
           "provider_name",
           "provider_kind",
           "external_account",
+          "can_step_up",
           "created_at"
         ],
         "properties": {
+          "can_step_up": {
+            "type": "boolean",
+            "description": "Whether a new sign-in at this provider can confirm a change to the\nlinks (H-134). `true` does not promise it: the provider may turn out\nnot to say when the person signed in."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -22244,6 +22826,13 @@
             "type": "string",
             "format": "uuid",
             "description": "23-06: exposes the caller's raw tenant_id UUID so the frontend can\ncarry it into tenant-scoped unauthenticated calls that require it\n(e.g. `resendVerification`'s `ResendVerificationRequest.tenant_id`)\nwithout re-deriving it from a slug. Already known server-side from\nthe validated JWT / AuthenticatedUser extractor — this only exposes\nit, it does not widen trust."
+          },
+          "tenant_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "UI-1: display name of the tenant `tenant_id` designates. Read from the\nsame record as `tenant_slug`, and omitted when that lookup fails."
           },
           "tenant_slug": {
             "type": [
@@ -22713,14 +23302,14 @@
           },
           "restart_required": {
             "type": "boolean",
-            "description": "Whether the change still needs a restart to take effect.\n\n`false` when the live listener accepted the new anchor set — the\nordinary case on a TLS deployment. `true` only when there was no\nlistener to reload into (plaintext, or `client_auth = off`), where the\nflag is stored and applies at the next start."
+            "description": "Whether the change still needs a restart to take effect.\n\n`false` when the live listeners were reloaded — the ordinary case on a\nTLS deployment. `true` when there was no listener to reload into\n(plaintext), where the flag is stored and applies at the next start, or\nwhen the reload of a listener, HTTPS or gRPC, failed, which the server\ntries again by itself."
           },
           "trusted_anchors": {
             "type": [
               "integer",
               "null"
             ],
-            "description": "How many CAs the listener now trusts for client authentication, when it\nwas reloaded. `None` when nothing was reloaded.",
+            "description": "How many CAs the HTTPS listener (without one, the gRPC listener) now\ntrusts for client authentication, when it was reloaded: those of the\noperator's own bundle where it reads one. `None` when it was not.",
             "minimum": 0
           }
         }
@@ -22730,9 +23319,22 @@
         "description": "`GET /api/v1/users/me/federation-links`.",
         "required": [
           "links",
-          "providers"
+          "providers",
+          "step_up",
+          "managed"
         ],
         "properties": {
+          "first_password": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FirstPassword",
+                "description": "With `step_up` `unavailable`: how the account can get a password."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "links": {
             "type": "array",
             "items": {
@@ -22740,12 +23342,20 @@
             },
             "description": "The caller's links."
           },
+          "managed": {
+            "type": "boolean",
+            "description": "Whether the account is linked to a provider that manages its accounts\n(LINK-MANAGED). Then the caller adds and removes no provider: each\nattempt is a `403` with `reason_code` `managed_by_provider`. Only an\nadministrator removes one, or invites the caller to add one."
+          },
           "providers": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/LinkableProviderResponse"
             },
             "description": "The providers effective for the caller's tenant."
+          },
+          "step_up": {
+            "$ref": "#/components/schemas/LinkStepUpKind",
+            "description": "How the account confirms a change to its links (H-134)."
           }
         }
       },
@@ -22771,7 +23381,7 @@
               "string",
               "null"
             ],
-            "description": "The caller's current password (step-up). Required."
+            "description": "The caller's current password (step-up). Required, or `step_up_token`."
           },
           "id_token": {
             "type": "string",
@@ -22779,11 +23389,25 @@
           },
           "nonce": {
             "type": "string",
-            "description": "The raw nonce the app generated (the SDK was given its SHA-256 hex)."
+            "description": "The raw nonce whose SHA-256 hex the SDK was given: the one\n`/native/start` answered, or, without a `state`, one the app generated."
           },
           "provider": {
             "type": "string",
             "description": "The provider: its id or its `provider_slug`."
+          },
+          "state": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `state` of `/native/start` (H-136). With it, the ID token must have\nbeen issued, for a sign-in made, after that start. Without it neither is\nchecked."
+          },
+          "step_up_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The token of a step-up at a linked provider (H-134), in place of the\npassword, for an account without one."
           }
         }
       },
@@ -23795,7 +24419,8 @@
           },
           "state": {
             "type": "string",
-            "description": "Accepted for compatibility and **ignored** (U-bundle review L4): the\nserver generates the `state`, writes it into the authorization URL and\nreturns it in the response. A caller-chosen value would let whoever\nchose it plant a link attempt another session completes."
+            "description": "Accepted for compatibility and **ignored** (U-bundle review L4): the\nserver generates the `state`, writes it into the authorization URL and\nreturns it in the response. A caller-chosen value would let whoever\nchose it plant a link attempt another session completes.\n**Deprecated**: do not send it.",
+            "deprecated": true
           }
         }
       },
@@ -25919,6 +26544,14 @@
           "name": {
             "type": "string",
             "description": "The operator-facing label."
+          },
+          "revoked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When it was revoked before it was used; `null` if it was not. Its\n`expires_at` is the same moment then, so the next cleanup run removes\nit from the list, as it does an expired token."
           },
           "tenant_id": {
             "type": "string",
@@ -29203,7 +29836,7 @@
               "string",
               "null"
             ],
-            "description": "The caller's current password (step-up). Required."
+            "description": "The caller's current password (step-up). Required, or `step_up_token`."
           },
           "federation_config_id": {
             "type": "string",
@@ -29215,11 +29848,18 @@
               "string",
               "null"
             ],
-            "description": "The secret of an administrator's invitation for this provider, when\nthe flow was opened from one. Spent by this call."
+            "description": "The secret of an administrator's invitation for this provider, when\nthe flow was opened from one. Spent by this call. A caller whose account\nis managed by its provider links another one only with it."
           },
           "redirect_uri": {
             "type": "string",
             "description": "The SPA route the provider returns the browser to: the same callback\nroute a federated sign-in uses, on an origin this deployment owns."
+          },
+          "step_up_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The token of a step-up at a linked provider (H-134), in place of the\npassword, for an account without one."
           }
         }
       },
@@ -29244,6 +29884,67 @@
           "state": {
             "type": "string",
             "description": "The `state` the provider will return; the SPA keeps it to recognise\nits own link at the callback."
+          }
+        }
+      },
+      "StartLinkStepUpRequest": {
+        "type": "object",
+        "description": "`POST /api/v1/users/me/federation-links/step-up/start`.",
+        "required": [
+          "link_id",
+          "redirect_uri"
+        ],
+        "properties": {
+          "link_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The caller's link to sign in with again; its `can_step_up` is `true`."
+          },
+          "redirect_uri": {
+            "type": "string",
+            "description": "The SPA route the provider returns the browser to, as for\n`/users/me/federation-links/start`."
+          }
+        }
+      },
+      "StartNativeFederationLinkRequest": {
+        "type": "object",
+        "description": "`POST /api/v1/users/me/federation-links/native/start`.",
+        "required": [
+          "provider"
+        ],
+        "properties": {
+          "provider": {
+            "type": "string",
+            "description": "The provider: its id or its `provider_slug`."
+          }
+        }
+      },
+      "StartNativeFederationLinkResponse": {
+        "type": "object",
+        "description": "Answer to `native/start` (H-136).",
+        "required": [
+          "state",
+          "nonce",
+          "nonce_sha256",
+          "expires_in_secs"
+        ],
+        "properties": {
+          "expires_in_secs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds until the link attempt expires."
+          },
+          "nonce": {
+            "type": "string",
+            "description": "Send it back to `/native` as `nonce`. Not for the provider."
+          },
+          "nonce_sha256": {
+            "type": "string",
+            "description": "The lower-case SHA-256 hex of `nonce`: give this one to the provider's\nSDK."
+          },
+          "state": {
+            "type": "string",
+            "description": "Send it back to `/native` with the ID token."
           }
         }
       },
@@ -29764,6 +30465,16 @@
             },
             "description": "Audiences an incoming subject token may name. Required (non-empty)\nwhen `enabled`; there is deliberately no accept-all value."
           },
+          "allowed_client_ids": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The OAuth2 clients (`client_id`) that may exchange this provider's\ntokens. Empty means any client registered for the exchange grant. At\nmost 64 entries, none blank, each a client of this tenant. **Omitted on\nan update, the stored list is kept**, unlike the other members; send\n`[]` to clear it."
+          },
           "enabled": {
             "type": "boolean",
             "description": "Off unless explicitly enabled. Configuring a provider for *login* is\nnot agreement to accept its tokens as API credentials."
@@ -29797,6 +30508,13 @@
               "type": "string"
             }
           },
+          "single_use": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Accept each token of this provider for one exchange only. `false` by\ndefault. **Omitted on an update, the stored value is kept.**"
+          },
           "subject_mapping": {
             "type": [
               "string",
@@ -29814,7 +30532,9 @@
           "accepted_audiences",
           "subject_mapping",
           "scope_map",
-          "max_token_age_secs"
+          "max_token_age_secs",
+          "allowed_client_ids",
+          "single_use"
         ],
         "properties": {
           "accepted_audiences": {
@@ -29822,6 +30542,13 @@
             "items": {
               "type": "string"
             }
+          },
+          "allowed_client_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Empty: any client registered for the exchange grant."
           },
           "enabled": {
             "type": "boolean"
@@ -29848,6 +30575,9 @@
             "propertyNames": {
               "type": "string"
             }
+          },
+          "single_use": {
+            "type": "boolean"
           },
           "subject_mapping": {
             "type": "string"
@@ -29905,6 +30635,13 @@
               "null"
             ],
             "description": "The `auth_req_id` a CIBA client received from `/oauth2/bc-authorize`,\nfor `grant_type=urn:openid:params:grant-type:ciba`. The REST layer\nroutes that grant to `TokenService::exchange_ciba`."
+          },
+          "axiam_client_ip": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Token exchange only: the end user's IPv4 or IPv6 address as the calling backend saw it, with no port and no list. Recorded as `client_ip_unverified` in audit and reactor events; no decision uses it. A malformed or repeated value is `invalid_request`. Other grants ignore it."
           },
           "claim_token": {
             "type": [
@@ -30149,7 +30886,14 @@
               "string",
               "null"
             ],
-            "description": "The caller's current password (step-up). Required."
+            "description": "The caller's current password (step-up). Required, or `step_up_token`."
+          },
+          "step_up_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The token of a step-up at a linked provider (H-134), in place of the\npassword, for an account without one."
           }
         }
       },
@@ -30192,11 +30936,11 @@
         "properties": {
           "account_status": {
             "$ref": "#/components/schemas/UserStatus",
-            "description": "The account's status after the unlock (`Active` unless it was in a\nstate other than `Locked`, which the unlock leaves alone)."
+            "description": "The account's status after the unlock: `Active`, unless the account was\n`Inactive` or `Locked` before the report, or has been given a status\nother than `Locked` since, which the unlock leaves alone. `Inactive`\nwhile an erasure of the account is pending."
           },
           "password_reset_sent": {
             "type": "boolean",
-            "description": "Whether a password-reset mail was enqueued to the address `outcome`\nchose. `false` for an account whose password is not AXIAM's (directory\nor federated) and when the daily reset limit refused it."
+            "description": "Whether a password-reset mail was enqueued to the address `outcome`\nchose. `false` for an account whose password is not AXIAM's (directory\nor federated), for one the unlock leaves disabled (`account_status` is\n`Inactive`), and when the daily reset limit refused it."
           },
           "report": {
             "$ref": "#/components/schemas/AccountLockReport",
@@ -30451,6 +31195,13 @@
               "null"
             ],
             "description": "PEM-encoded X.509 certificate for verifying SAML assertions\n(CQ-B40/REQ-14 AC-5). Explicit `null` clears the stored cert;\nomitted leaves it."
+          },
+          "manages_accounts": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "The provider manages its accounts; see the create request. Omitted\nleaves it."
           },
           "metadata_url": {
             "type": [
@@ -31280,7 +32031,18 @@
               "string",
               "null"
             ],
-            "description": "New HMAC-SHA256 shared secret (D-02 secret rotation). Encrypted\nserver-side with AES-256-GCM before storage; omit to leave the\nexisting secret untouched."
+            "description": "New shared secret (D-02 secret rotation). Encrypted server-side with\nAES-256-GCM before storage; omit to leave the existing secret\nuntouched. The replaced secret keeps signing beside the new one for\n`secret_grace_secs`. Sending the current secret again changes nothing,\nexcept that with a `secret_grace_secs` of `0` it ends an open window."
+          },
+          "secret_grace_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "How long the replaced secret keeps signing, in seconds: 0 to 604800\n(seven days), 86400 (a day) when left out. `0` ends it at once, for a\nreceiver that is no longer trusted; with the current secret, `0` ends the\nwindow an earlier change opened, and changes no secret. Only together\nwith `secret`.",
+            "default": 86400,
+            "maximum": 604800,
+            "minimum": 0
           },
           "url": {
             "type": [
@@ -31943,6 +32705,14 @@
           "id": {
             "type": "string",
             "format": "uuid"
+          },
+          "previous_secret_expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Until when the secret that was replaced last keeps signing deliveries\nbeside the current one; `null` when none does."
           },
           "retry_policy": {
             "$ref": "#/components/schemas/RetryPolicy"

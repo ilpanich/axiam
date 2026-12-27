@@ -80,10 +80,8 @@ struct World {
 }
 
 fn random_key() -> [u8; 32] {
-    let mut bytes = [0u8; 32];
-    bytes[..16].copy_from_slice(Uuid::new_v4().as_bytes());
-    bytes[16..].copy_from_slice(Uuid::new_v4().as_bytes());
-    bytes
+    let halves = [Uuid::new_v4(), Uuid::new_v4()];
+    std::array::from_fn(|i| halves[i / 16].as_bytes()[i % 16])
 }
 
 fn auth_config() -> AuthConfig {

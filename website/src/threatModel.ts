@@ -8993,7 +8993,7 @@ export const THREAT_MODEL: ThreatModel = {
        "severity": "Medium",
        "status": "Mitigated",
        "description": "An HMAC over the body alone proves origin but not freshness, so a captured delivery could be replayed against the receiver indefinitely.",
-       "mitigation": "D-10 / T-26-03-01: deliveries use the Stripe-style signed-timestamp scheme — HMAC-SHA256 over `<timestamp>.<body>` emitted as `X-Axiam-Signature: t=<unix>,v1=<hex>` alongside `X-Axiam-Timestamp`, so a forged or stale signature cannot be produced from the body alone. Receivers must enforce a freshness window on t and deduplicate on X-Axiam-Delivery."
+       "mitigation": "D-10 / T-26-03-01: deliveries use the Stripe-style signed-timestamp scheme — HMAC-SHA256 over `<timestamp>.<body>` emitted as `X-Axiam-Signature: t=<unix>,v1=<hex>` alongside `X-Axiam-Timestamp`, so a forged or stale signature cannot be produced from the body alone. Receivers must enforce a freshness window on t and deduplicate on X-Axiam-Delivery.\n\n**Amended 2026-12-27 (H-131, CA-08; contract 1.75).** `v1` does not cover the delivery id, so a captured delivery could be sent again inside the freshness window under another id and pass deduplication. Each delivery now also carries `v2`, HMAC-SHA-512 over the timestamp, the delivery id, the event type and the body. A receiver deduplicates on an id that `v2` verified, and refuses `v1` alone with `require_v2` once its server sends `v2`."
       },
       {
        "number": 114,
@@ -11304,7 +11304,7 @@ export const THREAT_MODEL: ThreatModel = {
        "severity": "Medium",
        "status": "Mitigated",
        "description": "The server signs deliveries with the Stripe-style signed-timestamp scheme, but a receiver that does not verify the signature acts on any POST reaching its URL. Previously no SDK shipped a verify_webhook helper, so every integrator hand-rolled the check or skipped it.",
-       "mitigation": "T-145 closed: CONTRACT.md §13 is now normative and all eleven SDKs (Rust, TypeScript, Python, Java, C#, PHP, Go, Kotlin, Swift, C, C++) ship a webhook-signature verifier against one canonical spec — HMAC-SHA256 over <timestamp>.<raw_body>, constant-time comparison on decoded MAC bytes, a header carrying no v1 always fails, multiple v1 values accepted for secret rotation, and a two-sided freshness window (default 300 s) so future-dated timestamps are rejected like stale ones. Integrators must still call it."
+       "mitigation": "T-145 closed: CONTRACT.md §13 is now normative and all eleven SDKs (Rust, TypeScript, Python, Java, C#, PHP, Go, Kotlin, Swift, C, C++) ship a webhook-signature verifier against one canonical spec — HMAC-SHA256 over <timestamp>.<raw_body>, constant-time comparison on decoded MAC bytes, a header carrying no v1 always fails, multiple v1 values accepted for secret rotation, and a two-sided freshness window (default 300 s) so future-dated timestamps are rejected like stale ones. Integrators must still call it.\n\n**Amended 2026-12-27 (H-131, CA-08; contract 1.75).** The specification gains `v2` (HMAC-SHA-512, which also covers the delivery id and the event type), the `require_v2` option, a deduplication rule with three states and shared test vectors (`sdks/webhook-signature-vectors.json`). An SDK checks `v2` from its first release that implements contract 1.75."
       }
      ],
      "open": 0,

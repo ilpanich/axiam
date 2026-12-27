@@ -964,6 +964,49 @@ async fn a_directory_account_links_only_after_a_directory_bind() {
     assert_eq!(status, 200, "legacy, the directory's password: {body}");
 }
 
+/// A sign-in through a provider changes no existing account's address, so it has
+/// no previous address to tell (SCIM-NOTICE).
+#[actix_rt::test]
+async fn a_sign_in_with_another_address_leaves_the_accounts_address_alone() {
+    let w = world().await;
+    let admin = w.user(w.tenant_id, "admin", None).await;
+    let admin_token = w.token(admin, w.tenant_id);
+    let idp = Idp::start().await;
+    let app = app!(w);
+    let config_id = create_provider(&app, &w, &admin_token, &idp, false).await;
+    let fed = jit_sign_in(&app, &w, &idp, &config_id, "moved").await;
+
+    let post = |uri: &str, cookies: &str, body: Value| {
+        test::TestRequest::post()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri(uri)
+            .insert_header(("Cookie", cookies.trim_start_matches("; ").to_owned()))
+            .set_json(body)
+            .to_request()
+    };
+    let body = json!({
+        "org_id": w.org_id,
+        "tenant_id": w.tenant_id,
+        "federation_config_id": config_id,
+        "redirect_uri": SPA_CALLBACK,
+    });
+    let uri = "/api/v1/auth/federation/oidc/start";
+    let (status, started, cookies) = call(&app, post(uri, "", body)).await;
+    assert_eq!(status, 200, "{started}");
+    let nonce = query_param(started["authorize_url"].as_str().unwrap(), "nonce");
+    let claims = json!({ "email": "moved.away@idp.example", "email_verified": true });
+    idp.answer_code_with("moved-2", "moved", &nonce, claims)
+        .await;
+    let body = json!({ "state": started["state"], "code": "moved-2" });
+    let uri = "/api/v1/auth/federation/oidc/callback";
+    let (status, body, _) = call(&app, post(uri, &cookies, body)).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["user_id"], fed.to_string());
+
+    // Panics if no account has the address any more.
+    assert_eq!(w.user_id_by_email("moved@idp.example").await, fed);
+}
+
 /// An account with no password of its own (provisioned by a federated
 /// sign-in, never set one) cannot pass the link step-up with a password: it is
 /// refused with a `403` that says to sign in again at the linked provider

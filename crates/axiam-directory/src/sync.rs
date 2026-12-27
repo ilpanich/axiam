@@ -41,6 +41,9 @@
 //!   On an account that is `Locked`, or has an open account-lock report, the
 //!   username and the email are left alone too, and that is audited (H-144): an
 //!   address the owner had restored must not come back from an entry.
+//!   A changed email is written unverified, and [`AddressChangeSink`] is told,
+//!   which tells the previous address and mails the new one its verification
+//!   link (SCIM-NOTICE).
 //! * An account that was **already `Inactive`** when a full run finds its entry
 //!   gone loses its federation links (H-135). A disabled account keeps them:
 //!   `account_may_act` refuses a sign-in through a link while the account is
@@ -80,7 +83,8 @@
 //! bounded by [`SyncLimits::run_deadline`]. There is **no multi-replica guard**:
 //! two replicas run the same job against the same rows. Every write is
 //! idempotent or a compare-and-set, so the result is the same; the cost is
-//! duplicated directory reads and, for refreshes, duplicated audit rows.
+//! duplicated directory reads and, for refreshes, duplicated audit rows. An
+//! address change is told once: only the write that replaced the address says so.
 //!
 //! No audit row, log line or error carries a name, an address, a DN or a
 //! password: accounts are named by id and entries by their immutable identifier.
@@ -102,7 +106,7 @@ use axiam_core::models::directory_sync::{
     AUDIT_SYNC_SAFETY_VALVE, AUDIT_SYNC_USER_SKIPPED, DirectorySyncResult, DirectorySyncState,
 };
 use axiam_core::models::ssf::SsfSystemAccountSink;
-use axiam_core::models::user::{UpdateUser, User, UserStatus};
+use axiam_core::models::user::{AddressChangeSink, UpdateUser, User, UserStatus};
 use axiam_core::repository::{
     DirectoryConfigRepository, DirectorySyncStateRepository, RefreshTokenRepository,
     SessionRepository, UserRepository,
@@ -466,6 +470,9 @@ pub struct DirectorySync<R, U, S, T, Z> {
     /// G-5 (D-52): told when the job deactivates an account, so an SSF
     /// `account-disabled` can follow. `None` — the default — tells nobody.
     ssf_sink: Option<Arc<dyn SsfSystemAccountSink>>,
+    /// SCIM-NOTICE: told when the job changes an account's address. `None` — the
+    /// default — tells nobody.
+    address_sink: Option<Arc<dyn AddressChangeSink>>,
 }
 
 /// What a full run read, before it writes anything.
@@ -522,6 +529,7 @@ where
             audit,
             limits: SyncLimits::default(),
             ssf_sink: None,
+            address_sink: None,
         }
     }
 
@@ -532,6 +540,14 @@ where
     #[must_use]
     pub fn with_ssf_sink(mut self, sink: Arc<dyn SsfSystemAccountSink>) -> Self {
         self.ssf_sink = Some(sink);
+        self
+    }
+
+    /// Report the addresses this job changes to `sink` (SCIM-NOTICE): after the
+    /// write committed, once per change, never failing or holding up the run.
+    #[must_use]
+    pub fn with_address_sink(mut self, sink: Arc<dyn AddressChangeSink>) -> Self {
+        self.address_sink = Some(sink);
         self
     }
 
@@ -1508,7 +1524,12 @@ where
         // repository refuses the identity attributes on the state its own
         // transaction reads, so a lock that lands during this run counts.
         update.refuse_identity_if_locked = update.username.is_some() || update.email.is_some();
-        let mut result = self.users.update(tenant_id, user.id, update.clone()).await;
+        // Nobody has confirmed the new address yet, whoever confirmed the old.
+        update.unverify_changed_email = update.email.is_some();
+        let mut result = self
+            .users
+            .update_with_replaced_address(tenant_id, user.id, update.clone())
+            .await;
         if update.refuse_identity_if_locked
             && matches!(result, Err(AxiamError::AuthenticationFailed { .. }))
         {
@@ -1523,7 +1544,7 @@ where
             }
             result = self
                 .users
-                .update(
+                .update_with_replaced_address(
                     tenant_id,
                     user.id,
                     UpdateUser {
@@ -1534,7 +1555,10 @@ where
                 .await;
         }
         match result {
-            Ok(_) => {
+            Ok((after, replaced)) => {
+                if let (Some(sink), Some(replaced)) = (&self.address_sink, replaced) {
+                    sink.address_changed(replaced, &after);
+                }
                 report.attributes_updated += 1;
                 self.record(
                     tenant_id,

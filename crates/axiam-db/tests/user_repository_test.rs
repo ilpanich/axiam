@@ -797,7 +797,7 @@ async fn a_changed_address_is_unverified_whatever_its_writer_read() {
     for (stored, written, unverify, stays) in [
         (OTHER, FIRST, true, false),
         (FIRST, FIRST, true, true),
-        // A writer that does not ask for it, as the directory sync.
+        // A writer that does not ask for it.
         (OTHER, FIRST, false, true),
     ] {
         repo.update(

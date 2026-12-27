@@ -1,8 +1,8 @@
 # "Your email address was changed" notices
 
 Whenever the email address of your account changes, whether you changed it, an
-administrator did, a connected system such as your company's personnel system
-did, or someone else did with your session, AXIAM sends a notice
+administrator did, a connected system such as your company's personnel system or
+directory did, or someone else did with your session, AXIAM sends a notice
 to the **previous** address. The new address receives its usual verification
 mail; the notice is only for the address the account is leaving.
 

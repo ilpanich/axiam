@@ -3432,22 +3432,6 @@ where
     // The ExportReady mail's download link is absolute on the issuer origin,
     // as every other link AXIAM mails is.
     .with_public_base_url(config.auth.oauth2_issuer_url.clone())
-    // G-3 (T23.3.5, D-31): the directory sync job runs on this scheduler, last in
-    // each tick, one tenant at a time. There is no multi-replica guard (none of
-    // the sweeps has one): every replica runs it, and every write is idempotent
-    // or a compare-and-set.
-    .with_directory_sync(Arc::new(axiam_directory::DirectorySync::new(
-        directory_config_repo.clone(),
-        Arc::clone(&directory_authenticator),
-        user_repo.clone(),
-        session_repo.clone(),
-        directory_sync_refresh_repo,
-        directory_sync_state_repo.clone(),
-        Arc::clone(&directory_group_mapper) as _,
-        Arc::clone(&directory_audit_sink) as _,
-    )
-    // G-5 (D-52): a directory deactivation is an SSF `account-disabled`.
-    .with_ssf_sink(ssf_account_sink.clone())))
     // G-6 (T23.6.3, D-58): the nightly SCIM reconciliation, last in each tick.
     .with_scim_reconciliation(scim_reconciliation)
     // G-5 (T23.5.3): the buffer's seven-day sweep, and the `account-purged` of an
@@ -3490,7 +3474,23 @@ where
     // #655, #624: the tenant purges and erasures run as tasks of their own,
     // which the teardown joins after the cleanup task (`join_cleanup`).
     let cleanup_units = cleanup.audited_work();
-    let cleanup_handle = tokio::spawn(cleanup.run());
+    // G-3 (T23.3.5, D-31): the directory sync job runs on this scheduler, last in
+    // each tick, one tenant at a time. There is no multi-replica guard (none of
+    // the sweeps has one): every replica runs it, and every write is idempotent
+    // or a compare-and-set. It is handed to the scheduler, which starts then,
+    // once the `AppState` its address changes are mailed through exists.
+    let directory_sync = axiam_directory::DirectorySync::new(
+        directory_config_repo.clone(),
+        Arc::clone(&directory_authenticator),
+        user_repo.clone(),
+        session_repo.clone(),
+        directory_sync_refresh_repo,
+        directory_sync_state_repo.clone(),
+        Arc::clone(&directory_group_mapper) as _,
+        Arc::clone(&directory_audit_sink) as _,
+    )
+    // G-5 (D-52): a directory deactivation is an SSF `account-disabled`.
+    .with_ssf_sink(ssf_account_sink.clone());
 
     // SECHRD-03 / D-01a (H2 performance fix): ONE write-behind shared
     // rate-limit counter for the whole process.
@@ -3769,6 +3769,15 @@ where
         );
     }
     let app_state = app_state;
+
+    // SCIM-NOTICE: the previous address is told of a change the directory made.
+    let cleanup =
+        cleanup.with_directory_sync(Arc::new(directory_sync.with_address_sink(Arc::new(
+            axiam_api_rest::directory_address_notice::DirectoryAddressNotices::new(
+                app_state.clone(),
+            ),
+        ))));
+    let cleanup_handle = tokio::spawn(cleanup.run());
 
     let deps = AppDeps {
         audit_middleware: audit_middleware.clone(),

@@ -494,6 +494,19 @@ pub struct ReplacedAddress {
     pub verified: bool,
 }
 
+/// Told by a job of the platform that it changed an account's address
+/// (SCIM-NOTICE): the directory sync, which cannot mail anybody itself.
+///
+/// The implementation tells the previous address, if it was verified, and mails
+/// the new one its verification link. Best effort: it returns nothing and logs
+/// what it cannot do.
+pub trait AddressChangeSink: Send + Sync {
+    /// `after` is the account as the write left it, `replaced` the address that
+    /// write replaced. Called after the write, once per change. It must return
+    /// at once: a run may change thousands of addresses.
+    fn address_changed(&self, replaced: ReplacedAddress, after: &User);
+}
+
 // ---------------------------------------------------------------------------
 // Debug — the two X7 G8 columns are redacted
 // ---------------------------------------------------------------------------

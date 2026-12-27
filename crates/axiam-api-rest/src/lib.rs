@@ -9,6 +9,7 @@ pub mod ciba_list_limiter;
 pub mod cimd;
 pub mod client_managed_by_cache;
 pub mod config;
+pub mod directory_address_notice;
 pub mod error;
 pub mod extractors;
 pub mod handlers;

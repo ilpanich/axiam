@@ -4,16 +4,18 @@ When an account's email address changes, AXIAM mails the **previous** address a
 notice with a "this wasn't me" link (see the
 [user guide](../user/email-change-notice.md)). It does so for a self-service
 change, for a change an administrator makes through `PUT /api/v1/users/{id}`,
-and for a change a connected system makes through [SCIM](../api/scim-provisioning.md),
+for a change a connected system makes through [SCIM](../api/scim-provisioning.md),
+and for a change the [directory sync](../deployment/README.md#sync-what-the-job-disables-and-what-it-never-does) makes,
 provided the previous address had been verified: an address that never proved
 control is not given the power to take the account back. If a SCIM `PATCH` also
 set a password, the notice says so.
 
 A notice that cannot be queued within five seconds is given up and logged. The
-change of address stands either way.
+change of address stands either way. The notices of a directory run are sent
+beside it, a few at a time; those still waiting when the server stops are lost.
 
 An administrator's change through `PUT /api/v1/users/{id}`, and a change through
-SCIM, also clears the
+SCIM or by the directory sync, also clears the
 address's verification and mails the new address the first-verification link,
 exactly as a self-service change does: until that link is followed the new
 address receives no password reset, and a later change away from it sends no
@@ -24,8 +26,8 @@ while the report is open, and writes its address again at its next run after the
 unlock. See
 [upstream-managed accounts](#what-the-lock-does-not-undo-residuals).
 
-Changes written by the directory sync send no notice and keep their own
-verification semantics.
+Signing in through an external provider (OpenID Connect, OAuth2, SAML) never
+changes the address of an existing account.
 
 ## What following the link does
 
@@ -160,7 +162,12 @@ reactivate the account first.
 - **Directory accounts.** An account linked to an LDAP or Active Directory
   identity source has no local password to scramble: its password is the
   directory's and keeps working after the unlock. Reset it in the directory as
-  part of the review. The MFA wipe and the session revocation apply as usual.
+  part of the review. The lock itself holds: while the report is open, the
+  directory's password does not sign in to AXIAM and the sync leaves the
+  account's username and address alone. The MFA wipe and the session revocation
+  apply as usual. After the unlock, the next full run writes the address the
+  directory has, as described under *Upstream-managed accounts*: correct the
+  directory first.
 - **Certificates.** X.509 certificates issued to the account, and keys of
   service accounts it controlled, are not revoked by the lock. Revoke them under
   **PKI** if the takeover may have reached them.
@@ -186,7 +193,8 @@ reactivate the account first.
   `active: false` still ends the sessions of a locked account and leaves it
   `Locked`; writes that touch none of this still work. SCIM has
   no bulk endpoint (`/Bulk` is `501`). Directory sync does not write the
-  username or address of a locked account either.
+  username or address of such an account either (audited as
+  `directory.sync_attribute_skipped`).
 - **Other replicas' caches.** With the record cache enabled, a replica other
   than the one that served the report may serve the account's previous record
   from that cache for at most its lifetime. Sign-in reads the account from the
@@ -196,7 +204,7 @@ reactivate the account first.
 
 | Action | When |
 |---|---|
-| `account.email_change_notice_sent` | the notice was queued for the previous address. The actor is the account that made the change; for SCIM the row also has `source: "scim"` and, for a provisioning token, its `scim_token_id` |
+| `account.email_change_notice_sent` | the notice was queued for the previous address. The actor is the account that made the change; for SCIM the row also has `source: "scim"` and, for a provisioning token, its `scim_token_id`. For the directory sync the actor is the system, with `source: "directory_sync"` |
 | `account.email_change_reported` | a valid link was used |
 | `account.locked` | the account was locked by the report |
 | `account.lock_incomplete` | a step of the lock (password, factors, sessions) failed; the unlock completes it |

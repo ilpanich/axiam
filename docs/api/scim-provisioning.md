@@ -232,8 +232,8 @@ Moving a company to a new mail domain therefore sends two mails per person.
 Until the link is followed, relying parties are told `email_verified: false` and
 no password reset is mailed to the address. Repeating the address the account has
 changes nothing. Addresses are compared as they are written, so another letter
-case is another address. Addresses the tenant's directory writes are not
-affected.
+case is another address. The directory sync follows the same rule for the
+addresses it writes.
 
 **Only an administrator unlocks an account.** While an account is locked, by an
 administrator or by its owner's report, a `PUT` or `PATCH` answers `409` and

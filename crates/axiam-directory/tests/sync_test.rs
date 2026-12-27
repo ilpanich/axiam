@@ -47,7 +47,10 @@ use axiam_core::models::federation::CreateFederationLink;
 use axiam_core::models::group::CreateGroup;
 use axiam_core::models::oauth2_client::CreateRefreshToken;
 use axiam_core::models::session::CreateSession;
-use axiam_core::models::user::{CreateDirectoryAccount, CreateUser, UpdateUser, User, UserStatus};
+use axiam_core::models::user::{
+    AddressChangeSink, CreateDirectoryAccount, CreateUser, ReplacedAddress, UpdateUser, User,
+    UserStatus,
+};
 use axiam_core::repository::{
     AccountLockReportRepository, AuditLogFilter, AuditLogRepository, DirectoryConfigRepository,
     DirectorySyncStateRepository, FederationLinkRepository, GroupRepository, Pagination,
@@ -143,6 +146,8 @@ struct Harness {
     sign_in_at_flush: Arc<AtomicBool>,
     /// What the job reported to the SSF port (G-5, T23.5.3).
     ssf: Arc<RecordingAccountSink>,
+    /// The address changes the job reported (SCIM-NOTICE).
+    changes: Arc<RecordingAddressSink>,
     staff: Uuid,
     ops: Uuid,
 }
@@ -173,6 +178,23 @@ impl axiam_core::models::ssf::SsfSystemAccountSink for RecordingAccountSink {
         _user: &'a axiam_core::models::user::User,
     ) -> axiam_core::models::ssf::SsfFuture<'a, ()> {
         Box::pin(async {})
+    }
+}
+
+/// One address change: `(user, previous address, was it verified, new address)`.
+type AddressChange = (Uuid, String, bool, String);
+
+#[derive(Default)]
+struct RecordingAddressSink(Mutex<Vec<AddressChange>>);
+
+impl AddressChangeSink for RecordingAddressSink {
+    fn address_changed(&self, replaced: ReplacedAddress, after: &User) {
+        self.0.lock().unwrap().push((
+            after.id,
+            replaced.email,
+            replaced.verified,
+            after.email.clone(),
+        ));
     }
 }
 
@@ -302,6 +324,7 @@ async fn build(setup: Setup) -> Harness {
     let mapper = RepositoryGroupMapper::new(Arc::clone(&authenticator), groups.clone())
         .with_change_slot(slot);
     let ssf = Arc::new(RecordingAccountSink::default());
+    let changes = Arc::new(RecordingAddressSink::default());
     let sync = DirectorySync::new(
         config_repo.clone(),
         authenticator,
@@ -313,7 +336,8 @@ async fn build(setup: Setup) -> Harness {
         Arc::new(RepositoryDirectoryAuditSink(audit.clone())),
     )
     .with_limits(setup.limits)
-    .with_ssf_sink(ssf.clone());
+    .with_ssf_sink(ssf.clone())
+    .with_address_sink(changes.clone());
 
     Harness {
         tenant_id,
@@ -331,6 +355,7 @@ async fn build(setup: Setup) -> Harness {
         flushes,
         sign_in_at_flush,
         ssf,
+        changes,
         staff,
         ops,
     }
@@ -414,6 +439,25 @@ impl Harness {
             )
             .await
             .unwrap();
+    }
+
+    async fn set_verified(&self, id: Uuid) {
+        self.users
+            .update(
+                self.tenant_id,
+                id,
+                UpdateUser {
+                    email_verified_at: Some(Some(Utc::now())),
+                    ..UpdateUser::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    /// The address changes reported since the last call.
+    fn take_changes(&self) -> Vec<AddressChange> {
+        std::mem::take(&mut self.changes.0.lock().unwrap())
     }
 
     async fn rows(&self, action: &str) -> Vec<AuditLogEntry> {
@@ -1217,6 +1261,88 @@ async fn an_open_lock_report_keeps_the_restored_address() {
 
     h.run_one().await;
     assert_eq!(h.user(alice_id).await.email, "alice@example.com");
+}
+
+/// SCIM-NOTICE: the verification belonged to the previous address. The change
+/// is told once, with that address, and the account stays usable.
+#[tokio::test]
+async fn a_changed_address_is_unverified_and_told_once() {
+    let h = build(Setup::open_ldap(vec![
+        alice().with_values("mail", &["alice.new@example.com"]),
+        bob().with_values("displayName", &["Bob Renamed"]),
+    ]))
+    .await;
+    let alice_id = h.account("alice", ALICE_UUID).await;
+    let bob_id = h.account("bob", BOB_UUID).await;
+    h.set_verified(alice_id).await;
+    h.set_verified(bob_id).await;
+
+    assert_eq!(h.run_one().await.attributes_updated, 2);
+    let after = h.user(alice_id).await;
+    assert_eq!(after.email, "alice.new@example.com");
+    assert!(after.email_verified_at.is_none());
+    assert!(
+        account_may_act(&after).is_ok(),
+        "an unverified address locks out nobody"
+    );
+    assert_eq!(
+        h.take_changes(),
+        [(
+            alice_id,
+            "alice@example.com".to_owned(),
+            true,
+            "alice.new@example.com".to_owned()
+        )]
+    );
+    // Another attribute is not the address.
+    assert!(h.user(bob_id).await.email_verified_at.is_some());
+
+    // The address is verified; the next run finds nothing to change.
+    h.set_verified(alice_id).await;
+    h.age_full().await;
+    h.run_one().await;
+    assert!(h.user(alice_id).await.email_verified_at.is_some());
+    assert_eq!(h.take_changes(), []);
+}
+
+/// Nothing is told of a change that was not made.
+#[tokio::test]
+async fn an_address_that_is_not_applied_is_not_told() {
+    let h = build(Setup::open_ldap(vec![
+        alice()
+            .with_values("mail", &["other@example.com"])
+            .with_values("displayName", &["Alice Changed"]),
+        bob().with_values("mail", &["carol@example.com"]),
+    ]))
+    .await;
+    let alice_id = h.account("alice", ALICE_UUID).await;
+    let bob_id = h.account("bob", BOB_UUID).await;
+    h.local_account("carol").await;
+    for id in [alice_id, bob_id] {
+        h.set_verified(id).await;
+    }
+    h.set_status(alice_id, UserStatus::Locked).await;
+
+    h.run_one().await;
+    assert_eq!(h.take_changes(), []);
+    for id in [alice_id, bob_id] {
+        assert!(h.user(id).await.email_verified_at.is_some());
+    }
+}
+
+/// Two replicas run the job at the same time: one of them changed the address.
+#[tokio::test]
+async fn two_runs_at_once_tell_a_change_once() {
+    let h = build(Setup::open_ldap(vec![
+        alice().with_values("mail", &["alice.new@example.com"]),
+    ]))
+    .await;
+    let alice_id = h.account("alice", ALICE_UUID).await;
+    h.set_verified(alice_id).await;
+    let (one, two) = tokio::join!(h.run(), h.run());
+    assert_eq!(one.reports.len() + two.reports.len(), 2, "both ran");
+    assert_eq!(h.user(alice_id).await.email, "alice.new@example.com");
+    assert_eq!(h.take_changes().len(), 1);
 }
 
 /// A name that differs from the account's only in case is the account's own, not

@@ -975,6 +975,13 @@ read-only against the directory and **cannot grant anything**.
   username and email are left alone and the skip is audited
   (`directory.sync_attribute_skipped`, `reason: "account_locked"`); they follow
   the entry again at the next full run after the unlock.
+- **A changed address.** The new address is written unverified and gets a
+  verification mail; until its link is followed, relying parties are told
+  `email_verified: false`. Signing in is not affected. The previous address, if
+  it was verified, gets [the notice](../admin/account-lock-reports.md) with the
+  link that locks the account. A new mail domain in the directory therefore
+  sends two mails per person. The mails are sent beside the run, which neither
+  waits for them nor fails with them.
 - **Two kinds of run.** An *incremental* run every `sync_interval_secs` (5
   minutes to 24 hours; the scheduler ticks every `cleanup_interval_secs`, 5
   minutes by default) asks for entries changed since a stored watermark —
@@ -1359,11 +1366,17 @@ password reset included. See
   [the password-changed mail](../admin/federation-account-linking.md#the-password-changed-mail).
 
 - **SCIM-NOTICE.** When a connected system changes a person's address through
-  SCIM, the previous address, if it was verified, now gets the same notice as
-  after a change in AXIAM, with the link that locks the account. **Moving a
-  company to a new mail domain sends one such mail per person**, besides the
-  verification mail to the new address: tell people beforehand. While an account
+  SCIM or in the LDAP or Active Directory directory, the previous address, if it
+  was verified, now gets the same notice as after a change in AXIAM, with the
+  link that locks the account. **Moving a company to a new mail domain, by SCIM
+  or in the directory, sends one such mail per person**, besides the
+  verification mail to the new address: tell people beforehand. An address the
+  directory sync changes is now unverified, as after a change by SCIM: relying
+  parties are told `email_verified: false` until the person follows the link.
+  Signing in is not affected, and addresses the sync wrote earlier stay as they
+  are. While an account
   is locked by a report, SCIM gets `409` for its address, status and password
+  and the sync leaves its address alone,
   until an administrator unlocks it; if the change was genuine, unlock with
   `reject_report`. A custom `email_change_notice` template needs the placeholder
   `{{password_note}}` to say that the password was changed too. See

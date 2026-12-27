@@ -492,6 +492,52 @@ async fn pseudonymize_actor_removes_the_claimed_forwarded_address() {
     assert_eq!(theirs.ip_address.as_deref(), Some("203.0.113.5"));
 }
 
+/// S5g-L3: the rows about a reactor's question name the account in
+/// `metadata.account_id` and have the system as their actor. The scrub clears
+/// it, whatever became of the question, and nobody else's.
+#[tokio::test]
+async fn pseudonymize_actor_clears_the_account_of_reactor_rows() {
+    let (db, tenant_id) = setup().await;
+    let repo = SurrealAuditLogRepository::new(db);
+    let (user_id, other) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut ids = Vec::new();
+    for action in [
+        "reactor.mutated",
+        "reactor.denied",
+        "reactor.dispatch_failed",
+    ] {
+        for account in [user_id, other] {
+            let mut e = entry(tenant_id, Uuid::nil(), action, AuditOutcome::Success, None);
+            e.metadata = Some(serde_json::json!({
+                "event": "token.pre_issue", "account_id": account,
+            }));
+            ids.push((account, repo.append(e).await.unwrap().id));
+        }
+    }
+
+    for _ in 0..2 {
+        repo.pseudonymize_actor(tenant_id, user_id, "DELETED_USER_deadbeef")
+            .await
+            .unwrap();
+        for (account, id) in &ids {
+            let row = &repo.get_by_ids(tenant_id, &[*id]).await.unwrap()[0];
+            let left = if *account == user_id {
+                Uuid::nil()
+            } else {
+                other
+            };
+            assert_eq!(
+                row.metadata["account_id"],
+                left.to_string(),
+                "{}",
+                row.action
+            );
+            assert_eq!(row.metadata["event"], "token.pre_issue");
+            assert!(row.metadata.get("grantee").is_none(), "{}", row.metadata);
+        }
+    }
+}
+
 /// #758 (e): the grantee of a `network_role.assigned` / `.unassigned` row is
 /// the erased subject whoever wrote the row; its id is cleared, a stranger's
 /// is not, and a second run changes nothing.

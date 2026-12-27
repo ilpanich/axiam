@@ -3942,6 +3942,8 @@ jq -r '(if has("entry") then .entry else . end) as $e
          (.; if has($k) then .[$k] = "[redacted]" else . end)) as $clean
   | (if ($meta.grantee | type) == "object" and $meta.grantee.kind == "user"
      then $meta.grantee else null end) as $grantee
+  # The account a question to a reactor was about.
+  | (if $e.action | startswith("reactor.") then $meta.account_id else null end) as $about
   | def q: if . == null then "NONE" else @json end;
     def nil: "00000000-0000-0000-0000-000000000000";
     # The person a refused role assignment names, on either side of the change.
@@ -3951,11 +3953,13 @@ jq -r '(if has("entry") then .entry else . end) as $e
     def proof: "(SELECT VALUE pseudonym FROM erasure_proof WHERE user_id = \(q))[0]";
     "{ LET $a = \($e.actor_id | proof); LET $r = \($e.resource_id | proof); LET $g = \($grantee.id | proof); "
   + "LET $x = \(side("after").user | proof); LET $y = \(side("before").user | proof); "
+  + "LET $q = \($about | proof); "
   + "LET $erased = $a != NONE AND \($e.action|@json) != \"gdpr.user_pseudonymized\"; "
   + "LET $m = IF $erased { object::extend(\($clean|tojson), { actor_pseudonym: $a }) } ELSE { \($meta|tojson) }; "
   + "LET $m = IF $g != NONE { object::extend($m, { grantee: \(($grantee // {}) + {id: nil} | tojson) }) } ELSE { $m }; "
   + "LET $m = IF $x != NONE { object::extend($m, \(without_user("after"))) } ELSE { $m }; "
   + "LET $m = IF $y != NONE { object::extend($m, \(without_user("before"))) } ELSE { $m }; "
+  + "LET $m = IF $q != NONE { object::extend($m, { account_id: \"\(nil)\" }) } ELSE { $m }; "
   + "CREATE type::record(\"audit_log\", <string>rand::uuid::v7()) SET tenant_id = \($e.tenant_id|@json), "
   + "actor_id = IF $erased { \"00000000-0000-0000-0000-000000000000\" } ELSE { \($e.actor_id|@json) }, "
   + "actor_type = \($e.actor_type|@json), action = \($e.action|@json), "

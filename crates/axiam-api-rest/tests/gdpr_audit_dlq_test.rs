@@ -995,6 +995,14 @@ async fn a_replayed_line_equals_the_row_the_erasure_scrubbed() {
             None,
             refused("after", "before"),
         ),
+        // A reactor's question about them, and the member under another action.
+        (
+            "reactor.denied",
+            admin,
+            None,
+            json!({ "event": "login.post_auth", "account_id": id }),
+        ),
+        ("other", admin, None, json!({ "account_id": id })),
         // Not the erased person.
         (
             "network_role.unassign_refused",

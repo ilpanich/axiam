@@ -207,7 +207,9 @@ invoked as a deliberate additional step rather than an always-on default.
   A `network_role.*` row written by someone else that names the erased user
   as its grantee, a success row (`grantee.id`) or a refused write's
   (`before.user` / `after.user`), has that id set to the nil UUID too (#758,
-  #802). The one row that names the erased account by id is the erasure's
+  #802). So has a `reactor.*` row about a question to a reactor whose sign-in or
+  token was the erased user's: its actor is the system, and the account in
+  `metadata.account_id` becomes the nil UUID. The one row that names the erased account by id is the erasure's
   own record, `gdpr.user_pseudonymized`, written after the scrub with the
   anonymized row's id as its actor and only the pseudonym and a certificate
   count in its metadata; the scrub never rewrites it, so a unit that runs late

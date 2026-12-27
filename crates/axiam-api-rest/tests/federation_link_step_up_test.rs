@@ -695,6 +695,92 @@ async fn states_are_not_exchanged_between_link_step_up_and_sign_in() {
     assert_eq!(w.links_of(user).await, 1);
 }
 
+/// F1 — what the last release does with the rows of the new flows, while both
+/// run side by side: its completion of a link and its completion of a sign-in
+/// take none of them. Its statements and conditions, word for word from
+/// `git show v1.7.1:crates/axiam-db/src/repository/federation_login_state.rs`
+/// and the two handlers.
+#[actix_rt::test]
+async fn release_1_7_1_takes_no_row_of_a_step_up_or_a_native_link() {
+    const CONSUME: &str = "BEGIN TRANSACTION; \
+                 LET $row = (SELECT state, nonce, tenant_id, federation_config_id, \
+                               redirect_uri, expires_at, request_id, \
+                               code_verifier, idp_redirect_uri, \
+                               browser_binding_hash, reauthenticate_after, \
+                               link_user_id \
+                             FROM federation_login_state \
+                             WHERE state = $state LIMIT 1); \
+                 DELETE federation_login_state WHERE state = $state; \
+                 RETURN $row; \
+                 COMMIT TRANSACTION";
+    /// `consume_link_state` and `consume_login_state` of 1.7.1.
+    async fn taken_as(w: &World, user: Uuid, state: &Value) -> (bool, bool) {
+        let mut res =
+            w.db.query(CONSUME)
+                .bind(("state", state.as_str().unwrap().to_owned()))
+                .await
+                .unwrap();
+        let rows: Vec<Value> = res.take(3).unwrap();
+        assert_eq!(rows.len(), 1, "the start wrote a row");
+        let named = rows[0]["link_user_id"].as_str();
+        let link =
+            named == Some(&user.to_string()) && rows[0]["tenant_id"] == w.tenant_id.to_string();
+        (link, named.is_none())
+    }
+
+    let mut w = world().await;
+    // Its own HTTPS address, which a SAML step-up answers to.
+    w.auth.oauth2_issuer_url = "https://sp.example.com".into();
+    let admin = w.user(w.tenant_id, "admin", None).await;
+    let idp = Idp::start().await;
+    let app = app!(w);
+    let okta = create_provider(&app, &w, &w.token(admin, w.tenant_id), &idp, true).await;
+    let user = w.federated_user("sue").await;
+    let link = w.add_link(user, &okta, "sue").await;
+    let token = w.token(user, w.tenant_id);
+
+    let (status, started, _) = step_up_start(&app, &token, link).await;
+    assert_eq!(status, 200, "{started}");
+    assert_eq!(
+        taken_as(&w, user, &started["state"]).await,
+        (false, false),
+        "step-up"
+    );
+    let uri = format!("{LINKS}/native/start");
+    let body = json!({ "provider": okta });
+    let (status, started, _) = call(&app, req("POST", &uri, &token, "", Some(body))).await;
+    assert_eq!(status, 200, "{started}");
+    assert_eq!(
+        taken_as(&w, user, &started["state"]).await,
+        (false, false),
+        "native"
+    );
+
+    // A browser link is the same flow in both, and stays one for either.
+    let proof = step_up(&app, &idp, &token, link, "sue").await;
+    let (status, started, _) = start_with(&app, &token, &okta, &proof).await;
+    assert_eq!(status, 200, "{started}");
+    assert_eq!(
+        taken_as(&w, user, &started["state"]).await,
+        (true, false),
+        "browser link"
+    );
+
+    #[cfg(feature = "saml")]
+    {
+        let app = saml_app!(w, &[REDIRECT]);
+        let corp = create_saml(&w).await;
+        let link = w.add_link(user, &corp, "sue").await;
+        let (status, started, _) = step_up_start(&app, &token, link).await;
+        assert_eq!(status, 200, "{started}");
+        assert_eq!(
+            taken_as(&w, user, &started["state"]).await,
+            (false, false),
+            "SAML step-up"
+        );
+    }
+}
+
 /// A refresh in between keeps the session; signing in again does not.
 #[actix_rt::test]
 async fn a_token_survives_a_refresh_and_not_another_sign_in() {

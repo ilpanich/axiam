@@ -743,6 +743,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "federation_manages_accounts",
         sql: SCHEMA_V142,
     },
+    Migration {
+        version: 143,
+        name: "login_state_purpose_user",
+        sql: SCHEMA_V143,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -6656,19 +6661,40 @@ const SCHEMA_V142: &str = "\
 DEFINE FIELD IF NOT EXISTS manages_accounts ON TABLE federation_config TYPE option<bool>;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v143 — S5 review F1: the account of a state row with a purpose
+// -----------------------------------------------------------------------
+//
+// The account that started a step-up or a native link (`purpose`, v138). Such
+// a row carries the nil UUID in `link_user_id`: 1.7.1, which knows no purpose,
+// takes a row whose `link_user_id` is the caller for a browser link and one
+// without a `link_user_id` for a sign-in, and so takes it for neither.
+const SCHEMA_V143: &str = "\
+DEFINE FIELD IF NOT EXISTS purpose_user_id ON TABLE federation_login_state TYPE option<string>;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// LINK-MANAGED — v142 adds one optional field.
+    /// LINK-MANAGED, F1 — v142 and v143 add one optional field each.
     #[test]
-    fn v142_is_additive() {
-        assert!(is_additive(SCHEMA_V142));
-        assert_eq!(
-            SCHEMA_V142,
-            "DEFINE FIELD IF NOT EXISTS manages_accounts ON TABLE federation_config \
-             TYPE option<bool>;\n"
-        );
+    fn v142_and_v143_are_additive() {
+        for (schema, statement) in [
+            (
+                SCHEMA_V142,
+                "DEFINE FIELD IF NOT EXISTS manages_accounts ON TABLE federation_config \
+                 TYPE option<bool>;\n",
+            ),
+            (
+                SCHEMA_V143,
+                "DEFINE FIELD IF NOT EXISTS purpose_user_id ON TABLE federation_login_state \
+                 TYPE option<string>;\n",
+            ),
+        ] {
+            assert!(is_additive(schema));
+            assert_eq!(schema, statement);
+        }
     }
 
     /// H-063 — v141 adds two optional fields and touches nothing else.
@@ -9256,8 +9282,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&142),
-            "v142 is the newest migration (LINK-MANAGED: the optional \
+            Some(&143),
+            "v143 is the newest migration (S5 review F1: the optional \
+             `federation_login_state.purpose_user_id`, additive, no backfill); \
+             v142 was (LINK-MANAGED: the optional \
              `federation_config.manages_accounts`, additive, no backfill); \
              v141 was (H-063: two optional fields on \
              `oauth2_registration_token`, additive, no backfill); \

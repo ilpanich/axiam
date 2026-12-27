@@ -47,7 +47,8 @@ struct FederationLoginStateRow {
     #[surreal(default)]
     reauthenticate_after: Option<DateTime<Utc>>,
     /// U-2b — the user an account-linking row links to (schema v127). `None`
-    /// on every sign-in row and every pre-v127 row.
+    /// on every sign-in row and every pre-v127 row, the nil UUID on a row with a
+    /// purpose, whose account is in `purpose_user_id`.
     #[surreal(default)]
     link_user_id: Option<String>,
     /// H-134 — the row's purpose, the link it steps up at and the session that
@@ -59,6 +60,27 @@ struct FederationLoginStateRow {
     step_up_link_id: Option<String>,
     #[surreal(default)]
     lineage_id: Option<String>,
+    /// F1 — the account of a row with a purpose (schema v143).
+    #[surreal(default)]
+    purpose_user_id: Option<String>,
+}
+
+impl FederationLoginStateRow {
+    /// The account the row belongs to, never the nil UUID: a row that names no
+    /// account belongs to nobody.
+    ///
+    /// Release 1.7.1 knows no purpose. It takes a row for a browser link when
+    /// `link_user_id` is the caller and for a sign-in when it is absent, so a
+    /// row with a purpose stores the nil UUID there and its account apart, and
+    /// a replica still on that release refuses it as both.
+    fn account(&self) -> AxiamResult<Option<Uuid>> {
+        let account = if self.purpose.is_some() {
+            optional_id(self.purpose_user_id.as_deref(), "purpose_user_id")?
+        } else {
+            optional_id(self.link_user_id.as_deref(), "link_user_id")?
+        };
+        Ok(account.filter(|id| !id.is_nil()))
+    }
 }
 
 /// An optional id column of a state row.
@@ -89,6 +111,12 @@ impl<C: Connection> SurrealFederationLoginStateRepository<C> {
 impl<C: Connection> FederationLoginStateRepository for SurrealFederationLoginStateRepository<C> {
     async fn insert(&self, row: &FederationLoginState) -> AxiamResult<()> {
         let row_id = new_id().to_string();
+        // See `FederationLoginStateRow::account`.
+        let (link_user_id, purpose_user_id) = if row.purpose.is_some() {
+            (Some(Uuid::nil()), row.link_user_id)
+        } else {
+            (row.link_user_id, None)
+        };
 
         let result = self
             .db
@@ -109,7 +137,8 @@ impl<C: Connection> FederationLoginStateRepository for SurrealFederationLoginSta
                  link_user_id = $link_user_id, \
                  purpose = $purpose, \
                  step_up_link_id = $step_up_link_id, \
-                 lineage_id = $lineage_id",
+                 lineage_id = $lineage_id, \
+                 purpose_user_id = $purpose_user_id",
             )
             .bind(("id", row_id))
             .bind(("state", row.state.clone()))
@@ -123,7 +152,8 @@ impl<C: Connection> FederationLoginStateRepository for SurrealFederationLoginSta
             .bind(("idp_redirect_uri", row.idp_redirect_uri.clone()))
             .bind(("browser_binding_hash", row.browser_binding_hash.clone()))
             .bind(("reauthenticate_after", row.reauthenticate_after))
-            .bind(("link_user_id", row.link_user_id.map(|u| u.to_string())))
+            .bind(("link_user_id", link_user_id.map(|u| u.to_string())))
+            .bind(("purpose_user_id", purpose_user_id.map(|u| u.to_string())))
             .bind(("purpose", row.purpose.clone()))
             .bind((
                 "step_up_link_id",
@@ -157,7 +187,7 @@ impl<C: Connection> FederationLoginStateRepository for SurrealFederationLoginSta
                                code_verifier, idp_redirect_uri, \
                                browser_binding_hash, reauthenticate_after, \
                                link_user_id, purpose, step_up_link_id, \
-                               lineage_id \
+                               lineage_id, purpose_user_id \
                              FROM federation_login_state \
                              WHERE state = $state LIMIT 1); \
                  DELETE federation_login_state WHERE state = $state; \
@@ -181,7 +211,7 @@ impl<C: Connection> FederationLoginStateRepository for SurrealFederationLoginSta
                 let federation_config_id = Uuid::parse_str(&row.federation_config_id)
                     .map_err(|_| AxiamError::Database("invalid config_id in state row".into()))?;
 
-                let link_user_id = optional_id(row.link_user_id.as_deref(), "link_user_id")?;
+                let link_user_id = row.account()?;
                 let step_up_link_id =
                     optional_id(row.step_up_link_id.as_deref(), "step_up_link_id")?;
                 let lineage_id = optional_id(row.lineage_id.as_deref(), "lineage_id")?;

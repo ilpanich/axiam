@@ -123,7 +123,9 @@ answers with a URL. Without one the start is refused with
 
 `403` `step_up_required`, without a `reason_code`, means that a linked provider
 can confirm the change. The state of a step-up is refused by `complete` and by
-every sign-in, and the other way round.
+every sign-in, and the other way round. During a rolling upgrade, a server of
+release 1.7.1 refuses the state of a step-up and of a native start too: start
+again.
 
 ### Managed accounts
 

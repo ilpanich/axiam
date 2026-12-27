@@ -3832,7 +3832,8 @@ pub struct FederationLoginState {
     /// [`Self::tenant_id`]. Every sign-in completion refuses such a row, so a
     /// link's `state` can never be spent as a sign-in, and a sign-in's can
     /// never be spent as a link. `None` — every sign-in, and every row
-    /// written before v127.
+    /// written before v127. With a [`Self::purpose`], the account that started
+    /// that flow; the datastore keeps it apart from a link's (schema v143).
     pub link_user_id: Option<uuid::Uuid>,
     /// H-134 — what a link row is for when it is not a browser link
     /// (schema v138): [`LOGIN_STATE_LINK_STEP_UP`],

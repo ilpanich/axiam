@@ -1354,6 +1354,11 @@ password reset included. See
   setting. Schema migration v142 (additive). See
   [accounts managed by the company's provider](../admin/federation-account-linking.md#accounts-managed-by-the-companys-provider).
 
+- **H-134, H-136 during a rolling upgrade.** A replica of 1.7.1 refuses the
+  state of a new sign-in that confirms a change, and of a link an app started
+  on the server: the person or the app starts again. Schema migration v143
+  (additive).
+
 - **H-136.** An app can start a native link on the server
   (`POST /api/v1/users/me/federation-links/native/start`) and send the `state`
   back with the ID token. AXIAM then accepts only an ID token issued after that

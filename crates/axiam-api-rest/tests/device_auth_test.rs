@@ -1494,6 +1494,21 @@ async fn device_auth_asks_the_reactors() {
         set_account(UserStatus::Active).await;
     }
     // B2: so is the certificate: revoked, expired, or bound to nobody any more.
+    // The refusal is recorded, as the others are.
+    let changed_certificates = async || {
+        axiam_db::SurrealAuditLogRepository::new(db.clone())
+            .list(tenant_id, AuditLogFilter::default(), Pagination::default())
+            .await
+            .unwrap()
+            .items
+            .into_iter()
+            .filter(|e| {
+                e.action == "auth.device.refused"
+                    && e.metadata["reason"] == "certificate_changed_while_waiting"
+                    && e.actor_id == sa_uuid
+            })
+            .count()
+    };
     for (change, refusal, undo) in [
         (
             "UPDATE type::record('certificate', $id) SET status = 'Revoked'",
@@ -1527,8 +1542,10 @@ async fn device_auth_asks_the_reactors() {
             let run = run.clone();
             move || run(change)
         };
+        let refused_before = changed_certificates().await;
         let (status, body) = sign_in(event_gate::meanwhile(PRE_ISSUE, during).0).await;
         assert_eq!(status, 401, "{change}: {body}");
+        assert_eq!(changed_certificates().await, refused_before + 1, "{change}");
         assert!(body.to_string().contains(refusal), "{change}: {body}");
         if !undo.is_empty() {
             run(undo).await;

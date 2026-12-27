@@ -594,11 +594,12 @@ impl Default for ReactorGateConfig {
 
 /// The account a question is about, for its audit rows (B7): the user or the
 /// service account who signs in or gets a token. `None` for an OAuth2 client,
-/// whose id is no account's, and for the events that are about no account.
+/// whose id is no account's, and for the events that are about no account. A
+/// client is told by its `sub_kind`: its id may have the form of an account's.
 fn account_of(event: &str, payload: &serde_json::Value) -> Option<Uuid> {
     let member = match event {
         "login.post_auth" => "user_id",
-        "token.pre_issue" => "sub",
+        "token.pre_issue" if payload["sub_kind"] != "oauth2_client" => "sub",
         _ => return None,
     };
     payload.get(member)?.as_str()?.parse().ok()
@@ -1425,6 +1426,7 @@ mod tests {
         // An OAuth2 client is no account, and a payload names none by itself.
         for payload in [
             serde_json::json!({ "sub": "oa_abc", "sub_kind": "oauth2_client" }),
+            serde_json::json!({ "sub": Uuid::new_v4(), "sub_kind": "oauth2_client" }),
             serde_json::json!({}),
         ] {
             let audit = CollectingAudit::default();

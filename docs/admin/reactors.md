@@ -130,6 +130,12 @@ OAuth2 grant sends:
 > everybody must answer `allow` for `sub_kind: "service_account"`. With
 > `fail_closed`, a reactor that is down now also stops devices and refreshes.
 > Plan its capacity for one question per user and access-token lifetime.
+>
+> Plan the audit log too: every refresh that a reactor enriched, vetoed or left
+> unanswered writes one row (`reactor.mutated`, `reactor.denied`,
+> `reactor.dispatch_failed`). With the 15-minute default that is about four rows
+> per hour for each open console. A reactor that answers `allow` writes none. The
+> rows of a question about an account carry its id as `account_id`.
 
 What is **not** hooked today, so a reactor must not be relied on there:
 
@@ -240,15 +246,6 @@ every other request wait behind it. That is deliberate: a concurrency
 bound that queued would have turned into an unbounded latency bound on the
 login path.
 
-### The listener idempotency note
-
-Listeners are not delivered yet; see the note at the top of this page.
-
-Stated once above, worth restating on its own: **a listener MUST be
-written idempotently.** AMQP redelivers a message when a consumer
-disconnects mid-processing without acking — this is normal broker
-behavior, not a bug, and it happens to well-behaved consumers during a
-deploy or a network blip. A listener that double-counts, double-charges,
 **One account cannot take all of these places.** For sign-ins to the console and
 refreshes, at most four questions about one account are open at the same time,
 sign-ins and refreshes together, and at most one about each refresh token. A
@@ -259,6 +256,15 @@ each server process on its own, as the cap above does: with three replicas an
 account can have twelve. Certificate sign-ins and the OAuth2 grants are not
 counted; they have rate limits of their own.
 
+### The listener idempotency note
+
+Listeners are not delivered yet; see the note at the top of this page.
+
+Stated once above, worth restating on its own: **a listener MUST be
+written idempotently.** AMQP redelivers a message when a consumer
+disconnects mid-processing without acking — this is normal broker
+behavior, not a bug, and it happens to well-behaved consumers during a
+deploy or a network blip. A listener that double-counts, double-charges,
 or double-fires an external side effect on redelivery was built assuming
 an exactly-once guarantee the transport never promised. Interceptors have
 the same exposure in principle, but in practice a redelivered *intercept*

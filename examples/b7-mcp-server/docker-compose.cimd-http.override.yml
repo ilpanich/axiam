@@ -1,0 +1,16 @@
+# docker-compose.cimd-http.override.yml — lets the containerised AXIAM server
+# fetch this example's client metadata document over plain http.
+#
+# `walkthrough.sh` serves the document from a throwaway `python3 -m http.server`
+# and therefore turns the tenant setting `cimd.allow_http` on. Since 1.8.0 that
+# setting is refused with 400 unless the server itself allows it, which is what
+# this variable does (docs/admin/client-id-metadata-documents.md).
+#
+# Development only: over plain http anybody on the path can rewrite the
+# document, and with it the client's redirect URIs. It has no place in
+# `docker-compose.dev.yml` or `docker-compose.prod.yml`.
+
+services:
+  axiam-server:
+    environment:
+      AXIAM__OAUTH2__CIMD_ALLOW_HTTP: "true"

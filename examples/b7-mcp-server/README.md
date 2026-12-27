@@ -85,6 +85,21 @@ back-channel logout; on Linux it also needs that example's
 The default, `127.0.0.1`, is right whenever AXIAM shares your network namespace
 (`just run`, or any non-containerised local repro).
 
+The CIMD leg serves its client document over plain `http`, so the server must
+allow that: set `AXIAM__OAUTH2__CIMD_ALLOW_HTTP=true` on it. Without it the
+settings step answers `400` since 1.8.0. For the e2e stack, layer the override
+in this directory (and, on Linux, the one from b5) when you start it:
+
+```bash
+docker compose -f docker/docker-compose.e2e.yml \
+  -f examples/b5-rp-logout-app/docker-compose.host-gateway.override.yml \
+  -f examples/b7-mcp-server/docker-compose.cimd-http.override.yml \
+  up -d --wait
+```
+
+It is a development setting; `MODE=pre-registered` and `MODE=dcr` still need
+it, because the organization baseline is written once for all three modes.
+
 **Who does what.** `walkthrough.sh` signs in as two administrators, both
 seeded by `scripts/e2e-bootstrap.sh`. Raising the **organization baseline**
 (`GET`/`PUT /api/v1/organizations/{id}/settings`, so that the tenant may turn

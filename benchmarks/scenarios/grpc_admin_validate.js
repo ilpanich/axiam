@@ -14,6 +14,14 @@
 // business outcome; the gRPC status is still OK, and OK-vs-RESOURCE_EXHAUSTED
 // is what the limiter check reads.
 //
+// # STATUS: refused with the seeded user, and not by the limiter
+//
+// Since the RPC was restricted (SA-12), it answers PERMISSION_DENIED to every
+// caller but a service account that was granted `users:validate_credentials`,
+// which the seeder gives to no role. setup() below still signs in as the bench
+// USER, so against such a server this cell measures a refusal, not Argon2id.
+// It needs a seeded service account with that permission.
+//
 // # REQUIRES a neutralized account lockout — do not run this cell without it
 //
 // "No session side effects" is true; "no side effects" is not. Every iteration

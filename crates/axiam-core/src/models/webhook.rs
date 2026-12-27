@@ -138,6 +138,9 @@ pub struct UpdateWebhook {
     /// answers [`AxiamError::Conflict`](crate::error::AxiamError::Conflict):
     /// the caller compared the new secret with a value that has since changed.
     pub expected_secret: Option<String>,
+    /// End an open grace window now, keeping the current secret: the previous
+    /// one is deleted (S5 review B4). Read only without [`Self::secret`].
+    pub end_secret_grace: bool,
 }
 
 /// Manual `Debug` impl (SEC-067): redact the rotated secret from `{:?}`.
@@ -154,6 +157,7 @@ impl std::fmt::Debug for UpdateWebhook {
                 "expected_secret",
                 &self.expected_secret.as_ref().map(|_| "[REDACTED]"),
             )
+            .field("end_secret_grace", &self.end_secret_grace)
             .finish()
     }
 }

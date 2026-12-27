@@ -43,11 +43,14 @@ pub struct UpdateWebhookRequest {
     /// New shared secret (D-02 secret rotation). Encrypted server-side with
     /// AES-256-GCM before storage; omit to leave the existing secret
     /// untouched. The replaced secret keeps signing beside the new one for
-    /// `secret_grace_secs`. Sending the current secret again changes nothing.
+    /// `secret_grace_secs`. Sending the current secret again changes nothing,
+    /// except that with a `secret_grace_secs` of `0` it ends an open window.
     pub secret: Option<String>,
     /// How long the replaced secret keeps signing, in seconds: 0 to 604800
     /// (seven days), 86400 (a day) when left out. `0` ends it at once, for a
-    /// receiver that is no longer trusted. Only together with `secret`.
+    /// receiver that is no longer trusted; with the current secret, `0` ends the
+    /// window an earlier change opened, and changes no secret. Only together
+    /// with `secret`.
     #[schema(minimum = 0, maximum = 604800, default = 86400)]
     pub secret_grace_secs: Option<u32>,
 }
@@ -274,15 +277,23 @@ pub async fn update<C: Connection + Clone>(
             return Err(validation_err("secret must not be empty"));
         }
         Some(secret) => {
-            let (webhook, rotated) =
+            let (webhook, change) =
                 update_with_secret(&state, principal.tenant_id, id, input, &secret, grace_secs)
                     .await?;
-            if rotated {
-                // CA-08: the request row says `PUT /api/v1/webhooks/{id}` for
-                // every change; this one replaced the signing secret.
-                let mut members = serde_json::Map::new();
-                members.insert("secret_rotated".into(), true.into());
-                members.insert("grace_secs".into(), grace_secs.into());
+            // CA-08: the request row says `PUT /api/v1/webhooks/{id}` for
+            // every change; this one changed what signs.
+            let mut members = serde_json::Map::new();
+            match change {
+                SecretChange::None => {}
+                SecretChange::Rotated => {
+                    members.insert("secret_rotated".into(), true.into());
+                    members.insert("grace_secs".into(), grace_secs.into());
+                }
+                SecretChange::GraceEnded => {
+                    members.insert("previous_secret_ended".into(), true.into());
+                }
+            }
+            if !members.is_empty() {
                 http_req
                     .extensions_mut()
                     .insert(AuditRequestMetadata(members));
@@ -300,13 +311,26 @@ pub async fn update<C: Connection + Clone>(
     Ok(HttpResponse::Ok().json(WebhookResponse::from(webhook)))
 }
 
+/// What a request that names a secret changed about what signs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SecretChange {
+    /// Nothing: it named the current secret.
+    None,
+    /// It named another secret, which is the current one now.
+    Rotated,
+    /// It named the current secret and ended the window of the previous one.
+    GraceEnded,
+}
+
 /// Apply `input` and make `secret` the webhook's secret (D-02, CA-08); says
-/// whether it replaced another one.
+/// what that changed.
 ///
 /// The stored secret is ciphertext under a random nonce, so only this layer can
 /// see that `secret` is already the current one, in which case no secret column
 /// changes: a client that repeats its request must not push the secret it
-/// replaced out of the grace window. The comparison holds only for the secret
+/// replaced out of the grace window. With a grace of 0 it ends that window (B4):
+/// the caller proves nothing new, and only says that the replaced secret must
+/// not sign any longer. The comparison holds only for the secret
 /// it was made with, so the write names that one, and a request that lost to
 /// another compares again.
 async fn update_with_secret<C: Connection + Clone>(
@@ -316,29 +340,37 @@ async fn update_with_secret<C: Connection + Clone>(
     input: UpdateWebhook,
     secret: &str,
     grace_secs: u32,
-) -> Result<(Webhook, bool), AxiamApiError> {
+) -> Result<(Webhook, SecretChange), AxiamApiError> {
     let repo = &state.events.webhook_repo;
     // Fail-closed: nothing is written without an encryption key.
     let encrypted = state.events.webhook_delivery.encrypt_secret(secret)?;
     let mut attempt = 1;
     loop {
-        let current = repo.get_by_id(tenant_id, id).await?.secret;
+        let stored = repo.get_by_id(tenant_id, id).await?;
         let unchanged = state
             .events
             .webhook_delivery
-            .is_stored_secret(&current, secret);
-        let change = if unchanged {
-            input.clone()
-        } else {
-            UpdateWebhook {
+            .is_stored_secret(&stored.secret, secret);
+        let (what, change) = if !unchanged {
+            let change = UpdateWebhook {
                 secret: Some(encrypted.clone()),
                 secret_grace_secs: grace_secs,
-                expected_secret: Some(current),
+                expected_secret: Some(stored.secret),
                 ..input.clone()
-            }
+            };
+            (SecretChange::Rotated, change)
+        } else if grace_secs == 0 && stored.active_previous_secret(Utc::now()).is_some() {
+            let change = UpdateWebhook {
+                end_secret_grace: true,
+                expected_secret: Some(stored.secret),
+                ..input.clone()
+            };
+            (SecretChange::GraceEnded, change)
+        } else {
+            (SecretChange::None, input.clone())
         };
         match repo.update(tenant_id, id, change).await {
-            Ok(webhook) => return Ok((webhook, !unchanged)),
+            Ok(webhook) => return Ok((webhook, what)),
             Err(AxiamError::Conflict { .. }) if attempt < MAX_SECRET_CHANGE_ATTEMPTS => {
                 attempt += 1;
             }

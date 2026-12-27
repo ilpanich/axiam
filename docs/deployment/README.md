@@ -1579,7 +1579,8 @@ password reset included. See
   to 0 for the old behaviour. Upgrade the server, then the SDK, pass the
   delivery and event headers, then switch `require_v2` on. During a rolling
   upgrade a replica of the older version signs with `v1` and the current secret
-  alone: change no webhook secret until every replica is upgraded. Schema
+  alone: change no webhook secret until every replica is upgraded. To end the 24
+  hours early, send the current secret again with `secret_grace_secs: 0`. Schema
   migration v140 (additive). See
   [Changing a webhook's secret](../admin/README.md#changing-a-webhooks-secret).
 

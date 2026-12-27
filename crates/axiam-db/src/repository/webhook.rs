@@ -238,6 +238,9 @@ impl<C: Connection> WebhookRepository for SurrealWebhookRepository<C> {
             }
             set_clauses.push("secret = $secret".into());
             binds.push(("secret".into(), serde_json::json!(secret)));
+        } else if input.end_secret_grace {
+            set_clauses.push("previous_secret = NONE".into());
+            set_clauses.push("previous_secret_expires_at = NONE".into());
         }
         let expected = if input.expected_secret.is_some() {
             " AND secret = $expected_secret"

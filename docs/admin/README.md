@@ -711,14 +711,17 @@ curl -X PUT "https://id.example.com/api/v1/webhooks/$WEBHOOK_ID" \
 - One replaced secret is kept. A second change inside the window drops the
   oldest one.
 - Repeating the request with the secret that is already set changes nothing, the
-  window included.
+  window included, unless it says `"secret_grace_secs": 0`.
 - **Use `"secret_grace_secs": 0` when the old secret has leaked and the receiver
   holding it is no longer trusted.** A receiver that already moved to the new
   secret is not affected by the window: it ignores what the old one signed.
-- To end an open window early, set another new secret with
-  `"secret_grace_secs": 0`.
+- **To end an open window early**, send the current secret again with
+  `"secret_grace_secs": 0`. The old secret stops signing with the next delivery,
+  and the current one stays.
 
-The audit row of the request carries `secret_rotated: true` and `grace_secs`.
+The audit row of a request that changed the secret carries `secret_rotated: true`
+and `grace_secs`; that of one that ended a window early, `previous_secret_ended:
+true`.
 Replaced secrets are stored encrypted, as the current one is, and deleted by the
 `webhook_previous_secret` sweep (`GET /health/jobs`) after the window.
 

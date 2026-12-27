@@ -1583,6 +1583,7 @@ async fn ca08_no_grace_and_an_ended_window_leave_one_signature() {
 
 /// CA-08: writing the current secret again (a client's retry) changes nothing,
 /// so it neither ends the window nor puts the current secret in both places.
+/// With `secret_grace_secs: 0` it ends an open window, and rotates nothing (B4).
 #[actix_rt::test]
 async fn ca08_the_same_secret_again_changes_nothing() {
     let (db, org_id, tenant_id) = setup_db().await;
@@ -1594,22 +1595,45 @@ async fn ca08_the_same_secret_again_changes_nothing() {
     let id = stored_webhook(&db, tenant_id, &receiver.uri()).await;
 
     let (_, first) = put_webhook!(app, token, id, serde_json::json!({ "secret": NEW_SECRET }));
-    let (status, again) = put_webhook!(
-        app,
-        token,
-        id,
-        serde_json::json!({ "secret": NEW_SECRET, "secret_grace_secs": 0, "enabled": true })
-    );
-    assert_eq!(status, 200, "{again}");
     assert!(first["previous_secret_expires_at"].is_string(), "{first}");
-    assert_eq!(
-        again["previous_secret_expires_at"],
-        first["previous_secret_expires_at"]
-    );
+    for again in [
+        serde_json::json!({ "secret": NEW_SECRET, "enabled": true }),
+        serde_json::json!({ "secret": NEW_SECRET, "secret_grace_secs": 60 }),
+    ] {
+        let (status, again) = put_webhook!(app, token, id, again);
+        assert_eq!(status, 200, "{again}");
+        assert_eq!(
+            again["previous_secret_expires_at"],
+            first["previous_secret_expires_at"]
+        );
+    }
     let req = delivered(&db, &receiver, tenant_id, id, Uuid::new_v4()).await;
     assert_eq!(
         header(&req, "X-Axiam-Signature"),
         expected_signature(&req, &[NEW_SECRET, OLD_SECRET])
+    );
+
+    // The second time there is no window left to end.
+    for _ in 0..2 {
+        let end = serde_json::json!({ "secret": NEW_SECRET, "secret_grace_secs": 0 });
+        let (status, ended) = put_webhook!(app, token, id, end);
+        assert_eq!(status, 200, "{ended}");
+        assert!(ended["previous_secret_expires_at"].is_null(), "{ended}");
+        let req = delivered(&db, &receiver, tenant_id, id, Uuid::new_v4()).await;
+        assert_eq!(
+            header(&req, "X-Axiam-Signature"),
+            expected_signature(&req, &[NEW_SECRET])
+        );
+    }
+    let mut stored = db
+        .query("SELECT previous_secret, previous_secret_expires_at FROM webhook")
+        .await
+        .unwrap();
+    let stored: Vec<serde_json::Value> = stored.take(0).unwrap();
+    assert!(stored[0]["previous_secret"].is_null(), "{stored:?}");
+    assert!(
+        stored[0]["previous_secret_expires_at"].is_null(),
+        "{stored:?}"
     );
 }
 
@@ -1780,6 +1804,14 @@ async fn ca08_the_audit_row_says_that_the_secret_was_replaced() {
         ),
         (serde_json::json!({ "secret": NEW_SECRET }), 200),
         (serde_json::json!({ "secret_grace_secs": 3600 }), 400),
+        (
+            serde_json::json!({ "secret": NEW_SECRET, "secret_grace_secs": 0 }),
+            200,
+        ),
+        (
+            serde_json::json!({ "secret": NEW_SECRET, "secret_grace_secs": 0 }),
+            200,
+        ),
     ] {
         let (got, body) = put_webhook!(app, token, id, json);
         assert_eq!(got, status, "{body}");
@@ -1804,12 +1836,17 @@ async fn ca08_the_audit_row_says_that_the_secret_was_replaced() {
             .await
             .unwrap()
             .items;
-        if rows.len() == 3 {
+        if rows.len() == 5 {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 5);
+    let ended: Vec<_> = rows
+        .iter()
+        .filter_map(|r| r.metadata.get("previous_secret_ended"))
+        .collect();
+    assert_eq!(ended, [true], "B4: once, for the request that ended it");
     let (rotated, others): (Vec<_>, Vec<_>) = rows
         .iter()
         .partition(|r| r.metadata.get("secret_rotated").is_some());

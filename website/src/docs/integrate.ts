@@ -2253,7 +2253,7 @@ w.WriteHeader(http.StatusOK)`,
       { type: "h", id: "rotate-secret", text: "Changing the secret" },
       {
         type: "p",
-        text: "`PUT /api/v1/webhooks/{id}` with a new `secret` changes it at once, and the secret it replaces keeps signing beside it for `secret_grace_secs` (0 to 604800 seconds; 86400, a day, when left out). During that window the header holds two `v1` and two `v2` values, the current secret first, so a receiver verifies with either. `previous_secret_expires_at` in the answer says when the window ends; it is `null` when no replaced secret signs. One replaced secret is kept: a second change inside the window drops the oldest. Sending the current secret again changes nothing, so a request can be repeated.",
+        text: "`PUT /api/v1/webhooks/{id}` with a new `secret` changes it at once, and the secret it replaces keeps signing beside it for `secret_grace_secs` (0 to 604800 seconds; 86400, a day, when left out). During that window the header holds two `v1` and two `v2` values, the current secret first, so a receiver verifies with either. `previous_secret_expires_at` in the answer says when the window ends; it is `null` when no replaced secret signs. One replaced secret is kept: a second change inside the window drops the oldest. Sending the current secret again changes nothing, so a request can be repeated. Sent again with a `secret_grace_secs` of 0, it ends an open window early and stays the secret.",
       },
       {
         type: "note",

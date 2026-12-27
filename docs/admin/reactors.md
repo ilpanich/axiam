@@ -104,6 +104,10 @@ OAuth2 grant sends:
   the browser has the new cookies, so trying again succeeds. If the first one was
   refused, so is the other, without another question. If it was given up, the
   other asks. At most four requests wait for one token; more are refused at once.
+  A person with six or more console tabs open, whose access tokens run out
+  together while the reactor is slow, can therefore find a tab at the sign-in
+  page. The session is not lost: the other tabs go on, and opening the console
+  again in that tab continues it.
 - **A veto of a refresh binds only with `fail_closed`.** The refused token stays
   valid, so its holder can ask again, and with `fail_open` a moment without an
   answer (the reactor is down, or the tenant's places below are taken) lets the

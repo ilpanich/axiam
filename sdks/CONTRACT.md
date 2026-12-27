@@ -882,6 +882,10 @@ Four rules:
    reaches no tenant contributes nothing anywhere, so it is a grant that does not exist
    rather than a restriction. An SDK whose builder defaults the field to an empty
    collection MUST drop it from the serialized body rather than send it.
+   *(Contract 1.75.)* That is for a default the caller never touched. An empty list the
+   caller **passed** MUST NOT be dropped, because the assignment would then reach every
+   tenant: the SDK refuses it locally as a validation error and sends nothing. An SDK that
+   cannot tell the two apart refuses both.
 2. **It is only legal in an organization scope.** Sending it on an assignment made in an
    ordinary tenant is refused with `400`. An SDK MUST NOT silently drop it there — a
    caller that asked for a restriction and got a `204` would reasonably believe one was
@@ -6507,7 +6511,7 @@ recorded here until one exists.
   (§27.17 (l)). Only AXIAM's own `404` counts as "already removed" (§27.6.1).
   **Server versions:** the first server that implements contract 1.75 is AXIAM 1.8.0.
   **Sections changed:** the introduction (contract and server versions), §5.2.2 (`tenant_name`), §5.2.3 (one
-  `tenant_scope` per assignment), §6.2 ("Why the client decides" corrected, rules 4, 7 and 8, naming
+  `tenant_scope` per assignment; rule 1: a passed empty list is refused, not dropped), §6.2 ("Why the client decides" corrected, rules 4, 7 and 8, naming
   map, tests 4–5, second posture table), §8 (rule 1; the v2 nonce rule; the tenant of an audit
   event), §10.1 (rules 1, 6, 13 and 14; "Rule 6 at start-up"; "Rule 14"; negative tests;
   compatibility note), §10.3, §11.1, §11.2 (rule 12), §12.4 (rule 1), §13.3 (rule 8), §13.4, §15.3,
@@ -17695,7 +17699,7 @@ start and completion, native start, and describe, decline and accept of a link o
 `management-registry.json`
 are regenerated. `proto/` is unchanged and no AMQP message changes its members. Nothing is removed.
 Clauses (o) to (aw) come from the independent reviews of the SDK ports; (ax) to (bk) are the items that
-waited for their server half.
+waited for their server half; (bl) comes from the last review of the ports.
 
 "Does nothing" answers one question for every clause: is an SDK that implements the 1.74 text and
 changes nothing still **correct** against a server that implements contract 1.75? The first one is AXIAM
@@ -17766,6 +17770,7 @@ changes nothing still **correct** against a server that implements contract 1.75
 | (bi) A provider can manage its accounts: `manages_accounts`, `managed`, `managed_by_provider` (LINK-MANAGED) | §27.17 (p), §38 rule 19, §38.2, §38.5 test 11 | normative | the config member: all eleven, through §27.8; `managed`: as (ax) | correct: the refusal is a `403` with its `reason_code`, and `managed` is ignored |
 | (bj) Limits on the questions a reactor is asked about one account, and a second refresh waits for the first; answers to a refused `reply_to` expire after 60 seconds | §22.5, §9 rule 3, §8 "Requester obligations" rule 5 | informative | none | correct: a refused refresh is not repeated |
 | (bk) `prompt` and `max_age=0` need the interaction in the browser that started the request (H-009); the Apple identifiers change only with `client_secret`; strict gRPC revocation refuses what REST refuses; the fixed `server_error` text; `restart_required` beside a number; a mistyped password under optional OPAQUE counts twice | §12.1, §27.13 rules 3 and 8, §27.17 (d) and (h), §10.2, §23.6 | informative, except §27.13 rule 3 | none beyond the documentation; all eleven for §27.13 rule 3 | correct, unless it derives `restart_required` from `trusted_anchors` or compares the `server_error` text |
+| (bl) An empty `tenant_scope` the caller passed is refused locally, never dropped | §5.2.3 rule 1 | normative | all eleven | **wrong** where it drops the list: a role meant for no tenant reaches all of them |
 
 (b), (l) and (a) are the three that most change what an existing application sees; (o), (p), (q) and
 (u) add refusals only of input that was already defective. (b) is a start-up error

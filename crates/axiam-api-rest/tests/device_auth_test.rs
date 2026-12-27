@@ -1509,6 +1509,36 @@ async fn device_auth_asks_the_reactors() {
             })
             .count()
     };
+    // S5g2-R2: a second read that fails says nothing about the certificate.
+    let unreadable = {
+        let db = db.clone();
+        move || {
+            let db = db.clone();
+            async move {
+                db.query(
+                    "DEFINE FIELD OVERWRITE status ON TABLE certificate TYPE string; \
+                     UPDATE certificate SET status = 'Unreadable'",
+                )
+                .await
+                .unwrap()
+                .check()
+                .unwrap();
+            }
+        }
+    };
+    let (status, body) = sign_in(event_gate::meanwhile(PRE_ISSUE, unreadable).0).await;
+    assert_eq!(status, 500, "{body}");
+    assert_eq!(changed_certificates().await, 0, "not a changed certificate");
+    db.query(
+        "UPDATE certificate SET status = 'Active'; \
+         DEFINE FIELD OVERWRITE status ON TABLE certificate TYPE string \
+             ASSERT $value IN ['Active', 'Revoked', 'Expired']",
+    )
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+
     for (change, refusal, undo) in [
         (
             "UPDATE type::record('certificate', $id) SET status = 'Revoked'",

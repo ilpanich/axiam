@@ -1344,15 +1344,18 @@ pub async fn device_auth<C: Connection + Clone>(
             Err(error) => Err(error),
         };
         if let Err(error) = still {
-            append_device_refusal_audit(
-                &state,
-                &req,
-                cert_auth.tenant_id,
-                cert_auth.service_account_id,
-                "certificate_changed_while_waiting",
-                "active",
-            )
-            .await;
+            // A datastore failure says nothing about the certificate.
+            if matches!(error.0, AxiamError::AuthenticationFailed { .. }) {
+                append_device_refusal_audit(
+                    &state,
+                    &req,
+                    cert_auth.tenant_id,
+                    cert_auth.service_account_id,
+                    "certificate_changed_while_waiting",
+                    "active",
+                )
+                .await;
+            }
             return Err(error);
         }
         admit_device(&req, &state, &cert_auth).await?;

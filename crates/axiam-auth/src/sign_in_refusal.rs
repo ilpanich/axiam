@@ -50,6 +50,7 @@ pub fn refusal_of(user: &User, path: &'static str, ip_address: Option<&str>) -> 
         status,
         path,
         ip_address: ip_address.map(str::to_owned),
+        client_ip_unverified: None,
     }
 }
 
@@ -119,8 +120,16 @@ fn status_name(status: &UserStatus) -> &'static str {
 impl<A: AuditLogRepository> SignInRefusalSink for RepositorySignInRefusalSink<A> {
     fn refused<'a>(&'a self, refusal: SignInRefusal) -> DirectoryFuture<'a, ()> {
         Box::pin(async move {
-            // The row names the status and the path and nothing else: no
-            // credential, no token, no address.
+            // The row names the status and the path, and what a token exchange
+            // said about the end user's address: no credential, no token, no
+            // mail address.
+            let mut metadata = serde_json::json!({
+                "status": status_name(&refusal.status),
+                "path": refusal.path,
+            });
+            if let Some(ip) = &refusal.client_ip_unverified {
+                metadata["client_ip_unverified"] = ip.as_str().into();
+            }
             let entry = CreateAuditLogEntry {
                 tenant_id: refusal.tenant_id,
                 actor_id: refusal.user_id,
@@ -129,10 +138,7 @@ impl<A: AuditLogRepository> SignInRefusalSink for RepositorySignInRefusalSink<A>
                 resource_id: Some(refusal.user_id),
                 outcome: AuditOutcome::Denied,
                 ip_address: refusal.ip_address.clone(),
-                metadata: Some(serde_json::json!({
-                    "status": status_name(&refusal.status),
-                    "path": refusal.path,
-                })),
+                metadata: Some(metadata),
                 organization_id: None,
             };
             if let Err(error) = self.audit.append(entry).await {

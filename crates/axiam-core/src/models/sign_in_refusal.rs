@@ -42,6 +42,9 @@ pub struct SignInRefusal {
     pub path: &'static str,
     /// The caller's address, when known.
     pub ip_address: Option<String>,
+    /// The address the calling backend of a token exchange named for the end
+    /// user (H-149). Nobody checked it: recorded, never used for a decision.
+    pub client_ip_unverified: Option<String>,
 }
 
 /// Where a refused sign-in is recorded. An implementation never fails its

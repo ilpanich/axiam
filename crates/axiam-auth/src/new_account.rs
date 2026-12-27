@@ -142,6 +142,7 @@ pub struct NewAccountGate {
     org_id: Uuid,
     ip_address: Option<String>,
     user_agent: Option<String>,
+    extra: LoginPostAuthExtra,
 }
 
 impl NewAccountGate {
@@ -159,7 +160,16 @@ impl NewAccountGate {
             org_id,
             ip_address,
             user_agent,
+            extra: LoginPostAuthExtra::default(),
         }
+    }
+
+    /// Tell `login.post_auth` the end user's address as the calling backend of
+    /// a token exchange named it (H-149).
+    #[must_use]
+    pub fn with_client_ip_unverified(mut self, ip: Option<String>) -> Self {
+        self.extra.client_ip_unverified = ip;
+        self
     }
 
     /// A gate that asks nobody, for a caller with no reactor subsystem.
@@ -202,7 +212,7 @@ impl NewAccountGate {
             false,
             self.ip_address.as_deref(),
             self.user_agent.as_deref(),
-            &LoginPostAuthExtra::default(),
+            &self.extra,
         )
         .await
     }

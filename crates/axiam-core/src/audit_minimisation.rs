@@ -25,7 +25,8 @@
 //!   is the part an investigation actually reads.
 //! - the request row's `metadata.forwarded_for_claimed` (the leftmost
 //!   `X-Forwarded-For` entry, kept when it differs from `ip_address`; #752) is
-//!   an address too, and is truncated like `ip_address` (#794).
+//!   an address too, and is truncated like `ip_address` (#794). So is the
+//!   `metadata.client_ip_unverified` of a refused token exchange (H-149).
 //!
 //! **It does not strip the structured metadata domain producers write**, and
 //! that limit is the design rather than an omission.
@@ -97,16 +98,16 @@ impl AuditMinimisation {
             let family = user_agent_family(agent).to_owned();
             map.insert("user_agent".into(), serde_json::Value::String(family));
         }
-        // The request row's claimed client address (#752) is an address like
-        // `ip_address` and is reduced the same way; one that does not parse,
+        // The request row's claimed client address (#752) and the one a
+        // backend names on a token exchange (H-149) are addresses like
+        // `ip_address` and are reduced the same way; one that does not parse,
         // or is not a string, is dropped rather than written through (#794).
-        if let Some(claimed) = map.remove("forwarded_for_claimed")
-            && let Some(prefix) = claimed.as_str().and_then(truncate_ip)
-        {
-            map.insert(
-                "forwarded_for_claimed".into(),
-                serde_json::Value::String(prefix),
-            );
+        for key in ["forwarded_for_claimed", "client_ip_unverified"] {
+            if let Some(claimed) = map.remove(key)
+                && let Some(prefix) = claimed.as_str().and_then(truncate_ip)
+            {
+                map.insert(key.into(), serde_json::Value::String(prefix));
+            }
         }
     }
 }
@@ -351,6 +352,27 @@ mod tests {
             off.metadata.unwrap()["forwarded_for_claimed"],
             "198.51.100.23"
         );
+    }
+
+    /// H-149: so is the address a backend named on a token exchange.
+    #[test]
+    fn minimisation_on_truncates_the_address_a_backend_named() {
+        for (named, kept) in [
+            ("198.51.100.23", Some("198.51.100.0/24")),
+            ("2001:db8:1:2::7", Some("2001:db8:1::/48")),
+            ("unknown", None),
+        ] {
+            let mut e = entry(
+                None,
+                Some(serde_json::json!({ "client_ip_unverified": named })),
+            );
+            AuditMinimisation::new(true).apply(&mut e);
+            let meta = e.metadata.unwrap();
+            assert_eq!(
+                meta.get("client_ip_unverified").and_then(|v| v.as_str()),
+                kept
+            );
+        }
     }
 
     /// **I4 twin.** Off is the default, and off must be indistinguishable from

@@ -520,6 +520,7 @@ where
             "user",
             client.client_id(),
             &redeemed.scopes,
+            None,
         )
         .await?;
 

@@ -1282,6 +1282,7 @@ impl<
             &LoginPostAuthExtra {
                 sub_kind: Some(SUB_KIND),
                 door: Some(FirstPartyDoor::DeviceCertificate),
+                client_ip_unverified: None,
             },
         )
         .await?;
@@ -1292,7 +1293,7 @@ impl<
             SUB_KIND,
             FIRST_PARTY_CLIENT_ID,
             &[],
-            Some(FirstPartyDoor::DeviceCertificate),
+            FirstPartyDoor::DeviceCertificate.into(),
         )
         .await?;
         Ok(DeviceSignInVerdict { ext, asked })
@@ -1328,7 +1329,7 @@ impl<
             "user",
             FIRST_PARTY_CLIENT_ID,
             &[],
-            Some(door),
+            door.into(),
         )
         .await?;
         Ok(console_ext(tenant_id, ext))
@@ -3601,6 +3602,9 @@ pub struct LoginPostAuthExtra {
     pub sub_kind: Option<&'static str>,
     /// The door, for a first-party one that is not the console.
     pub door: Option<FirstPartyDoor>,
+    /// The end user's address as the calling backend of a token exchange named
+    /// it (H-149). Nobody checked it; `ip_address` stays the backend's own.
+    pub client_ip_unverified: Option<String>,
 }
 
 /// The `login.post_auth` verdict for a principal whose authentication has just
@@ -3644,6 +3648,9 @@ pub async fn login_post_auth_verdict(
     }
     if let Some(door) = extra.door {
         payload["door"] = door.as_str().into();
+    }
+    if let Some(ip) = &extra.client_ip_unverified {
+        payload["client_ip_unverified"] = ip.as_str().into();
     }
     match gate
         .intercept(tenant_id, reactor_events::LOGIN_POST_AUTH, payload)

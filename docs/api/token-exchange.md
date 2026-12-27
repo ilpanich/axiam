@@ -39,6 +39,7 @@ grant_type=urn:ietf:params:oauth:grant-type:token-exchange
 &scope=read:orders write:orders       # optional — defaults to the subject's scopes
 &audience=https://orders.internal     # optional
 &resource=https://orders.internal/v1  # optional
+&axiam_client_ip=203.0.113.9          # optional — for the record only
 &client_id=oa_...&client_secret=...
 ```
 
@@ -53,6 +54,7 @@ grant_type=urn:ietf:params:oauth:grant-type:token-exchange
 | `audience` | no | Must be registered to the exchanging client |
 | `resource` | no | RFC 8707. Must agree with `audience` when both are given |
 | `requested_token_type` | no | Defaults to `access_token`; naming anything else is refused rather than silently substituted |
+| `axiam_client_ip` | no | The end user's address as your service saw it. See [The end user's address](#the-end-users-address) |
 
 **The exchanging client authenticates.** Unlike the device grant, this is a
 confidential service, not a television — and the exchange is exactly the
@@ -63,6 +65,28 @@ unknown client is indistinguishable from a wrong secret.
 The client must also be registered for the grant
 (`grant_types` includes `urn:ietf:params:oauth:grant-type:token-exchange`);
 otherwise `unauthorized_client`.
+
+### The end user's address
+
+An exchange is a call between servers, so the address AXIAM sees is your
+service's. If your service knows the end user's, it can state it in
+`axiam_client_ip`: one IPv4 or IPv6 address, with no port, brackets, zone or
+list. An IPv4-mapped IPv6 address is recorded as IPv4, and private addresses are
+accepted.
+
+**It is a statement, not evidence.** AXIAM records it as `client_ip_unverified`,
+beside your service's own address and never instead of it: in the audit events of
+the exchange, in the audit row of a refused account, and in the
+[reactor](../admin/reactors.md) events. No authorization, rate-limit, lockout or
+network-segment decision uses it, and it is in no token, session or
+introspection answer. An empty, malformed or repeated value is
+`invalid_request`, after your client has authenticated. Other grants ignore the
+parameter. It works the same for a
+[federated token exchange](federated-token-exchange.md).
+
+Take the address from a source your service trusts, not from a header its own
+callers can set. It is personal data of the end user; see
+[the GDPR record](../compliance/gdpr-compliance.md).
 
 ## Delegation vs impersonation
 
@@ -311,6 +335,7 @@ All errors use the standard OAuth2 error response shape.
 | `actor_token_type` missing or not `access_token` | `invalid_request` |
 | `actor_token` unparseable, invalid signature, expired, or for another tenant | `invalid_grant` |
 | `actor_token` not issued to the exchanging client | `invalid_request` |
+| `axiam_client_ip` empty, repeated or not one IP address | `invalid_request` |
 
 An exchange mints an access token, so the tenant's `token.pre_issue`
 [reactor](../admin/reactors.md) runs before it is signed (SB-18; CONTRACT §22.5):
@@ -335,7 +360,9 @@ widening path.
 
 Every exchange, successful or not, records the exchanging client, the subject,
 the actor (if any), whether it was delegation or impersonation, the requested
-and granted scopes, the audience, and the outcome.
+and granted scopes, the audience, and the outcome. If the client sent
+[`axiam_client_ip`](#the-end-users-address), it is there as
+`client_ip_unverified`.
 
 This is not optional telemetry. For impersonation it is the *only* record that
 the acting party was not the subject, because the token deliberately does not

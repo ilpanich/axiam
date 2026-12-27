@@ -719,7 +719,8 @@ impl<C: Connection> AuditLogRepository for SurrealAuditLogRepository<C> {
         // Query 1: scrub actor fields + metadata PII on all entries for this actor.
         // `metadata.forwarded_for_claimed` is the request row's second client
         // address (the caller's leftmost `X-Forwarded-For` entry, #752), so it
-        // goes with `ip_address` (#794).
+        // goes with `ip_address` (#794), as does the address a backend named
+        // for the user on a token exchange (H-149).
         // Not the erasure's own record (#784): it names the erased account as
         // its actor on purpose, is written after the scrub, and carries only
         // the pseudonym — a unit stalled past its claim's lease that scrubs
@@ -730,7 +731,8 @@ impl<C: Connection> AuditLogRepository for SurrealAuditLogRepository<C> {
              actor_id = $nil_uuid, \
              metadata.actor_pseudonym = $pseudonym, \
              ip_address = NONE, \
-             metadata.forwarded_for_claimed = NONE{} \
+             metadata.forwarded_for_claimed = NONE, \
+             metadata.client_ip_unverified = NONE{} \
              WHERE {scope} AND actor_id = $user_id \
              AND NOT (action = 'gdpr.user_pseudonymized' AND metadata.pseudonym = $pseudonym)",
             pii_set

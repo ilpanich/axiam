@@ -314,6 +314,10 @@ door, and the tenant's [reactors](../admin/reactors.md) gate it like the others
   claims to the issued token. The same event also gates the
   [same-domain exchange](token-exchange.md).
 
+If the client sent [`axiam_client_ip`](token-exchange.md#the-end-users-address),
+`login.post_auth` and `token.pre_issue` carry it as `client_ip_unverified`: what
+the backend said, which nobody checked.
+
 A deployment with no reactor registered is unaffected.
 
 ## Refusals

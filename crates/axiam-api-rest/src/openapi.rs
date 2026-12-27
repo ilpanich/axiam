@@ -898,7 +898,7 @@ use crate::handlers;
         (name = "mds", description = "FIDO Alliance Metadata Service (MDS3) ingestion admin (X3)"),
         (name = "gdpr", description = "Data-subject export (Art. 15) and erasure (Art. 17)"),
     ),
-    modifiers(&SecurityAddon),
+    modifiers(&SecurityAddon, &TokenClientIpAddon),
 )]
 pub struct ApiDoc;
 
@@ -1021,6 +1021,37 @@ fn stamp_spec_digest(mut doc: utoipa::openapi::OpenApi) -> utoipa::openapi::Open
             .build(),
     );
     doc
+}
+
+/// Adds `axiam_client_ip` to the body of `POST /oauth2/token` (H-149).
+///
+/// The handler reads it apart from [`axiam_oauth2::token::TokenRequest`]
+/// (`handlers::oauth2::TokenForm`), so the derived schema does not have it.
+struct TokenClientIpAddon;
+
+impl utoipa::Modify for TokenClientIpAddon {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        use utoipa::openapi::schema::{Object, Schema, SchemaType, Type};
+        use utoipa::openapi::{ObjectBuilder, RefOr};
+
+        let components = openapi.components.get_or_insert_with(Default::default);
+        if let Some(RefOr::T(Schema::Object(request))) = components.schemas.get_mut("TokenRequest")
+        {
+            let parameter: Object = ObjectBuilder::new()
+                .schema_type(SchemaType::from_iter([Type::String, Type::Null]))
+                .description(Some(
+                    "Token exchange only: the end user's IPv4 or IPv6 address as the calling \
+                     backend saw it, with no port and no list. Recorded as \
+                     `client_ip_unverified` in audit and reactor events; no decision uses it. \
+                     A malformed or repeated value is `invalid_request`. Other grants ignore it.",
+                ))
+                .build();
+            request.properties.insert(
+                axiam_oauth2::token_exchange::CLIENT_IP_PARAMETER.into(),
+                RefOr::T(Schema::Object(parameter)),
+            );
+        }
+    }
 }
 
 /// Adds the two Bearer JWT security schemes to the OpenAPI spec.

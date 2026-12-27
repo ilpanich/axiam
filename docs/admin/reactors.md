@@ -171,7 +171,10 @@ plan for:
 On both token-exchange paths the event's `ip_address` (and `user_agent`) is
 the **exchanging backend's** — the client that called `/oauth2/token` — not the
 end user's: an exchange is a server-to-server call, and AXIAM never sees the
-user's address on it.
+user's address on it. The payload MAY also carry `client_ip_unverified`: an
+address the calling backend named and nobody checked (H-149; in `token.pre_issue`
+on both paths and in `login.post_auth` on the external one). A reactor may log it
+or refuse because of it. It must not allow something because of it.
 
 **What is deliberately absent:** `authz.check`, `authz.check_batch`, and
 `token.introspect`. These run at 1 000–12 000 req/s in the benchmark

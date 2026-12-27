@@ -1822,3 +1822,68 @@ async fn a_single_use_store_that_cannot_record_refuses_the_exchange() {
     assert_eq!(body["error"], "server_error", "{body:?}");
     assert!(body.get("access_token").is_none());
 }
+
+/// H-149: on the external path the reactors are told the address the backend
+/// states for the end user, beside the backend's own, for an account that
+/// exists and for one a first exchange creates; and a refused account's row
+/// carries it.
+#[actix_web::test]
+async fn a_stated_client_ip_reaches_the_reactors_and_the_record() {
+    const STATED: &str = "&axiam_client_ip=%3A%3Affff%3A203.0.113.9";
+    const RECORDED: &str = "203.0.113.9";
+    for (f, provisions) in [
+        (setup(TrustSpec::default()).await, false),
+        (jit_fixture().await, true),
+    ] {
+        let (gate, seen) = event_gate::allowing();
+        let app = test_app!(f, Some(gate));
+        let token = partner_token(&f, |_| {});
+        let params = subject_param(&token, TOKEN_TYPE_JWT);
+        let (status, body) = exchange!(app, f, format!("{params}{STATED}"));
+        // A new account holds no role, hence gets no scope.
+        assert_eq!(status, if provisions { 400 } else { 200 }, "{body}");
+        let sign_in = &event_gate::calls(&seen, "login.post_auth")[0];
+        assert_eq!(sign_in["client_ip_unverified"], RECORDED);
+        assert_eq!(sign_in["ip_address"], "127.0.0.1");
+        if provisions {
+            let create = &event_gate::calls(&seen, "user.pre_create")[0];
+            assert!(create.get("client_ip_unverified").is_none(), "{create}");
+            continue;
+        }
+        let pre_issue = &event_gate::calls(&seen, "token.pre_issue")[0];
+        assert_eq!(pre_issue["client_ip_unverified"], RECORDED);
+        let claims = claims_of(body["access_token"].as_str().unwrap()).to_string();
+        assert!(!claims.contains(RECORDED), "{claims}");
+
+        let (status, body) = exchange!(app, f, params.clone());
+        assert_eq!(status, 200, "{body}");
+        for event in ["login.post_auth", "token.pre_issue"] {
+            let payload = event_gate::calls(&seen, event).pop().unwrap();
+            assert!(payload.get("client_ip_unverified").is_none(), "{payload}");
+        }
+
+        SurrealUserRepository::new(f.db.clone())
+            .update(
+                f.tenant_id,
+                f.user_id,
+                UpdateUser {
+                    status: Some(UserStatus::Inactive),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let (status, body) = exchange!(app, f, format!("{params}{STATED}"));
+        assert_eq!(status, 400, "{body}");
+        let row = axiam_db::SurrealAuditLogRepository::new(f.db.clone())
+            .list(f.tenant_id, Default::default(), Default::default())
+            .await
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|row| row.action == AUDIT_LOGIN_REFUSED_ACCOUNT_STATUS)
+            .expect("the refused-account row");
+        assert_eq!(row.ip_address.as_deref(), Some("127.0.0.1"));
+        assert_eq!(row.metadata["client_ip_unverified"], RECORDED);
+    }
+}

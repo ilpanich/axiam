@@ -1255,6 +1255,41 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for BufWriter {
     }
 }
 
+/// Everything logged since the first call, by every test of this binary.
+///
+/// Global, not `set_default`. tracing caches each callsite's interest for the
+/// whole process. Several tests in this binary reach the same events, and when
+/// one registered a callsite from a thread with no subscriber, the cache said
+/// "nobody listens" and a thread-local subscriber never saw the event: it
+/// failed about two runs in three, on 3.x and 4.0 alike. A global subscriber is
+/// visible from every thread, so no ordering can disable the callsite. Nothing
+/// else in this binary installs one.
+fn captured_logs() -> Arc<std::sync::Mutex<Vec<u8>>> {
+    static LOGS: std::sync::OnceLock<Arc<std::sync::Mutex<Vec<u8>>>> = std::sync::OnceLock::new();
+    LOGS.get_or_init(|| {
+        let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(BufWriter(captured.clone()))
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::set_global_default(subscriber)
+            .expect("no other test in this binary installs a global subscriber");
+        captured
+    })
+    .clone()
+}
+
+/// The `axiam::audit` lines about this fixture's client, oldest first.
+fn audit_lines(f: &Fixture) -> Vec<String> {
+    String::from_utf8(captured_logs().lock().unwrap().clone())
+        .unwrap()
+        .lines()
+        .filter(|l| l.contains("axiam::audit") && l.contains(&f.client_id))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// D2 — `allowed_resources` is the field that means "audiences this client may
 /// address", and the exchange grant honours it.
 ///
@@ -1297,21 +1332,7 @@ async fn an_audience_registered_as_a_resource_is_accepted() {
 /// deprecation that never ends.
 #[actix_web::test]
 async fn the_deprecated_redirect_uri_branch_still_works_and_says_so() {
-    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(BufWriter(captured.clone()))
-        .with_ansi(false)
-        .finish();
-    // Global, not `set_default`. tracing caches each callsite's interest for
-    // the whole process. Two other tests in this binary reach the same `warn!`,
-    // and when one registered that callsite from a thread with no subscriber,
-    // the cache said "nobody listens" and this test's thread-local subscriber
-    // never saw the event: it failed about two runs in three, on 3.x and 4.0
-    // alike. A global subscriber is visible from every thread, so no ordering
-    // can disable the callsite. Nothing else in this binary installs one.
-    tracing::subscriber::set_global_default(subscriber)
-        .expect("no other test in this binary installs a global subscriber");
+    let captured = captured_logs();
 
     let f = setup().await;
     let app = test_app!(f);
@@ -1874,4 +1895,248 @@ async fn a_logged_out_subject_leaves_no_refused_account_row() {
     let (status, body) = exchange!(app, f, f.client_id, f.client_secret, params);
     assert_eq!(status, 400, "{body}");
     assert!(refused_account_rows(&f).await.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// H-149 — the end user's address, as the calling backend states it
+// ---------------------------------------------------------------------------
+
+/// It is recorded in canonical form beside the backend's own address, in the
+/// audit event and in what the reactor sees, and is in no token.
+#[actix_web::test]
+async fn a_stated_client_ip_is_recorded_as_unverified() {
+    captured_logs();
+    let f = setup().await;
+    let (gate, seen) = event_gate::allowing();
+    let app = test_app!(f, Some(gate));
+    let params = subject_params(&f, &["read"]);
+    for (stated, recorded) in [
+        ("203.0.113.9", "203.0.113.9"),
+        ("2001%3ADB8%3A0%3A0%3A0%3A0%3A0%3A9", "2001:db8::9"),
+        ("%3A%3Affff%3A203.0.113.9", "203.0.113.9"),
+        ("10.0.0.7", "10.0.0.7"),
+    ] {
+        let extra = format!("{params}&axiam_client_ip={stated}");
+        let (status, body) = exchange!(app, f, f.client_id, f.client_secret, extra);
+        assert_eq!(status, 200, "{stated}: {body}");
+        let claims = decode_claims(body["access_token"].as_str().unwrap()).to_string();
+        assert!(!claims.contains(recorded), "{claims}");
+        assert!(!body.to_string().contains(recorded), "{body}");
+
+        let payload = event_gate::calls(&seen, "token.pre_issue").pop().unwrap();
+        assert_eq!(payload["client_ip_unverified"], recorded);
+        let line = audit_lines(&f).pop().unwrap();
+        assert!(
+            line.contains(&format!("client_ip_unverified=\"{recorded}\"")),
+            "{line}"
+        );
+    }
+
+    // Absent, not null, when it is not sent.
+    let (status, body) = exchange!(app, f, f.client_id, f.client_secret, params);
+    assert_eq!(status, 200, "{body}");
+    let payload = event_gate::calls(&seen, "token.pre_issue").pop().unwrap();
+    assert!(payload.get("client_ip_unverified").is_none(), "{payload}");
+    let line = audit_lines(&f).pop().unwrap();
+    assert!(!line.contains("client_ip_unverified"), "{line}");
+}
+
+/// Anything but one address, a repeated parameter included, is refused, but
+/// only to a caller that authenticated.
+#[actix_web::test]
+async fn a_malformed_or_repeated_client_ip_is_refused_after_authentication() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let params = subject_params(&f, &["read"]);
+    for stated in [
+        "&axiam_client_ip=",
+        "&axiam_client_ip=203.0.113.9%3A443",
+        "&axiam_client_ip=%5B2001%3Adb8%3A%3A9%5D",
+        "&axiam_client_ip=fe80%3A%3A1%25eth0",
+        "&axiam_client_ip=203.0.113.9%2C10.0.0.7",
+        "&axiam_client_ip=backend.example",
+        "&axiam_client_ip=203.0.113.9&axiam_client_ip=203.0.113.9",
+    ] {
+        let extra = format!("{params}{stated}");
+        let (status, body) = exchange!(app, f, f.client_id, f.client_secret, extra.clone());
+        assert_eq!(status, 400, "{stated}: {body}");
+        assert_eq!(body["error"], "invalid_request", "{stated}: {body}");
+        assert_eq!(
+            body["error_description"], "axiam_client_ip is not a valid IP address",
+            "{stated}"
+        );
+
+        let (status, body) = exchange!(app, f, f.client_id, "wrong-secret", extra);
+        assert_eq!(status, 401, "{stated}: {body}");
+        assert_eq!(body["error"], "invalid_client", "{stated}");
+    }
+}
+
+/// Every other grant treats it as the unknown parameter it is there.
+#[actix_web::test]
+async fn other_grants_ignore_a_client_ip() {
+    captured_logs();
+    let f = setup().await;
+    let app = test_app!(f);
+    let named = "198.51.100.177";
+    let token = async |extra: &str| {
+        let req = test::TestRequest::post()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri(&format!("/oauth2/token?tenant_id={}", f.tenant_id))
+            .insert_header(("content-type", "application/x-www-form-urlencoded"))
+            .set_payload(format!(
+                "client_id={}&client_secret={}&{extra}",
+                f.client_id, f.client_secret
+            ))
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        let status = resp.status().as_u16();
+        let body: Value = test::read_body_json(resp).await;
+        (
+            status,
+            body["error"].clone(),
+            body["error_description"].clone(),
+        )
+    };
+    let stated = format!("&axiam_client_ip={named}&axiam_client_ip={named}&axiam_client_ip=x");
+    for grant in [
+        "grant_type=client_credentials&scope=read",
+        "grant_type=refresh_token&refresh_token=unknown",
+        "grant_type=authorization_code&code=unknown&redirect_uri=https%3A%2F%2Forders.internal",
+        "grant_type=no-such-grant",
+    ] {
+        let without = token(grant).await;
+        assert_eq!(token(&format!("{grant}{stated}")).await, without, "{grant}");
+    }
+    let logs = String::from_utf8(captured_logs().lock().unwrap().clone()).unwrap();
+    assert!(!logs.contains(named), "it is not logged either");
+}
+
+/// A repeated declared parameter still refuses the whole body.
+#[actix_web::test]
+async fn a_repeated_declared_parameter_is_still_refused() {
+    let f = setup().await;
+    let app = test_app!(f);
+    for body in [
+        "grant_type=client_credentials&scope=read&scope=write",
+        "scope=read",
+    ] {
+        let req = test::TestRequest::post()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri(&format!("/oauth2/token?tenant_id={}", f.tenant_id))
+            .insert_header(("content-type", "application/x-www-form-urlencoded"))
+            .set_payload(body)
+            .to_request();
+        assert_eq!(test::call_service(&app, req).await.status().as_u16(), 400);
+    }
+}
+
+/// The exchange's own limit counts the client, whatever addresses it names.
+#[actix_web::test]
+async fn a_client_ip_does_not_move_the_rate_limit() {
+    let f = setup().await;
+    let limited = |stated: bool| {
+        let f = &f;
+        async move {
+            let mut state = AppState::for_test(f.db.clone(), f.auth.clone());
+            state.rate_limit_cfg.token_exchange_per_min = 3;
+            let app = test::init_service(
+                App::new()
+                    .app_data(web::Data::new(f.auth.clone()))
+                    .app_data(web::Data::new(state))
+                    .app_data(web::Data::new(
+                        Arc::new(AllowAllAuthzChecker) as Arc<dyn AuthzChecker>
+                    ))
+                    .configure(|cfg| {
+                        register_api_v1_routes::<TestDb>(cfg, &RateLimitConfig::default())
+                    }),
+            )
+            .await;
+            let mut answers = Vec::new();
+            for n in 0..5 {
+                let mut params = subject_params(f, &["read"]);
+                if stated {
+                    params.push_str(&format!("&axiam_client_ip=203.0.113.{n}"));
+                }
+                let (status, _) = exchange!(app, f, f.client_id, f.client_secret, params);
+                answers.push(status);
+            }
+            answers
+        }
+    };
+    let without = limited(false).await;
+    assert_eq!(without, [200, 200, 200, 429, 429]);
+    assert_eq!(limited(true).await, without);
+}
+
+/// The refused-account row and the refusal event name it, beside the backend's
+/// own address; the account's lockout state is what it was.
+#[actix_web::test]
+async fn a_refused_account_is_recorded_with_the_stated_client_ip() {
+    captured_logs();
+    let f = setup().await;
+    let app = test_app!(f);
+    let users = SurrealUserRepository::new(f.db.clone());
+    let until = chrono::Utc::now() + chrono::Duration::hours(1);
+    users
+        .update(
+            f.tenant_id,
+            f.user_id,
+            UpdateUser {
+                locked_until: Some(Some(until)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let before = users.get_by_id(f.tenant_id, f.user_id).await.unwrap();
+
+    let params = subject_params(&f, &["read"]);
+    let extra = format!("{params}&axiam_client_ip=203.0.113.9");
+    let (status, body) = exchange!(app, f, f.client_id, f.client_secret, extra);
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"], "invalid_grant");
+
+    let row = axiam_db::SurrealAuditLogRepository::new(f.db.clone())
+        .list(f.tenant_id, Default::default(), Default::default())
+        .await
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|row| row.action == AUDIT_LOGIN_REFUSED_ACCOUNT_STATUS)
+        .expect("the refused-account row");
+    assert_eq!(row.ip_address.as_deref(), Some("127.0.0.1"));
+    assert_eq!(
+        row.metadata,
+        serde_json::json!({
+            "status": "locked",
+            "path": "token_exchange_subject",
+            "client_ip_unverified": "203.0.113.9",
+        })
+    );
+    let lines = audit_lines(&f);
+    for event in [
+        "oauth2.token_exchange.subject_refused",
+        "token exchange refused",
+    ] {
+        let line = lines.iter().find(|l| l.contains(event)).expect(event);
+        assert!(
+            line.contains("client_ip_unverified=\"203.0.113.9\""),
+            "{line}"
+        );
+    }
+    let after = users.get_by_id(f.tenant_id, f.user_id).await.unwrap();
+    assert_eq!(after.locked_until, before.locked_until);
+    assert_eq!(after.failed_login_attempts, before.failed_login_attempts);
+}
+
+/// The published schema of the token request names the parameter, which its
+/// Rust type does not have.
+#[actix_web::test]
+async fn the_api_description_names_the_client_ip_parameter() {
+    let spec = serde_json::to_value(axiam_api_rest::openapi::api_doc()).unwrap();
+    let properties = &spec["components"]["schemas"]["TokenRequest"]["properties"];
+    let parameter = &properties["axiam_client_ip"];
+    assert_eq!(parameter["type"], serde_json::json!(["string", "null"]));
+    assert_eq!(parameter["type"], properties["audience"]["type"]);
 }

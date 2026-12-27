@@ -802,6 +802,7 @@ mod tests {
             status: axiam_core::models::user::UserStatus::Inactive,
             path: "token_exchange_external",
             ip_address: None,
+            client_ip_unverified: None,
         }))
     }
 

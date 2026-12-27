@@ -201,7 +201,9 @@ invoked as a deliberate additional step rather than an always-on default.
   user UUID no longer appears anywhere in the row, and `ip_address` is
   nulled, together with the request row's second client address,
   `metadata.forwarded_for_claimed` (the caller's leftmost `X-Forwarded-For`
-  entry, recorded since 1.1.2 when it differs from `ip_address`; #752, #794).
+  entry, recorded since 1.1.2 when it differs from `ip_address`; #752, #794),
+  and `metadata.client_ip_unverified`, the address a backend named for the user
+  on a token exchange that was refused for the account's sake (H-149).
   A `network_role.*` row written by someone else that names the erased user
   as its grantee, a success row (`grantee.id`) or a refused write's
   (`before.user` / `after.user`), has that id set to the nil UUID too (#758,
@@ -517,6 +519,15 @@ column is missing from it.
 | `consent` | IP address, user agent | cleared, by erasure and by administrative deletion; the record is kept | the tenant is purged |
 | `rate_limit_bucket` | client address in the record key | untouched | within the hour |
 
+**An address a backend sends (H-149).** A client that exchanges a token can name
+the end user's address in `axiam_client_ip`. AXIAM keeps it as
+`client_ip_unverified` in the audit row of an exchange refused for the account's
+sake, under the rules of `audit_log` above. It also writes it to the
+`oauth2.token_exchange` events of the server log, whose retention the operator
+sets, and sends it to the tenant's reactors. It is in no token or session.
+Without the parameter nothing is recorded. The controller of the calling service
+needs its own legal basis for passing it on.
+
 `consent` rows are the Art. 7(1) record that consent was given. What was agreed,
 its version, when, and the account id (by then a pseudonymous tombstone) stay;
 the IP address and user agent of that moment are removed, in the same
@@ -545,13 +556,14 @@ only deletion path). Collection was not configurable at all, which is the
 remaining half of Art. 5(1)(c): a deployment whose lawful basis does not support
 holding a full client address for two years had nothing to turn off.
 
-With minimisation on, three fields are reduced **before** the append:
+With minimisation on, four fields are reduced **before** the append:
 
 | Field | Minimised to | Why this granularity |
 |---|---|---|
 | `ip_address` | `/24` (IPv4) or `/48` (IPv6) prefix | Keeps the network an action came from and drops the part that identifies a subscriber line or a device |
 | `metadata.user_agent` | a coarse family (`Firefox`, `curl`, `other`) | A full user-agent string is a fingerprint; the family is what an investigation reads |
 | `metadata.forwarded_for_claimed` | the same prefix as `ip_address` | The request row's claimed address (#752) is a client address too (#794) |
+| `metadata.client_ip_unverified` | the same prefix as `ip_address` | The address a backend names for the end user on a token exchange (H-149) |
 
 An address that does not parse is dropped rather than written through: a value
 that cannot be parsed cannot be shown to have been minimised.
@@ -580,8 +592,8 @@ that cannot be parsed cannot be shown to have been minimised.
    startup, exactly as retention is.
 
 **Erasure and export keep working, and the reason is worth stating.** The Art.
-17 scrub (`pseudonymize_actor`, §2) clears `ip_address` and
-`metadata.forwarded_for_claimed` outright, so a truncated value is erased by the
+17 scrub (`pseudonymize_actor`, §2) clears `ip_address`,
+`metadata.forwarded_for_claimed` and `metadata.client_ip_unverified` outright, so a truncated value is erased by the
 same statement as a whole one. The Art. 15 export's
 `audit_entries` section (§1) reads `action`, `outcome`, `timestamp` and
 `resource_id` — never the address — so a data subject's inventory is identical

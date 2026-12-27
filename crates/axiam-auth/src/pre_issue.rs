@@ -50,6 +50,27 @@ impl FirstPartyDoor {
     }
 }
 
+/// The members only some tokens add to the `token.pre_issue` payload. An absent
+/// one is not sent.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PreIssueExtra<'a> {
+    /// The door of a token issued outside OAuth2. A grant's payload has none:
+    /// its `client_id` is a real one.
+    pub door: Option<FirstPartyDoor>,
+    /// The end user's address as the calling backend of a token exchange named
+    /// it (H-149). Nobody checked it.
+    pub client_ip_unverified: Option<&'a str>,
+}
+
+impl From<FirstPartyDoor> for PreIssueExtra<'_> {
+    fn from(door: FirstPartyDoor) -> Self {
+        Self {
+            door: Some(door),
+            client_ip_unverified: None,
+        }
+    }
+}
+
 /// Ask `token.pre_issue` about the access token that is about to be minted for
 /// `subject`, and return the `ext` claims to mint it with.
 ///
@@ -67,7 +88,7 @@ pub async fn pre_issue_verdict(
     subject_kind: &'static str,
     client_id: &str,
     scopes: &[String],
-    door: Option<FirstPartyDoor>,
+    extra: PreIssueExtra<'_>,
 ) -> Result<Option<ExtClaims>, AuthError> {
     // No token, no credential, no signing key (§22.3): the reactor is told what
     // is about to be minted, not handed the means to mint it.
@@ -78,8 +99,11 @@ pub async fn pre_issue_verdict(
         "tenant_id": tenant_id,
         "scopes": scopes,
     });
-    if let Some(door) = door {
+    if let Some(door) = extra.door {
         payload["door"] = door.as_str().into();
+    }
+    if let Some(ip) = extra.client_ip_unverified {
+        payload["client_ip_unverified"] = ip.into();
     }
     match gate
         .intercept(tenant_id, reactor_events::TOKEN_PRE_ISSUE, payload)
@@ -92,7 +116,7 @@ pub async fn pre_issue_verdict(
                 target: "axiam::reactor",
                 tenant_id = %tenant_id,
                 client_id,
-                door = door.map(FirstPartyDoor::as_str),
+                door = extra.door.map(FirstPartyDoor::as_str),
                 "token issuance vetoed by a reactor on token.pre_issue"
             );
             debug_assert!(!reason.is_empty());

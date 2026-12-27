@@ -2625,6 +2625,64 @@ pub async fn authorize<C: Connection + Clone>(
     }
 }
 
+/// The body of `POST /oauth2/token`: the declared parameters, and
+/// `axiam_client_ip` apart from them (H-149).
+///
+/// Apart, because a repeated declared parameter refuses the body before the
+/// grant is known. Here the token-exchange grant alone reads it, after client
+/// authentication, and every other grant ignores it however often it is sent.
+#[derive(Debug, Deserialize)]
+pub struct TokenForm {
+    #[serde(flatten)]
+    request: TokenRequest,
+    #[serde(flatten)]
+    client_ip: StatedClientIp,
+}
+
+/// The values of `axiam_client_ip` in a token request, oldest first.
+#[derive(Debug, Default)]
+struct StatedClientIp(Vec<String>);
+
+impl StatedClientIp {
+    fn read(
+        &self,
+    ) -> Result<Option<axiam_oauth2::token_exchange::UnverifiedClientIp>, OAuth2Error> {
+        use axiam_oauth2::token_exchange::UnverifiedClientIp;
+        match self.0.as_slice() {
+            [] => Ok(None),
+            [stated] => UnverifiedClientIp::parse(stated).map(Some),
+            _ => Err(UnverifiedClientIp::invalid()),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for StatedClientIp {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Parameters;
+        impl<'de> serde::de::Visitor<'de> for Parameters {
+            type Value = StatedClientIp;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("form parameters")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut stated = StatedClientIp::default();
+                while let Some(name) = map.next_key::<String>()? {
+                    if name == axiam_oauth2::token_exchange::CLIENT_IP_PARAMETER {
+                        stated.0.push(map.next_value()?);
+                    } else {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(stated)
+            }
+        }
+        deserializer.deserialize_map(Parameters)
+    }
+}
+
 /// `POST /oauth2/token` -- OAuth2 token endpoint.
 ///
 /// Accepts form-encoded body per RFC 6749. Supports authorization_code,
@@ -2642,6 +2700,12 @@ pub async fn authorize<C: Connection + Clone>(
 /// `invalid_grant` ("the provider ID token is not acceptable"); the grant is
 /// rate limited per tenant and client address (`rate_limit_exceeded`). This
 /// is not token exchange (RFC 8693).
+///
+/// The token-exchange grant (RFC 8693) also takes `axiam_client_ip`: the end
+/// user's IPv4 or IPv6 address as the calling backend saw it. It is recorded as
+/// `client_ip_unverified` in audit and reactor events, and no decision uses it.
+/// A malformed or repeated value is `invalid_request`; other grants ignore the
+/// parameter.
 #[utoipa::path(
     post,
     path = "/oauth2/token",
@@ -2667,7 +2731,7 @@ pub async fn authorize<C: Connection + Clone>(
 pub async fn token<C: Connection + Clone>(
     req: HttpRequest,
     tenant_query: web::Query<TenantQuery>,
-    form: web::Form<TokenRequest>,
+    form: web::Form<TokenForm>,
     state: web::Data<AppState<C>>,
 ) -> HttpResponse {
     // W8 / RFC 6749 §5.2 — the challenge is decided from the request,
@@ -2681,12 +2745,15 @@ pub async fn token<C: Connection + Clone>(
 async fn token_inner<C: Connection + Clone>(
     req: HttpRequest,
     tenant_query: web::Query<TenantQuery>,
-    form: web::Form<TokenRequest>,
+    form: web::Form<TokenForm>,
     state: web::Data<AppState<C>>,
 ) -> HttpResponse {
     let tenant_id = tenant_query.into_inner().tenant_id;
 
-    let form = form.into_inner();
+    let TokenForm {
+        request: form,
+        client_ip: stated_client_ip,
+    } = form.into_inner();
     // I5: keep the grant type for the stage-timing event below. The token
     // service moves `form`, so copy the (short) discriminator first.
     let grant_type = form.grant_type.clone();
@@ -2756,7 +2823,7 @@ async fn token_inner<C: Connection + Clone>(
         // registered for `tls_client_auth` / `private_key_jwt` is
         // authenticated by the credential its registration names rather than
         // by the secret it was also, unavoidably, issued.
-        return handle_token_exchange(&req, tenant_id, form, &state, &ctx).await;
+        return handle_token_exchange(&req, tenant_id, form, &stated_client_ip, &state, &ctx).await;
     }
 
     // G-A (W2.3) — native sign-in with a provider ID token. Its own arm for
@@ -5231,6 +5298,7 @@ async fn handle_uma_ticket<C: Connection + Clone>(
         "user",
         &client.client_id,
         &granted_scopes,
+        None,
     )
     .await
     {
@@ -5418,6 +5486,7 @@ async fn handle_token_exchange<C: Connection + Clone>(
     req: &HttpRequest,
     tenant_id: Uuid,
     form: TokenRequest,
+    stated_client_ip: &StatedClientIp,
     state: &web::Data<AppState<C>>,
     ctx: &TokenRequestContext,
 ) -> HttpResponse {
@@ -5482,6 +5551,13 @@ async fn handle_token_exchange<C: Connection + Clone>(
         Err(e) => return build_oauth2_error_response(&e),
     };
 
+    // H-149: what the backend says about its caller. For the record only.
+    let client_ip_unverified = match stated_client_ip.read() {
+        Ok(stated) => stated,
+        Err(e) => return build_oauth2_error_response(&e),
+    };
+    let client_ip_recorded = client_ip_unverified.as_ref().map(|ip| ip.as_recorded());
+
     let Some(exchange_req) = form.exchange_request() else {
         return build_oauth2_error_response(&OAuth2Error::InvalidRequest(
             "subject_token and subject_token_type are required for the \
@@ -5519,6 +5595,7 @@ async fn handle_token_exchange<C: Connection + Clone>(
             &axiam_oauth2::token_exchange::ExchangeOrigin {
                 ip_address: client_ip(req),
                 user_agent: crate::extractors::client_info::user_agent(req),
+                client_ip_unverified,
             },
         )
         .await
@@ -5552,6 +5629,7 @@ async fn handle_token_exchange<C: Connection + Clone>(
                     .map(|e| e.provider_id.to_string())
                     .unwrap_or_else(|| "-".into()),
                 jit_provisioned = ext.is_some_and(|e| e.newly_provisioned),
+                client_ip_unverified = client_ip_recorded,
                 "token exchange"
             );
             HttpResponse::Ok()
@@ -5567,6 +5645,7 @@ async fn handle_token_exchange<C: Connection + Clone>(
                 client_id = %client.client_id,
                 outcome = "refused",
                 error = e.error_code(),
+                client_ip_unverified = client_ip_recorded,
                 "token exchange refused"
             );
             build_oauth2_error_response(&e)

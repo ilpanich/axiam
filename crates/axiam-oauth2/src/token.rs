@@ -4,7 +4,7 @@
 
 use axiam_auth::client_secret::{self, ClientSecretVerdict};
 use axiam_auth::config::AuthConfig;
-use axiam_auth::pre_issue::{ExtClaims, pre_issue_verdict};
+use axiam_auth::pre_issue::{ExtClaims, PreIssueExtra, pre_issue_verdict};
 use axiam_auth::token::{
     AccessTokenSpec, IdTokenEvidence, generate_refresh_token, hash_refresh_token, issue_id_token,
 };
@@ -1508,6 +1508,7 @@ where
             subject_kind,
             client_id,
             scopes,
+            None,
         )
         .await
     }
@@ -4285,7 +4286,8 @@ fn admitted_tenant_outcome(read: AxiamResult<Tenant>) -> Result<Tenant, OAuth2Er
 /// [`TokenService`]'s own grants reach it through their `pre_issue_ext_claims`
 /// method; the grants that live in other services — token exchange, the device
 /// grant, and the UMA ticket grant at the REST layer — call it directly with
-/// the gate they hold.
+/// the gate they hold. Only a token exchange has a `client_ip_unverified`
+/// (H-149).
 pub async fn run_pre_issue_gate(
     gate: &SharedReactorGate,
     tenant_id: Uuid,
@@ -4293,6 +4295,7 @@ pub async fn run_pre_issue_gate(
     subject_kind: &'static str,
     client_id: &str,
     scopes: &[String],
+    client_ip_unverified: Option<&str>,
 ) -> Result<Option<ExtClaims>, OAuth2Error> {
     pre_issue_verdict(
         gate,
@@ -4301,8 +4304,10 @@ pub async fn run_pre_issue_gate(
         subject_kind,
         client_id,
         scopes,
-        // A grant's payload has no `door`: its `client_id` is a real one.
-        None,
+        PreIssueExtra {
+            door: None,
+            client_ip_unverified,
+        },
     )
     .await
     .map_err(|_| OAuth2Error::InvalidGrant("token issuance was refused by policy".into()))

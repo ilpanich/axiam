@@ -463,6 +463,7 @@ async fn pseudonymize_actor_removes_the_claimed_forwarded_address() {
             "http_status": 200,
             "authenticated": true,
             "forwarded_for_claimed": "198.51.100.23",
+            "client_ip_unverified": "198.51.100.24",
         }));
         e
     };
@@ -481,6 +482,11 @@ async fn pseudonymize_actor_removes_the_claimed_forwarded_address() {
         mine.metadata.get("forwarded_for_claimed").is_none(),
         "the erased user's claimed address must not survive the scrub"
     );
+    assert!(
+        mine.metadata.get("client_ip_unverified").is_none(),
+        "nor may the one a backend named for them (H-149)"
+    );
+    assert_eq!(theirs.metadata["client_ip_unverified"], "198.51.100.24");
     assert_eq!(mine.metadata["http_status"], 200);
     assert_eq!(theirs.metadata["forwarded_for_claimed"], "198.51.100.23");
     assert_eq!(theirs.ip_address.as_deref(), Some("203.0.113.5"));

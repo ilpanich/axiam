@@ -3809,7 +3809,7 @@ jq -r '(if has("entry") then .entry else . end) as $e
      + (if $at then {occurred_at: $at} else {} end)
      + (if $why then {dead_lettered_reason: $why} else {} end)) as $meta
   # What an erasure leaves of a line whose actor it has erased.
-  | ($meta | del(.forwarded_for_claimed)
+  | ($meta | del(.forwarded_for_claimed, .client_ip_unverified)
      | reduce ("email", "username", "name", "display_name", "phone") as $k
          (.; if has($k) then .[$k] = "[redacted]" else . end)) as $clean
   | (if ($meta.grantee | type) == "object" and $meta.grantee.kind == "user"

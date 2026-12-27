@@ -505,11 +505,92 @@ fn parse_scopes(raw: Option<&str>) -> Option<Vec<String>> {
 ///
 /// The caller of a token exchange is the **exchanging backend** (a server
 /// calling `/oauth2/token` with its client credentials), so `ip_address` and
-/// `user_agent` are that backend's, never the end user's.
+/// `user_agent` are that backend's, never the end user's. The end user's
+/// address is at most `client_ip_unverified`: what the backend said it was.
 #[derive(Debug, Clone, Default)]
 pub struct ExchangeOrigin {
     pub ip_address: Option<String>,
     pub user_agent: Option<String>,
+    pub client_ip_unverified: Option<UnverifiedClientIp>,
+}
+
+impl ExchangeOrigin {
+    /// The text recorded as `client_ip_unverified`.
+    fn client_ip_recorded(&self) -> Option<String> {
+        self.client_ip_unverified
+            .as_ref()
+            .map(UnverifiedClientIp::as_recorded)
+    }
+}
+
+/// The end user's address as the calling backend states it in the form
+/// parameter [`CLIENT_IP_PARAMETER`] (H-149).
+///
+/// A statement, not evidence: it is recorded, and no rate limit, lockout,
+/// network rule or authorization decision may use it. So the type gives out
+/// nothing but the text to record. It is not an address:
+///
+/// ```compile_fail
+/// use axiam_oauth2::token_exchange::UnverifiedClientIp;
+/// fn into_limiter(ip: UnverifiedClientIp) -> std::net::IpAddr {
+///     ip.into()
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use axiam_oauth2::token_exchange::UnverifiedClientIp;
+/// fn is_loopback(ip: &UnverifiedClientIp) -> bool {
+///     ip.is_loopback()
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use axiam_oauth2::token_exchange::UnverifiedClientIp;
+/// fn as_address(ip: UnverifiedClientIp) -> std::net::IpAddr {
+///     ip.0
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use axiam_oauth2::token_exchange::UnverifiedClientIp;
+/// fn as_text(ip: &UnverifiedClientIp) -> &str {
+///     ip
+/// }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnverifiedClientIp(std::net::IpAddr);
+
+/// The form parameter of the token-exchange grant that names the end user's
+/// address.
+pub const CLIENT_IP_PARAMETER: &str = "axiam_client_ip";
+
+impl UnverifiedClientIp {
+    /// Read the parameter: one IPv4 or IPv6 literal, with no port, brackets,
+    /// zone, list or space. An IPv4-mapped address becomes the IPv4 one.
+    ///
+    /// # Errors
+    ///
+    /// `invalid_request` for anything else, the empty string included.
+    pub fn parse(stated: &str) -> Result<Self, OAuth2Error> {
+        stated
+            .parse::<std::net::IpAddr>()
+            .map(|ip| Self(ip.to_canonical()))
+            .map_err(|_| Self::invalid())
+    }
+
+    /// The refusal of a value that is not one address, or of a repeated
+    /// parameter.
+    #[must_use]
+    pub fn invalid() -> OAuth2Error {
+        OAuth2Error::InvalidRequest(format!("{CLIENT_IP_PARAMETER} is not a valid IP address"))
+    }
+
+    /// The canonical text, for the record under the name
+    /// `client_ip_unverified`.
+    #[must_use]
+    pub fn as_recorded(&self) -> String {
+        self.0.to_string()
+    }
 }
 
 /// The `sub_kind` label a `token.pre_issue` payload carries for a subject.
@@ -654,6 +735,7 @@ where
         if let ExternalSubjectRejection::AccountRefused(refusal) = &e {
             self.record_refused_account(SignInRefusal {
                 ip_address: origin.ip_address.clone(),
+                client_ip_unverified: origin.client_ip_recorded(),
                 ..(**refusal).clone()
             })
             .await;
@@ -695,6 +777,7 @@ where
                 client_id = %client_id,
                 token = role,
                 subject = %claims.sub,
+                client_ip_unverified = origin.client_ip_recorded(),
                 reason = %reason,
                 "token exchange refused: the token's principal is not live"
             );
@@ -749,11 +832,14 @@ where
                     } else {
                         "token_exchange_subject"
                     };
-                    self.record_refused_account(axiam_auth::sign_in_refusal::refusal_of(
-                        &account,
-                        path,
-                        origin.ip_address.as_deref(),
-                    ))
+                    self.record_refused_account(SignInRefusal {
+                        client_ip_unverified: origin.client_ip_recorded(),
+                        ..axiam_auth::sign_in_refusal::refusal_of(
+                            &account,
+                            path,
+                            origin.ip_address.as_deref(),
+                        )
+                    })
                     .await;
                     return Err(refuse(&format!("the account may not act: {reason}")));
                 }
@@ -1226,6 +1312,7 @@ where
             pre_issue_subject_kind(subject.sub_kind),
             &client.client_id,
             &granted,
+            origin.client_ip_recorded().as_deref(),
         )
         .await?;
         let access_token = exchanged_token_spec(
@@ -1352,7 +1439,8 @@ where
                 tenant.organization_id,
                 origin.ip_address.clone(),
                 origin.user_agent.clone(),
-            );
+            )
+            .with_client_ip_unverified(origin.client_ip_recorded());
             let account = match resolver.provision(tenant_id, &external, &new_account).await {
                 Ok(account) => account,
                 Err(e) => return Err(self.refuse_external(e, origin).await),
@@ -1499,6 +1587,7 @@ where
             "user",
             &client.client_id,
             &granted,
+            origin.client_ip_recorded().as_deref(),
         )
         .await?;
 
@@ -1600,7 +1689,10 @@ where
             external.mfa_enabled,
             origin.ip_address.as_deref(),
             origin.user_agent.as_deref(),
-            &axiam_auth::service::LoginPostAuthExtra::default(),
+            &axiam_auth::service::LoginPostAuthExtra {
+                client_ip_unverified: origin.client_ip_recorded(),
+                ..Default::default()
+            },
         )
         .await
         .map_err(|e| {
@@ -1611,6 +1703,7 @@ where
                 client_id = %client.client_id,
                 user_id = %external.user_id,
                 account_exists = external.account_exists,
+                client_ip_unverified = origin.client_ip_recorded(),
                 error = %e,
                 "external token exchange refused by a login.post_auth reactor"
             );
@@ -1648,6 +1741,46 @@ pub const ISSUER_NOT_TRUSTED: &str =
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stated_client_ip_is_one_address_recorded_canonically() {
+        for (stated, recorded) in [
+            ("203.0.113.9", "203.0.113.9"),
+            ("2001:DB8:0:0:0:0:0:9", "2001:db8::9"),
+            ("::ffff:203.0.113.9", "203.0.113.9"),
+            ("10.0.0.7", "10.0.0.7"),
+            ("::1", "::1"),
+            ("0000:0000:0000:0000:0000:ffff:203.000.113.009", ""),
+            ("0000:0000:0000:0000:0000:ffff:203.0.113.9", "203.0.113.9"),
+        ] {
+            let parsed = UnverifiedClientIp::parse(stated).map(|ip| ip.as_recorded());
+            assert_eq!(parsed.unwrap_or_default(), recorded, "{stated}");
+        }
+        for refused in [
+            "",
+            " ",
+            "203.0.113.9:443",
+            "[2001:db8::9]",
+            "[2001:db8::9]:443",
+            "fe80::1%eth0",
+            "203.0.113.9, 10.0.0.7",
+            "203.0.113.9 ",
+            "203.0.113.0/24",
+            "localhost",
+            "unknown",
+            // 46 characters, one more than the longest address.
+            "00000:0000:0000:0000:0000:ffff:255.255.255.255",
+        ] {
+            let refusal = UnverifiedClientIp::parse(refused).expect_err(refused);
+            assert_eq!(refusal.error_code(), "invalid_request", "{refused}");
+            assert!(
+                refusal
+                    .to_string()
+                    .contains("axiam_client_ip is not a valid IP address"),
+                "{refusal}"
+            );
+        }
+    }
     use axiam_core::models::oauth2_client::AuthnRequestParamsMode;
 
     /// F4-W1-04 (#823) — hand-built actor claims for the fail-closed arms of

@@ -2929,8 +2929,11 @@ async fn h063_used_expired_and_foreign_tokens_answer_as_documented() {
     assert_eq!(status, 201, "{body}");
     let (status, body) = admin!(app, f, delete, &token_path(&used));
     assert_eq!(status, 409, "{body}");
+    // B8: a used token need not have led to a client.
     assert!(
-        body.to_string().contains("delete that client"),
+        body.to_string().contains(
+            "it has already been used; if a client was registered with it, delete that client"
+        ),
         "the answer says what to do instead: {body}"
     );
 

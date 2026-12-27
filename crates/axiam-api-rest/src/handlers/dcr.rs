@@ -1269,8 +1269,8 @@ pub async fn list_registration_tokens<C: Connection + Clone>(
     responses(
         (status = 204, description = "Revoked, or it was already revoked or had expired unused"),
         (status = 404, description = "The tenant has no such token"),
-        (status = 409, description = "The token has been used: a client was registered with it; \
-                                      delete that client"),
+        (status = 409, description = "The token has already been used; if a client was registered \
+                                      with it, delete that client"),
     ),
     security(("bearer" = []))
 )]
@@ -1315,7 +1315,9 @@ pub async fn revoke_registration_token<C: Connection + Clone>(
         }
         RegistrationTokenRevocation::AlreadyEnded => Ok(HttpResponse::NoContent().finish()),
         RegistrationTokenRevocation::Used => Err(AxiamApiError(AxiamError::Conflict {
-            reason: "the token has been used: a client was registered with it; delete that client"
+            // Spent before the client is written, so there need not be one.
+            reason: "it has already been used; if a client was registered with it, delete that \
+                     client"
                 .into(),
         })),
         RegistrationTokenRevocation::NotFound => Err(AxiamApiError(AxiamError::NotFound {

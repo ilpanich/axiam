@@ -267,7 +267,7 @@ list, not the handle.
 | Answer | When |
 | --- | --- |
 | `204` | It is revoked now, was revoked before, or had expired unused. |
-| `409` | It has been used. Revoking it would not remove the client registered with it: delete that client. |
+| `409` | It has already been used. If a client was registered with it, delete that client: revoking the token would not remove it. |
 | `404` | The tenant has no such token. |
 
 A registration that presents a revoked token is refused as with any unusable

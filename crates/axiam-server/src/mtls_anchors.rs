@@ -426,6 +426,11 @@ fn fingerprints(text: &str) -> Option<Vec<String>> {
         .collect()
 }
 
+/// The text of the bundle at `path`. Blocks.
+fn read_bundle(path: &Path) -> std::io::Result<String> {
+    std::fs::read_to_string(path)
+}
+
 /// Write the certificates `pem` to `path`, below [`BUNDLE_MARKER`], creating its
 /// directory and replacing the file in one step, so that no reader sees half of
 /// it. Blocks.
@@ -840,7 +845,7 @@ impl<C: surrealdb::Connection> TrustAnchorReload<C> {
                 state
                     .disk
                     .run("reading the trust anchor bundle", move || {
-                        std::fs::read_to_string(path)
+                        read_bundle(&path)
                     })
                     .await
             };

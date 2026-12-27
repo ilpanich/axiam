@@ -2161,7 +2161,7 @@ where
         && installed_anchors.as_ref().is_some_and(String::is_empty)
         && crate::tls::grpc_listener_reads(bundle)
     {
-        let owner = BundleOwner::of(std::fs::read_to_string(bundle), &anchor_repo).await;
+        let owner = BundleOwner::of(tokio::fs::read_to_string(bundle).await, &anchor_repo).await;
         let bundle = bundle.display();
         match &owner {
             BundleOwner::Axiam { lists_cas: false } => {}

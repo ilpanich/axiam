@@ -30,10 +30,6 @@ use uuid::Uuid;
 
 type TestDb = surrealdb::engine::local::Db;
 
-fn generated_secret(prefix: &str) -> String {
-    format!("{prefix}-{}", Uuid::new_v4().simple())
-}
-
 fn test_auth_config() -> AuthConfig {
     let private_key = "\
 -----BEGIN PRIVATE KEY-----
@@ -130,7 +126,7 @@ async fn user_with_role(w: &World, role_name: &str) -> Uuid {
             tenant_id: w.tenant_id,
             username: format!("u-{}", Uuid::new_v4().simple()),
             email: format!("u-{}@example.com", Uuid::new_v4().simple()),
-            password: generated_secret("pw"),
+            password: axiam_test_support::test_password(),
             metadata: None,
         })
         .await

@@ -1206,3 +1206,24 @@ Executor's run: six crates in full, 5,513 passed, 0 failed, 29 ignored; 16 broke
 **Not anticipated.** The webhook `PUT` answers `409` when the secret keeps changing at the same moment. SurrealDB reads every right-hand side of an `UPDATE` from the row as it was, so the order of the columns does not matter.
 **Not checked.** An SDK verifier against this server; a rolling upgrade with an older replica (the note says: change no webhook secret until all replicas are upgraded).
 **Residual.** (1) A repeated revocation answers `204` only until the cleanup deletes the row, then `404`. (2) A registration that fails after spending its token leaves it used, so the text of the `409` can be wrong.
+
+### EXECUTED batch S5g (2026-12-27): findings of the S5 review, and accounts managed by a provider (LINK-MANAGED)
+
+- **LINK-MANAGED** `620bb2d`, `a2afcc9`, UI `f293f93`, `22ddead` (#1100): `manages_accounts` on a federation configuration, off by default. People linked to such a provider can neither add nor remove
+  providers, nor get a first password by mail; an administrator can remove a link or send an invitation, and the invitation works. Migration v142.
+- **Step-up rows from 1.7.1** (F1) `31a62bc`: open rows survive the upgrade. Migration v143.
+- **Lock reports** (F2) `d7e4672` (#1101): an unlock restores the status from before the report, `Inactive` while an erasure is pending. Migration v144.
+- **Reactors** (B1, B2, B3, B7) `45c5cfa`, `b01d638`, `7d62697`, `cc35234`, `a2dffc6`, `416b900` (#1094): at most four open sign-in and four open refresh questions per account and process; a second refresh with the same
+  token waits for the first (at most 6 s, four waiters); the device certificate is read again after the answer; audit rows name the account, and an erasure clears it.
+- **Lock and unlock** (M2) `00c1db0` (#1103): the random hash they write no longer counts as the person's own password. Before, the unlock mailed a first password to an account that never had one, and strangers could lock such
+  an account by wrong attempts. By reading, 1.7.1 has the defect too. Migration v145.
+- **Webhooks, queues, registration** (B4 to B11) `23b49af`, `214d648`, `78b2267`, `7a363de`, `e0390de`: `secret_grace_secs: 0` with the current secret ends an open window; unread authorization answers expire after 60 seconds.
+- **SCIM** `202a8ee`: at most five seconds for queuing a verification mail. The guides say what to know before a move to a new mail domain (`67cde61`).
+
+**Tests.** After the first half: eight crates 7,410 passed, 0 failed, 15 ignored, and `axiam-amqp` in full with a live RabbitMQ. After the second half: core, amqp, auth, db and api-rest 5,624 passed, 0 failed, 31 ignored.
+Red first for M1, M2, L1, L2, L3, L5 and N2. Never seen red: the veto case for waiting refreshes, the offer race, the 1.7.1 cases that were already right, N1, and the dead-letter recipe; N4 has no test for a failing write.
+Admin UI: vitest 2,836 passed.
+**Not anticipated.** The first version refused a second refresh at once, which signed a second browser tab out; a test pinned that and is replaced. The admin UI first hid every provider from a managed account, invitations included.
+**Residual.** (1) A lock report can be resolved wrongly in one case (#1102, open). (2) Accounts locked and unlocked by an earlier release cannot be told apart and still count as having a password.
+(3) Whoever took over an account can request its erasure; only the mailed link cancels it. (4) A managing flag or link committed at the same instant as a person's link is not seen. (5) Waiting and limits are per process.
+(6) An administrator can invite a managed account that has no way to confirm a sign-in; the invitation then cannot be used (documented).

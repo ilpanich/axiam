@@ -932,9 +932,10 @@ pub async fn logout<C: Connection + Clone>(
     responses(
         (status = 200, description = "Tokens refreshed", body = RefreshSuccessResponse),
         (status = 401, description = "Invalid refresh token, or a reactor refused the new \
-                                      access token on `token.pre_issue`; the two are not \
-                                      told apart, and a refusal does not use up the \
-                                      refresh token"),
+                                      access token on `token.pre_issue`, or is still being \
+                                      asked about this refresh token; the answer does not \
+                                      tell them apart, and neither of the last two uses \
+                                      up the refresh token"),
     )
 )]
 pub async fn refresh<C: Connection + Clone>(

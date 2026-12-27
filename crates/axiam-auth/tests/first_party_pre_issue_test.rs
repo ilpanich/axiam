@@ -293,6 +293,27 @@ impl Fixture {
         *self.gate.meanwhile.lock().unwrap() = Some((event, Arc::new(run)));
     }
 
+    /// Questions about `event` wait for a permit of the answered semaphore.
+    fn hold(&self, event: &'static str) -> Arc<tokio::sync::Semaphore> {
+        let held = Arc::new(tokio::sync::Semaphore::new(0));
+        let permits = held.clone();
+        self.during(event, move || {
+            let permits = permits.clone();
+            Box::pin(async move { permits.acquire().await.unwrap().forget() })
+        });
+        held
+    }
+
+    /// Until `n` questions were asked.
+    async fn asked(&self, n: usize) {
+        in_time(async {
+            while self.gate.seen.lock().unwrap().len() < n {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+    }
+
     async fn enrol_totp(&self) -> totp_rs::Totp {
         let enrolment = self
             .svc
@@ -317,6 +338,13 @@ impl Fixture {
             .unwrap();
         totp
     }
+}
+
+/// `answer`, which must not wait for a reactor.
+async fn in_time<T>(answer: impl Future<Output = T>) -> T {
+    tokio::time::timeout(std::time::Duration::from_secs(20), answer)
+        .await
+        .expect("answered without waiting for a reactor")
 }
 
 fn text(refusal: &AxiamError) -> String {
@@ -596,25 +624,86 @@ async fn an_account_or_tenant_stopped_during_a_refresh_gets_no_token() {
     }
 }
 
-/// Two refreshes may both ask, and both be allowed; one rotates.
+/// Of two refreshes with one token, one asks and rotates. The other is refused
+/// at once, without a question.
 #[tokio::test]
 async fn concurrent_refreshes_ask_and_rotate_once() {
     let f = fixture(&[PRE_ISSUE]).await;
     let out = f.signed_in().await;
     f.gate.take();
-    let both_ask = Arc::new(tokio::sync::Barrier::new(2));
-    f.during(PRE_ISSUE, move || {
-        let both_ask = both_ask.clone();
-        Box::pin(async move {
-            both_ask.wait().await;
-        })
+    let held = f.hold(PRE_ISSUE);
+
+    let (first, second) = tokio::join!(f.refresh(&out.refresh_token), async {
+        f.asked(1).await;
+        let second = in_time(f.refresh(&out.refresh_token)).await;
+        held.add_permits(1);
+        second
     });
 
-    let (a, b) = tokio::join!(f.refresh(&out.refresh_token), f.refresh(&out.refresh_token));
-
-    assert_eq!(f.gate.take_events(), [PRE_ISSUE, PRE_ISSUE]);
-    assert_eq!([&a, &b].iter().filter(|r| r.is_ok()).count(), 1);
+    first.expect("the one that asked");
+    let refusal = second.expect_err("refused while the question is open");
+    assert!(text(&refusal).contains(UNKNOWN_REFRESH_TOKEN));
+    assert_eq!(f.gate.take_events(), [PRE_ISSUE]);
     assert_eq!(f.sessions().await.len(), 1);
+}
+
+/// B1: one account has a few questions open and no more, sign-ins and
+/// refreshes together. What is refused above that spends nothing, and the
+/// places come back with the answers.
+#[tokio::test]
+async fn an_account_has_a_few_questions_open_and_no_more() {
+    for event in [LOGIN, PRE_ISSUE] {
+        let f = fixture(&[PRE_ISSUE, event]).await;
+        let mut tokens = Vec::new();
+        for _ in 0..5 {
+            tokens.push(f.signed_in().await.refresh_token);
+        }
+        f.gate.take();
+        let sessions = f.sessions().await.len();
+        let held = f.hold(PRE_ISSUE);
+
+        let (a, b, c, d, ()) = tokio::join!(
+            f.refresh(&tokens[0]),
+            f.refresh(&tokens[1]),
+            f.refresh(&tokens[2]),
+            f.refresh(&tokens[3]),
+            async {
+                f.asked(4).await;
+                let fifth = in_time(f.refresh(&tokens[4])).await.unwrap_err();
+                assert!(text(&fifth).contains(UNKNOWN_REFRESH_TOKEN));
+                in_time(f.login()).await.expect_err("a sign-in counts too");
+                let mut asked = f.gate.take_events();
+                if event != LOGIN {
+                    // Recorded by this gate; nobody listens to it.
+                    asked.retain(|asked| *asked != LOGIN);
+                }
+                assert_eq!(asked, [PRE_ISSUE; 4], "nobody was asked");
+                assert_eq!(f.sessions().await.len(), sessions);
+                held.add_permits(100);
+            }
+        );
+
+        assert!([a, b, c, d].iter().all(Result::is_ok));
+        f.refresh(&tokens[4]).await.expect("the token was not used");
+        f.login().await.expect("and the account signs in again");
+    }
+}
+
+/// B1: a caller that goes away while it waits gives its place back.
+#[tokio::test]
+async fn an_abandoned_question_gives_its_place_back() {
+    let f = fixture(&[PRE_ISSUE]).await;
+    let out = f.signed_in().await;
+    f.gate.take();
+    let held = f.hold(PRE_ISSUE);
+    for n in 1..=6 {
+        tokio::select! {
+            _ = f.refresh(&out.refresh_token) => panic!("nobody answered"),
+            () = f.asked(n) => {}
+        }
+    }
+    held.add_permits(1);
+    f.refresh(&out.refresh_token).await.expect("asked again");
 }
 
 /// With nobody registered the gate is only asked whether it would ask.

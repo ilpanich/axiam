@@ -98,8 +98,14 @@ OAuth2 grant sends:
   that must end running sessions subscribes to `token.pre_issue`.
 - **A refused sign-in leaves no session. A refused refresh does not use up the
   refresh token**, so the session goes on when the reactor allows again; until
-  then no access token is renewed. Two refreshes at the same moment may both
-  ask; one succeeds.
+  then no access token is renewed. Of two refreshes with the same token at the
+  same moment, one asks. The other is refused at once, as a refresh with a used
+  token is.
+- **A veto of a refresh binds only with `fail_closed`.** The refused token stays
+  valid, so its holder can ask again, and with `fail_open` a moment without an
+  answer (the reactor is down, or the tenant's places below are taken) lets the
+  refresh through. A reactor that must be able to end running sessions is
+  registered with `fail_closed`.
 - **For a device**, `login.post_auth` carries `sub_kind: "service_account"`,
   `door: "device_certificate"`, the service account's id as `user_id` and its
   name as `username`. `require_mfa` refuses it, because a device has no second
@@ -240,6 +246,16 @@ written idempotently.** AMQP redelivers a message when a consumer
 disconnects mid-processing without acking — this is normal broker
 behavior, not a bug, and it happens to well-behaved consumers during a
 deploy or a network blip. A listener that double-counts, double-charges,
+**One account cannot take all of these places.** For sign-ins to the console and
+refreshes, at most four questions about one account are open at the same time,
+sign-ins and refreshes together, and at most one about each refresh token. A
+request above that is refused at once, as a vetoed one is; no reactor is asked,
+its refresh token stays valid, and no `reactor.*` row is written. A browser has
+one question open at a time, so people do not notice this. The limit holds for
+each server process on its own, as the cap above does: with three replicas an
+account can have twelve. Certificate sign-ins and the OAuth2 grants are not
+counted; they have rate limits of their own.
+
 or double-fires an external side effect on redelivery was built assuming
 an exactly-once guarantee the transport never promised. Interceptors have
 the same exposure in principle, but in practice a redelivered *intercept*

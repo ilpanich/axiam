@@ -96,11 +96,15 @@ enum Behaviour {
     Mutate(&'static [(&'static str, &'static str)]),
     /// Never answers — the timeout row.
     Silent,
+    /// Allows, but answers no refresh until [`ScriptedReactor::held`] has a
+    /// permit for it.
+    HoldRefreshes,
 }
 
 struct ScriptedReactor {
     behaviour: Mutex<Behaviour>,
     calls: Mutex<Vec<(String, serde_json::Value)>>,
+    held: tokio::sync::Semaphore,
 }
 
 impl ScriptedReactor {
@@ -108,6 +112,7 @@ impl ScriptedReactor {
         Arc::new(Self {
             behaviour: Mutex::new(behaviour),
             calls: Mutex::new(Vec::new()),
+            held: tokio::sync::Semaphore::new(0),
         })
     }
     fn calls(&self) -> Vec<(String, serde_json::Value)> {
@@ -129,6 +134,7 @@ impl ReactorTransport for SharedReactor {
         payload: serde_json::Value,
         _timeout_ms: u32,
     ) -> Result<ReactorReply, DispatchFailure> {
+        let refresh = payload["door"] == "first_party_refresh";
         self.0
             .calls
             .lock()
@@ -138,6 +144,12 @@ impl ReactorTransport for SharedReactor {
         let behaviour = self.0.behaviour.lock().unwrap().clone();
         let (decision, reason, patch) = match behaviour {
             Behaviour::Silent => return Err(DispatchFailure::Timeout),
+            Behaviour::HoldRefreshes => {
+                if refresh {
+                    self.0.held.acquire().await.unwrap().forget();
+                }
+                (ReplyDecision::Allow, None, None)
+            }
             Behaviour::Allow => (ReplyDecision::Allow, None, None),
             Behaviour::Deny(r) => (ReplyDecision::Deny, Some(r.to_string()), None),
             Behaviour::Mutate(pairs) => (
@@ -871,6 +883,116 @@ async fn token_pre_issue_guards_the_console_sign_in_and_the_refresh_over_http() 
         .collect();
     let (l, r) = ("first_party_login", "first_party_refresh");
     assert_eq!(doors, [l, r, l, r, r, r]);
+}
+
+/// B1: one account's refreshes do not take the tenant's places at the reactors
+/// (64). More of them than that wait or are refused, and another user's sign-in
+/// is still asked about and passes. A refused refresh adds no reactor row.
+#[actix_web::test]
+async fn one_accounts_refreshes_leave_room_for_another_users_sign_in() {
+    const MORE_THAN_THE_TENANT_HAS: usize = 80;
+    let env = setup().await;
+    let bob = {
+        let users = SurrealUserRepository::new(env.db.clone());
+        let bob = users
+            .create(CreateUser {
+                tenant_id: env.tenant_id,
+                username: "bob".into(),
+                email: "bob@example.com".into(),
+                password: TEST_PASSWORD.into(),
+                metadata: None,
+            })
+            .await
+            .unwrap();
+        let active = UpdateUser {
+            status: Some(UserStatus::Active),
+            ..Default::default()
+        };
+        users.update(env.tenant_id, bob.id, active).await.unwrap();
+        bob.id
+    };
+    let reactor = ScriptedReactor::new(Behaviour::HoldRefreshes);
+    let state = state_with_gate(&env, Arc::clone(&reactor), Duration::from_secs(60));
+    let auth_service = state.auth_service.clone();
+    let app = app_for!(env, state);
+    register_reactor(
+        &app,
+        &mint_token(&env),
+        json!({
+            "name": "claims",
+            "events": ["login.post_auth", "token.pre_issue"],
+            "mode": "intercept",
+            "failure_policy": "fail_closed",
+        }),
+    )
+    .await;
+
+    // Alice, from two browsers.
+    let mut tokens = Vec::new();
+    for _ in 0..2 {
+        let resp = test::call_service(&app, login_request(&env).to_request()).await;
+        assert_eq!(resp.status().as_u16(), 200);
+        tokens.push(session_cookies(&resp).refresh.unwrap());
+    }
+    let refreshes: Vec<_> = (0..MORE_THAN_THE_TENANT_HAS)
+        .map(|n| {
+            let service = auth_service.clone();
+            let input = axiam_auth::service::RefreshInput {
+                tenant_id: env.tenant_id,
+                org_id: env.org_id,
+                raw_refresh_token: tokens[n % tokens.len()].clone(),
+                ip_address: None,
+                user_agent: None,
+            };
+            tokio::spawn(async move { service.refresh(input).await.is_ok() })
+        })
+        .collect();
+    let asked = || {
+        let calls = reactor.calls();
+        let refresh = |c: &&(String, Value)| c.1["door"] == "first_party_refresh";
+        calls.iter().filter(refresh).count()
+    };
+    // Until every refresh waits for the reactor or was refused.
+    let settled = async {
+        while asked() + refreshes.iter().filter(|r| r.is_finished()).count()
+            < MORE_THAN_THE_TENANT_HAS
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), settled)
+        .await
+        .expect("every refresh waits or was refused");
+
+    let body = json!({
+        "tenant_id": env.tenant_id,
+        "org_id": env.org_id,
+        "username_or_email": "bob",
+        "password": TEST_PASSWORD,
+    });
+    let sign_in = test::TestRequest::post()
+        .uri("/api/v1/auth/login")
+        .peer_addr(TEST_PEER.parse::<std::net::SocketAddr>().unwrap())
+        .set_json(body)
+        .to_request();
+    let resp = test::call_service(&app, sign_in).await;
+    assert_eq!(resp.status().as_u16(), 200, "bob signs in meanwhile");
+    let about_bob =
+        |(_, p): &&(String, Value)| p["user_id"] == bob.to_string() || p["sub"] == bob.to_string();
+    assert_eq!(reactor.calls().iter().filter(about_bob).count(), 2);
+
+    assert_eq!(asked(), tokens.len(), "one question for each refresh token");
+    reactor.held.add_permits(MORE_THAN_THE_TENANT_HAS);
+    let mut rotated = 0;
+    for refresh in refreshes {
+        rotated += usize::from(refresh.await.unwrap());
+    }
+    assert_eq!(rotated, tokens.len(), "each token was used once");
+    let failures = audit_actions(&env).await;
+    assert!(
+        !failures.iter().any(|a| a == "reactor.dispatch_failed"),
+        "{failures:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------

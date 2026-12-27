@@ -26,6 +26,7 @@ use tokio::sync::Semaphore;
 use crate::config::AuthConfig;
 use crate::crypto_gate::acquire_hash_permit;
 use crate::error::AuthError;
+use crate::open_questions::{OpenQuestions, Place};
 use crate::password::PasswordVerdict;
 use crate::pre_issue::{
     ExtClaims, FIRST_PARTY_CLIENT_ID, FirstPartyDoor, console_ext, pre_issue_verdict,
@@ -325,6 +326,8 @@ pub struct AuthService<
     /// [`axiam_core::models::reactor::NoopReactorGate`] here, so there is one
     /// login path in every build rather than two that can drift.
     reactor_gate: SharedReactorGate,
+    /// The questions the reactors are being asked about an account (B1).
+    open_questions: OpenQuestions,
     /// G-3 (T23.3.2) — how a directory account's password is checked.
     ///
     /// An `Option`, unlike the reactor gate, because absence has a meaning the
@@ -393,6 +396,7 @@ impl<
             config,
             crypto_semaphore,
             reactor_gate: noop_reactor_gate(),
+            open_questions: OpenQuestions::default(),
             directory_authenticator: None,
             directory_audit: None,
             directory_group_mapper: None,
@@ -1200,6 +1204,9 @@ impl<
         ip_address: Option<&str>,
         user_agent: Option<&str>,
     ) -> AxiamResult<bool> {
+        let _place = self
+            .place_for_question(tenant_id, user.id, reactor_events::LOGIN_POST_AUTH)
+            .await?;
         login_post_auth_verdict(
             &self.reactor_gate,
             tenant_id,
@@ -1234,6 +1241,9 @@ impl<
         ip_address: Option<&str>,
         user_agent: Option<&str>,
     ) -> AxiamResult<()> {
+        let _place = self
+            .place_for_question(tenant_id, user.id, reactor_events::LOGIN_POST_AUTH)
+            .await?;
         federated_login_post_auth_verdict(
             &self.reactor_gate,
             tenant_id,
@@ -1315,6 +1325,30 @@ impl<
             .await
     }
 
+    /// The place of a question about `event` for a console account, held until
+    /// the answer; `None` when nobody is asked (B1).
+    ///
+    /// # Errors
+    ///
+    /// [`AuthError::ReactorDenied`] when the account has as many questions open
+    /// as it may.
+    async fn place_for_question(
+        &self,
+        tenant_id: Uuid,
+        user_id: Uuid,
+        event: &'static str,
+    ) -> Result<Option<Place>, AuthError> {
+        if !self.reactor_gate.has_interceptors(tenant_id, event).await {
+            return Ok(None);
+        }
+        match self.open_questions.for_account(tenant_id, user_id) {
+            Some(place) => Ok(Some(place)),
+            None => Err(AuthError::ReactorDenied {
+                reason: "too many open questions about this account".into(),
+            }),
+        }
+    }
+
     /// `token.pre_issue` for a console access token of `user_id` (H-152).
     async fn console_pre_issue(
         &self,
@@ -1322,6 +1356,9 @@ impl<
         user_id: Uuid,
         door: FirstPartyDoor,
     ) -> Result<Option<ExtClaims>, AuthError> {
+        let _place = self
+            .place_for_question(tenant_id, user_id, reactor_events::TOKEN_PRE_ISSUE)
+            .await?;
         let ext = pre_issue_verdict(
             &self.reactor_gate,
             tenant_id,
@@ -1876,8 +1913,9 @@ impl<
         let started = std::time::Instant::now();
         let token_hash = token::hash_refresh_token(&input.raw_refresh_token);
 
-        // 0. H-152: `token.pre_issue`, before the token is used up.
-        let ext = self.refresh_pre_issue(input.tenant_id, &token_hash).await?;
+        // 0. H-152: `token.pre_issue`, before the token is used up. `asked`
+        //    keeps a second request with this token from asking until it is.
+        let (ext, asked) = self.refresh_pre_issue(input.tenant_id, &token_hash).await?;
 
         // 1. Atomically find AND consume the session named by this token
         //    (single-use guarantee, NEW-3). A `None` means no live session
@@ -1893,6 +1931,7 @@ impl<
             .ok_or_else(|| -> AxiamError {
                 AuthError::TokenInvalid("refresh token not found or already used".into()).into()
             })?;
+        drop(asked);
         let consume_us = t_consume.elapsed().as_micros() as u64;
 
         // 2. Reject an expired session. It has already been consumed by the
@@ -2093,14 +2132,25 @@ impl<
     /// [`Self::refresh`] makes after consuming are made here first, so nobody is
     /// asked about a refresh that is refused anyway; they are all made again
     /// there, after the wait.
+    ///
+    /// One request at a time asks about a refresh token (B1). Another with the
+    /// same token is refused as if the first had used it, which it is about to,
+    /// or as if it were unknown; the token stays as it is. The place is
+    /// answered with the claims, so that it is held until the token is consumed.
     async fn refresh_pre_issue(
         &self,
         tenant_id: Uuid,
         token_hash: &str,
-    ) -> AxiamResult<Option<ExtClaims>> {
+    ) -> AxiamResult<(Option<ExtClaims>, Option<Place>)> {
         if !self.asks_pre_issue(tenant_id).await {
-            return Ok(None);
+            return Ok((None, None));
         }
+        let refused =
+            || AuthError::TokenInvalid("refresh token not found or already used".to_owned());
+        let place = self
+            .open_questions
+            .for_refresh_token(tenant_id, token_hash)
+            .ok_or_else(refused)?;
         let session = match self
             .session_repo
             .get_by_token_hash(tenant_id, token_hash)
@@ -2108,7 +2158,7 @@ impl<
         {
             Ok(session) if session.expires_at > Utc::now() => session,
             // Neither becomes usable later, so the consuming read refuses it.
-            Ok(_) | Err(AxiamError::NotFound { .. }) => return Ok(None),
+            Ok(_) | Err(AxiamError::NotFound { .. }) => return Ok((None, None)),
             Err(e) => return Err(e),
         };
         let user = self
@@ -2117,11 +2167,11 @@ impl<
             .await?;
         account_may_act(&user)?;
         self.admit_tenant(tenant_id).await?;
-        self.console_pre_issue(tenant_id, user.id, FirstPartyDoor::Refresh)
+        let ext = self
+            .console_pre_issue(tenant_id, user.id, FirstPartyDoor::Refresh)
             .await
-            .map_err(|_| {
-                AuthError::TokenInvalid("refresh token not found or already used".into()).into()
-            })
+            .map_err(|_| refused())?;
+        Ok((ext, Some(place)))
     }
 
     /// End a single session (logout) **and the OAuth2 refresh tokens issued

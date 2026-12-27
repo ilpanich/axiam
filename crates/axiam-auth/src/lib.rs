@@ -14,6 +14,7 @@ pub mod machine;
 pub mod mfa_methods;
 pub mod new_account;
 pub mod opaque;
+pub(crate) mod open_questions;
 pub mod password;
 pub mod password_reset;
 pub mod policy;

@@ -1432,9 +1432,14 @@ password reset included. See
   `axiam:first-party`, and one that answers `require_mfa` for everybody must
   answer `allow` for `sub_kind: "service_account"`. With `fail_closed`, a
   reactor that is down now also stops devices and refreshes; the refresh tokens
-  survive. Plan its capacity for one question per user and access-token
-  lifetime (15 minutes by default). Without a registered reactor nothing
-  changes. See [reactors](../admin/reactors.md).
+  survive. A veto of a refresh binds only with `fail_closed`. Plan its capacity
+  for one question per user and access-token lifetime (15 minutes by default).
+  **Plan the audit log as well:** a refresh that a reactor enriched, vetoed or
+  left unanswered writes one row, about four per hour for each open console; 500
+  people with the console open for eight hours make some 16,000 rows a day. A
+  reactor that answers `allow` writes none. One account can have four of these
+  questions open at a time in each server process; more are refused. Without a
+  registered reactor nothing changes. See [reactors](../admin/reactors.md).
 - **SB-04 (C6).** An RFC 7592 update cannot add the CIBA grant to a client
   that was not registered with an initial access token. Clients registered
   through an IAT before migration v123 are recorded as not, so they cannot

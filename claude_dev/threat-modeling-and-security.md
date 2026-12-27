@@ -767,6 +767,30 @@
 > environment with the write token in it, and a `v*` tag ruleset). **T-148** is
 > amended for N10 and N11 and stays Open.
 >
+> **The hardening round after the 2026-12-16 audit (model 2.50.0, 2026-12-27).** The model is
+> **578 threats, 546 mitigated / 22 open / 10 not applicable** (Critical 43, High 217, Medium
+> 258, Low 60). 16 entries enter Mitigated, **T-563 … T-578**: the super-administrator of any
+> organization creates further organizations (T-563); strangers lock out a person who has no
+> password by guessing one (T-564); an account under a failed-login lockout is signed in
+> through a provider or an exchange (T-565); the offer to link a provider during a sign-in
+> joins the wrong person's account (T-566); a person without a password changes the ways in to
+> an account on the strength of a session alone, or never can (T-567); somebody whose company
+> removed them at its provider keeps a way in that they linked themselves (T-568); a connected
+> system changes somebody's address without anybody hearing of it (T-569); the password pepper
+> cannot be replaced after it leaks (T-570); one account's sign-ins or refreshes hold every
+> place a reactor has (T-571); a client that registered itself gets a user's data without the
+> user being asked (T-572); a spent proof is forgotten before it expires, or a replayed code
+> revokes somebody else's tokens (T-573); a certificate names an organization, a group or a
+> system account its holder does not belong to (T-574); an imported CA brings along others
+> that nobody sees, or blocks the trust anchors of everybody (T-575); personal data survives
+> an erasure, or its purpose, in rows no job looks at (T-576); a directory account is bound to
+> an attribute its owner can write (T-577); access is reported as removed and remains (T-578).
+> 25 entries are amended and no status changes; T-84 is corrected, because the check it
+> described did not exist. The record per task is in
+> [`security-next-round-plan.md`](security-next-round-plan.md). The section bodies and
+> coverage tables below were **not** brought up in the same pass; the website's generated
+> counts are the current ones.
+>
 > **Website pass at `1.4.1` (2026-12-05; model 2.47.0).** The website's Security
 > section (`website/src/security.ts`) was brought up to `main` at `1.4.1` (version
 > prepared, untagged at the time of the pass) and its stamp moved. What the pass

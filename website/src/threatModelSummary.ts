@@ -61,52 +61,52 @@ export interface ThreatModelSummary {
 }
 
 export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
- "version": "2.49.0",
+ "version": "2.50.0",
  "diagramCount": 10,
- "total": 562,
+ "total": 578,
  "open": 22,
- "mitigated": 530,
+ "mitigated": 546,
  "notApplicable": 10,
  "areas": [
   {
    "id": 0,
    "title": "System diagram",
-   "total": 40,
+   "total": 42,
    "open": 2,
    "notApplicable": 0
   },
   {
    "id": 1,
    "title": "Authentication & session management",
-   "total": 47,
+   "total": 50,
    "open": 0,
    "notApplicable": 0
   },
   {
    "id": 2,
    "title": "OAuth2 / OIDC authorization server",
-   "total": 99,
+   "total": 101,
    "open": 0,
    "notApplicable": 0
   },
   {
    "id": 3,
    "title": "Federation — SAML SP & OIDC relying party",
-   "total": 134,
+   "total": 139,
    "open": 3,
    "notApplicable": 0
   },
   {
    "id": 4,
    "title": "Authorization engine — RBAC, hierarchy & scopes",
-   "total": 32,
+   "total": 33,
    "open": 0,
    "notApplicable": 0
   },
   {
    "id": 5,
    "title": "PKI, certificates & IoT device identity",
-   "total": 37,
+   "total": 39,
    "open": 1,
    "notApplicable": 0
   },
@@ -120,7 +120,7 @@ export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
   {
    "id": 7,
    "title": "Deployment & platform (Kubernetes)",
-   "total": 37,
+   "total": 38,
    "open": 7,
    "notApplicable": 0
   },
@@ -142,7 +142,7 @@ export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
  "categories": [
   {
    "name": "Spoofing",
-   "total": 130,
+   "total": 136,
    "open": 5,
    "notApplicable": 2
   },
@@ -160,19 +160,19 @@ export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
   },
   {
    "name": "Information disclosure",
-   "total": 126,
+   "total": 128,
    "open": 7,
    "notApplicable": 1
   },
   {
    "name": "Denial of service",
-   "total": 64,
+   "total": 66,
    "open": 4,
    "notApplicable": 4
   },
   {
    "name": "Elevation of privilege",
-   "total": 120,
+   "total": 126,
    "open": 4,
    "notApplicable": 1
   }
@@ -192,13 +192,13 @@ export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
   },
   {
    "name": "Medium",
-   "total": 243,
+   "total": 258,
    "open": 8,
    "notApplicable": 3
   },
   {
    "name": "Low",
-   "total": 59,
+   "total": 60,
    "open": 2,
    "notApplicable": 1
   }
@@ -322,7 +322,7 @@ export const THREAT_MODEL_SUMMARY: ThreatModelSummary = {
    "diagramId": 7,
    "area": "Deployment & platform (Kubernetes)",
    "element": "AXIAM deployment (N replicas, HPA)",
-   "residualRisk": "Open 2026-12-21 for the hosted half (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.49.0, SB-24, lead N8, ilpanich/axiam#934; axiam `2c956b2` (cherry-pick of `12363b0`) and `49e1d19`). **Repository side, done.** `build-images`, `merge-images` (cosign keyless sign and attest), `publish-dockerhub`, `attest-artifacts` and `release` declare `environment: production`; the write-scope `DOCKERHUB_TOKEN` is meant to live in that environment, and CI pulls use a separate read-only `DOCKERHUB_PULL_TOKEN` that never falls back to the write token. The documented verification (`claude_dev/publishing-and-secrets.md` §4.1, the axiam.tech runbook, `docs/deployment/README.md`) uses the exact `--certificate-identity https://github.com/ilpanich/axiam/.github/workflows/release.yml@refs/tags/v<version>` (or a regexp anchored on `refs/tags/v<semver>`) and `gh attestation verify --signer-workflow … --source-ref refs/tags/vX.Y.Z`. Validation by inspection and actionlint; there is no executable test. **Why it stays open.** The binding is only as strong as hosted settings the repository cannot hold: the `production` environment needs required reviewers and a `v*` deployment-ref rule, `DOCKERHUB_TOKEN` must be moved into it, and a `v*` tag ruleset must restrict who creates release tags. Until the maintainer sets them, GitHub auto-creates the environment without protection, and anyone who can push a `v*` tag still runs the signing jobs. The entry closes when those settings are confirmed."
+   "residualRisk": "Open 2026-12-21 for the hosted half (security audit of 2026-12-16, fix plan `claude_dev/security-audit-2026-12-16-fix-plan.md`; model 2.49.0, SB-24, lead N8, ilpanich/axiam#934; axiam `2c956b2` (cherry-pick of `12363b0`) and `49e1d19`). **Repository side, done.** `build-images`, `merge-images` (cosign keyless sign and attest), `publish-dockerhub`, `attest-artifacts` and `release` declare `environment: production`; the write-scope `DOCKERHUB_TOKEN` is meant to live in that environment, and CI pulls use a separate read-only `DOCKERHUB_PULL_TOKEN` that never falls back to the write token. The documented verification (`claude_dev/publishing-and-secrets.md` §4.1, the axiam.tech runbook, `docs/deployment/README.md`) uses the exact `--certificate-identity https://github.com/ilpanich/axiam/.github/workflows/release.yml@refs/tags/v<version>` (or a regexp anchored on `refs/tags/v<semver>`) and `gh attestation verify --signer-workflow … --source-ref refs/tags/vX.Y.Z`. Validation by inspection and actionlint; there is no executable test. **Why it stays open.** The binding is only as strong as hosted settings the repository cannot hold: the `production` environment needs required reviewers and a `v*` deployment-ref rule, `DOCKERHUB_TOKEN` must be moved into it, and a `v*` tag ruleset must restrict who creates release tags. Until the maintainer sets them, GitHub auto-creates the environment without protection, and anyone who can push a `v*` tag still runs the signing jobs. The entry closes when those settings are confirmed.\n\n**Amended 2026-12-27 (model 2.50.0; ilpanich/axiam#968, B6).** The repository side is narrower still: the image that was scanned is the one that is assembled and signed, by digest; moving tags change only after `cosign verify`; the OPAQUE C libraries carry provenance. This runs for the first time at the next release. The entry stays Open for the hosted half."
   },
   {
    "number": 9,

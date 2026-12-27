@@ -84,6 +84,17 @@ impl AuditMinimisation {
         self.enabled
     }
 
+    /// An address as the log lines beside an audit row write it: reduced as in
+    /// the row, whole when minimisation is off.
+    #[must_use]
+    pub fn address(self, raw: &str) -> Option<String> {
+        if self.enabled {
+            truncate_ip(raw)
+        } else {
+            Some(raw.to_owned())
+        }
+    }
+
     /// Reduce an entry in place. A no-op when minimisation is off, which is
     /// what makes an unconfigured deployment byte-identical.
     pub fn apply(self, entry: &mut CreateAuditLogEntry) {
@@ -259,6 +270,19 @@ mod tests {
             truncate_ip("::ffff:203.0.113.42").as_deref(),
             Some("203.0.113.0/24")
         );
+    }
+
+    /// B10: a log line gets the address as the row does.
+    #[test]
+    fn a_logged_address_is_reduced_as_the_row_is() {
+        let ip = "203.0.113.42";
+        assert_eq!(
+            AuditMinimisation::default().address(ip).as_deref(),
+            Some(ip)
+        );
+        let on = AuditMinimisation::new(true);
+        assert_eq!(on.address(ip), truncate_ip(ip));
+        assert_eq!(on.address("elsewhere"), None);
     }
 
     /// The one that must fail closed: a value that cannot be parsed cannot be

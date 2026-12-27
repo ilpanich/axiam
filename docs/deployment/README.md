@@ -4643,7 +4643,7 @@ removed, only aged out. `AXIAM__AUDIT_RETENTION_DAYS` bounds the *retention*
 side (default 730 days, the table's only deletion path). This bounds the
 **collection** side, which was previously not configurable at all.
 
-With it on, two fields are reduced immediately before the append — after it
+With it on, four fields are reduced immediately before the append — after it
 there is no second chance, by construction:
 
 | Field | Becomes | Kept for |
@@ -4658,6 +4658,7 @@ the common `realip_remote_addr` shape does not lose a field for no reason, and
 a v4-mapped v6 address is minimised as the v4 address it is.
 
 **What it does not touch, deliberately.** The structured metadata domain
+| `metadata.forwarded_for_claimed`, `metadata.client_ip_unverified` | the same prefix as `ip_address` | the same; the log events of a token exchange that name `client_ip_unverified` shorten it too |
 producers write is accountability evidence other controls depend on — the
 client, profile and disposition on a refresh-token replay (T-254), the names of
 released claims (T-241), the provider and external subject on a JIT provision

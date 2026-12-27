@@ -270,6 +270,10 @@ macro_rules! test_app {
     // SB-18 (N17): the exchange service with a reactor gate installed, as the
     // composition root installs it.
     ($f:expr, $gate:expr) => {
+        test_app!($f, $gate, false)
+    };
+    // B10: with `AXIAM__AUDIT__MINIMISE`, where the third is `true`.
+    ($f:expr, $gate:expr, $minimise:expr) => {
         test::init_service(
             App::new()
                 .app_data(web::Data::new($f.auth.clone()))
@@ -284,6 +288,13 @@ macro_rules! test_app {
                             .with_reactor_gate(gate.clone());
                         state.events.reactor_gate = gate;
                     }
+                    state.oauth2.token_exchange_service = state
+                        .oauth2
+                        .token_exchange_service
+                        .clone()
+                        .with_audit_minimisation(
+                            axiam_core::audit_minimisation::AuditMinimisation::new($minimise),
+                        );
                     state
                 }))
                 .app_data(web::Data::new(
@@ -1932,6 +1943,21 @@ async fn a_stated_client_ip_is_recorded_as_unverified() {
         );
     }
 
+    // B10: with minimisation the log line has it as the audit row would. The
+    // reactor is asked with the address it needs, and always was.
+    let (gate, asked) = event_gate::allowing();
+    let minimising = test_app!(f, Some(gate), true);
+    let extra = format!("{params}&axiam_client_ip=203.0.113.9");
+    let (status, body) = exchange!(minimising, f, f.client_id, f.client_secret, extra);
+    assert_eq!(status, 200, "{body}");
+    let payload = event_gate::calls(&asked, "token.pre_issue").pop().unwrap();
+    assert_eq!(payload["client_ip_unverified"], "203.0.113.9");
+    let line = audit_lines(&f).pop().unwrap();
+    assert!(
+        line.contains("client_ip_unverified=\"203.0.113.0/24\""),
+        "{line}"
+    );
+
     // Absent, not null, when it is not sent.
     let (status, body) = exchange!(app, f, f.client_id, f.client_secret, params);
     assert_eq!(status, 200, "{body}");
@@ -2122,6 +2148,19 @@ async fn a_refused_account_is_recorded_with_the_stated_client_ip() {
         let line = lines.iter().find(|l| l.contains(event)).expect(event);
         assert!(
             line.contains("client_ip_unverified=\"203.0.113.9\""),
+            "{line}"
+        );
+    }
+    // B10: both lines, when addresses are minimised.
+    let minimising = test_app!(f, None, true);
+    let extra = format!("{params}&axiam_client_ip=203.0.113.9");
+    let (status, body) = exchange!(minimising, f, f.client_id, f.client_secret, extra);
+    assert_eq!(status, 400, "{body}");
+    let minimised = audit_lines(&f)[lines.len()..].to_vec();
+    assert_eq!(minimised.len(), lines.len(), "{minimised:?}");
+    for line in minimised {
+        assert!(
+            line.contains("client_ip_unverified=\"203.0.113.0/24\"") && !line.contains("113.9"),
             "{line}"
         );
     }

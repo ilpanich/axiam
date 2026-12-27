@@ -1722,7 +1722,9 @@ where
         ),
     ))
     // And a refusal for the account's status is recorded as a refused sign-in is.
-    .with_sign_in_refusal_sink(Arc::clone(&sign_in_refusal_sink) as _);
+    .with_sign_in_refusal_sink(Arc::clone(&sign_in_refusal_sink) as _)
+    // B10: its log lines name the stated client address as the rows do.
+    .with_audit_minimisation(audit_minimisation);
 
     // B5 / RFC 9126. Composed here at the root, not lazily: an AppState field
     // that only the test builder populates is exactly the gap that left B2's

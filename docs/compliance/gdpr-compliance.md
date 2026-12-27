@@ -568,6 +568,10 @@ With minimisation on, four fields are reduced **before** the append:
 An address that does not parse is dropped rather than written through: a value
 that cannot be parsed cannot be shown to have been minimised.
 
+The three log events that name `client_ip_unverified` beside such a row
+(`oauth2.token_exchange`, `oauth2.token_exchange.subject_refused`,
+`oauth2.token_exchange.reactor_refused`) shorten it in the same way.
+
 **Three limits, each deliberate and each stated rather than discovered.**
 
 1. **Structured producer metadata is never touched.** The client, profile and

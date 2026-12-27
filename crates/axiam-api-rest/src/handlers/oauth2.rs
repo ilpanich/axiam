@@ -5556,7 +5556,10 @@ async fn handle_token_exchange<C: Connection + Clone>(
         Ok(stated) => stated,
         Err(e) => return build_oauth2_error_response(&e),
     };
-    let client_ip_recorded = client_ip_unverified.as_ref().map(|ip| ip.as_recorded());
+    let client_ip_logged = state
+        .oauth2
+        .token_exchange_service
+        .client_ip_logged(client_ip_unverified.as_ref());
 
     let Some(exchange_req) = form.exchange_request() else {
         return build_oauth2_error_response(&OAuth2Error::InvalidRequest(
@@ -5629,7 +5632,7 @@ async fn handle_token_exchange<C: Connection + Clone>(
                     .map(|e| e.provider_id.to_string())
                     .unwrap_or_else(|| "-".into()),
                 jit_provisioned = ext.is_some_and(|e| e.newly_provisioned),
-                client_ip_unverified = client_ip_recorded,
+                client_ip_unverified = client_ip_logged,
                 "token exchange"
             );
             HttpResponse::Ok()
@@ -5645,7 +5648,7 @@ async fn handle_token_exchange<C: Connection + Clone>(
                 client_id = %client.client_id,
                 outcome = "refused",
                 error = e.error_code(),
-                client_ip_unverified = client_ip_recorded,
+                client_ip_unverified = client_ip_logged,
                 "token exchange refused"
             );
             build_oauth2_error_response(&e)

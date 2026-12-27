@@ -690,6 +690,7 @@ pub struct TokenExchangeService<TR> {
     /// Where an exchange refused for the account's status is recorded, as a
     /// refused sign-in is (S2 review A, L2). `None` leaves it to the log.
     sign_in_refusal: Option<SharedSignInRefusalSink>,
+    audit_minimisation: axiam_core::audit_minimisation::AuditMinimisation,
 }
 
 impl<TR> TokenExchangeService<TR>
@@ -707,6 +708,7 @@ where
             reactor_gate: axiam_core::models::reactor::noop_reactor_gate(),
             liveness: None,
             sign_in_refusal: None,
+            audit_minimisation: Default::default(),
         }
     }
 
@@ -777,7 +779,8 @@ where
                 client_id = %client_id,
                 token = role,
                 subject = %claims.sub,
-                client_ip_unverified = origin.client_ip_recorded(),
+                client_ip_unverified =
+                    self.client_ip_logged(origin.client_ip_unverified.as_ref()),
                 reason = %reason,
                 "token exchange refused: the token's principal is not live"
             );
@@ -868,6 +871,25 @@ where
     ) -> Self {
         self.reactor_gate = gate;
         self
+    }
+
+    /// Reduce the stated client address in this grant's log lines as the audit
+    /// rows are reduced (`AXIAM__AUDIT__MINIMISE`, B10). Off until set.
+    #[must_use]
+    pub fn with_audit_minimisation(
+        mut self,
+        minimisation: axiam_core::audit_minimisation::AuditMinimisation,
+    ) -> Self {
+        self.audit_minimisation = minimisation;
+        self
+    }
+
+    /// The stated client address as this grant's log lines write it. The rows
+    /// and the reactors get [`UnverifiedClientIp::as_recorded`]; the rows are
+    /// reduced where they are written.
+    #[must_use]
+    pub fn client_ip_logged(&self, stated: Option<&UnverifiedClientIp>) -> Option<String> {
+        stated.and_then(|ip| self.audit_minimisation.address(&ip.as_recorded()))
     }
 
     /// Install the role source for the `roles` claim (SA-18). Until one is
@@ -1703,7 +1725,8 @@ where
                 client_id = %client.client_id,
                 user_id = %external.user_id,
                 account_exists = external.account_exists,
-                client_ip_unverified = origin.client_ip_recorded(),
+                client_ip_unverified =
+                    self.client_ip_logged(origin.client_ip_unverified.as_ref()),
                 error = %e,
                 "external token exchange refused by a login.post_auth reactor"
             );

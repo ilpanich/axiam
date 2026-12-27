@@ -1219,6 +1219,8 @@ Executor's run: six crates in full, 5,513 passed, 0 failed, 29 ignored; 16 broke
   an account by wrong attempts. By reading, 1.7.1 has the defect too. Migration v145.
 - **Webhooks, queues, registration** (B4 to B11) `23b49af`, `214d648`, `78b2267`, `7a363de`, `e0390de`: `secret_grace_secs: 0` with the current secret ends an open window; unread authorization answers expire after 60 seconds.
 - **SCIM** `202a8ee`: at most five seconds for queuing a verification mail. The guides say what to know before a move to a new mail domain (`67cde61`).
+- **Second review** of these fixes: no finding above low. `72de92c` (#1101): a cancelled erasure tells connected applications that the account is enabled again when a lock report had announced the opposite. `e0911e2` (#1094): a datastore error is no longer
+  audited as a changed certificate. `cb7e945` (#1100): the end of a provider's management is read from the deleted row. `ae69e0d` (#1094): both limits tested under `fail_open`.
 
 **Tests.** After the first half: eight crates 7,410 passed, 0 failed, 15 ignored, and `axiam-amqp` in full with a live RabbitMQ. After the second half: core, amqp, auth, db and api-rest 5,624 passed, 0 failed, 31 ignored.
 Red first for M1, M2, L1, L2, L3, L5 and N2. Never seen red: the veto case for waiting refreshes, the offer race, the 1.7.1 cases that were already right, N1, and the dead-letter recipe; N4 has no test for a failing write.
@@ -1227,3 +1229,13 @@ Admin UI: vitest 2,836 passed.
 **Residual.** (1) A lock report can be resolved wrongly in one case (#1102, open). (2) Accounts locked and unlocked by an earlier release cannot be told apart and still count as having a password.
 (3) Whoever took over an account can request its erasure; only the mailed link cancels it. (4) A managing flag or link committed at the same instant as a person's link is not seen. (5) Waiting and limits are per process.
 (6) An administrator can invite a managed account that has no way to confirm a sign-in; the invitation then cannot be used (documented).
+(7) An account that was already `Locked` before a lock report: connected applications hear that it is disabled, but not that an administrator activates it later. Workaround in the guide; an exact fix needs a marker on the report (v146).
+
+### EXECUTED contract bump 1.75 (2026-12-27), with the server half of CA-08
+
+- `sdks/CONTRACT.md` 1.75, spec, digest and registry regenerated: 207 management operations in 29 namespaces, 309 operations in all. AXIAM 1.8.0 is the first server release that implements it.
+- `asyncapi.yml` lists all eleven mail types. The website samples check webhook signature `v2`. The webhook vectors have 40 cases.
+- An independent review of the text against the code found 1 high, 7 medium and 16 low points, all corrected before the SDKs followed it. The high one: an SDK was told to report a sign-out as successful when the server refuses the refresh before it, although the session may be alive.
+
+**Checks.** Architecture Invariants scripts, website build, frontend vitest (2,836), type check and lint, clippy of `axiam-api-rest` and fmt pass.
+**Not anticipated.** All eleven SDKs had that sign-out behaviour; it is corrected in the fan-out.

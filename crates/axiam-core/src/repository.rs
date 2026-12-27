@@ -4799,6 +4799,10 @@ pub trait WebhookRepository: Send + Sync {
         tenant_id: Uuid,
         id: Uuid,
     ) -> impl Future<Output = AxiamResult<Webhook>> + Send;
+    /// Update a webhook. A new secret keeps the one it replaces as the previous
+    /// secret for `secret_grace_secs`, in the one statement that writes it
+    /// (CA-08). `Conflict` when `expected_secret` is given and is no longer the
+    /// stored one; nothing is written then.
     fn update(
         &self,
         tenant_id: Uuid,
@@ -4817,6 +4821,13 @@ pub trait WebhookRepository: Send + Sync {
         tenant_id: Uuid,
         event_type: &str,
     ) -> impl Future<Output = AxiamResult<Vec<Webhook>>> + Send;
+    /// Delete the previous secrets whose grace window ended at or before `now`,
+    /// in every tenant; returns how many webhooks held one. Housekeeping: a
+    /// delivery reads the end of the window itself.
+    fn clear_expired_previous_secrets(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> impl Future<Output = AxiamResult<u64>> + Send;
 }
 
 // ---------------------------------------------------------------------------

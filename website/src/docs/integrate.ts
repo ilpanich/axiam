@@ -2108,7 +2108,7 @@ export const INTEGRATE_PAGES: DocPage[] = [
       { type: "h", id: "delivery", text: "Signed delivery" },
       {
         type: "p",
-        text: "A webhook delivers an event notification to an endpoint you configure, as an outbound HTTPS POST. Delivery is **at-least-once**: the server queues each delivery on a durable AMQP topology, retries with exponential backoff, and dead-letters what never succeeds. Your receiver must be idempotent — nothing here promises exactly-once, and a retry replays a validly signed request.",
+        text: "A webhook delivers an event notification to an endpoint you configure, as an outbound HTTPS POST. Delivery is **at-least-once**: the server queues each delivery on a durable AMQP topology, retries with exponential backoff, and dead-letters what never succeeds. Your receiver must be idempotent — nothing here promises exactly-once. A retry carries the same delivery id under a new timestamp and new signatures.",
       },
       {
         type: "p",
@@ -2119,7 +2119,7 @@ export const INTEGRATE_PAGES: DocPage[] = [
         type: "table",
         headers: ["Header", "Value"],
         rows: [
-          ["X-Axiam-Signature", "`t=<unix_seconds>,v1=<hex_lowercase>`"],
+          ["X-Axiam-Signature", "`t=<unix_seconds>,v1=<hex>[,v1=<hex>],v2=<hex>[,v2=<hex>]`, lowercase hex"],
           ["X-Axiam-Timestamp", "unix seconds, decimal — the same value as `t=`"],
           ["X-Axiam-Event", "the event type, e.g. `user.created`"],
           ["X-Axiam-Delivery", "delivery UUID — the at-least-once dedup key"],
@@ -2130,12 +2130,16 @@ export const INTEGRATE_PAGES: DocPage[] = [
         text: "`v1` is `HMAC-SHA256(secret, \"<timestamp>.<raw_body>\")`, hex-encoded lowercase, where `<timestamp>` is byte-identical to the `t=` field. Binding the timestamp into the signed string is what lets a receiver enforce a replay window: a captured delivery replayed an hour later carries a valid MAC over a timestamp that is now stale.",
       },
       {
+        type: "p",
+        text: "`v2` is `HMAC-SHA-512(secret, \"axiam-webhook-v2\\n<timestamp>\\n<delivery id>\\n<event type>\\n<raw_body>\")`, 128 hex characters, where `\\n` is one line feed and the delivery id and the event type are byte for byte what `X-Axiam-Delivery` and `X-Axiam-Event` carry. `v1` covers neither of the two, so with `v1` alone a receiver must not trust those headers. Split the header at commas, accept when any value of a version matches, and ignore keys you do not know. When you can check `v2`, let it decide: a `v2` that does not match is a failure even where a `v1` does.",
+      },
+      {
         type: "code",
         caption: "a delivery, on the wire",
         code: `POST /webhooks/axiam HTTP/1.1
 Content-Type: application/json
 X-Axiam-Timestamp: 1785700000
-X-Axiam-Signature: t=1785700000,v1=3f2b…c91d
+X-Axiam-Signature: t=1785700000,v1=3f2b…c91d,v2=99a2…6682
 X-Axiam-Event: user.created
 X-Axiam-Delivery: 018f3c2a-8f11-7b0e-9a54-2c1f7d3e5b90
 
@@ -2243,7 +2247,16 @@ w.WriteHeader(http.StatusOK)`,
       },
       {
         type: "warn",
-        text: "**Verify the raw bytes.** Re-serialising the parsed JSON and hashing that will not match — key order and whitespace are part of what was signed, and most JSON body parsers discard the original bytes by default. Parse only after the comparison succeeds, take `t=` from the signature header rather than from `X-Axiam-Timestamp` (only the former is covered by the MAC), and treat a header with no `v1` as a failure rather than as nothing to check.",
+        text: "**Verify the raw bytes.** Re-serialising the parsed JSON and hashing that will not match — key order and whitespace are part of what was signed, and most JSON body parsers discard the original bytes by default. Parse only after the comparison succeeds, take `t=` from the signature header rather than from `X-Axiam-Timestamp` (only the former is covered by the MAC), and treat a header without a `v1` or a `v2` as a failure rather than as nothing to check. The published test vectors are in `sdks/webhook-signature-vectors.json`.",
+      },
+      { type: "h", id: "rotate-secret", text: "Changing the secret" },
+      {
+        type: "p",
+        text: "`PUT /api/v1/webhooks/{id}` with a new `secret` changes it at once, and the secret it replaces keeps signing beside it for `secret_grace_secs` (0 to 604800 seconds; 86400, a day, when left out). During that window the header holds two `v1` and two `v2` values, the current secret first, so a receiver verifies with either. `previous_secret_expires_at` in the answer says when the window ends; it is `null` when no replaced secret signs. One replaced secret is kept: a second change inside the window drops the oldest. Sending the current secret again changes nothing, so a request can be repeated.",
+      },
+      {
+        type: "note",
+        text: "Send `\"secret_grace_secs\": 0` when the receiver that holds the old secret is no longer trusted: the old secret then stops signing with that request. `secret_grace_secs` without a `secret`, or above seven days, is a `400`.",
       },
       { type: "h", id: "events", text: "The event catalog" },
       {

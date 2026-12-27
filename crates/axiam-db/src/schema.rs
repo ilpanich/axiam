@@ -728,6 +728,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "federation_link_offer",
         sql: SCHEMA_V139,
     },
+    Migration {
+        version: 140,
+        name: "webhook_previous_secret",
+        sql: SCHEMA_V140,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -6603,9 +6608,35 @@ DEFINE INDEX IF NOT EXISTS idx_fed_link_offer_expires ON TABLE federation_link_o
     COLUMNS expires_at;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v140 — the secret a webhook's current one replaced (CA-08)
+// -----------------------------------------------------------------------
+//
+// Additive DDL only, nothing backfilled: a webhook that was never changed has
+// no previous secret, and both fields stay `NONE`. The value is ciphertext, as
+// `secret` is. An older replica in a rolling upgrade ignores both fields and
+// signs with the current secret alone. The two are cleared once the window has
+// ended (`clear_expired_previous_secrets`).
+const SCHEMA_V140: &str = "\
+DEFINE FIELD IF NOT EXISTS previous_secret ON TABLE webhook TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS previous_secret_expires_at ON TABLE webhook TYPE option<datetime>;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CA-08 — v140 adds two optional fields and touches nothing else.
+    #[test]
+    fn v140_is_additive() {
+        assert!(is_additive(SCHEMA_V140));
+        for statement in SCHEMA_V140.split(';').filter(|s| !s.trim().is_empty()) {
+            assert!(
+                statement.contains("ON TABLE webhook TYPE option<"),
+                "{statement}"
+            );
+        }
+    }
 
     /// LINK-AT-SIGN-IN — v139 adds one table and touches nothing else.
     #[test]
@@ -9168,8 +9199,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&139),
-            "v139 is the newest migration (LINK-AT-SIGN-IN: the `federation_link_offer` table, \
+            Some(&140),
+            "v140 is the newest migration (CA-08: two optional fields on `webhook`, \
+             additive, no backfill); \
+             v139 was (LINK-AT-SIGN-IN: the `federation_link_offer` table, \
              additive, no backfill); \
              v138 was (H-134: the `federation_link_step_up` table and three \
              optional fields on `federation_login_state`, additive, no backfill); \

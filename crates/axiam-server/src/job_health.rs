@@ -55,6 +55,8 @@ pub const SWEEP_JOBS: &[&str] = &[
     "federation_link_step_up",
     // LINK-AT-SIGN-IN: the fifteen-minute offers to link a provider.
     "federation_link_offer",
+    // CA-08: replaced webhook secrets whose grace window has ended.
+    "webhook_previous_secret",
     // G-7 (T23.7.1): the CIBA pending-request store's expiry.
     "ciba_request",
     // #753: refresh-token rows past their expiry plus the replay-detection
@@ -285,6 +287,8 @@ mod tests {
             // G-A (#816): the native sign-in replay store.
             "federation_id_token_replay",
             "external_token_exchange_replay",
+            // CA-08: the replaced webhook secrets.
+            "webhook_previous_secret",
             // #753: the refresh-token rows past the replay-detection retention.
             "oauth2_refresh_token",
             // #638: the shared rate-limit table's sweep.

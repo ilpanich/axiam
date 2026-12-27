@@ -68,6 +68,15 @@ pub struct AuditAttribution {
     pub org_id: Uuid,
 }
 
+/// Members a handler adds to the metadata of its own request row (CA-08).
+///
+/// For a request whose method and path do not say what it did: a webhook
+/// update that also replaced the signing secret. Insert it into the request's
+/// extensions, as [`AuditAttribution`] is. It cannot replace a member the
+/// middleware writes, and it must never hold a secret.
+#[derive(Debug, Clone, Default)]
+pub struct AuditRequestMetadata(pub serde_json::Map<String, serde_json::Value>);
+
 /// A second audit row a handler asks the middleware to record beside the
 /// request row (QR13-1, QR13-2).
 ///
@@ -756,34 +765,44 @@ where
         let fut = self.service.call(req);
 
         Box::pin(async move {
-            let (status, result, attribution, verdict, system_org, pending_org, supplement) =
-                match fut.await {
-                    Ok(res) => {
-                        let s = res.status().as_u16();
-                        let mut extensions = res.request().extensions_mut();
-                        let attribution = extensions.get::<AuditAttribution>().copied();
-                        let verdict = extensions
-                            .get::<axiam_auth::carrier::AuthVerdict>()
-                            .copied();
-                        let system_org = extensions.get::<AuditOrganization>().copied();
-                        let pending_org = extensions.remove::<PendingAuditOrganization>();
-                        let supplement = extensions.remove::<AuditSupplementalRow>();
-                        drop(extensions);
-                        (
-                            s,
-                            Ok(res),
-                            attribution,
-                            verdict,
-                            system_org,
-                            pending_org,
-                            supplement,
-                        )
-                    }
-                    Err(err) => {
-                        let s = err.as_response_error().status_code().as_u16();
-                        (s, Err(err), None, None, None, None, None)
-                    }
-                };
+            let (
+                status,
+                result,
+                attribution,
+                verdict,
+                system_org,
+                pending_org,
+                supplement,
+                handler_metadata,
+            ) = match fut.await {
+                Ok(res) => {
+                    let s = res.status().as_u16();
+                    let mut extensions = res.request().extensions_mut();
+                    let attribution = extensions.get::<AuditAttribution>().copied();
+                    let verdict = extensions
+                        .get::<axiam_auth::carrier::AuthVerdict>()
+                        .copied();
+                    let system_org = extensions.get::<AuditOrganization>().copied();
+                    let pending_org = extensions.remove::<PendingAuditOrganization>();
+                    let supplement = extensions.remove::<AuditSupplementalRow>();
+                    let handler_metadata = extensions.remove::<AuditRequestMetadata>();
+                    drop(extensions);
+                    (
+                        s,
+                        Ok(res),
+                        attribution,
+                        verdict,
+                        system_org,
+                        pending_org,
+                        supplement,
+                        handler_metadata,
+                    )
+                }
+                Err(err) => {
+                    let s = err.as_response_error().status_code().as_u16();
+                    (s, Err(err), None, None, None, None, None, None)
+                }
+            };
 
             let outcome = if status < 400 {
                 AuditOutcome::Success
@@ -845,6 +864,13 @@ where
             });
             if let Some(claimed) = claimed {
                 metadata["forwarded_for_claimed"] = serde_json::Value::String(claimed);
+            }
+            if let (Some(AuditRequestMetadata(members)), Some(map)) =
+                (handler_metadata, metadata.as_object_mut())
+            {
+                for (name, value) in members {
+                    map.entry(name).or_insert(value);
+                }
             }
             let mut entry = CreateAuditLogEntry {
                 tenant_id,

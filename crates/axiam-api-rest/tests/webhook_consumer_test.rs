@@ -14,7 +14,7 @@
 //! ## Why this test cannot prove a *successful* signed HTTP delivery
 //!
 //! `WebhookDeliveryService::deliver_once` (26-03) calls
-//! `ssrf::guarded_fetch(&webhook.url, false, ...)` — the `allow_private`
+//! `ssrf::guarded_fetch_no_redirect(&webhook.url, false, ...)` — the `allow_private`
 //! parameter is hardcoded `false` in the production delivery path (D-01a/
 //! T-26-07-01: the consumer must not weaken the SSRF guard). This means
 //! `deliver_once` will ALWAYS reject a webhook URL that resolves to a
@@ -24,13 +24,14 @@
 //! with `WebhookError::SsrfBlocked` — proving the guard is preserved when
 //! delivery is driven from AMQP (never bypassed), and exercising the
 //! retry -> backoff -> DLQ -> audit pipeline exactly as a genuine transient
-//! HTTP failure would. The Stripe-style signature format itself
-//! (`X-Axiam-Timestamp`/`X-Axiam-Signature: t=,v1=`) is already unit-tested
-//! against the real `compute_signature_v2` function in `webhook.rs`'s
-//! `signature_v2_*` tests (26-03) — this test does not re-prove signature
-//! math, it proves the AMQP consumer wiring built in Tasks 1-2 of this plan.
+//! HTTP failure would. The signature format itself (`X-Axiam-Signature:
+//! t=,v1=,v2=`) is tested against the published vectors in `webhook.rs`'s unit
+//! tests and at a receiver in `webhook_test.rs` — this test does not re-prove
+//! signature math, it proves the AMQP consumer wiring built in Tasks 1-2 of
+//! this plan.
 
 use axiam_amqp::connection::queues;
+use axiam_amqp::internal_envelope::InternalEnvelope;
 use axiam_amqp::{AmqpConfig, AmqpManager, AmqpTlsConfig, WebhookMessage, WebhookPublisher};
 use axiam_api_rest::webhook::WebhookDeliveryService;
 use axiam_api_rest::webhook_consumer::{
@@ -325,8 +326,12 @@ async fn webhook_consumer_retries_then_dlqs_and_audits_end_to_end() {
         dlq_message.is_some(),
         "exhausted webhook delivery must dead-letter to WEBHOOK_DLQ"
     );
+    // SA-14: what the broker holds is the sealed envelope, with the message as
+    // its `body`; it is dead-lettered as it was published.
+    let envelope: InternalEnvelope =
+        serde_json::from_slice(&dlq_message.unwrap().data).expect("a sealed envelope");
     let dlq_msg: WebhookMessage =
-        serde_json::from_slice(&dlq_message.unwrap().data).expect("deserialize DLQ message");
+        serde_json::from_value(envelope.body).expect("deserialize DLQ message");
     assert_eq!(dlq_msg.delivery_id, delivery_id);
 
     // 4. Per-attempt + terminal audit records were written.

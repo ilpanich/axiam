@@ -1260,6 +1260,7 @@ async fn attempt_on_webhook(
                     enabled: Some(false),
                     retry_policy: None,
                     secret: None,
+                    ..Default::default()
                 },
             )
             .await
@@ -1319,4 +1320,505 @@ async fn sa14_an_unsubscribed_event_is_not_delivered() {
         ),
         "{outcome:?}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// H-131, CA-08: signature `v2` covers the delivery id and the event type, and a
+// changed secret keeps signing until its grace window ends.
+// ---------------------------------------------------------------------------
+
+const OLD_SECRET: &str = "old-webhook-secret";
+const NEW_SECRET: &str = "new-webhook-secret";
+const NEWEST_SECRET: &str = "newest-webhook-secret";
+
+/// A loopback receiver that keeps every request it is sent.
+async fn recording_receiver() -> wiremock::MockServer {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::any())
+        .respond_with(wiremock::ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// The delivery service of [`test_app!`], allowed to reach the loopback.
+fn loopback_delivery(
+    db: &Surreal<TestDb>,
+) -> WebhookDeliveryService<SurrealWebhookRepository<TestDb>> {
+    WebhookDeliveryService::new(
+        SurrealWebhookRepository::new(db.clone()),
+        Some(TEST_WEBHOOK_ENC_KEY),
+    )
+    .admitting_private_networks_for_tests()
+}
+
+/// A webhook signed with [`OLD_SECRET`], subscribed to `user.created`.
+async fn stored_webhook(db: &Surreal<TestDb>, tenant_id: Uuid, url: &str) -> Uuid {
+    SurrealWebhookRepository::new(db.clone())
+        .create(axiam_core::models::webhook::CreateWebhook {
+            tenant_id,
+            url: url.into(),
+            events: vec!["user.created".into()],
+            secret: loopback_delivery(db)
+                .encrypt_secret(OLD_SECRET)
+                .expect("encrypt"),
+            retry_policy: None,
+        })
+        .await
+        .expect("create test webhook")
+        .id
+}
+
+macro_rules! put_webhook {
+    ($app:expr, $token:expr, $id:expr, $json:expr) => {{
+        let req = test::TestRequest::put()
+            .uri(&format!("/api/v1/webhooks/{}", $id))
+            .insert_header(("Authorization", format!("Bearer {}", $token)))
+            .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+            .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+            .set_json($json)
+            .to_request();
+        let resp = test::call_service(&$app, req).await;
+        let status = resp.status().as_u16();
+        let body = test::read_body(resp).await;
+        (
+            status,
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default(),
+        )
+    }};
+}
+
+/// Deliver one `user.created` and return the request the receiver got.
+async fn delivered(
+    db: &Surreal<TestDb>,
+    receiver: &wiremock::MockServer,
+    tenant_id: Uuid,
+    webhook_id: Uuid,
+    delivery_id: Uuid,
+) -> wiremock::Request {
+    let status = loopback_delivery(db)
+        .deliver_once(
+            tenant_id,
+            webhook_id,
+            delivery_id,
+            "user.created",
+            &serde_json::json!({"event": "user.created"}),
+        )
+        .await
+        .expect("delivered");
+    assert_eq!(status.as_u16(), 200);
+    receiver
+        .received_requests()
+        .await
+        .expect("recorded")
+        .pop()
+        .expect("a request")
+}
+
+fn header<'a>(req: &'a wiremock::Request, name: &str) -> &'a str {
+    req.headers
+        .get(name)
+        .unwrap_or_else(|| panic!("no {name}"))
+        .to_str()
+        .expect("ascii")
+}
+
+/// The `X-Axiam-Signature` value `secrets` give for `req`, computed here from
+/// the documented formula and not with the server's code.
+fn expected_signature(req: &wiremock::Request, secrets: &[&str]) -> String {
+    use hmac::{Hmac, KeyInit, Mac};
+    let ts = header(req, "X-Axiam-Timestamp");
+    let mut v1_input = format!("{ts}.").into_bytes();
+    v1_input.extend_from_slice(&req.body);
+    let mut v2_input = format!(
+        "axiam-webhook-v2\n{ts}\n{}\n{}\n",
+        header(req, "X-Axiam-Delivery"),
+        header(req, "X-Axiam-Event")
+    )
+    .into_bytes();
+    v2_input.extend_from_slice(&req.body);
+
+    let mut parts = vec![format!("t={ts}")];
+    for secret in secrets {
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(&v1_input);
+        parts.push(format!("v1={}", hex::encode(mac.finalize().into_bytes())));
+    }
+    for secret in secrets {
+        let mut mac = Hmac::<sha2::Sha512>::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(&v2_input);
+        parts.push(format!("v2={}", hex::encode(mac.finalize().into_bytes())));
+    }
+    parts.join(",")
+}
+
+/// H-131: the delivery id and the event type are signed, and a retry keeps the
+/// delivery id under a new timestamp and new signatures.
+#[actix_rt::test]
+async fn h131_a_delivery_carries_a_v2_signature_over_its_id_and_event() {
+    let (db, _org_id, tenant_id) = setup_db().await;
+    let receiver = recording_receiver().await;
+    let id = stored_webhook(&db, tenant_id, &receiver.uri()).await;
+
+    let delivery_id = Uuid::new_v4();
+    let first = delivered(&db, &receiver, tenant_id, id, delivery_id).await;
+    assert_eq!(
+        header(&first, "X-Axiam-Signature"),
+        expected_signature(&first, &[OLD_SECRET])
+    );
+    assert_eq!(header(&first, "X-Axiam-Delivery"), delivery_id.to_string());
+
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let retry = delivered(&db, &receiver, tenant_id, id, delivery_id).await;
+    assert_eq!(header(&retry, "X-Axiam-Delivery"), delivery_id.to_string());
+    assert_ne!(
+        header(&retry, "X-Axiam-Timestamp"),
+        header(&first, "X-Axiam-Timestamp")
+    );
+    assert_eq!(
+        header(&retry, "X-Axiam-Signature"),
+        expected_signature(&retry, &[OLD_SECRET])
+    );
+}
+
+/// CA-08: after a change the new and the previous secret sign, in that order,
+/// for a day unless the request says otherwise; a second change keeps two, and
+/// the answer never contains a secret.
+#[actix_rt::test]
+async fn ca08_a_changed_secret_keeps_signing_for_its_grace_window() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let app = test_app!(db, auth);
+    let receiver = recording_receiver().await;
+    let id = stored_webhook(&db, tenant_id, &receiver.uri()).await;
+
+    let before = chrono::Utc::now();
+    let (status, body) = put_webhook!(app, token, id, serde_json::json!({ "secret": NEW_SECRET }));
+    assert_eq!(status, 200, "{body}");
+    assert!(!body.to_string().contains("secret\":"), "{body}");
+    assert!(!body.to_string().contains(NEW_SECRET), "{body}");
+    let expires: chrono::DateTime<chrono::Utc> = body["previous_secret_expires_at"]
+        .as_str()
+        .expect("a previous secret is active")
+        .parse()
+        .expect("a timestamp");
+    let grace = (expires - before).num_seconds();
+    assert!((86_390..=86_410).contains(&grace), "a day: {grace}");
+
+    let req = delivered(&db, &receiver, tenant_id, id, Uuid::new_v4()).await;
+    assert_eq!(
+        header(&req, "X-Axiam-Signature"),
+        expected_signature(&req, &[NEW_SECRET, OLD_SECRET])
+    );
+
+    let (status, body) = put_webhook!(
+        app,
+        token,
+        id,
+        serde_json::json!({ "secret": NEWEST_SECRET, "secret_grace_secs": 604_800 })
+    );
+    assert_eq!(status, 200, "{body}");
+    let req = delivered(&db, &receiver, tenant_id, id, Uuid::new_v4()).await;
+    assert_eq!(
+        header(&req, "X-Axiam-Signature"),
+        expected_signature(&req, &[NEWEST_SECRET, NEW_SECRET]),
+        "the oldest secret is dropped"
+    );
+}
+
+/// CA-08: with a grace of zero the previous secret stops at once, and so it
+/// does when its window has ended, before any sweep.
+#[actix_rt::test]
+async fn ca08_no_grace_and_an_ended_window_leave_one_signature() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let app = test_app!(db, auth);
+    let receiver = recording_receiver().await;
+    let id = stored_webhook(&db, tenant_id, &receiver.uri()).await;
+
+    // A window is open, and a change without one closes it.
+    put_webhook!(app, token, id, serde_json::json!({ "secret": NEW_SECRET }));
+    let (status, body) = put_webhook!(
+        app,
+        token,
+        id,
+        serde_json::json!({ "secret": NEWEST_SECRET, "secret_grace_secs": 0 })
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        body.as_object()
+            .unwrap()
+            .contains_key("previous_secret_expires_at")
+    );
+    assert!(body["previous_secret_expires_at"].is_null(), "{body}");
+    let req = delivered(&db, &receiver, tenant_id, id, Uuid::new_v4()).await;
+    assert_eq!(
+        header(&req, "X-Axiam-Signature"),
+        expected_signature(&req, &[NEWEST_SECRET])
+    );
+
+    let (_, body) = put_webhook!(
+        app,
+        token,
+        id,
+        serde_json::json!({ "secret": NEW_SECRET, "secret_grace_secs": 1 })
+    );
+    assert!(body["previous_secret_expires_at"].is_string(), "{body}");
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    let req = delivered(&db, &receiver, tenant_id, id, Uuid::new_v4()).await;
+    assert_eq!(
+        header(&req, "X-Axiam-Signature"),
+        expected_signature(&req, &[NEW_SECRET])
+    );
+    let (_, body) = put_webhook!(app, token, id, serde_json::json!({ "enabled": true }));
+    assert!(
+        body["previous_secret_expires_at"].is_null(),
+        "an ended window is not reported as active: {body}"
+    );
+}
+
+/// CA-08: writing the current secret again (a client's retry) changes nothing,
+/// so it neither ends the window nor puts the current secret in both places.
+#[actix_rt::test]
+async fn ca08_the_same_secret_again_changes_nothing() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let app = test_app!(db, auth);
+    let receiver = recording_receiver().await;
+    let id = stored_webhook(&db, tenant_id, &receiver.uri()).await;
+
+    let (_, first) = put_webhook!(app, token, id, serde_json::json!({ "secret": NEW_SECRET }));
+    let (status, again) = put_webhook!(
+        app,
+        token,
+        id,
+        serde_json::json!({ "secret": NEW_SECRET, "secret_grace_secs": 0, "enabled": true })
+    );
+    assert_eq!(status, 200, "{again}");
+    assert!(first["previous_secret_expires_at"].is_string(), "{first}");
+    assert_eq!(
+        again["previous_secret_expires_at"],
+        first["previous_secret_expires_at"]
+    );
+    let req = delivered(&db, &receiver, tenant_id, id, Uuid::new_v4()).await;
+    assert_eq!(
+        header(&req, "X-Axiam-Signature"),
+        expected_signature(&req, &[NEW_SECRET, OLD_SECRET])
+    );
+}
+
+/// CA-08: `secret_grace_secs` without a `secret`, or beyond seven days, is
+/// refused and changes nothing.
+#[actix_rt::test]
+async fn ca08_a_grace_without_a_secret_or_beyond_a_week_is_refused() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let app = test_app!(db, auth);
+    let receiver = recording_receiver().await;
+    let id = stored_webhook(&db, tenant_id, &receiver.uri()).await;
+
+    for body in [
+        serde_json::json!({ "secret_grace_secs": 60 }),
+        serde_json::json!({ "secret": NEW_SECRET, "secret_grace_secs": 604_801 }),
+        serde_json::json!({ "secret": NEW_SECRET, "secret_grace_secs": -1 }),
+    ] {
+        let (status, answer) = put_webhook!(app, token, id, body.clone());
+        assert_eq!(status, 400, "{body}: {answer}");
+    }
+    let req = delivered(&db, &receiver, tenant_id, id, Uuid::new_v4()).await;
+    assert_eq!(
+        header(&req, "X-Axiam-Signature"),
+        expected_signature(&req, &[OLD_SECRET])
+    );
+}
+
+/// CA-08: whatever two concurrent changes do, the secret the receiver has now
+/// signs the next delivery unless a later change replaced it. Two requests that
+/// set the same secret (a client's retry) are one change; two that set
+/// different ones happen one after the other.
+#[actix_rt::test]
+async fn ca08_concurrent_changes_never_lose_the_current_secret() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let app = test_app!(db, auth);
+    let receiver = recording_receiver().await;
+
+    for round in 0..20 {
+        let id = stored_webhook(&db, tenant_id, &receiver.uri()).await;
+        let change = |secret: &'static str| {
+            let app = &app;
+            let token = &token;
+            async move { put_webhook!(app, token, id, serde_json::json!({ "secret": secret })) }
+        };
+        let (a, b) = futures::future::join(change(NEW_SECRET), change(NEW_SECRET)).await;
+        assert_eq!((a.0, b.0), (200, 200), "round {round}: {} {}", a.1, b.1);
+        let req = delivered(&db, &receiver, tenant_id, id, Uuid::new_v4()).await;
+        assert_eq!(
+            header(&req, "X-Axiam-Signature"),
+            expected_signature(&req, &[NEW_SECRET, OLD_SECRET]),
+            "round {round}: the receiver still has the old secret"
+        );
+
+        let (a, b) = futures::future::join(change(NEWEST_SECRET), change(OLD_SECRET)).await;
+        assert_eq!((a.0, b.0), (200, 200), "round {round}: {} {}", a.1, b.1);
+        let req = delivered(&db, &receiver, tenant_id, id, Uuid::new_v4()).await;
+        let got = header(&req, "X-Axiam-Signature");
+        assert!(
+            got == expected_signature(&req, &[NEWEST_SECRET, OLD_SECRET])
+                || got == expected_signature(&req, &[OLD_SECRET, NEWEST_SECRET]),
+            "round {round}: one change after the other"
+        );
+    }
+}
+
+/// CA-08: a previous secret that cannot be decrypted is left out; the delivery
+/// goes on with the current one.
+#[actix_rt::test]
+async fn ca08_an_unreadable_previous_secret_does_not_stop_a_delivery() {
+    let (db, _org_id, tenant_id) = setup_db().await;
+    let receiver = recording_receiver().await;
+    let id = stored_webhook(&db, tenant_id, &receiver.uri()).await;
+    db.query(
+        "UPDATE type::record('webhook', $id) SET previous_secret = 'not a ciphertext', \
+         previous_secret_expires_at = time::now() + 1h",
+    )
+    .bind(("id", id.to_string()))
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+    let req = delivered(&db, &receiver, tenant_id, id, Uuid::new_v4()).await;
+    assert_eq!(
+        header(&req, "X-Axiam-Signature"),
+        expected_signature(&req, &[OLD_SECRET])
+    );
+}
+
+/// H-131: an event type that could not be signed without ambiguity is not sent
+/// and not retried.
+#[actix_rt::test]
+async fn h131_an_event_type_that_cannot_be_signed_is_dead_lettered() {
+    use axiam_core::outbound::{DeliveryOutcome, OutboundDeliverer, OutboundKind, OutboundMessage};
+
+    let (db, _org_id, tenant_id) = setup_db().await;
+    let receiver = recording_receiver().await;
+    for event_type in ["user\ncreated", "user created", &"e".repeat(256)] {
+        let id = SurrealWebhookRepository::new(db.clone())
+            .create(axiam_core::models::webhook::CreateWebhook {
+                tenant_id,
+                url: receiver.uri(),
+                events: vec![event_type.to_owned()],
+                secret: loopback_delivery(&db).encrypt_secret(OLD_SECRET).unwrap(),
+                retry_policy: None,
+            })
+            .await
+            .unwrap()
+            .id;
+        let outcome = loopback_delivery(&db)
+            .deliver_attempt(&OutboundMessage {
+                kind: OutboundKind::Webhook,
+                tenant_id,
+                target_id: id,
+                delivery_id: Uuid::new_v4(),
+                event_type: event_type.to_owned(),
+                payload: serde_json::json!({}),
+                attempt: 0,
+            })
+            .await
+            .unwrap();
+        assert!(
+            matches!(outcome, DeliveryOutcome::DeadLetter { .. }),
+            "{event_type:?}: {outcome:?}"
+        );
+    }
+    assert!(receiver.received_requests().await.unwrap().is_empty());
+}
+
+/// CA-08: the audit row of the update says that the secret was replaced, and
+/// for how long the old one signs; an update that replaced none says neither.
+#[actix_rt::test]
+async fn ca08_the_audit_row_says_that_the_secret_was_replaced() {
+    use axiam_core::repository::{AuditLogFilter, AuditLogRepository, Pagination};
+    use axiam_db::repository::SurrealAuditLogRepository;
+
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let authz: Arc<dyn AuthzChecker> = Arc::new(AllowAllAuthzChecker);
+    let app = test::init_service(
+        App::new()
+            .wrap(axiam_audit::AuditMiddleware::spawn_with_sink(
+                SurrealAuditLogRepository::new(db.clone()),
+                None,
+            ))
+            .app_data(web::Data::new(auth.clone()))
+            .app_data(web::Data::new({
+                let mut state = AppState::for_test(db.clone(), auth.clone());
+                state.events.webhook_delivery = loopback_delivery(&db);
+                state
+            }))
+            .app_data(web::Data::new(authz))
+            .configure(|cfg| register_api_v1_routes::<TestDb>(cfg, &RateLimitConfig::default())),
+    )
+    .await;
+    let id = stored_webhook(&db, tenant_id, "https://hooks.example.test/axiam").await;
+    for (json, status) in [
+        (
+            serde_json::json!({ "secret": NEW_SECRET, "secret_grace_secs": 3600 }),
+            200,
+        ),
+        (serde_json::json!({ "secret": NEW_SECRET }), 200),
+        (serde_json::json!({ "secret_grace_secs": 3600 }), 400),
+    ] {
+        let (got, body) = put_webhook!(app, token, id, json);
+        assert_eq!(got, status, "{body}");
+    }
+
+    let audit = SurrealAuditLogRepository::new(db.clone());
+    let mut rows = Vec::new();
+    for _ in 0..100 {
+        rows = audit
+            .list(
+                tenant_id,
+                AuditLogFilter {
+                    action: Some(format!("PUT /api/v1/webhooks/{id}")),
+                    ..Default::default()
+                },
+                Pagination {
+                    offset: 0,
+                    limit: 10,
+                    search: None,
+                },
+            )
+            .await
+            .unwrap()
+            .items;
+        if rows.len() == 3 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(rows.len(), 3);
+    let (rotated, others): (Vec<_>, Vec<_>) = rows
+        .iter()
+        .partition(|r| r.metadata.get("secret_rotated").is_some());
+    assert_eq!(rotated.len(), 1);
+    assert_eq!(rotated[0].metadata["secret_rotated"], true);
+    assert_eq!(rotated[0].metadata["grace_secs"], 3600);
+    assert_eq!(rotated[0].metadata["http_status"], 200);
+    for row in others {
+        assert!(row.metadata.get("grace_secs").is_none(), "{row:?}");
+    }
+    assert!(!format!("{rows:?}").contains(NEW_SECRET));
 }

@@ -691,6 +691,40 @@ all other answers name the current ones. Until that user sets a password again,
 the answer shows that the account exists. After such a change, ask users to set
 their password again.
 
+## Changing a webhook's secret
+
+`PUT /api/v1/webhooks/{id}` with a new `secret` signs with it from the next
+delivery on. The secret it replaces keeps signing **beside** it for a grace
+window, so that the receiver can be changed afterwards without losing a
+delivery:
+
+```bash
+curl -X PUT "https://id.example.com/api/v1/webhooks/$WEBHOOK_ID" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"secret": "'"$NEW_SECRET"'", "secret_grace_secs": 86400}'
+```
+
+- `secret_grace_secs` is 0 to 604800 (seven days); a day when left out. Without
+  `secret` it is a `400`.
+- `previous_secret_expires_at` in the answer, and in every read of the webhook,
+  says until when the replaced secret signs; `null` when none does.
+- One replaced secret is kept. A second change inside the window drops the
+  oldest one.
+- Repeating the request with the secret that is already set changes nothing, the
+  window included.
+- **Use `"secret_grace_secs": 0` when the old secret has leaked and the receiver
+  holding it is no longer trusted.** A receiver that already moved to the new
+  secret is not affected by the window: it ignores what the old one signed.
+- To end an open window early, set another new secret with
+  `"secret_grace_secs": 0`.
+
+The audit row of the request carries `secret_rotated: true` and `grace_secs`.
+Replaced secrets are stored encrypted, as the current one is, and deleted by the
+`webhook_previous_secret` sweep (`GET /health/jobs`) after the window.
+
+Header format and verification:
+[webhooks on the documentation site](https://ilpanich.github.io/axiam/#/docs/webhooks).
+
 ## Rows ingested over AMQP are marked
 
 Audit events reach the log two ways: the server writes its own rows, and

@@ -3447,6 +3447,8 @@ where
     .with_link_step_ups(federation_link_step_up_repo.clone())
     // LINK-AT-SIGN-IN: the offers nobody accepted or declined.
     .with_link_offers(federation_link_offer_repo.clone())
+    // CA-08: replaced webhook secrets that no longer sign.
+    .with_webhooks(webhook_repo.clone())
     // G-7 (T23.7.1): the CIBA pending-request expiry.
     .with_ciba(Arc::new(ciba_request_repo.clone()))
     // #638: the shared rate-limit table's stale buckets.

@@ -191,6 +191,9 @@ pub struct CleanupTask<C: Connection> {
     /// H-009: the login-hop records, whose ten-minute expiry the
     /// `oauth2_login_hop` sweep removes. `None` runs no sweep.
     login_hop_repo: Option<axiam_db::SurrealLoginHopRepository<C>>,
+    /// The webhooks (CA-08), whose replaced secrets the
+    /// `webhook_previous_secret` sweep deletes. `None` runs no sweep.
+    webhook_repo: Option<axiam_db::SurrealWebhookRepository<C>>,
     /// H-134: the proven sign-ins at a linked provider, whose expiry the
     /// `federation_link_step_up` sweep removes. `None` runs no sweep.
     link_step_up_repo: Option<axiam_db::SurrealFederationLinkStepUpRepository<C>>,
@@ -3563,6 +3566,7 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             ssf_buffer_repo: None,
             ssf_step_up_repo: None,
             login_hop_repo: None,
+            webhook_repo: None,
             link_step_up_repo: None,
             link_offer_repo: None,
             ssf_sink: None,
@@ -3677,6 +3681,14 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
     #[must_use]
     pub fn with_login_hops(mut self, repo: axiam_db::SurrealLoginHopRepository<C>) -> Self {
         self.login_hop_repo = Some(repo);
+        self
+    }
+
+    /// Run the sweep of replaced webhook secrets (CA-08). A builder step, as
+    /// [`Self::with_login_hops`] is one.
+    #[must_use]
+    pub fn with_webhooks(mut self, repo: axiam_db::SurrealWebhookRepository<C>) -> Self {
+        self.webhook_repo = Some(repo);
         self
     }
 
@@ -4089,6 +4101,18 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
         if self.stop_requested() {
             return;
         }
+        // CA-08: replaced webhook secrets past their grace window. A delivery
+        // checks the end of the window itself; this deletes the ciphertext.
+        Self::record(
+            &self.job_health,
+            "webhook_previous_secret",
+            self.sweep_webhook_previous_secrets().await,
+            tracing::Level::DEBUG,
+        );
+
+        if self.stop_requested() {
+            return;
+        }
         // H-134: proven sign-ins past their five minutes, spent or not. A size
         // bound: spending one checks the expiry itself.
         Self::record(
@@ -4444,6 +4468,16 @@ impl<C: Connection + Send + Sync + 'static> CleanupTask<C> {
             return Ok(0);
         };
         repo.cleanup_expired().await
+    }
+
+    /// Delete replaced webhook secrets whose grace window has ended (CA-08).
+    /// `Ok(0)` without the repository.
+    async fn sweep_webhook_previous_secrets(&self) -> Result<u64, AxiamError> {
+        use axiam_core::repository::WebhookRepository as _;
+        let Some(repo) = &self.webhook_repo else {
+            return Ok(0);
+        };
+        repo.clear_expired_previous_secrets(Utc::now()).await
     }
 
     /// Remove proven sign-ins at a linked provider past their expiry (H-134).

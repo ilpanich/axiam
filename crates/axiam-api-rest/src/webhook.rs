@@ -32,31 +32,36 @@
 //! SEC-031: The webhook secret is stored AES-256-GCM encrypted; it is decrypted
 //! in memory for HMAC computation and never serialised in API responses.
 //!
-//! D-10: signatures use the Stripe-style signed-timestamp scheme
-//! (`X-Axiam-Timestamp` + `X-Axiam-Signature: t=<unix>,v1=<hex>`) rather
-//! than a body-only HMAC, so a receiver can enforce a replay window and a
-//! forged signature can't be produced from the body alone (T-26-03-01). No
-//! SDK (Rust/TS/Go/Python/Java/C#/PHP) implements a webhook-signature
-//! verification helper today (confirmed via `grep -rn` across `sdks/` for
-//! `X-Axiam-Signature`/`WebhookSignature`/`verify_webhook` — only hits are
-//! the CRUD schema in `sdks/openapi.json`), so there is nothing downstream
-//! to update for this format change.
+//! D-10: signatures use the Stripe-style signed-timestamp scheme rather than a
+//! body-only HMAC, so a receiver can enforce a replay window and a forged
+//! signature can't be produced from the body alone (T-26-03-01). `v1` covers
+//! the timestamp and the body; `v2` (H-131) also the delivery id and the event
+//! type, which travel in headers of their own. While a replaced secret is in
+//! its grace window (CA-08) both secrets sign, the current one first. The
+//! formulas are in [`signature_header`]; every SDK verifies them, against the
+//! vectors of `sdks/webhook-signature-vectors.json`.
 
 use axiam_auth::crypto::{aes256gcm_decrypt, aes256gcm_encrypt};
 use axiam_core::id::new_id;
+use axiam_core::models::webhook::Webhook;
 use axiam_core::outbound::{
     DeliveryOutcome, OutboundDeliverer, OutboundError, OutboundFuture, OutboundKind,
     OutboundMessage, OutboundPublisher,
 };
 use axiam_core::repository::WebhookRepository;
 use axiam_federation::ssrf::{self, SsrfError};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use reqwest::StatusCode;
-use sha2::Sha256;
+use sha2::{Sha256, Sha512};
+use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 type HmacSha256 = Hmac<Sha256>;
+type HmacSha512 = Hmac<Sha512>;
+
+/// The longest event type a delivery may carry, in bytes.
+const MAX_EVENT_TYPE_BYTES: usize = 255;
 
 /// Error type for webhook delivery helper operations.
 #[derive(Debug, thiserror::Error)]
@@ -87,13 +92,21 @@ pub enum WebhookError {
     /// nothing is sent. Terminal, as [`Self::Disabled`].
     #[error("webhook is not subscribed to this event")]
     NotSubscribed,
+    /// H-131: the event type cannot be sent as a header and signed without
+    /// ambiguity (it is not 1 to 255 bytes of visible ASCII), so nothing is
+    /// sent. Terminal, as [`Self::Disabled`].
+    #[error("the event type is not 1 to 255 bytes of visible ASCII")]
+    InvalidEventType,
 }
 
 impl WebhookError {
     /// Whether retrying cannot change the answer: the webhook, as stored, does
     /// not accept this delivery.
     pub fn is_terminal(&self) -> bool {
-        matches!(self, Self::Disabled | Self::NotSubscribed)
+        matches!(
+            self,
+            Self::Disabled | Self::NotSubscribed | Self::InvalidEventType
+        )
     }
 }
 
@@ -112,7 +125,9 @@ impl From<WebhookError> for crate::error::AxiamApiError {
             WebhookError::WebhookLookupFailed(msg) => {
                 axiam_core::error::AxiamError::WebhookDelivery(msg).into()
             }
-            e @ (WebhookError::Disabled | WebhookError::NotSubscribed) => {
+            e @ (WebhookError::Disabled
+            | WebhookError::NotSubscribed
+            | WebhookError::InvalidEventType) => {
                 axiam_core::error::AxiamError::WebhookDelivery(e.to_string()).into()
             }
             other => axiam_core::error::AxiamError::Crypto(other.to_string()).into(),
@@ -207,6 +222,48 @@ impl<W: WebhookRepository + Clone + 'static> WebhookDeliveryService<W> {
             .map_err(|e| WebhookError::SecretEncrypt(e.to_string()))
     }
 
+    /// Whether `plaintext` is the secret that `stored` holds, compared in
+    /// constant time (CA-08). A value that cannot be decrypted is no known
+    /// secret, so it is not equal to any.
+    pub fn is_stored_secret(&self, stored: &str, plaintext: &str) -> bool {
+        self.decrypt_secret(stored)
+            .is_ok_and(|current| current.as_bytes().ct_eq(plaintext.as_bytes()).into())
+    }
+
+    /// SEC-031: decrypt a stored secret for the HMAC computation.
+    fn decrypt_secret(&self, stored: &str) -> Result<String, WebhookError> {
+        let key = self
+            .encryption_key
+            .ok_or(WebhookError::EncryptionKeyMissing)?;
+        let bytes = aes256gcm_decrypt(&key, stored)
+            .map_err(|e| WebhookError::SecretDecrypt(e.to_string()))?;
+        String::from_utf8(bytes)
+            .map_err(|e| WebhookError::SecretDecrypt(format!("secret not valid UTF-8: {e}")))
+    }
+
+    /// The secrets that sign a delivery at `now`: the current one and, while
+    /// its grace window is open, the one it replaced (CA-08). A previous secret
+    /// that cannot be decrypted is logged and left out; the delivery goes on.
+    fn signing_secrets(
+        &self,
+        webhook: &Webhook,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<String>, WebhookError> {
+        let mut secrets = vec![self.decrypt_secret(&webhook.secret)?];
+        if let Some((previous, _)) = webhook.active_previous_secret(now) {
+            match self.decrypt_secret(previous) {
+                Ok(secret) => secrets.push(secret),
+                Err(e) => tracing::error!(
+                    webhook_id = %webhook.id,
+                    tenant_id = %webhook.tenant_id,
+                    error = %e,
+                    "the webhook's previous secret cannot be read; signing with the current one"
+                ),
+            }
+        }
+        Ok(secrets)
+    }
+
     /// Publish-only replacement for the old `deliver()` (D-06): fetches the
     /// webhooks matching `event_type` for `tenant_id` and enqueues ONE
     /// webhook-kind `OutboundMessage` per webhook via the injected
@@ -254,7 +311,7 @@ impl<W: WebhookRepository + Clone + 'static> WebhookDeliveryService<W> {
     }
 
     /// Single-attempt webhook delivery (D-06/D-07). Decrypts the stored
-    /// secret, computes the Stripe-style signed-timestamp signature (D-10),
+    /// secret, computes the signature header (D-10, H-131),
     /// and performs exactly one `ssrf::guarded_fetch_no_redirect` POST. Contains NO
     /// retry loop and NO in-process delay — AMQP TTL+DLX (declared via
     /// `axiam_amqp::connection::AmqpManager::declare_webhook_topology`) now
@@ -280,9 +337,9 @@ impl<W: WebhookRepository + Clone + 'static> WebhookDeliveryService<W> {
         // D-01/SEC-059: refuse delivery (fail-closed) when no encryption key
         // is configured — never decrypt stored secrets with a
         // placeholder/all-zero key.
-        let encryption_key = self
-            .encryption_key
-            .ok_or(WebhookError::EncryptionKeyMissing)?;
+        if self.encryption_key.is_none() {
+            return Err(WebhookError::EncryptionKeyMissing);
+        }
 
         let webhook = self
             .repo
@@ -300,18 +357,23 @@ impl<W: WebhookRepository + Clone + 'static> WebhookDeliveryService<W> {
         if !webhook.events.iter().any(|e| e == event_type) {
             return Err(WebhookError::NotSubscribed);
         }
+        if !is_signable_event_type(event_type) {
+            return Err(WebhookError::InvalidEventType);
+        }
 
         let body = serde_json::to_string(payload).unwrap_or_default();
 
-        // SEC-031: Decrypt the stored secret before HMAC computation.
-        let plaintext_secret = match aes256gcm_decrypt(&encryption_key, &webhook.secret) {
-            Ok(bytes) => String::from_utf8(bytes)
-                .map_err(|e| WebhookError::SecretDecrypt(format!("secret not valid UTF-8: {e}")))?,
-            Err(e) => return Err(WebhookError::SecretDecrypt(e.to_string())),
-        };
-
-        let timestamp = Utc::now().timestamp();
-        let signature = compute_signature_v2(&plaintext_secret, timestamp, &body);
+        let now = Utc::now();
+        let secrets = self.signing_secrets(&webhook, now)?;
+        let timestamp = now.timestamp();
+        let delivery_id_header = delivery_id.to_string();
+        let signature = signature_header(
+            &secrets,
+            timestamp,
+            &delivery_id_header,
+            event_type,
+            body.as_bytes(),
+        );
 
         // SEC-019/SECHRD-02: `guarded_fetch_no_redirect` resolves the host fresh
         // on this attempt, rejects a private/loopback/link-local resolved address,
@@ -326,7 +388,6 @@ impl<W: WebhookRepository + Clone + 'static> WebhookDeliveryService<W> {
         let timestamp_header = timestamp.to_string();
         let signature_header = signature.clone();
         let event_type_header = event_type.to_string();
-        let delivery_id_header = delivery_id.to_string();
         let result =
             ssrf::guarded_fetch_no_redirect(&webhook.url, self.allow_private, move |c, u| {
                 c.post(u)
@@ -373,7 +434,8 @@ impl<W: WebhookRepository + Clone + 'static> WebhookDeliveryService<W> {
 /// * a `3xx`: `Retry` with a fixed reason; the `Location` is never followed
 ///   (P23W5-10, T-112), so the receiver's operator can fix the registered URL.
 /// * any other status: `Retry` with reason `non-2xx status: <code>`.
-/// * `WebhookError::Disabled` / `NotSubscribed` (SA-14): `DeadLetter`.
+/// * `WebhookError::Disabled` / `NotSubscribed` (SA-14) / `InvalidEventType`
+///   (H-131): `DeadLetter`.
 /// * any other `WebhookError` (SSRF-blocked, secret-decrypt failure, lookup
 ///   failure, ...): `Retry` with the error's text. Today's behaviour retries every failure up to
 ///   `AXIAM__WEBHOOK__MAX_ATTEMPTS`; this classification keeps that.
@@ -412,7 +474,8 @@ impl<W: WebhookRepository + Clone + 'static> OutboundDeliverer for WebhookDelive
                 Ok(status) => DeliveryOutcome::Retry {
                     reason: format!("non-2xx status: {}", status.as_u16()),
                 },
-                // SA-14: a disabled or unsubscribed webhook stays that way.
+                // SA-14: a disabled or unsubscribed webhook stays that way,
+                // and so does an event type that cannot be signed (H-131).
                 Err(e) if e.is_terminal() => DeliveryOutcome::DeadLetter {
                     reason: e.to_string(),
                 },
@@ -424,21 +487,54 @@ impl<W: WebhookRepository + Clone + 'static> OutboundDeliverer for WebhookDelive
     }
 }
 
-/// Compute the Stripe-style signed-timestamp signature (D-10): HMAC-SHA256
-/// over the ASCII string `<timestamp>.<body>` using the per-webhook secret,
-/// returned as `t=<unix_seconds>,v1=<hex>`. Binding the timestamp into the
-/// signed payload (not just the body) lets a receiver enforce a replay
-/// window, and prevents a body-only forgery that doesn't need to also guess
-/// a valid timestamp (T-26-03-01).
-fn compute_signature_v2(secret: &str, timestamp: i64, body: &str) -> String {
-    let signed_payload = format!("{timestamp}.{body}");
-    let mut mac =
-        <HmacSha256 as hmac::KeyInit>::new_from_slice(secret.as_bytes()).expect("HMAC key");
-    mac.update(signed_payload.as_bytes());
-    format!(
-        "t={timestamp},v1={}",
-        hex::encode(mac.finalize().into_bytes())
-    )
+/// Whether `event_type` is 1 to 255 bytes of visible ASCII (0x21 to 0x7E), so
+/// that it goes into a header as it is and holds no line feed, the separator of
+/// the `v2` input (H-131).
+fn is_signable_event_type(event_type: &str) -> bool {
+    (1..=MAX_EVENT_TYPE_BYTES).contains(&event_type.len())
+        && event_type.bytes().all(|b| (0x21..=0x7e).contains(&b))
+}
+
+/// The `X-Axiam-Signature` value:
+/// `t=<timestamp>,v1=<hex>[,v1=<hex>],v2=<hex>[,v2=<hex>]`, one value of each
+/// version per secret, in the order of `secrets`.
+///
+/// * `v1 = HMAC-SHA256(secret, "<timestamp>.<body>")` (D-10): binding the
+///   timestamp lets a receiver enforce a replay window.
+/// * `v2 = HMAC-SHA-512(secret, "axiam-webhook-v2\n<timestamp>\n<delivery_id>\n<event_type>\n<body>")`
+///   (H-131): the three values before the body cannot hold a line feed, so the
+///   signed text splits in one way only.
+///
+/// Both are lowercase hex. The delivery id and the event type are what
+/// `X-Axiam-Delivery` and `X-Axiam-Event` carry, byte for byte.
+fn signature_header(
+    secrets: &[String],
+    timestamp: i64,
+    delivery_id: &str,
+    event_type: &str,
+    body: &[u8],
+) -> String {
+    let v1_prefix = format!("{timestamp}.");
+    let v2_prefix = format!("axiam-webhook-v2\n{timestamp}\n{delivery_id}\n{event_type}\n");
+    let v1 = secrets.iter().map(|secret| {
+        let mut mac =
+            <HmacSha256 as hmac::KeyInit>::new_from_slice(secret.as_bytes()).expect("HMAC key");
+        mac.update(v1_prefix.as_bytes());
+        mac.update(body);
+        format!("v1={}", hex::encode(mac.finalize().into_bytes()))
+    });
+    let v2 = secrets.iter().map(|secret| {
+        let mut mac =
+            <HmacSha512 as hmac::KeyInit>::new_from_slice(secret.as_bytes()).expect("HMAC key");
+        mac.update(v2_prefix.as_bytes());
+        mac.update(body);
+        format!("v2={}", hex::encode(mac.finalize().into_bytes()))
+    });
+    std::iter::once(format!("t={timestamp}"))
+        .chain(v1)
+        .chain(v2)
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// Encrypt a webhook secret with AES-256-GCM for storage (SEC-031).
@@ -469,65 +565,89 @@ mod tests {
         assert_eq!(production.matches("guarded_fetch_with_cap(").count(), 0);
     }
 
-    #[test]
-    fn signature_v2_is_deterministic() {
-        let sig1 = compute_signature_v2("secret", 1_700_000_000, "hello");
-        let sig2 = compute_signature_v2("secret", 1_700_000_000, "hello");
-        assert_eq!(sig1, sig2);
-    }
-
-    #[test]
-    fn signature_v2_different_secrets_produce_different_signatures() {
-        let sig1 = compute_signature_v2("secret1", 1_700_000_000, "hello");
-        let sig2 = compute_signature_v2("secret2", 1_700_000_000, "hello");
-        assert_ne!(sig1, sig2);
-    }
-
-    #[test]
-    fn signature_v2_matches_stripe_style_format() {
-        let sig = compute_signature_v2("secret", 1_700_000_000, "hello");
-        let re = regex_lite_match_t_v1(&sig);
-        assert!(
-            re,
-            "signature must match ^t=\\d+,v1=[0-9a-f]{{64}}$, got: {sig}"
+    /// The case `name` of the vectors every SDK verifies
+    /// (`scripts/gen-webhook-vectors.py`, an independent computation).
+    fn vector(name: &str) -> serde_json::Value {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../sdks/webhook-signature-vectors.json"
         );
+        let file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).expect("the vectors"))
+                .expect("JSON");
+        file["cases"]
+            .as_array()
+            .expect("cases")
+            .iter()
+            .find(|case| case["name"] == name)
+            .unwrap_or_else(|| panic!("no vector {name}"))
+            .clone()
+    }
+
+    /// The header this server makes for a vector's inputs.
+    fn header_for(case: &serde_json::Value, secrets: &[&str]) -> String {
+        let text = |key: &str| case[key].as_str().expect("a string").to_owned();
+        let secrets: Vec<String> = secrets.iter().map(|s| (*s).to_owned()).collect();
+        signature_header(
+            &secrets,
+            case["now"].as_i64().expect("a timestamp"),
+            &text("delivery_header"),
+            &text("event_header"),
+            &hex::decode(text("body_hex")).expect("hex"),
+        )
     }
 
     #[test]
-    fn signature_v2_different_timestamps_produce_different_signatures() {
-        let sig1 = compute_signature_v2("secret", 1_700_000_000, "hello");
-        let sig2 = compute_signature_v2("secret", 1_700_000_001, "hello");
-        assert_ne!(
-            sig1, sig2,
-            "binding the timestamp into the signed payload must change the signature"
-        );
+    fn the_signature_header_is_the_published_vector() {
+        for name in ["mixed", "empty_body", "utf8_body"] {
+            let case = vector(name);
+            let secret = case["secret"].as_str().expect("a secret").to_owned();
+            assert_eq!(
+                header_for(&case, &[&secret]),
+                case["signature_header"].as_str().expect("a header"),
+                "{name}"
+            );
+        }
     }
 
+    /// CA-08: `v1,v1,v2,v2`, the current secret first in each pair.
     #[test]
-    fn regex_lite_match_t_v1_rejects_malformed_strings() {
-        assert!(
-            !regex_lite_match_t_v1("no-t-prefix,v1=abc"),
-            "missing `t=` prefix must be rejected"
-        );
-        assert!(
-            !regex_lite_match_t_v1("t=1700000000-no-v1-marker"),
-            "missing `,v1=` marker must be rejected"
-        );
+    fn two_secrets_sign_in_the_order_of_the_published_vector() {
+        let case = vector("rotation_receiver_new_secret");
+        let old = vector("rotation_receiver_old_secret");
+        let secrets = [
+            case["secret"].as_str().expect("new"),
+            old["secret"].as_str().expect("old"),
+        ];
+        let header = header_for(&case, &secrets);
+        assert_eq!(header, case["signature_header"].as_str().expect("a header"));
+        let keys: Vec<&str> = header
+            .split(',')
+            .map(|element| element.split_once('=').expect("key=value").0)
+            .collect();
+        assert_eq!(keys, ["t", "v1", "v1", "v2", "v2"]);
     }
 
-    /// Minimal hand-rolled matcher for `^t=\d+,v1=[0-9a-f]{64}$` — avoids
-    /// pulling in a `regex` dependency for a single test assertion.
-    fn regex_lite_match_t_v1(s: &str) -> bool {
-        let Some(rest) = s.strip_prefix("t=") else {
-            return false;
-        };
-        let Some((digits, rest)) = rest.split_once(",v1=") else {
-            return false;
-        };
-        !digits.is_empty()
-            && digits.chars().all(|c| c.is_ascii_digit())
-            && rest.len() == 64
-            && rest.chars().all(|c| c.is_ascii_hexdigit())
+    /// H-131: only visible ASCII, so neither a line feed nor anything a header
+    /// would alter can be in the signed event type.
+    #[test]
+    fn only_a_visible_ascii_event_type_is_signed() {
+        for good in ["user.created", "!", "~", &"e".repeat(255)] {
+            assert!(is_signable_event_type(good), "{good:?}");
+        }
+        for bad in [
+            "",
+            "user created",
+            "a\nb",
+            "a\r",
+            "a\t",
+            "a\0",
+            "a\u{7f}",
+            "caf\u{e9}",
+            &"e".repeat(256),
+        ] {
+            assert!(!is_signable_event_type(bad), "{bad:?}");
+        }
     }
 
     // ---- SSRF protection tests (SEC-019/SECHRD-02) ----

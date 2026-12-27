@@ -1521,6 +1521,20 @@ password reset included. See
 - **O-7c** and **SB-14** above: SCIM `active: true` on an account with an open
   lock report is `409`, and SCIM `DELETE` now ends the account's credentials.
 
+### Webhooks
+
+- **H-131, CA-08 — act** if a receiver parses `X-Axiam-Signature` by hand.
+  Webhook deliveries carry a second signature. The AXIAM SDK verifiers of 1.7.1
+  accept it. A hand-written receiver that compares the whole header, or takes
+  everything after `v1=` to the end, must split at commas first. After a secret
+  change the header holds two `v1` values for 24 hours; set `secret_grace_secs`
+  to 0 for the old behaviour. Upgrade the server, then the SDK, pass the
+  delivery and event headers, then switch `require_v2` on. During a rolling
+  upgrade a replica of the older version signs with `v1` and the current secret
+  alone: change no webhook secret until every replica is upgraded. Schema
+  migration v140 (additive). See
+  [Changing a webhook's secret](../admin/README.md#changing-a-webhooks-secret).
+
 ### Release verification
 
 - **SB-24 (N8).** Verify release images with the exact signer identity

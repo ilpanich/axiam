@@ -559,7 +559,8 @@ AXIAM supports webhook delivery for real-time event notifications to external sy
 
 ### 8.2 Delivery Mechanism
 
-- Webhooks are delivered via HTTPS POST with HMAC-SHA256 signature in headers
+- Webhooks are delivered via HTTPS POST with an HMAC signature in the headers: `v1` (HMAC-SHA256 over timestamp and body) and `v2` (HMAC-SHA-512, also over the delivery id and the event type)
+- A replaced secret keeps signing beside the new one for a grace window (`secret_grace_secs`, a day by default, at most seven)
 - Failed deliveries are retried with exponential backoff (configurable per webhook)
 - Delivery status is logged in the audit trail
 - Webhook payloads include event type, timestamp, tenant context, and event-specific data
@@ -1064,7 +1065,7 @@ All tenant-scoped endpoints are prefixed with `/api/v1/tenants/:tenant_id/` or u
 | CA private keys | AES-256-GCM encrypted at rest | Only stored for signing CAs; user-generated CAs not stored |
 | X.509 certificates | RSA-4096 or Ed25519 | Configurable key type per tenant |
 | GnuPG keys | OpenPGP (Ed25519/RSA-4096) | Public keys stored; private keys returned once on generation |
-| Webhook signatures | HMAC-SHA256 | Shared secret per webhook endpoint |
+| Webhook signatures | HMAC-SHA256 (`v1`) and HMAC-SHA-512 (`v2`) | Shared secret per webhook endpoint |
 
 ### 10.2 Security Controls
 

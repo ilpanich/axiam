@@ -47,6 +47,8 @@ beforeEach(() => {
   document.cookie = "axiam_csrf=; expires=Thu, 01 Jan 1970 00:00:00 GMT";
   useAuthStore.setState({ isAuthenticated: false, user: null });
   vi.restoreAllMocks();
+  // The renewal asks first whether the session is already current: here, no.
+  vi.spyOn(api, "get").mockRejectedValue({ response: { status: 401 } });
 });
 
 const TENANT_ID = "01a02475-00a5-7f01-ad53-4051a56222ae";
@@ -198,9 +200,11 @@ describe("response interceptor — silent refresh path", () => {
     const result = (await resHandler.rejected(err)) as AxiosResponse;
     // tenant_id is mandatory server-side; org_id is deliberately NOT sent,
     // because `refresh` derives the org from the tenant and ignores the claim.
-    expect(postSpy).toHaveBeenCalledWith("/api/v1/auth/refresh", {
-      tenant_id: TENANT_ID,
-    });
+    expect(postSpy).toHaveBeenCalledWith(
+      "/api/v1/auth/refresh",
+      { tenant_id: TENANT_ID },
+      expect.anything(),
+    );
     expect(result.data).toBe("replayed");
   });
 
@@ -235,9 +239,11 @@ describe("response interceptor — silent refresh path", () => {
     const err = { config: originalRequest, response: { status: 401 } };
     const result = (await resHandler.rejected(err)) as AxiosResponse;
 
-    expect(postSpy).toHaveBeenCalledWith("/api/v1/auth/refresh", {
-      tenant_id: ORG_TENANT_ID,
-    });
+    expect(postSpy).toHaveBeenCalledWith(
+      "/api/v1/auth/refresh",
+      { tenant_id: ORG_TENANT_ID },
+      expect.anything(),
+    );
     expect(result.data).toBe("replayed");
   });
 
@@ -430,9 +436,11 @@ describe("completing a link offer", () => {
     const refresh = vi.spyOn(api, "post").mockResolvedValue({ data: {} });
     const { adapter, error } = failure({ offer: "o" });
     await expect(resHandler.rejected(error)).resolves.toMatchObject({ data: "repeated" });
-    expect(refresh).toHaveBeenCalledExactlyOnceWith("/api/v1/auth/refresh", {
-      tenant_id: TENANT_ID,
-    });
+    expect(refresh).toHaveBeenCalledExactlyOnceWith(
+      "/api/v1/auth/refresh",
+      { tenant_id: TENANT_ID },
+      expect.anything(),
+    );
     expect(adapter).toHaveBeenCalledTimes(1);
   });
 

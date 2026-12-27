@@ -8,6 +8,7 @@ import { useAuthStore } from "@/stores/auth";
 
 import { ACTIVE_TENANT_HEADER, getActiveTenant } from "@/lib/activeTenant";
 import { queryClient } from "@/lib/queryClient";
+import { renewSession } from "@/lib/sessionRenewal";
 
 const api: AxiosInstance = axios.create({
   baseURL: "/",
@@ -95,6 +96,7 @@ const SKIP_REFRESH = [
   "/api/v1/auth/webauthn/authenticate/finish",
 ];
 
+
 /**
  * Completing a link offer answers 401 for three reasons, and only an aged-out
  * session may be refreshed and repeated: not an offer that is gone, and not a
@@ -145,15 +147,10 @@ api.interceptors.response.use(
       isRefreshing = true;
 
       try {
-        // Cookie-based refresh via the api instance so X-CSRF-Token is attached (CQ-F28).
-        //
         // The refresh TOKEN comes from the httpOnly `axiam_refresh` cookie, but
-        // `RefreshRequest` still needs `tenant_id` in the body: the server uses
-        // it to resolve the owning organization, and posting `{}` here failed
-        // every refresh with `missing field \`tenant_id\``, turning any routine
-        // 401 into a forced logout. `org_id` is deliberately NOT sent — the
-        // handler derives it from the tenant record and ignores whatever the
-        // client claims (NEW-1).
+        // `RefreshRequest` still needs `tenant_id` in the body: posting `{}`
+        // here failed every refresh with `missing field \`tenant_id\``.
+        //
         // The tenant the caller LIVES IN, not the one it is acting on.
         //
         // The server consumes the refresh token with
@@ -177,25 +174,18 @@ api.interceptors.response.use(
           // No tenant means no session to rotate; refreshing would only 400.
           throw error;
         }
-        await api.post("/api/v1/auth/refresh", { tenant_id: tenantId });
+        // One renewal at a time per browser — see `lib/sessionRenewal`.
+        await renewSession(api, tenantId);
         // New cookies set by server response — no store update needed
         processQueue(null);
         return api(originalRequest);
       } catch (refreshError) {
         // A failed refresh is not by itself proof that the session is gone.
         //
-        // Refresh tokens are single-use with rotation, and `isRefreshing` is
-        // module state — it serializes refreshes within ONE tab and knows
-        // nothing about the others. Two tabs open on the admin UI both hit a
-        // 401 as the access token ages out, both POST `/auth/refresh`, and the
-        // slower one presents a token the faster one already consumed. The
-        // server correctly answers "already used"; the session is perfectly
-        // alive, and the cookies in this very browser have already been rotated
-        // by the other tab.
-        //
-        // Logging out here is what turned that race into the reported symptom:
-        // working normally, then thrown back to the login page for no visible
-        // reason — and in both tabs at once, because each reached this branch.
+        // `isRefreshing` serializes renewals within one tab and `renewSession`
+        // across tabs, but a browser without Web Locks, or a lock that was not
+        // granted in time, still lets two tabs spend the same token. Logging
+        // out on that alone threw people back to the login page mid-work.
         //
         // So ask before concluding. Cookies are shared across tabs, so if
         // anyone rotated them the replayed request now carries a fresh access

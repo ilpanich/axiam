@@ -15,7 +15,7 @@ infra/rpi5-k3s/
 │   ├── 02-vault-ceremony.sh  5-of-3 Shamir init. Never writes a share to disk.
 │   ├── 03-axiam-bootstrap.sh  the two one-shot API calls
 │   ├── providers.example.yml  the five identity providers, placeholders only
-│   ├── 04-backup.sh       Vault snapshot + datastore export + tofu state, one 0600 archive
+│   ├── 04-backup.sh       Vault snapshot + datastore export + tofu state, one 0600 archive (restore: guide §7.6)
 │   └── 05-verify.sh       eleven layered checks
 └── tofu/
     ├── 10-platform/       ingress-nginx, cert-manager, the four issuers

@@ -15,6 +15,11 @@
 # this machine, which is the point of the ceremony. A backup of the sealed data
 # plus the shares in the same place is not a backup, it is a copy of the keys.
 #
+# A BACKUP THAT MISSES A PART FAILS. If the datastore export fails or is cut off,
+# or a Vault snapshot was asked for (VAULT_TOKEN is set) and was not taken, the
+# parts that did succeed are still written, to an archive whose name ends in
+# `.INCOMPLETE.tar.gz`, and the script exits non-zero.
+#
 # THE ARCHIVE IS A SECRET. It is written mode 0600 into a directory this script
 # creates mode 0700. Copy it OFF THE PI — a backup on the disk you are backing
 # up survives exactly the failures you were not worried about.
@@ -38,7 +43,7 @@ while (( $# )); do
     case "$1" in
         --out) OUT_DIR="${2:?--out needs a directory}"; shift 2 ;;
         --rsync) RSYNC_TARGET="${2:?--rsync needs a target}"; shift 2 ;;
-        -h | --help) sed -n '2,28p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        -h | --help) sed -n '2,30p' "${BASH_SOURCE[0]}"; exit 0 ;;
         *) die "Unknown argument: $1" ;;
     esac
 done
@@ -47,6 +52,8 @@ need kubectl
 STAMP="$(date +%F-%H%M)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
+umask 077
+FAILED=()  # parts this run should have produced and did not
 mkdir -p "$OUT_DIR"; chmod 700 "$OUT_DIR"
 
 # ---------------------------------------------------------------------------
@@ -58,20 +65,26 @@ mkdir -p "$OUT_DIR"; chmod 700 "$OUT_DIR"
 # revoked it yet (you should have).
 if [[ -n "${VAULT_TOKEN:-}" ]]; then
     say "Taking a Vault Raft snapshot"
-    if kubectl -n "$NS" exec vault-0 -- \
-        env VAULT_ADDR=https://127.0.0.1:8200 VAULT_CACERT=/vault/tls/ca.crt \
-            VAULT_TOKEN="$VAULT_TOKEN" \
-        vault operator raft snapshot save /tmp/vault.snap >/dev/null 2>&1
+    # The token goes in on stdin: as an argument of `kubectl exec` it would be in
+    # the process list, here and on the node, for as long as the command runs.
+    # shellcheck disable=SC2016  # $VAULT_TOKEN expands in the pod, not here
+    if printf '%s\n' "$VAULT_TOKEN" | kubectl -n "$NS" exec -i vault-0 -- sh -c '
+            read -r VAULT_TOKEN
+            export VAULT_TOKEN VAULT_ADDR=https://127.0.0.1:8200 VAULT_CACERT=/vault/tls/ca.crt
+            exec vault operator raft snapshot save /tmp/vault.snap' >/dev/null \
+        && kubectl -n "$NS" cp "${NS}/vault-0:/tmp/vault.snap" "$WORK/vault.snap" >/dev/null \
+        && gzip -t "$WORK/vault.snap"  # a Raft snapshot is a gzipped tar
     then
-        kubectl -n "$NS" cp "${NS}/vault-0:/tmp/vault.snap" "$WORK/vault.snap" >/dev/null 2>&1
-        kubectl -n "$NS" exec vault-0 -- rm -f /tmp/vault.snap >/dev/null 2>&1 || true
-        ok "Vault snapshot: $(stat -c%s "$WORK/vault.snap" 2>/dev/null || echo 0) bytes"
+        ok "Vault snapshot: $(stat -c%s "$WORK/vault.snap") bytes"
     else
+        rm -f "$WORK/vault.snap"
+        FAILED+=("Vault snapshot")
         warn "Snapshot failed. The commonest cause is scope: the 'axiam' policy
   grants read on one KV path and nothing on sys/. Issue a short-lived token with
   a policy that permits 'read' on 'sys/storage/raft/snapshot', use it here, and
-  revoke it. Continuing WITHOUT a Vault snapshot."
+  revoke it."
     fi
+    kubectl -n "$NS" exec vault-0 -- rm -f /tmp/vault.snap >/dev/null 2>&1 || true
 else
     warn "VAULT_TOKEN is not set, so no Vault snapshot was taken. This backup
   therefore does NOT protect the OPAQUE setup key, and restoring from it means a
@@ -85,22 +98,48 @@ fi
 # 2. SurrealDB
 # ---------------------------------------------------------------------------
 # `surreal export` through the running server, rather than copying the surrealkv
-# directory out from under a live process. The pod's own credentials are used —
-# they are already in its environment, so nothing new is exposed.
+# directory out from under a live process.
+#
+# The image holds the `surreal` binary and nothing else: no shell, no `tar` (so no
+# `kubectl cp`), no `rm`. The dump therefore goes to stdout (`-`), and no file is
+# written in the pod. The credentials are not passed at all: `surreal` reads
+# SURREAL_USER and SURREAL_PASS, which the pod already has in its environment
+# (k8s/surrealdb/statefulset.yml), so they are in no argument list.
+db_exec() {
+    kubectl -n "$NS" exec -i surrealdb-0 -- /surreal "$@" \
+        --endpoint http://127.0.0.1:8000 --namespace axiam --database axiam
+}
+
+# The format has no end marker, and `surreal import` accepts a dump that stops
+# short without a word. So: every table the database lists must be in it, and it
+# must not end inside a statement. A database that does not exist exports
+# "successfully" as a preamble, which the `_migration` check rejects.
+check_export() {
+    local dump="$1" tables table last
+    [[ -s "$dump" ]] || { warn "The export is empty."; return 1; }
+    grep -q '^DEFINE TABLE _migration ' "$dump" \
+        || { warn "The export holds no AXIAM schema."; return 1; }
+    tables="$(echo 'INFO FOR DB;' | db_exec sql --hide-welcome --log warn \
+        | grep -oE 'DEFINE TABLE [^ ]+')" \
+        || { warn "Could not list the tables to check the export against."; return 1; }
+    while read -r table; do
+        grep -qF -- "$table " "$dump" \
+            || { warn "The export is cut off: '${table#DEFINE TABLE }' is missing."; return 1; }
+    done <<<"$tables"
+    last="$(grep -v '^[[:space:]]*$' "$dump" | tail -n 1)"
+    [[ "$last" == *';' || "$last" == '-- ------------------------------' ]] \
+        || { warn "The export is cut off in the middle of a statement."; return 1; }
+}
+
 say "Exporting SurrealDB"
-if kubectl -n "$NS" exec surrealdb-0 -- sh -c '
-      /surreal export --endpoint http://127.0.0.1:8000 \
-        --username "$SURREALDB_USER" --password "$SURREALDB_PASS" \
-        --namespace axiam --database axiam /tmp/axiam.surql' >/dev/null 2>&1
+if db_exec export --log warn - </dev/null >"$WORK/axiam.surql" \
+    && check_export "$WORK/axiam.surql"
 then
-    kubectl -n "$NS" cp "${NS}/surrealdb-0:/tmp/axiam.surql" "$WORK/axiam.surql" >/dev/null 2>&1
-    kubectl -n "$NS" exec surrealdb-0 -- rm -f /tmp/axiam.surql >/dev/null 2>&1 || true
-    ok "SurrealDB export: $(stat -c%s "$WORK/axiam.surql" 2>/dev/null || echo 0) bytes"
+    ok "SurrealDB export: $(stat -c%s "$WORK/axiam.surql") bytes"
 else
-    warn "surreal export failed. Check \`kubectl -n $NS exec surrealdb-0 -- /surreal
-  export --help\` against the image you are running: the flag names have changed
-  between majors, and this is the kind of thing to discover during a backup and
-  not during a restore. Continuing WITHOUT a datastore export."
+    rm -f "$WORK/axiam.surql"
+    FAILED+=("SurrealDB export")
+    warn "No usable SurrealDB export. The messages above say why."
 fi
 
 # ---------------------------------------------------------------------------
@@ -136,6 +175,10 @@ kubectl -n "$NS" get pvc -o wide > "$WORK/pvcs.txt" 2>/dev/null || true
 # 5. One archive, 0600
 # ---------------------------------------------------------------------------
 ARCHIVE="${OUT_DIR}/axiam-${STAMP}.tar.gz"
+if (( ${#FAILED[@]} )); then
+    ARCHIVE="${ARCHIVE%.tar.gz}.INCOMPLETE.tar.gz"
+    printf 'MISSING: %s\n' "${FAILED[@]}" >>"$WORK/MANIFEST.txt"
+fi
 tar -czf "$ARCHIVE" -C "$WORK" .
 chmod 600 "$ARCHIVE"
 ok "Wrote $ARCHIVE ($(du -h "$ARCHIVE" | cut -f1))"
@@ -149,4 +192,8 @@ else
     warn "STILL ON THE PI. A backup on the disk you are backing up protects you
   from the failures you were not worried about. Re-run with
   --rsync user@host:backups/, or copy it by hand, now rather than later."
+fi
+
+if (( ${#FAILED[@]} )); then
+    die "INCOMPLETE BACKUP, missing: $(IFS=,; echo "${FAILED[*]}"). What succeeded is in $ARCHIVE"
 fi

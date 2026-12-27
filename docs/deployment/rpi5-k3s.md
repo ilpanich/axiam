@@ -574,9 +574,57 @@ The snapshot needs a token with `read` on `sys/storage/raft/snapshot`, which the
 `axiam` policy deliberately does not grant — issue a short-lived one and revoke
 it.
 
+**Read the last line and the exit status.** If the database export fails or is
+cut off, or a snapshot was asked for and not taken, the script exits non-zero,
+names what is missing, and writes what it did get to an archive ending in
+`.INCOMPLETE.tar.gz` (which `--rsync` still copies). Without `VAULT_TOKEN` there
+is a warning and no snapshot, and the exit status says nothing about it.
+
+The export leaves the pod on stdout, because the SurrealDB image holds no shell,
+no `tar` and no `rm`. `surreal` reads the datastore credentials from the pod's own
+environment, so they appear in no process list and in none of the script's output.
+They stay where they already were: in that environment and in the
+`surrealdb-credentials` Secret. The Vault token is passed on stdin.
+
 It does **not** back up your unseal shares. They are not on this machine, which is
 the point of the ceremony. **Copy the archive off the Pi**: a backup on the disk
 you are backing up protects you from the failures you were not worried about.
+
+### 7.6 Restore
+
+There is no restore script. Unpack the archive into a private directory
+(`umask 077; mkdir restore; tar -xzf axiam-<date>.tar.gz -C restore; cd restore`),
+and bring the stack up (§5) with the OpenTofu state from `tofu-state/`.
+
+**SurrealDB.** `axiam.surql` imports only into an empty database: onto existing
+data it fails part-way, and a server that has started once has already created the
+schema. **The first command below deletes the database.** Check the file is there
+first; `surreal import` does not notice a dump that was cut off.
+
+```bash
+kubectl -n axiam scale deployment axiam-server --replicas=0
+db() { kubectl -n axiam exec -i surrealdb-0 -- /surreal "$@" \
+    --endpoint http://127.0.0.1:8000 --namespace axiam; }
+test -s axiam.surql && echo 'REMOVE DATABASE IF EXISTS axiam;' | db sql --hide-welcome
+db import --database axiam /dev/stdin < axiam.surql     # must end "no errors"
+kubectl -n axiam scale deployment axiam-server --replicas=1
+```
+
+**Vault.** Needed only if Vault's own volume was lost. On the new Vault,
+initialised and unsealed (§7.2), with its root token:
+
+```bash
+kubectl -n axiam exec -i vault-0 -- sh -c 'cat > /tmp/vault.snap' < vault.snap
+read -rs VAULT_TOKEN
+printf '%s\n' "$VAULT_TOKEN" | kubectl -n axiam exec -i vault-0 -- sh -c '
+    read -r VAULT_TOKEN; export VAULT_TOKEN VAULT_CACERT=/vault/tls/ca.crt
+    vault operator raft snapshot restore -force /tmp/vault.snap'
+kubectl -n axiam exec vault-0 -- rm -f /tmp/vault.snap
+unset VAULT_TOKEN
+```
+
+`-force` is what lets a snapshot into a different cluster. From then on the
+**old** unseal shares and tokens apply, not those of the Vault you restored into.
 
 ---
 
@@ -753,17 +801,21 @@ security control. Add `UserService` only if something remote needs it
 
 **Vault:** a Raft snapshot restores cleanly into the new Vault. Take one on the
 Compose stack (`vault operator raft snapshot save`), copy it over, and restore it
-into the freshly initialised k3s Vault with `vault operator raft snapshot restore`.
-The seal must match: a snapshot taken under Shamir restores into a Shamir Vault.
+into the freshly initialised k3s Vault as in §7.6 (`restore -force`). The seal
+must match: a snapshot taken under Shamir restores into a Shamir Vault.
 Restoring the snapshot is what preserves `opaque_setup_key`, and therefore what
 saves every user from a password reset.
 
-**SurrealDB:** `surreal export` on the Compose stack and `surreal import` into the
-new one. **Check the flags against the image you are running before you rely on
-this** — they have changed between majors, and `04-backup.sh` says the same thing
-where it uses them. If the export does not work on your version, the honest path
-is a fresh bootstrap and users re-enrol; do not plan a migration around a tool you
-have not run.
+**SurrealDB:** export on the Compose stack, then import as in §7.6. The image has
+no shell, so write the dump to stdout; the container already holds the credentials.
+
+```bash
+(umask 077; docker exec axiam-surrealdb /surreal export \
+    --endpoint http://127.0.0.1:8000 --namespace axiam --database axiam - > axiam.surql)
+```
+
+Both stacks run SurrealDB 4.0. If yours runs another version, **check the flags
+against that image before you rely on this** — they have changed between majors.
 
 **Everything else** — DuckDNS, the router, the five IdP registrations, the
 redirect URIs — carries over untouched, because none of it is about the container

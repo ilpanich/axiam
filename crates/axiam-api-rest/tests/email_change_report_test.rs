@@ -1005,6 +1005,84 @@ async fn unlocking_a_disabled_account_sends_no_reset_mail() {
     assert!(reset_tokens(&recorder.sent).is_empty());
 }
 
+/// F2: the report records the status the account had, and the unlock returns to
+/// it: an account an administrator had deactivated or locked is not opened by
+/// it. A report without the status, filed by an earlier release, is resolved as
+/// before.
+#[actix_rt::test]
+async fn an_unlock_returns_to_the_status_before_the_report() {
+    use UserStatus::{Active, Inactive, Locked, PendingVerification};
+    for (before, recorded, erasing, after) in [
+        (Active, true, false, Active),
+        (Inactive, true, false, Inactive),
+        (Locked, true, false, Locked),
+        // Its address was verified by the reviewer.
+        (PendingVerification, true, false, Active),
+        (Inactive, false, false, Active),
+        // A pending erasure request keeps the account `Inactive`; its status
+        // is the one the request will restore.
+        (Active, true, true, Active),
+        (Inactive, true, true, Inactive),
+    ] {
+        let f = setup(true).await;
+        let auth = test_auth_config();
+        let recorder = RecordingPublisher::default();
+        let app = test_app!(f.db, auth, recorder);
+        change_own_email(&app, &f).await;
+        let (tenant, change, token) = notice_link(&recorder.sent);
+        let users = SurrealUserRepository::new(f.db.clone());
+        let status = UpdateUser {
+            status: Some(before.clone()),
+            ..Default::default()
+        };
+        users.update(f.tenant_id, f.user_id, status).await.unwrap();
+        if erasing {
+            axiam_db::SurrealAccountDeletionRepository::new(f.db.clone())
+                .create_with_pending_flag(
+                    f.tenant_id,
+                    f.user_id,
+                    chrono::Utc::now() + chrono::Duration::days(30),
+                    "hash".into(),
+                )
+                .await
+                .unwrap();
+        }
+        test::call_service(&app, report_request(&tenant, &change, &token)).await;
+        let locked = users.get_by_id(f.tenant_id, f.user_id).await.unwrap();
+        assert_eq!(locked.status, Locked);
+
+        let admin = admin_session(&app, &f).await;
+        if !recorded {
+            f.db.query("UPDATE account_lock_report SET previous_status = NONE")
+                .await
+                .unwrap()
+                .check()
+                .unwrap();
+        }
+        let report = the_report(&app, &admin).await;
+        let shown = recorded.then(|| format!("{before:?}"));
+        assert_eq!(report["previous_status"].as_str(), shown.as_deref());
+
+        recorder.sent.lock().unwrap().clear();
+        let resp = unlock_with(
+            &app,
+            &admin,
+            report["id"].as_str().unwrap(),
+            json!({ "outcome": "restore_previous" }),
+        )
+        .await;
+        assert_eq!(resp.status().as_u16(), 200);
+        let body: Value = test::read_body_json(resp).await;
+        let name = format!("{before:?}, recorded: {recorded}, erasing: {erasing}");
+        assert_eq!(body["account_status"], format!("{after:?}"), "{name}");
+        assert_eq!(body["password_reset_sent"], after == Active, "{name}");
+        let stored = users.get_by_id(f.tenant_id, f.user_id).await.unwrap();
+        assert_eq!(stored.status, after, "{name}");
+        let resp = login(&app, &f, VICTIM_PASSWORD).await;
+        assert_ne!(resp.status().as_u16(), 200, "{name}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // O-7b: review follow-ups (H1, H2a, H2b, D-a, D-b, D-c, L2, L3, L5)
 // ---------------------------------------------------------------------------

@@ -94,7 +94,8 @@ permission **`users:review_lock_reports`**, which the seeded `admin` and
 the review. Reports are per tenant; nobody sees another tenant's reports.
 
 A report shows the previous address, the reported (new) address, whether the
-previous address was restored and the account's address after the lock, whether
+previous address was restored and the account's address after the lock, the
+status the account had before the lock (`previous_status`), whether
 the lock completed, when the change happened and when it was reported.
 
 Whether the request is genuine is your call: AXIAM records what happened, not who
@@ -130,9 +131,15 @@ to any address other than these two. The unlock:
   report says `lock_incomplete`, and ends any session the account still has;
 - puts the account on the chosen address, marked verified;
 - replaces the account's password with an unusable one;
-- sets the account `Active` and clears its failed-login counters (a directory
+- returns the account to the status it had before the report, and clears its
+  failed-login counters. An account that was `Active`, or waited for the
+  verification of its address, is `Active` again (a directory
   account whose entry is disabled or gone becomes `Inactive`: reactivate it once
-  its directory has it again);
+  its directory has it again). One that an administrator had deactivated stays
+  `Inactive`, and one that was already locked stays `Locked`: no reset mail is
+  sent, and you activate or unlock it on the user's page if you want it back. A
+  report from a release that did not record the status makes the account
+  `Active`;
 - marks the report **resolved**, recording you, your note and the outcome:
   this is the **last** step, so an unlock that fails part-way leaves the report
   open and you can simply retry;

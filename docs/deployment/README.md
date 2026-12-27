@@ -1408,6 +1408,13 @@ password reset included. See
   act. A device-grant user token and a token minted by a token exchange before
   this release name no live session and are refused. The RPT carries the
   session as `sid` and ends with it.
+- **S5-F2.** Unlocking an account after a lock report now returns it to the status
+  it had before the report. An account that was already deactivated or locked by
+  an administrator used to become active; it now stays as it was, and gets no
+  reset mail until you activate or unlock it. The report shows the earlier
+  status (`previous_status`); reports from before the upgrade have none and are
+  resolved as before. Schema migration v144 (additive).
+
 - **Wave-5 F1 — act** if a resource server forwards RPTs. An RPT (any token
   carrying UMA `permissions`) is refused with `401` on `/api/v1` and the
   console-sign-in routes; present it only to the UMA-protected resource.

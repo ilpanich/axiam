@@ -42,7 +42,8 @@
 //! (D-b): back to the report's old address (`restore_previous`, refused 409
 //! while another account holds it) or to its new one (`reject_report`). The
 //! unlock completes the wipe, puts the account on the chosen address, marked
-//! verified, replaces the password, makes the account `Active`, resolves the
+//! verified, replaces the password, returns the account to the status it had
+//! before the report ([`status_after_unlock`]), resolves the
 //! report LAST (L3: an unlock that fails part-way leaves it open for a retry)
 //! and mails the reset to that address and no other. Whether the request is
 //! legitimate is the reviewer's call, checked out of band; AXIAM gives them
@@ -165,8 +166,9 @@ pub struct UnlockRequest {
 pub struct UnlockResponse {
     /// The resolved report.
     pub report: AccountLockReport,
-    /// The account's status after the unlock (`Active` unless it was in a
-    /// state other than `Locked`, which the unlock leaves alone).
+    /// The account's status after the unlock: `Active`, unless the account was
+    /// `Inactive` or `Locked` before the report, or has been given a status
+    /// other than `Locked` since, which the unlock leaves alone.
     pub account_status: UserStatus,
     /// Whether a password-reset mail was enqueued to the address `outcome`
     /// chose. `false` for an account whose password is not AXIAM's (directory
@@ -714,6 +716,18 @@ pub async fn get<C: Connection + Clone>(
     Ok(HttpResponse::Ok().json(report))
 }
 
+/// The status an unlock writes, or `None` to leave the account `Locked` (F2):
+/// an account that was deactivated or locked before the report is not opened by
+/// resolving it. `PendingVerification` does not come back, because the reviewer
+/// confirmed the address.
+fn status_after_unlock(before: Option<&UserStatus>) -> Option<UserStatus> {
+    match before {
+        Some(UserStatus::Inactive) => Some(UserStatus::Inactive),
+        Some(UserStatus::Locked) => None,
+        _ => Some(UserStatus::Active),
+    }
+}
+
 /// `POST /api/v1/account-lock-reports/{report_id}/unlock`
 ///
 /// Unlocks the account of an open report, sending the password reset to the
@@ -722,7 +736,9 @@ pub async fn get<C: Connection + Clone>(
 /// In order: the lock's credential wipe is completed (every TOTP secret and
 /// WebAuthn credential, every session and refresh token); the account is put
 /// on the chosen address, marked verified, its password replaced by an
-/// unusable one, and a `Locked` account made `Active`; the report is resolved
+/// unusable one, and a `Locked` account returned to the status it had before
+/// the report: `Inactive` or `Locked` stay so, any other status and one that
+/// was not recorded become `Active`; the report is resolved
 /// LAST (L3), so an unlock that fails part-way leaves it open and can simply
 /// be retried; then the reset mail is sent.
 #[utoipa::path(
@@ -732,7 +748,7 @@ pub async fn get<C: Connection + Clone>(
     params(("report_id" = Uuid, Path, description = "Report ID")),
     request_body = UnlockRequest,
     responses(
-        (status = 200, description = "Account unlocked on the chosen address, report resolved, reset mail enqueued to that address", body = UnlockResponse),
+        (status = 200, description = "Account unlocked on the chosen address, report resolved, reset mail enqueued to that address if the account is `Active` again", body = UnlockResponse),
         (status = 400, description = "`validation_error`: `outcome` is missing or not `restore_previous`/`reject_report`, or the note is longer than 2000 characters"),
         (status = 403, description = "Missing `users:review_lock_reports`, a token minted for an OAuth2 client, or the report is about the caller's own account"),
         (status = 404, description = "No such report in the tenant, or its account no longer exists"),
@@ -839,7 +855,7 @@ pub async fn unlock<C: Connection + Clone>(
         );
     }
     if account.status == UserStatus::Locked {
-        update.status = Some(UserStatus::Active);
+        update.status = status_after_unlock(report.previous_status.as_ref());
         update.failed_login_attempts = Some(0);
         update.locked_until = Some(None);
         update.last_failed_login_at = Some(None);

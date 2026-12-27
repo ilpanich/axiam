@@ -748,6 +748,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "login_state_purpose_user",
         sql: SCHEMA_V143,
     },
+    Migration {
+        version: 144,
+        name: "lock_report_previous_status",
+        sql: SCHEMA_V144,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -6673,9 +6678,31 @@ const SCHEMA_V143: &str = "\
 DEFINE FIELD IF NOT EXISTS purpose_user_id ON TABLE federation_login_state TYPE option<string>;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v144 — S5 review F2: the status before an account-lock report
+// -----------------------------------------------------------------------
+//
+// The status an account had when a report locked it, so that the unlock returns
+// to it and does not activate an account an administrator had deactivated.
+// Optional: a report without it is resolved as before.
+const SCHEMA_V144: &str = "\
+DEFINE FIELD IF NOT EXISTS previous_status ON TABLE account_lock_report TYPE option<string>;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// F2 — v144 adds one optional field.
+    #[test]
+    fn v144_is_additive() {
+        assert!(is_additive(SCHEMA_V144));
+        assert_eq!(
+            SCHEMA_V144,
+            "DEFINE FIELD IF NOT EXISTS previous_status ON TABLE account_lock_report \
+             TYPE option<string>;\n"
+        );
+    }
 
     /// LINK-MANAGED, F1 — v142 and v143 add one optional field each.
     #[test]
@@ -9282,8 +9309,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&143),
-            "v143 is the newest migration (S5 review F1: the optional \
+            Some(&144),
+            "v144 is the newest migration (S5 review F2: the optional \
+             `account_lock_report.previous_status`, additive, no backfill); \
+             v143 was (S5 review F1: the optional \
              `federation_login_state.purpose_user_id`, additive, no backfill); \
              v142 was (LINK-MANAGED: the optional \
              `federation_config.manages_accounts`, additive, no backfill); \

@@ -993,16 +993,27 @@ async fn audit_exchange_restrictions<C: Connection + Clone>(
 }
 
 /// LINK-MANAGED: the audit row for a provider that starts or stops managing its
-/// accounts. Never fails the request: the write it describes has been done.
+/// accounts, for the given `reason` if it is not a change of the setting.
+/// Never fails the request: the write it describes has been done.
 async fn audit_manages_accounts<C: Connection + Clone>(
     state: &AppState<C>,
     http_req: &HttpRequest,
     user: &AuthenticatedUser,
     config: &FederationConfig,
     previous: bool,
+    reason: Option<&str>,
 ) {
     if previous == config.manages_accounts {
         return;
+    }
+    let mut metadata = serde_json::json!({
+        "federation_config_id": config.id,
+        "provider": config.provider,
+        "previous_manages_accounts": previous,
+        "manages_accounts": config.manages_accounts,
+    });
+    if let Some(reason) = reason {
+        metadata["reason"] = reason.into();
     }
     if let Err(error) = state
         .audit_repo
@@ -1014,12 +1025,7 @@ async fn audit_manages_accounts<C: Connection + Clone>(
             resource_id: Some(config.id),
             outcome: AuditOutcome::Success,
             ip_address: client_ip(http_req),
-            metadata: Some(serde_json::json!({
-                "federation_config_id": config.id,
-                "provider": config.provider,
-                "previous_manages_accounts": previous,
-                "manages_accounts": config.manages_accounts,
-            })),
+            metadata: Some(metadata),
             organization_id: None,
         })
         .await
@@ -1345,7 +1351,7 @@ pub async fn create<C: Connection + Clone>(
         audit_sha1_allowed(&state, &http_req, &user, &config).await;
     }
     audit_exchange_restrictions(&state, &http_req, &user, &config, &unrestricted).await;
-    audit_manages_accounts(&state, &http_req, &user, &config, false).await;
+    audit_manages_accounts(&state, &http_req, &user, &config, false, None).await;
 
     Ok(HttpResponse::Created().json(FederationConfigResponse::from(config)))
 }
@@ -1693,7 +1699,15 @@ pub async fn update<C: Connection + Clone>(
         audit_sha1_allowed(&state, &http_req, &user, &config).await;
     }
     audit_exchange_restrictions(&state, &http_req, &user, &config, &existing.token_exchange).await;
-    audit_manages_accounts(&state, &http_req, &user, &config, existing.manages_accounts).await;
+    audit_manages_accounts(
+        &state,
+        &http_req,
+        &user,
+        &config,
+        existing.manages_accounts,
+        None,
+    )
+    .await;
     if let Some(action) = metadata_cert_change {
         audit_signing_cert_change(
             &state,
@@ -1736,16 +1750,18 @@ pub async fn delete<C: Connection + Clone>(
     authz: AuthzData,
     path: web::Path<Uuid>,
     state: web::Data<AppState<C>>,
+    http_req: HttpRequest,
 ) -> Result<HttpResponse, AxiamApiError> {
     RequirePermission::new("federation:delete", Uuid::nil())
         .check(&user, authz.get_ref().as_ref())
         .await?;
     let id = path.into_inner();
-    state
-        .federation
-        .federation_config_repo
-        .delete(user.tenant_id, id)
-        .await?;
+    let repo = &state.federation.federation_config_repo;
+    let mut config = repo.get_by_id(user.tenant_id, id).await?;
+    repo.delete(user.tenant_id, id).await?;
+    // The accounts linked to it are managed no longer.
+    let managed = std::mem::take(&mut config.manages_accounts);
+    audit_manages_accounts(&state, &http_req, &user, &config, managed, Some("deleted")).await;
     Ok(HttpResponse::NoContent().finish())
 }
 

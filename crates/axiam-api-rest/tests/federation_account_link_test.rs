@@ -1614,6 +1614,31 @@ mod saml_link {
         assert_eq!(status, 401, "the request id is spent");
     }
 
+    /// LINK-MANAGED: an account that became managed after the request was issued
+    /// links nothing with the answer to it.
+    #[actix_rt::test]
+    async fn an_assertion_links_nothing_to_a_managed_account() {
+        let w = world().await;
+        let alice = w.user(w.tenant_id, "alice", None).await;
+        let token = w.token(alice, w.tenant_id);
+        let config_id = saml_config(&w).await;
+        issued_for(&w, alice, config_id).await;
+        let corp = saml_config(&w).await.to_string();
+        w.add_link(alice, &corp, "alice-work").await;
+        w.db.query("UPDATE type::record('federation_config', $id) SET manages_accounts = true")
+            .bind(("id", corp))
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+        let app = app!(w);
+        let (status, body, _) = call(&app, acs(&token, config_id)).await;
+        assert_eq!(status, 403, "{body}");
+        assert_eq!(body["reason_code"], "managed_by_provider");
+        assert_eq!(w.links_of(alice).await, 1);
+        assert!(w.mail.of_type("federation_linked").is_empty());
+    }
+
     #[actix_rt::test]
     async fn a_request_issued_to_another_account_is_refused_and_spent() {
         let w = world().await;

@@ -695,11 +695,16 @@ pub async fn complete_offer<C: Connection + Clone>(
     .await;
     if let Err(AxiamApiError(AxiamError::StepUpUnavailable { .. })) = &bound {
         // Managed since the check above: the offer stays, as after that one.
-        state
+        // Without it the person signs in at the provider again; the refusal is
+        // the answer all the same.
+        if let Err(error) = state
             .federation
             .federation_link_offer_repo
             .replace((*offer).clone())
-            .await?;
+            .await
+        {
+            tracing::error!(%tenant_id, %error, "a refused link offer could not be put back");
+        }
     }
     let (link, already_linked) = bound?;
     audit_offer(

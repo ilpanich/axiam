@@ -139,6 +139,33 @@ async fn the_setting_is_off_by_default_readable_and_audited() {
     );
 }
 
+/// S5g-L5: deleting the configuration releases its accounts as switching the
+/// setting off does, and is recorded as that. One without the setting is not.
+#[actix_rt::test]
+async fn deleting_a_managing_provider_is_audited_as_its_end() {
+    set_up!(w, idp, app, corp, admin);
+    let github = create_oauth2_provider(&app, &admin, &idp, "GitHub").await;
+    manages(&app, &admin, &corp, true).await;
+    for config in [&github, &corp] {
+        let uri = format!("{CONFIGS}/{config}");
+        let (status, body, _) = call(&app, req("DELETE", &uri, &admin, "", None)).await;
+        assert_eq!(status, 204, "{body}");
+    }
+    let uri = format!("{CONFIGS}/{corp}");
+    let (status, ..) = call(&app, req("DELETE", &uri, &admin, "", None)).await;
+    assert_eq!(status, 404);
+
+    let changed = w.audit_rows("federation.manages_accounts_changed").await;
+    assert_eq!(changed.len(), 2, "on, and off by the delete");
+    let end = changed
+        .iter()
+        .find(|row| row["metadata"]["manages_accounts"] == json!(false))
+        .expect("the end of it");
+    assert_eq!(end["metadata"]["federation_config_id"], corp.as_str());
+    assert_eq!(end["metadata"]["previous_manages_accounts"], json!(true));
+    assert_eq!(end["metadata"]["reason"], "deleted");
+}
+
 /// Every request of the person to change the links is refused, whatever proof
 /// it brings, before a proof is spent, a provider asked or a row written.
 #[actix_rt::test]
@@ -244,6 +271,12 @@ async fn a_managed_person_changes_none_of_the_links() {
                 "POST",
                 "/api/v1/federation/saml/authn-request".into(),
                 json!({ "config_id": corp, "acs_url": SPA_CALLBACK }),
+            ),
+            #[cfg(feature = "saml")]
+            (
+                "POST",
+                "/api/v1/federation/saml/acs".into(),
+                json!({ "config_id": corp, "acs_url": SPA_CALLBACK, "saml_response": "r" }),
             ),
         ];
         let count = cases.len();

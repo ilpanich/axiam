@@ -64,6 +64,9 @@ How the person links it, and how an administrator can invite them to:
 Set `manages_accounts` on your company's own provider so that the people who sign
 in through it cannot add a private provider beside it, or remove it:
 [Accounts managed by the company's provider](federation-account-linking.md#accounts-managed-by-the-companys-provider).
+If that provider is plain OAuth2, a person without a password cannot use an
+administrator's [invitation](federation-account-linking.md#inviting-a-user-to-link-administrators)
+to a further one.
 
 ## A locked account
 

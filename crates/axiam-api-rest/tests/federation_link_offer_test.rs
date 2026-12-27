@@ -1208,6 +1208,39 @@ async fn an_offer_refused_to_a_managed_account_stays() {
     assert_eq!(w.links_of(alice).await, 2);
 }
 
+/// The account becomes managed between the check of the offer and the write of
+/// the link: refused in the write, and the spent offer is put back.
+#[actix_rt::test]
+async fn an_account_managed_during_the_completion_links_nothing() {
+    set_up!(w, idp, app, okta, alice);
+    let admin = w.user_id_by_email("admin@example.com").await;
+    let token = w.token(admin, w.tenant_id);
+    let corp = create_oauth2_provider(&app, &token, &idp, "Corp").await;
+    w.add_link(alice, &corp, "alice-work").await;
+    let (offer, jar) = offered(&app, &w, &idp, &okta).await;
+    let jar = sign_in(&app, &w, &jar, "alice", PASSWORD).await;
+
+    run(
+        &w,
+        "DEFINE EVENT managed_now ON TABLE federation_link_offer WHEN $event != 'CREATE' \
+         THEN (UPDATE federation_config SET manages_accounts = true)",
+    )
+    .await;
+    let answer = complete(&app, &jar, &offer, json!({})).await;
+    assert_eq!(answer.status, 403, "{}", answer.body);
+    assert_eq!(answer.body["reason_code"], "managed_by_provider");
+    assert_eq!(w.links_of(alice).await, 1);
+
+    run(
+        &w,
+        "REMOVE EVENT managed_now ON TABLE federation_link_offer; \
+         UPDATE federation_config SET manages_accounts = false",
+    )
+    .await;
+    let answer = complete(&app, &jar, &offer, json!({})).await;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+}
+
 /// The same identity was linked in the meantime: to another account it stays
 /// there, to this one it is what the person wanted.
 #[actix_rt::test]

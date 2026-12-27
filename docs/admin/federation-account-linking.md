@@ -196,6 +196,31 @@ Administrators never type a provider subject. The dialog offers only enabled,
 browser-linkable providers of the tenant the user is not already linked to.
 Only a hash of the token is stored.
 
+**Who cannot use an invitation.** The person still confirms the start: with
+their password, or, without one, with a new sign-in at a provider that is linked
+already. A [managed](#accounts-managed-by-the-companys-provider) account that
+has no password, and none of whose providers can
+[confirm a sign-in](#an-account-without-a-password-of-its-own) (the company's
+provider is plain OAuth2, for example), can do neither: the start is refused
+with `step_up_unavailable`, and *Forgot password* sends such an account no mail.
+The invitation is recorded and mailed all the same, and the answer to you does
+not mention it; the invitation stays unused until it expires. So check the
+person's linked providers before you invite. What you can do instead:
+
+- give the account a password over SCIM, if your identity management does that
+  and the tenant does not require OPAQUE. The links stay; the person confirms
+  the invitation with that password;
+- or take the way under *What an administrator does* above: remove **all** its
+  links, and let the person verify the address, set a password with *Forgot
+  password* and sign in. No provider manages the account at that moment, so the
+  person can link the further provider without an invitation. They should link
+  the company's provider last, because the account is managed from then on; if
+  it was linked first, invite them now, and they confirm with the password.
+
+Either way the account then has a password that works beside your provider until
+you disable the account. An administrator can neither set a password in the user
+administration nor confirm the start for the person.
+
 Refusals: `404` for a user or provider outside the acting tenant (or a deleted /
 anonymized user); `400` for a disabled provider or one that cannot be linked in
 a browser; `409` when the user already has that provider linked.
@@ -217,7 +242,7 @@ a browser; `409` when the user already has that provider linked.
 | `federation.link_offer_declined` | the person declined |
 | `federation.link_offer_refused` | it was not honoured (`reason`: `another_account`, `another_browser`, `expired`, `provider_unavailable`, `account_unavailable`, `address_changed`, `managed_by_provider`, or `step_up` when the session did not prove enough) |
 | `federation.identity_link_refused` | a link was refused: identity owned by another account, state of another account, refused native ID token, or an account managed by its provider (`reason`: `managed_by_provider`), whose attempt to remove a link is recorded here too |
-| `federation.manages_accounts_changed` | a provider starts or stops managing its accounts, with both values |
+| `federation.manages_accounts_changed` | a provider starts or stops managing its accounts, with both values; deleting its configuration is recorded here too, with `reason` `deleted` |
 | `federation.identity_unlinked` | the person removed a link, or an administrator did (`by_administrator: true`) |
 | `federation.link_step_up_started` | an account without a password started a new sign-in at the linked provider `federation_link_id` |
 | `federation.link_step_up_completed` | the provider confirmed it |

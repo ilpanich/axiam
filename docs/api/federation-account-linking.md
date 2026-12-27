@@ -140,6 +140,9 @@ then answer `403` with
 ```
 
 whatever proof the request carries; no password is checked and no token is spent.
+Only a `start` that carries an `invitation_token` goes further: its proof is
+checked first, and spent, and an `invitation_token` that is not valid is then
+answered `400`.
 A link that was started before the account became managed is refused at
 `complete`, where the account is checked again as the link is written. Show the
 `message`, and offer no other way to confirm.

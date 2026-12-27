@@ -756,6 +756,42 @@ async fn release_1_7_1_takes_no_row_of_a_step_up_or_a_native_link() {
         "native"
     );
 
+    // One that an invitation of an administrator lets through (LINK-MANAGED).
+    let admins = w.token(admin, w.tenant_id);
+    let github = create_oauth2_provider(&app, &admins, &idp, "GitHub").await;
+    let manage = async |on: bool| {
+        w.db.query("UPDATE type::record('federation_config', $id) SET manages_accounts = $on")
+            .bind(("id", okta.clone()))
+            .bind(("on", on))
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+    };
+    manage(true).await;
+    let uri = format!("/api/v1/users/{user}/federation-link-invitations");
+    let body = json!({ "federation_config_id": github });
+    let (status, body, _) = call(&app, req("POST", &uri, &admins, "", Some(body))).await;
+    assert_eq!(status, 201, "{body}");
+    let mail = w.mail.of_type("federation_link_invitation").pop().unwrap();
+    let url = mail.template_context["action_url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let invitation = url.split("#invitation=").nth(1).unwrap();
+    let proof = step_up(&app, &idp, &token, link, "sue").await;
+    let extra = json!({
+        "current_password": null, "step_up_token": proof, "invitation_token": invitation,
+    });
+    let (status, started, _) = start(&app, &token, &github, extra).await;
+    assert_eq!(status, 200, "{started}");
+    assert_eq!(
+        taken_as(&w, user, &started["state"]).await,
+        (false, false),
+        "invited"
+    );
+    manage(false).await;
+
     // A browser link is the same flow in both, and stays one for either.
     let proof = step_up(&app, &idp, &token, link, "sue").await;
     let (status, started, _) = start_with(&app, &token, &okta, &proof).await;

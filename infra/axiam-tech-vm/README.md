@@ -13,9 +13,11 @@ tofu/dns/                      stage 2: A records and CAA in Cloudflare, DNS-onl
 host/install.sh                runs ON the VM: base system → Docker → Caddy → release checkout
                                → Let's Encrypt → Caddyfile → stack + Vault → systemd → checks
 host/axiam-tech-up             runs ON the VM: bring-up, unseal, certification window, tenant
+host/axiam-tech-data           runs ON the VM: backup, its test, restore, list of accounts
 host/axiam-install-cert        runs ON the VM: certbot deploy hook (Caddy + server, SIGHUP)
 host/*.tmpl, window.override.yml   files install.sh renders onto the VM
 host/install.env.example       the installer's settings (no secrets)
+UPGRADE.md                     how to move the running VM to a new release, and back
 ```
 
 ## The whole sequence
@@ -52,6 +54,22 @@ What is left to you afterwards is what cannot be scripted without handing a scri
 `/bootstrap` in the browser and the admin's passkey (runbook §9.6), then the certification
 (runbook §11). After any reboot: `./run.sh up`, and three shares.
 
+## Upgrading, backing up, going back
+
+**[UPGRADE.md](UPGRADE.md) is the step-by-step guide.** Please read it before the first of these:
+
+```bash
+./run.sh backup                          # copy, test the copy, bring it to this PC
+./run.sh upgrade --dry-run <version>     # what an upgrade would do; changes nothing
+./run.sh upgrade <version>               # backup included; stops if the backup is not proven
+./run.sh rollback <archive>              # the old release with the backed-up database
+./run.sh rollback --keep-data <version>  # the old release with the present database
+```
+
+A backup needs three Vault shares and stops AXIAM for about as long as copying and testing takes.
+It lies in `~/axiam-infra/backups/axiam-tech/` (another place: `AXIAM_TECH_BACKUP_DIR`), readable
+by you only. It is a secret like the VM itself.
+
 ## Credentials
 
 | What | Where it lives | Never in |
@@ -72,7 +90,9 @@ State is local and outside the repository: `~/axiam-infra/state/axiam-tech/{vm,d
 ```
 
 Offline (mocked providers): 8 runs for the VM stage, 5 for DNS. `shellcheck` covers
-`run.sh` and `host/*` with no findings. `host/axiam-tech-up` was run against the real v1.5.6
+`run.sh` and `host/*` with no findings. Backup, upgrade and both ways back were rehearsed in a
+closed test system; [UPGRADE.md](UPGRADE.md#what-was-rehearsed-and-what-was-not) lists what was
+tried and what was not. `host/axiam-tech-up` was run against the real v1.5.6
 stack in a disposable Docker host (runbook §9.3, "Tested"). The stages that need a real VM and
 real DNS run for the first time on the VM itself, where `install.sh`'s `verify` stage checks
 them.

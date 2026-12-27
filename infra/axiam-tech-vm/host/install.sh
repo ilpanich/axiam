@@ -10,12 +10,13 @@
 #   sudo ./install.sh                  all stages
 #   sudo ./install.sh --from <stage>   resume at a stage (names below)
 #   sudo ./install.sh --only <stage>   one stage
+#   sudo ./install.sh --from <stage> --until <stage>   a range, both included
 #
-# Stages: preflight base docker caddy checkout cert edge config stack units verify
+# Stages: preflight base docker caddy checkout images cert edge config stack units verify
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-STAGES=(preflight base docker caddy checkout cert edge config stack units verify)
+STAGES=(preflight base docker caddy checkout images cert edge config stack units verify)
 
 say()  { printf '\n\033[1m→ %s\033[0m\n' "$*"; }
 ok()   { printf '✓ %s\n' "$*"; }
@@ -41,6 +42,10 @@ WEBAUTHN_RP_ID="${WEBAUTHN_RP_ID:-axiam.tech}"
 REDIRECT_APEX_TO="${REDIRECT_APEX_TO:-https://ilpanich.github.io/axiam/}"
 MTLS_PORT="${MTLS_PORT:-8443}"
 SWAP_GB="${SWAP_GB:-2}"
+# Optional server settings: empty means the server's own default (compose.override.yml.tmpl).
+DEPLOYMENT_OPERATORS="${DEPLOYMENT_OPERATORS:-}"
+PASSWORD_HASH_1_7_COMPAT="${PASSWORD_HASH_1_7_COMPAT:-}"
+AMQP_AUTHZ_REPLY_QUEUES="${AMQP_AUTHZ_REPLY_QUEUES:-}"
 AXIAM_DIR="$OP_HOME/axiam"
 CONF_DIR="$OP_HOME/axiam-tech"
 HOSTS=("$ISSUER_HOST" "$APEX_HOST" "www.$APEX_HOST")
@@ -49,7 +54,32 @@ export DEBIAN_FRONTEND=noninteractive
 render() { # render <template> <dest>: replace @VAR@ placeholders
     sed -e "s|@ISSUER_HOST@|$ISSUER_HOST|g" -e "s|@APEX_HOST@|$APEX_HOST|g" \
         -e "s|@REDIRECT_APEX_TO@|$REDIRECT_APEX_TO|g" -e "s|@MTLS_PORT@|$MTLS_PORT|g" \
-        -e "s|@AXIAM_DIR@|$AXIAM_DIR|g" "$1" > "$2"
+        -e "s|@AXIAM_DIR@|$AXIAM_DIR|g" \
+        -e "s|@DEPLOYMENT_OPERATORS@|$DEPLOYMENT_OPERATORS|g" \
+        -e "s|@PASSWORD_HASH_1_7_COMPAT@|$PASSWORD_HASH_1_7_COMPAT|g" \
+        -e "s|@AMQP_AUTHZ_REPLY_QUEUES@|$AMQP_AUTHZ_REPLY_QUEUES|g" \
+        -e '/: ""  # optional$/d' "$1" > "$2"
+}
+
+# A value the server refuses would stop it at start, after the database has been
+# migrated. So the same rules are applied here, before anything changes.
+check_optional_settings() {
+    python3 - "$DEPLOYMENT_OPERATORS" "$PASSWORD_HASH_1_7_COMPAT" "$AMQP_AUTHZ_REPLY_QUEUES" <<'PY' || die "install.env: fix the setting named above. Nothing was changed."
+import re, sys, uuid
+operators, compat, queues = sys.argv[1:]
+if operators:
+    for entry in operators.split(","):
+        if not re.fullmatch(r"\s*[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\s*", entry) or uuid.UUID(entry.strip()).int == 0:
+            sys.exit(f"DEPLOYMENT_OPERATORS: {entry!r} is not a user ID; it takes user IDs separated by commas")
+if compat not in ("", "true", "false"):
+    sys.exit(f"PASSWORD_HASH_1_7_COMPAT: {compat!r} is neither true nor false")
+for entry in filter(None, map(str.strip, queues.split(","))):
+    name = entry.removesuffix("*")
+    prefix = name != entry
+    if (not re.fullmatch(r"[A-Za-z0-9_.:-]+", name) or (prefix and len(name) < 4)
+            or any(name.startswith(r) or (prefix and r.startswith(name)) for r in ("axiam.", "amq."))):
+        sys.exit(f"AMQP_AUTHZ_REPLY_QUEUES: {entry!r} is not a queue name the server accepts")
+PY
 }
 
 # ── preflight ───────────────────────────────────────────────────────────────
@@ -76,6 +106,7 @@ stage_preflight() {
         || die "WEBAUTHN_RP_ID ($WEBAUTHN_RP_ID) must be $ISSUER_HOST or a parent domain of it."
     [[ -n "${TAG_SIGNING_KEY_FPR:-}" && -s "$HERE/release-key.asc" ]] \
         || die "No release signing key (TAG_SIGNING_KEY_FPR in install.env; run.sh exports it as release-key.asc)."
+    check_optional_settings
 }
 
 # ── base system (runbook §8.1) ──────────────────────────────────────────────
@@ -234,6 +265,17 @@ stage_checkout() {
     ok "Checked out $AXIAM_TAG ($(as_op git -C "$AXIAM_DIR" rev-parse --short HEAD)), signature verified"
 }
 
+# ── images: pulled before anything is stopped (UPGRADE.md) ──────────────────
+stage_images() {
+    say "Images $AXIAM_IMAGE_TAG"
+    local img
+    for img in server frontend; do
+        img="ghcr.io/ilpanich/axiam/$img:$AXIAM_IMAGE_TAG"
+        docker image inspect "$img" >/dev/null 2>&1 || docker pull -q "$img" >/dev/null || die "Cannot pull $img."
+        ok "$img"
+    done
+}
+
 # ── stack configuration (runbook §9.2, §9.3) ────────────────────────────────
 stage_config() {
     say "Stack configuration"
@@ -252,6 +294,7 @@ stage_config() {
     } > "$CONF_DIR/settings.env"
     chown "$OPERATOR:" "$CONF_DIR/settings.env"; chmod 0600 "$CONF_DIR/settings.env"
     install -m 0755 "$HERE/axiam-tech-up" /usr/local/bin/axiam-tech-up
+    install -m 0755 "$HERE/axiam-tech-data" /usr/local/bin/axiam-tech-data
 
     # client-ca.pem must exist and parse while client certificates are accepted.
     # Until the conformance CA arrives (runbook §11.2), it names a CA whose key
@@ -359,6 +402,14 @@ stage_verify() {
         img="$(docker inspect --format '{{.Config.Image}}' "$c" 2>/dev/null || true)"
         if [[ "$img" == *":$AXIAM_IMAGE_TAG" ]]; then pass "$c runs $AXIAM_IMAGE_TAG"; else flop "$c runs ${img:-nothing}, not $AXIAM_IMAGE_TAG"; fi
     done
+    # The database is at the last migration of the release's own code. A higher
+    # number is possible after going back without restoring (UPGRADE.md).
+    local have want
+    have="$(sudo -u "$OPERATOR" -H axiam-tech-data schema 2>/dev/null || true)"
+    want="$(grep -oE '^const SCHEMA_V[0-9]+' "$AXIAM_DIR/crates/axiam-db/src/schema.rs" | grep -oE '[0-9]+$' | sort -n | tail -1)"
+    if [[ "$have" =~ ^[0-9]+$ ]] && (( have >= want ))
+        then pass "the database is at migration v$have (this release brings v$want)"
+        else flop "the database is at migration v${have:-?}; this release brings v$want: docker logs axiam-server"; fi
     if [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://$ISSUER_HOST/")" == 308 ]]
         then pass "http:// redirects to https://"; else flop "http:// redirects to https://"; fi
     if RENEWED_LINEAGE="/etc/letsencrypt/live/$ISSUER_HOST" /etc/letsencrypt/renewal-hooks/deploy/axiam.sh
@@ -367,26 +418,33 @@ stage_verify() {
     { date -u; free -m; docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}'; } \
         | tee -a "$CONF_DIR/footprint.log"
     chown "$OPERATOR:" "$CONF_DIR/footprint.log"
+    # For you to read, not a failure: what the server itself warned about.
+    printf '\n  Warnings and errors in the log since axiam-server started (what they mean: UPGRADE.md, step 6):\n'
+    docker inspect --format '  (started {{.State.StartedAt}}, {{.RestartCount}} automatic restarts)' axiam-server
+    docker logs axiam-server 2>&1 | jq -rR 'fromjson? | select(.level == "WARN" or .level == "ERROR") | .level + "  " + .fields.message' \
+        | cut -c1-230 | sort | uniq -c | sort -rn | head -20
     (( fail == 0 )) || die "Some checks failed (above). Fix, then: sudo $0 --only verify"
     cat <<NEXT
 
   Installed. Still for you, in this order (runbook §9.6, §10, §11):
-    1. https://$ISSUER_HOST/bootstrap with $BOOTSTRAP_ADMIN_EMAIL; then enrol a
+    1. On a first install only: https://$ISSUER_HOST/bootstrap with $BOOTSTRAP_ADMIN_EMAIL; then enrol a
        passkey or TOTP for that admin BEFORE anything else.
     2. From your PC: ./run.sh check-ports (only 22, 80, 443 and $MTLS_PORT answer).
     3. After any reboot: ssh in and run axiam-tech-up (3 of the 5 shares).
 NEXT
 }
 
-FROM=""; ONLY=""
-case "${1:-}" in
-    --from) FROM="${2:?--from needs a stage}";;
-    --only) ONLY="${2:?--only needs a stage}";;
-    "") ;;
-    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0;;
-    *) die "unknown argument: $1";;
-esac
-for s in ${FROM:+$FROM} ${ONLY:+$ONLY}; do
+FROM=""; ONLY=""; UNTIL=""
+while (( $# )); do
+    case "$1" in
+        --from)  FROM="${2:?--from needs a stage}"; shift 2 ;;
+        --only)  ONLY="${2:?--only needs a stage}"; shift 2 ;;
+        --until) UNTIL="${2:?--until needs a stage}"; shift 2 ;;
+        -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) die "unknown argument: $1" ;;
+    esac
+done
+for s in ${FROM:+$FROM} ${ONLY:+$ONLY} ${UNTIL:+$UNTIL}; do
     [[ " ${STAGES[*]} " == *" $s "* ]] || die "unknown stage: $s (${STAGES[*]})"
 done
 
@@ -398,5 +456,6 @@ for s in "${STAGES[@]}"; do
     # preflight always runs before anything else: it is cheap and it refuses early.
     [[ "$s" != preflight && -z "${PREFLIGHT_DONE:-}" ]] && { stage_preflight; PREFLIGHT_DONE=1; }
     "stage_$s"
-    [[ "$s" == preflight ]] && PREFLIGHT_DONE=1
+    if [[ "$s" == preflight ]]; then PREFLIGHT_DONE=1; fi
+    if [[ "$s" == "$UNTIL" ]]; then break; fi
 done

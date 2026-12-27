@@ -68,7 +68,10 @@ Then, through the same code paths the rest of AXIAM uses:
    are dropped;
 9. the SSF `account-disabled` event is emitted to subscribed receivers. They get
    `account-enabled` when the account is `Active` again: at the unlock, or, if an
-   erasure was pending, when that is cancelled.
+   erasure was pending, when that is cancelled. **One case is not covered:** an
+   account that was already `Locked` before the report stays `Locked` at the
+   unlock, and activating it later sends no `account-enabled`. If you have such
+   receivers, set the account `Inactive` first and then `Active`: that sends it.
 
 When all of 6 to 8 succeed the report's `lock_incomplete` is cleared. If any of
 them fails, the report keeps `lock_incomplete: true`, the failure is logged and

@@ -23,11 +23,20 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 
-import { formatDate } from "@/lib/utils";
+import { formatDate, formatDateTime, isFutureDate } from "@/lib/utils";
 import { getApiErrorMessage } from "@/lib/apiError";
 import { ToggleField } from "@/components/shared";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
+
+/** How long the old secret keeps signing after a rotation (`secret_grace_secs`). */
+const SECRET_GRACE_OPTIONS = [
+  { seconds: 0, label: "None" },
+  { seconds: 3600, label: "1 hour" },
+  { seconds: 86400, label: "24 hours" },
+  { seconds: 604800, label: "7 days" },
+];
+const DEFAULT_SECRET_GRACE_SECS = 86400;
 
 // ─── Event type multi-select ──────────────────────────────────────────────────
 
@@ -242,11 +251,14 @@ interface EditWebhookFieldsProps {
   eventTypes: string[];
   retryPolicy: RetryPolicy;
   secret: string;
+  secretGraceSecs: number;
+  previousSecretExpiresAt?: string | null;
   onUrlChange: (v: string) => void;
   onEnabledChange: (v: boolean) => void;
   onEventTypesChange: (v: string[]) => void;
   onRetryPolicyChange: (v: RetryPolicy) => void;
   onSecretChange: (v: string) => void;
+  onSecretGraceChange: (v: number) => void;
 }
 
 function EditWebhookFields({
@@ -255,11 +267,14 @@ function EditWebhookFields({
   eventTypes,
   retryPolicy,
   secret,
+  secretGraceSecs,
+  previousSecretExpiresAt,
   onUrlChange,
   onEnabledChange,
   onEventTypesChange,
   onRetryPolicyChange,
   onSecretChange,
+  onSecretGraceChange,
 }: EditWebhookFieldsProps) {
   return (
     <>
@@ -311,8 +326,34 @@ function EditWebhookFields({
           autoComplete="off"
         />
         <p className="text-xs text-muted-foreground">
-          Deliveries are signed with the new secret as soon as this is saved.
-          Update the receiver first, or it will reject every event.
+          Deliveries are signed with the new secret as soon as this is saved,
+          and also with the old one for the period below.
+        </p>
+        {isFutureDate(previousSecretExpiresAt) && (
+          <p className="text-xs text-muted-foreground">
+            Previous secret valid until {formatDateTime(previousSecretExpiresAt!)}
+          </p>
+        )}
+      </div>
+
+      <div className="space-y-2">
+        <Label htmlFor="edit-wh-secret-grace">Old secret keeps signing for</Label>
+        <select
+          id="edit-wh-secret-grace"
+          value={secretGraceSecs}
+          onChange={(e) => onSecretGraceChange(Number(e.target.value))}
+          aria-describedby="edit-wh-secret-grace-hint"
+          className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-hidden focus:ring-2 focus:ring-ring"
+        >
+          {SECRET_GRACE_OPTIONS.map((o) => (
+            <option key={o.seconds} value={o.seconds}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+        <p id="edit-wh-secret-grace-hint" className="text-xs text-muted-foreground">
+          Applies only when you enter a new secret. Choose none when the
+          receiver, or the old secret, is no longer trusted.
         </p>
       </div>
     </>
@@ -411,6 +452,9 @@ export function WebhooksPage() {
   const [editRetryPolicy, setEditRetryPolicy] =
     useState<RetryPolicy>(DEFAULT_RETRY_POLICY);
   const [editSecret, setEditSecret] = useState("");
+  const [editSecretGrace, setEditSecretGrace] = useState(
+    DEFAULT_SECRET_GRACE_SECS
+  );
   const [editError, setEditError] = useState("");
 
   const editMutation = useMutation({
@@ -438,6 +482,7 @@ export function WebhooksPage() {
     // A row from a server that predates the field would carry none.
     setEditRetryPolicy(hook.retry_policy ?? DEFAULT_RETRY_POLICY);
     setEditSecret("");
+    setEditSecretGrace(DEFAULT_SECRET_GRACE_SECS);
     setEditError("");
   }
 
@@ -462,7 +507,10 @@ export function WebhooksPage() {
         retry_policy: editRetryPolicy,
         // Only when the admin typed one: an omitted `secret` keeps the stored
         // one, an empty string is a validation error.
-        ...(editSecret.trim() ? { secret: editSecret.trim() } : {}),
+        // The grace period goes only with it: alone it is a 400.
+        ...(editSecret.trim()
+          ? { secret: editSecret.trim(), secret_grace_secs: editSecretGrace }
+          : {}),
       },
     });
   }
@@ -632,6 +680,9 @@ export function WebhooksPage() {
           onRetryPolicyChange={setEditRetryPolicy}
           secret={editSecret}
           onSecretChange={setEditSecret}
+          secretGraceSecs={editSecretGrace}
+          onSecretGraceChange={setEditSecretGrace}
+          previousSecretExpiresAt={editWebhook?.previous_secret_expires_at}
         />
       </FormDialog>
 

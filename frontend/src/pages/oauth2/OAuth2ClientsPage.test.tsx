@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterAll } from "vitest";
 import { screen, fireEvent, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { apiMock, res } from "@/test/apiMock";
@@ -6,6 +6,7 @@ import { apiMock, res } from "@/test/apiMock";
 vi.mock("@/lib/api", () => ({ default: apiMock }));
 
 import { OAuth2ClientsPage } from "./OAuth2ClientsPage";
+import { formatDate } from "@/lib/utils";
 import { renderWithProviders } from "@/test/renderWithProviders";
 import type { SecuritySettings } from "@/services/settings";
 
@@ -850,6 +851,150 @@ describe("OAuth2ClientsPage — T21.4 registration-token issuance", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Issue" }));
     expect(await screen.findByText("Name is required.")).toBeInTheDocument();
     expect(apiMock.post).not.toHaveBeenCalled();
+  });
+});
+
+describe("OAuth2ClientsPage — H-063 revoking a registration token", () => {
+  const tokenSettings: SecuritySettings = {
+    ...BASE_SETTINGS,
+    oidc: { ...BASE_SETTINGS.oidc!, dynamic_registration: "initial_access_token" },
+  };
+
+  const future = new Date(Date.now() + 86_400_000).toISOString();
+  const open = {
+    id: "tok1",
+    tenant_id: "t1",
+    name: "open-token",
+    created_by: "u1",
+    expires_at: future,
+    used_at: null,
+    revoked_at: null,
+    created_at: "2026-01-01T00:00:00Z",
+  };
+
+  async function signInWith(permissions: string[]) {
+    const { useAuthStore } = await import("@/stores/auth");
+    useAuthStore.setState({
+      user: { permissions } as never,
+      isInitializing: false,
+    });
+  }
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    await signInWith(["oauth2_clients:delete"]);
+  });
+
+  afterAll(async () => {
+    const { useAuthStore } = await import("@/stores/auth");
+    useAuthStore.setState({ user: null });
+  });
+
+  const revokeButton = () =>
+    screen.getByRole("button", { name: "Revoke registration token open-token" });
+
+  async function renderAndConfirm() {
+    renderWithProviders(<OAuth2ClientsPage />);
+    await screen.findByText("open-token");
+    await userEvent.click(revokeButton());
+    const dialog = screen.getByRole("dialog", { name: "Revoke Registration Token" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Revoke" }));
+  }
+
+  const listCalls = () =>
+    apiMock.get.mock.calls.filter(
+      ([url]) => url === "/api/v1/oauth2-clients/registration-tokens"
+    ).length;
+
+  it("offers revocation only for unused, unexpired, unrevoked tokens", async () => {
+    mockGetByUrl({
+      settings: tokenSettings,
+      tokens: [
+        open,
+        { ...open, id: "tok2", name: "used-token", used_at: "2026-01-02T00:00:00Z" },
+        { ...open, id: "tok3", name: "old-token", expires_at: "2020-01-01T00:00:00Z" },
+        {
+          ...open,
+          id: "tok4",
+          name: "revoked-token",
+          revoked_at: "2026-01-03T00:00:00Z",
+          expires_at: "2026-01-03T00:00:00Z",
+        },
+      ],
+    });
+    renderWithProviders(<OAuth2ClientsPage />);
+    await screen.findByText("open-token");
+    expect(screen.getAllByRole("button", { name: /^Revoke registration token/ })).toEqual([
+      revokeButton(),
+    ]);
+    expect(screen.getByText(`Revoked ${formatDate("2026-01-03T00:00:00Z")}`)).toBeInTheDocument();
+  });
+
+  it("hides revocation without oauth2_clients:delete", async () => {
+    await signInWith(["oauth2_clients:list", "oauth2_clients:create"]);
+    mockGetByUrl({ settings: tokenSettings, tokens: [open] });
+    renderWithProviders(<OAuth2ClientsPage />);
+    await screen.findByText("open-token");
+    expect(
+      screen.queryByRole("button", { name: /^Revoke registration token/ })
+    ).not.toBeInTheDocument();
+  });
+
+  it("does nothing when the confirmation is cancelled", async () => {
+    mockGetByUrl({ settings: tokenSettings, tokens: [open] });
+    renderWithProviders(<OAuth2ClientsPage />);
+    await screen.findByText("open-token");
+    await userEvent.click(revokeButton());
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(revokeButton()).toHaveFocus();
+    expect(apiMock.delete).not.toHaveBeenCalled();
+  });
+
+  it("revokes after confirmation and refreshes the list", async () => {
+    mockGetByUrl({ settings: tokenSettings, tokens: [open] });
+    apiMock.delete.mockResolvedValue(res(undefined));
+    await renderAndConfirm();
+    expect(apiMock.delete).toHaveBeenCalledWith(
+      "/api/v1/oauth2-clients/registration-tokens/tok1"
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(listCalls()).toBe(2));
+    expect(screen.getByRole("status")).toHaveTextContent(
+      'Registration token "open-token" revoked.'
+    );
+  });
+
+  it("on 409 says to delete the registered client instead", async () => {
+    mockGetByUrl({ settings: tokenSettings, tokens: [open] });
+    apiMock.delete.mockRejectedValue(httpFailure(409, { error: "conflict" }));
+    await renderAndConfirm();
+    const dialog = screen.getByRole("dialog", { name: "Revoke Registration Token" });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "A client was already registered with this token. Delete that client instead."
+    );
+    await waitFor(() => expect(listCalls()).toBe(2));
+  });
+
+  it("on 404 refreshes the list with a message", async () => {
+    mockGetByUrl({ settings: tokenSettings, tokens: [open] });
+    apiMock.delete.mockRejectedValue(httpFailure(404, { error: "not_found" }));
+    await renderAndConfirm();
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(listCalls()).toBe(2));
+    expect(screen.getByRole("status")).toHaveTextContent(
+      'Registration token "open-token" no longer exists.'
+    );
+  });
+
+  it("shows any other failure in the dialog", async () => {
+    mockGetByUrl({ settings: tokenSettings, tokens: [open] });
+    apiMock.delete.mockRejectedValue(
+      httpFailure(403, { error: "authorization_denied", message: "Not allowed." })
+    );
+    await renderAndConfirm();
+    const dialog = screen.getByRole("dialog", { name: "Revoke Registration Token" });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Not allowed.");
   });
 });
 

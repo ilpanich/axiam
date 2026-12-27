@@ -62,6 +62,9 @@ const EXEMPT = new Set<string>([
   "/api/v1/auth/federation/link-offer",
   "/api/v1/auth/federation/link-offer/decline",
   "/api/v1/users/me/federation-links/offer/complete",
+  // H-063: the server half of batch S5b. Remove when `sdks/openapi.json` is
+  // regenerated in the contract-bump task.
+  "/api/v1/oauth2-clients/registration-tokens/{p}",
 ]);
 
 function sourceFiles(dir: string): string[] {

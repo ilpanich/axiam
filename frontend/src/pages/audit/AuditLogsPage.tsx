@@ -50,6 +50,7 @@ const DCR_AUDIT_ACTIONS = new Set([
   "oauth2.client_registered",
   "oauth2.client_registration_refused",
   "oauth2.registration_token_created",
+  "oauth2.registration_token_revoked",
 ]);
 
 function isDcrAuditAction(action: string): boolean {

@@ -31,7 +31,11 @@ type Service = PasswordResetService<
     SurrealRefreshTokenRepository<Db>,
 >;
 
-const NEW_PASSWORD: &str = "NewStr0ngPassword"; // gitleaks:allow
+/// The password a reset sets: random per process.
+fn new_password() -> &'static str {
+    static VALUE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VALUE.get_or_init(axiam_test_support::other_password)
+}
 
 struct World {
     db: surrealdb::Surreal<Db>,
@@ -147,7 +151,7 @@ impl World {
                 tenant_id: self.tenant,
                 username: name.into(),
                 email: format!("{name}@example.com"),
-                password: "OldPassw0rd!Strong".into(),
+                password: axiam_test_support::test_password(),
                 metadata: None,
             })
             .await
@@ -292,7 +296,7 @@ impl World {
             .confirm_reset(
                 self.tenant,
                 raw,
-                NEW_PASSWORD,
+                new_password(),
                 &policy(),
                 &Peppers::default(),
                 None,

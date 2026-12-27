@@ -647,14 +647,14 @@ mod tests {
             repo.create(CreatePasswordHistoryEntry {
                 tenant_id,
                 user_id,
-                password_hash: hash_pw("OldPassword123"),
+                password_hash: hash_pw(&axiam_test_support::test_password()),
             })
             .await
             .unwrap();
 
             // Check reuse
             let violations = check_history(
-                "OldPassword123",
+                &axiam_test_support::test_password(),
                 &Peppers::default(),
                 tenant_id,
                 user_id,
@@ -680,13 +680,13 @@ mod tests {
             repo.create(CreatePasswordHistoryEntry {
                 tenant_id,
                 user_id,
-                password_hash: hash_pw("OldPassword123"),
+                password_hash: hash_pw(&axiam_test_support::test_password()),
             })
             .await
             .unwrap();
 
             let violations = check_history(
-                "BrandNewPassword456",
+                &axiam_test_support::other_password(),
                 &Peppers::default(),
                 tenant_id,
                 user_id,
@@ -717,7 +717,7 @@ mod tests {
             .unwrap();
 
             let violations = check_history(
-                "SomeCandidatePassword1",
+                &axiam_test_support::other_password(),
                 &Peppers::default(),
                 tenant_id,
                 user_id,
@@ -743,14 +743,14 @@ mod tests {
             repo.create(CreatePasswordHistoryEntry {
                 tenant_id,
                 user_id,
-                password_hash: hash_pw("OldPassword123"),
+                password_hash: hash_pw(&axiam_test_support::test_password()),
             })
             .await
             .unwrap();
 
             // history_count = 0 means skip
             let violations = check_history(
-                "OldPassword123",
+                &axiam_test_support::test_password(),
                 &Peppers::default(),
                 tenant_id,
                 user_id,
@@ -779,9 +779,13 @@ mod tests {
                 hibp_check_enabled: false,
             };
 
-            // "short" fails min_length, missing uppercase, digit
+            // Five lowercase letters: under min_length, no uppercase, no digit.
+            let short: String = Uuid::new_v4().as_bytes()[..5]
+                .iter()
+                .map(|b| char::from(b'a' + b % 26))
+                .collect();
             let result = evaluate_password(
-                "short",
+                &short,
                 &Peppers::default(),
                 &policy,
                 tenant_id,
@@ -824,7 +828,7 @@ mod tests {
             };
 
             let result = evaluate_password(
-                "MyG00dPassword",
+                &axiam_test_support::test_password(),
                 &Peppers::default(),
                 &policy,
                 tenant_id,
@@ -865,7 +869,7 @@ mod tests {
 
             let client = reqwest::Client::new();
             let result = evaluate_password(
-                "MyG00dPassword",
+                &axiam_test_support::test_password(),
                 &Peppers::default(),
                 &policy,
                 tenant_id,

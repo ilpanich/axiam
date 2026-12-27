@@ -229,7 +229,7 @@ impl Fixture {
     async fn signed_in(&self) -> LoginOutput {
         match self.login().await.expect("the sign-in succeeds") {
             LoginResult::Success(out) => out,
-            other => panic!("expected a session, got {other:?}"),
+            _ => panic!("expected a session, got another variant"),
         }
     }
 

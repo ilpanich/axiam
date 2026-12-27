@@ -558,6 +558,12 @@ mod tests {
     };
     use surrealdb::engine::local::Db;
 
+    /// The password `create_test_user` sets: the same value on every call.
+    fn old_password() -> &'static str {
+        static VALUE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        VALUE.get_or_init(axiam_test_support::test_password)
+    }
+
     fn relaxed_policy() -> PasswordPolicy {
         PasswordPolicy {
             min_length: 8,
@@ -581,7 +587,7 @@ mod tests {
                 tenant_id,
                 username: "testuser".into(),
                 email: "test@example.com".into(),
-                password: "OldPassw0rd!Strong".into(),
+                password: old_password().into(),
                 metadata: None,
             })
             .await
@@ -1129,7 +1135,7 @@ mod tests {
         svc.confirm_reset(
             tid,
             &raw_token,
-            "NewStr0ngPassword",
+            &axiam_test_support::other_password(),
             &policy,
             &Peppers::default(),
             None,
@@ -1255,7 +1261,7 @@ mod tests {
         svc.confirm_reset(
             tid,
             &raw,
-            "NewStr0ngPassword",
+            &axiam_test_support::other_password(),
             &relaxed_policy(),
             &Peppers::default(),
             None,
@@ -1341,7 +1347,7 @@ mod tests {
                 .confirm_reset(
                     tid,
                     &raw,
-                    "NewStr0ngPassword",
+                    &axiam_test_support::other_password(),
                     &relaxed_policy(),
                     &Peppers::default(),
                     None,
@@ -1403,7 +1409,7 @@ mod tests {
                 .confirm_reset(
                     tid,
                     &raw_token,
-                    "NewStr0ngPassword",
+                    &axiam_test_support::other_password(),
                     &relaxed_policy(),
                     &Peppers::default(),
                     None,
@@ -1443,7 +1449,7 @@ mod tests {
             .confirm_reset(
                 tid,
                 "bogus-token",
-                "NewStr0ngPassword",
+                &axiam_test_support::other_password(),
                 &policy,
                 &Peppers::default(),
                 None,
@@ -1531,7 +1537,7 @@ mod tests {
             .confirm_reset(
                 tid,
                 "whatever-raw-token",
-                "Nn1!SomeNewPass",
+                &axiam_test_support::other_password(),
                 &policy,
                 &Peppers::default(),
                 None,
@@ -1587,7 +1593,7 @@ mod tests {
             .confirm_reset(
                 tid,
                 &raw_token,
-                "NewStr0ngPassword",
+                &axiam_test_support::other_password(),
                 &policy,
                 &Peppers::default(),
                 None,
@@ -1627,8 +1633,20 @@ mod tests {
             .unwrap();
 
         let policy = relaxed_policy();
+        // Four lowercase letters: too short for any policy.
+        let too_weak: String = Uuid::new_v4().as_bytes()[..4]
+            .iter()
+            .map(|b| char::from(b'a' + b % 26))
+            .collect();
         let result = svc
-            .confirm_reset(tid, &raw_token, "weak", &policy, &Peppers::default(), None)
+            .confirm_reset(
+                tid,
+                &raw_token,
+                &too_weak,
+                &policy,
+                &Peppers::default(),
+                None,
+            )
             .await;
 
         assert!(
@@ -1651,7 +1669,8 @@ mod tests {
         ) = full_setup().await;
 
         // Store the old password in history.
-        let old_hash = crate::password::hash_password("ReusedPassw0rd", None).unwrap();
+        let reused = axiam_test_support::other_password();
+        let old_hash = crate::password::hash_password(&reused, None).unwrap();
         hist_repo
             .create(CreatePasswordHistoryEntry {
                 tenant_id: tid,
@@ -1680,14 +1699,7 @@ mod tests {
 
         let policy = relaxed_policy();
         let result = svc
-            .confirm_reset(
-                tid,
-                &raw_token,
-                "ReusedPassw0rd",
-                &policy,
-                &Peppers::default(),
-                None,
-            )
+            .confirm_reset(tid, &raw_token, &reused, &policy, &Peppers::default(), None)
             .await;
 
         assert!(
@@ -1741,12 +1753,12 @@ mod tests {
             .unwrap();
 
         let policy = relaxed_policy();
-        // `create_test_user` sets the current password to "OldPassw0rd!Strong".
+        // `create_test_user` sets the current password to `old_password()`.
         let result = svc
             .confirm_reset(
                 tid,
                 &raw_token,
-                "OldPassw0rd!Strong",
+                old_password(),
                 &policy,
                 &Peppers::default(),
                 None,
@@ -1772,7 +1784,7 @@ mod tests {
             .confirm_reset(
                 tid,
                 &raw_token2,
-                "BrandNewStr0ngPassword",
+                &axiam_test_support::other_password(),
                 &policy,
                 &Peppers::default(),
                 None,
@@ -1921,7 +1933,7 @@ mod tests {
                 tenant_id: tid,
                 username: "unverified-n24".into(),
                 email: "unverified-n24@example.com".into(),
-                password: "OldPassw0rd!Strong".into(),
+                password: old_password().into(),
                 metadata: None,
             })
             .await
@@ -2042,7 +2054,7 @@ mod tests {
                     tenant_id: tid,
                     username: format!("timing-user-{i}"),
                     email: format!("timing-user-{i}@example.com"),
-                    password: "OldPassw0rd!Strong".into(),
+                    password: old_password().into(),
                     metadata: None,
                 })
                 .await
@@ -2095,7 +2107,7 @@ mod tests {
                 tenant_id: tid,
                 username: "fed-timing-user".into(),
                 email: "fed-timing-user@example.com".into(),
-                password: "OldPassw0rd!Strong".into(),
+                password: old_password().into(),
                 metadata: None,
             })
             .await
@@ -2219,7 +2231,7 @@ mod tests {
             .confirm_reset(
                 tid,
                 raw,
-                "Nn1!AfterTheDelete",
+                &axiam_test_support::other_password(),
                 &relaxed_policy(),
                 &Peppers::default(),
                 None,

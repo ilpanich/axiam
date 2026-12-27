@@ -464,7 +464,7 @@ async fn a_lock_that_lands_after_the_read_stops_a_password_change_and_a_step_up(
                 user_id,
                 Uuid::new_v4(),
                 &test_password(),
-                "An0therStr0ngPassphrase",
+                &axiam_test_support::other_password(),
                 &policy,
                 &SurrealPasswordHistoryRepository::new(w.db.clone()),
                 None,
@@ -473,7 +473,7 @@ async fn a_lock_that_lands_after_the_read_stops_a_password_change_and_a_step_up(
         };
         assert!(
             matches!(refused, Err(AxiamError::AuthenticationFailed { .. })),
-            "{path}: {refused:?}"
+            "{path}: refused as an authentication failure"
         );
         let after = users.get_by_id(w.tenant_id, user_id).await.unwrap();
         assert_eq!(after.password_hash, before.password_hash, "{path}");

@@ -476,7 +476,18 @@ mod tests {
         assert!(dummy_hash().starts_with("$argon2id$"));
     }
 
-    const FIXTURE: &str = "Fixture-Passw0rd-1";
+    /// The password the hashes of the released versions below were made from. A
+    /// known-answer value, so it is test data and not a literal here (CodeQL).
+    fn released_password() -> &'static str {
+        static VALUE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        VALUE.get_or_init(|| {
+            let path = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/testdata/released-hash-password.txt"
+            );
+            std::fs::read_to_string(path).expect("the released-hash password")
+        })
+    }
     const OLD: &str = "old-pepper-0123456789abcdef";
     const NEW: &str = "new-pepper-0123456789abcdef";
 
@@ -495,10 +506,11 @@ mod tests {
 
     fn verdict(p: &Peppers, stored: &str) -> PasswordVerdict {
         assert_eq!(
-            p.verify("not the password", stored).unwrap(),
+            p.verify(&axiam_test_support::other_password(), stored)
+                .unwrap(),
             PasswordVerdict::Mismatch
         );
-        p.verify(FIXTURE, stored).unwrap()
+        p.verify(released_password(), stored).unwrap()
     }
 
     /// CA-02: every hash a released version wrote still verifies, and the
@@ -530,7 +542,7 @@ mod tests {
             verdict(&peppers(Some(NEW), None), TAGGED_NEW),
             PasswordVerdict::Match
         );
-        let written = hash_password(FIXTURE, Some(NEW)).unwrap();
+        let written = hash_password(released_password(), Some(NEW)).unwrap();
         let (tag, phc) = split_tag(&written);
         assert_eq!(tag, split_tag(TAGGED_NEW).0, "{written}");
         assert!(phc.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"));
@@ -542,25 +554,25 @@ mod tests {
     /// The pepper is the secret input and not a prefix of the password.
     #[test]
     fn a_new_hash_does_not_concatenate() {
-        let written = hash_password(FIXTURE, Some(NEW)).unwrap();
+        let written = hash_password(released_password(), Some(NEW)).unwrap();
         let (_, phc) = split_tag(&written);
-        assert!(!verify_password(FIXTURE, phc, Some(NEW)).unwrap());
-        assert!(!verify_password(FIXTURE, phc, None).unwrap());
-        assert!(!verify_password(&format!("{NEW}{FIXTURE}"), phc, None).unwrap());
+        assert!(!verify_password(released_password(), phc, Some(NEW)).unwrap());
+        assert!(!verify_password(released_password(), phc, None).unwrap());
+        assert!(!verify_password(&format!("{NEW}{}", released_password()), phc, None).unwrap());
     }
 
     #[test]
     fn a_rotation_verifies_under_both_peppers_and_upgrades_to_the_current() {
         use PasswordVerdict::{Match, MatchNeedsUpgrade, Mismatch};
-        let by_old = hash_password(FIXTURE, Some(OLD)).unwrap();
-        let by_new = hash_password(FIXTURE, Some(NEW)).unwrap();
+        let by_old = hash_password(released_password(), Some(OLD)).unwrap();
+        let by_new = hash_password(released_password(), Some(NEW)).unwrap();
         assert_ne!(split_tag(&by_old).0, split_tag(&by_new).0);
 
         let rotating = peppers(Some(NEW), Some(OLD));
         assert_eq!(verdict(&rotating, &by_old), MatchNeedsUpgrade);
         assert_eq!(verdict(&rotating, &by_new), Match);
         assert_eq!(
-            verdict(&rotating, &rotating.hash(FIXTURE).unwrap()),
+            verdict(&rotating, &rotating.hash(released_password()).unwrap()),
             Match,
             "an upgraded hash is current"
         );
@@ -576,7 +588,7 @@ mod tests {
     /// the previous one, and go back to the form without a pepper.
     #[test]
     fn a_removed_pepper_can_be_the_previous_one() {
-        let by_old = hash_password(FIXTURE, Some(OLD)).unwrap();
+        let by_old = hash_password(released_password(), Some(OLD)).unwrap();
         let removing = peppers(None, Some(OLD));
         assert_eq!(
             verdict(&removing, &by_old),
@@ -584,7 +596,7 @@ mod tests {
         );
         assert!(
             removing
-                .hash(FIXTURE)
+                .hash(released_password())
                 .unwrap()
                 .starts_with("$argon2id$v=19$")
         );
@@ -597,7 +609,7 @@ mod tests {
     #[test]
     fn an_empty_pepper_is_no_pepper() {
         assert!(
-            hash_password(FIXTURE, Some(""))
+            hash_password(released_password(), Some(""))
                 .unwrap()
                 .starts_with("$argon2id$")
         );
@@ -609,7 +621,7 @@ mod tests {
     /// The tag informs; it neither admits nor refuses.
     #[test]
     fn a_wrong_pepper_version_does_not_decide_the_password() {
-        let written = hash_password(FIXTURE, Some(NEW)).unwrap();
+        let written = hash_password(released_password(), Some(NEW)).unwrap();
         let renamed = format!("v2.00000000{}", split_tag(&written).1);
         assert_eq!(
             verdict(&peppers(Some(NEW), None), &renamed),
@@ -628,7 +640,7 @@ mod tests {
         use argon2::{Algorithm, Params, Version};
         let make = |algorithm, version, m, t, len| {
             Argon2::new(algorithm, version, Params::new(m, t, 1, len).unwrap())
-                .hash_password(FIXTURE.as_bytes())
+                .hash_password(released_password().as_bytes())
                 .unwrap()
                 .to_string()
         };
@@ -662,7 +674,7 @@ mod tests {
             assert!(
                 Argon2::default()
                     .verify_password(
-                        FIXTURE.as_bytes(),
+                        released_password().as_bytes(),
                         &argon2::PasswordHash::new(&weak).unwrap()
                     )
                     .is_ok(),
@@ -680,34 +692,43 @@ mod tests {
     #[test]
     fn neither_debug_nor_errors_show_a_pepper() {
         let p = peppers(Some(NEW), Some(OLD));
-        let shown = format!("{p:?} {:?}", p.verify(FIXTURE, "not-a-hash").unwrap_err());
+        let shown = format!(
+            "{p:?} {:?}",
+            p.verify(released_password(), "not-a-hash").unwrap_err()
+        );
         assert!(!shown.contains("pepper-0123456789"), "{shown}");
-        assert!(!hash_password(FIXTURE, Some(NEW)).unwrap().contains(NEW));
+        assert!(
+            !hash_password(released_password(), Some(NEW))
+                .unwrap()
+                .contains(NEW)
+        );
     }
 
     #[test]
     fn correct_password_matches() {
-        let hash = hash_password("hunter2", None).unwrap();
-        assert!(verify_password("hunter2", &hash, None).unwrap());
+        let hash = hash_password(&axiam_test_support::test_password(), None).unwrap();
+        assert!(verify_password(&axiam_test_support::test_password(), &hash, None).unwrap());
     }
 
     #[test]
     fn wrong_password_does_not_match() {
-        let hash = hash_password("hunter2", None).unwrap();
-        assert!(!verify_password("wrong", &hash, None).unwrap());
+        let hash = hash_password(&axiam_test_support::test_password(), None).unwrap();
+        assert!(!verify_password(&axiam_test_support::other_password(), &hash, None).unwrap());
     }
 
     #[test]
     fn pepper_is_applied() {
-        let hash = hash_password("hunter2", Some("pepper!")).unwrap();
-        assert!(verify_password("hunter2", &hash, Some("pepper!")).unwrap());
+        let hash = hash_password(&axiam_test_support::test_password(), Some("pepper!")).unwrap();
+        assert!(
+            verify_password(&axiam_test_support::test_password(), &hash, Some("pepper!")).unwrap()
+        );
         // Without pepper should fail.
-        assert!(!verify_password("hunter2", &hash, None).unwrap());
+        assert!(!verify_password(&axiam_test_support::test_password(), &hash, None).unwrap());
     }
 
     #[test]
     fn malformed_hash_returns_error() {
-        let result = verify_password("pw", "not-a-hash", None);
+        let result = verify_password(&axiam_test_support::test_password(), "not-a-hash", None);
         assert!(result.is_err());
     }
 
@@ -744,7 +765,7 @@ mod tests {
         assert_eq!(got.p_cost(), want.p_cost(), "parallelism");
         // `production_params()` leaves the output length unset (default 32);
         // the PHC string records it, so compare against a real hash instead.
-        let real = hash_password("anything", None).expect("real hash");
+        let real = hash_password(&axiam_test_support::test_password(), None).expect("real hash");
         let real = argon2::PasswordHash::new(&real).expect("a valid PHC string");
         assert_eq!(
             parsed.hash.map(|h| h.len()),

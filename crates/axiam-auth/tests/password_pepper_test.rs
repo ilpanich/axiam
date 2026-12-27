@@ -29,12 +29,30 @@ use surrealdb::engine::local::{Db, Mem};
 use tokio::sync::{Mutex, Semaphore};
 use uuid::Uuid;
 
-const PASSWORD: &str = "Fixture-Passw0rd-1";
 const OLD: &str = "old-pepper-0123456789abcdef";
 const NEW: &str = "new-pepper-0123456789abcdef";
 const OTHER: &str = "other-pepper-0123456789abcd";
 
-/// Made by 1.7: OLD and NEW in front of PASSWORD.
+/// The password the hashes of the released versions below were made from. A
+/// known-answer value, so it is test data and not a literal here (CodeQL).
+fn released_password() -> &'static str {
+    static VALUE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VALUE.get_or_init(|| {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/testdata/released-hash-password.txt"
+        );
+        std::fs::read_to_string(path).expect("the released-hash password")
+    })
+}
+
+/// A password set later by the case `n`: random per process.
+fn later_password(n: usize) -> &'static str {
+    static VALUES: std::sync::OnceLock<[String; 4]> = std::sync::OnceLock::new();
+    &VALUES.get_or_init(|| std::array::from_fn(|_| axiam_test_support::other_password()))[n]
+}
+
+/// Made by 1.7: OLD and NEW in front of the released password.
 const LEGACY_OLD: &str = "$argon2id$v=19$m=19456,t=2,p=1$zLQBCY2KORE6Dx5IVi6bVg$1XPyLyxNsxjD/+f7grEGLI0VQSH2CYAnU6v/8guyJUo";
 const LEGACY_NEW: &str = "$argon2id$v=19$m=19456,t=2,p=1$asAkqJXrD6kBwWL1bithBg$PyoBxVzipB8+PrTbR+zbBgdZdOYdpAf6xWb/aQOEYP0";
 
@@ -87,7 +105,7 @@ impl World {
                 tenant_id: tenant,
                 username: "alice".into(),
                 email: "alice@example.com".into(),
-                password: PASSWORD.into(),
+                password: released_password().into(),
                 metadata: None,
             })
             .await
@@ -202,20 +220,25 @@ fn assert_refused<T>(result: AxiamResult<T>, what: &str) {
 async fn a_sign_in_during_a_rotation_works_and_completes_it_for_the_account() {
     let _turn = ONE_AT_A_TIME.lock().await;
     let w = World::new().await;
-    for stored in [
+    for (n, stored) in [
         LEGACY_OLD.to_owned(),
-        password::hash_password(PASSWORD, Some(OLD)).unwrap(),
-    ] {
+        password::hash_password(released_password(), Some(OLD)).unwrap(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         w.store(&stored).await;
         let before = w.alice().await;
         let history = w.count("password_history").await;
         let sessions = w.count("session").await;
 
         let rotating = w.service(config(Some(NEW), Some(OLD)));
-        w.login(&rotating, "alice", PASSWORD).await.unwrap();
+        w.login(&rotating, "alice", released_password())
+            .await
+            .unwrap();
 
         let after = w.alice().await;
-        assert!(after.password_hash.starts_with("v2."), "{stored}");
+        assert!(after.password_hash.starts_with("v2."), "stored form #{n}");
         assert_ne!(after.password_hash, before.password_hash);
         assert_eq!(after.credential_changed_at, before.credential_changed_at);
         assert_eq!(after.credential_version, before.credential_version);
@@ -223,13 +246,19 @@ async fn a_sign_in_during_a_rotation_works_and_completes_it_for_the_account() {
         assert_eq!(w.count("session").await, sessions + 1);
 
         // Upgraded once, not at every sign-in.
-        w.login(&rotating, "alice", PASSWORD).await.unwrap();
+        w.login(&rotating, "alice", released_password())
+            .await
+            .unwrap();
         assert_eq!(w.alice().await.password_hash, after.password_hash);
 
         // The rotation is over for this account.
         let done = w.service(config(Some(NEW), None));
-        w.login(&done, "alice", PASSWORD).await.unwrap();
-        assert_refused(w.login(&done, "alice", "wrong").await, "wrong password");
+        w.login(&done, "alice", released_password()).await.unwrap();
+        assert_refused(
+            w.login(&done, "alice", &axiam_test_support::other_password())
+                .await,
+            "wrong password",
+        );
     }
 }
 
@@ -241,7 +270,9 @@ async fn a_hash_of_1_7_is_upgraded_at_the_next_sign_in() {
     let w = World::new().await;
     w.store(LEGACY_NEW).await;
     let svc = w.service(config(Some(NEW), None));
-    w.login(&svc, "alice@example.com", PASSWORD).await.unwrap();
+    w.login(&svc, "alice@example.com", released_password())
+        .await
+        .unwrap();
     assert!(w.alice().await.password_hash.starts_with("v2."));
 }
 
@@ -253,7 +284,7 @@ async fn without_a_pepper_the_hash_stays_as_it_is() {
     let before = w.alice().await.password_hash;
     assert!(before.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"));
     let svc = w.service(config(None, None));
-    w.login(&svc, "alice", PASSWORD).await.unwrap();
+    w.login(&svc, "alice", released_password()).await.unwrap();
     assert_eq!(w.alice().await.password_hash, before);
 }
 
@@ -269,19 +300,19 @@ async fn an_attempt_costs_the_same_for_every_account() {
         ("1.7, new pepper", LEGACY_NEW.to_owned()),
         (
             "old pepper",
-            password::hash_password(PASSWORD, Some(OLD)).unwrap(),
+            password::hash_password(released_password(), Some(OLD)).unwrap(),
         ),
         (
             "new pepper",
-            password::hash_password(PASSWORD, Some(NEW)).unwrap(),
+            password::hash_password(released_password(), Some(NEW)).unwrap(),
         ),
         (
             "a pepper nobody has",
-            password::hash_password(PASSWORD, Some(OTHER)).unwrap(),
+            password::hash_password(released_password(), Some(OTHER)).unwrap(),
         ),
         (
             "no pepper",
-            password::hash_password(PASSWORD, None).unwrap(),
+            password::hash_password(released_password(), None).unwrap(),
         ),
         (
             "below the floor",
@@ -293,17 +324,25 @@ async fn an_attempt_costs_the_same_for_every_account() {
         let mut costs = Vec::new();
 
         let start = password::argon2_runs();
-        assert_refused(w.login(&svc, "nobody", PASSWORD).await, "unknown name");
+        assert_refused(
+            w.login(&svc, "nobody", released_password()).await,
+            "unknown name",
+        );
         costs.push(("unknown name", password::argon2_runs() - start));
 
         for (what, hash) in &stored {
             w.store(hash).await;
             let start = password::argon2_runs();
-            assert_refused(w.login(&svc, "alice", "wrong").await, what);
+            assert_refused(
+                w.login(&svc, "alice", &axiam_test_support::other_password())
+                    .await,
+                what,
+            );
             costs.push((what, password::argon2_runs() - start));
 
             let start = password::argon2_runs();
-            let step_up = svc.verify_current_password(w.tenant, w.alice, "wrong", None);
+            let wrong = axiam_test_support::other_password();
+            let step_up = svc.verify_current_password(w.tenant, w.alice, &wrong, None);
             assert_refused(step_up.await, what);
             costs.push((what, password::argon2_runs() - start));
         }
@@ -317,7 +356,10 @@ async fn an_attempt_costs_the_same_for_every_account() {
         })
         .await;
         let start = password::argon2_runs();
-        assert_refused(w.login(&svc, "alice", PASSWORD).await, "inactive");
+        assert_refused(
+            w.login(&svc, "alice", released_password()).await,
+            "inactive",
+        );
         costs.push(("inactive", password::argon2_runs() - start));
         assert_eq!(w.alice().await.password_hash, LEGACY_NEW);
 
@@ -328,7 +370,7 @@ async fn an_attempt_costs_the_same_for_every_account() {
         })
         .await;
         let start = password::argon2_runs();
-        assert_refused(w.login(&svc, "alice", PASSWORD).await, "locked");
+        assert_refused(w.login(&svc, "alice", released_password()).await, "locked");
         costs.push(("locked", password::argon2_runs() - start));
         w.update(UpdateUser {
             locked_until: Some(None),
@@ -404,8 +446,8 @@ async fn change_reset_and_history_know_the_previous_pepper() {
     w.store(LEGACY_OLD).await;
     let history = SurrealPasswordHistoryRepository::new(w.db.clone());
     for (n, hash) in [
-        password::hash_password("Earlier-Passw0rd-1", Some(OLD)).unwrap(),
-        password::hash_password("Earlier-Passw0rd-2", Some(NEW)).unwrap(),
+        password::hash_password(later_password(0), Some(OLD)).unwrap(),
+        password::hash_password(later_password(1), Some(NEW)).unwrap(),
     ]
     .into_iter()
     .enumerate()
@@ -430,7 +472,7 @@ async fn change_reset_and_history_know_the_previous_pepper() {
                 tenant,
                 alice,
                 Uuid::new_v4(),
-                PASSWORD,
+                released_password(),
                 new,
                 &policy(),
                 history,
@@ -439,25 +481,31 @@ async fn change_reset_and_history_know_the_previous_pepper() {
             .await
         }
     };
-    let same = change(PASSWORD).await.unwrap_err().to_string();
+    let same = change(released_password()).await.unwrap_err().to_string();
     let reused: AxiamError = AuthError::PasswordReusedCurrent.into();
     assert_eq!(same, reused.to_string());
-    for earlier in ["Earlier-Passw0rd-1", "Earlier-Passw0rd-2"] {
+    for (n, earlier) in [later_password(0), later_password(1)]
+        .into_iter()
+        .enumerate()
+    {
         assert!(
             matches!(
                 change(earlier).await,
                 Err(AxiamError::PasswordPolicy { .. })
             ),
-            "{earlier}"
+            "earlier password #{n} is refused"
         );
     }
 
     let reset = reset_service(&w);
-    for (new, refused) in [
-        (PASSWORD, true),
-        ("Earlier-Passw0rd-1", true),
-        ("Another-Passw0rd-3", false),
-    ] {
+    for (n, (new, refused)) in [
+        (released_password(), true),
+        (later_password(0), true),
+        (later_password(2), false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let (token, ..) = reset
             .initiate_reset(w.tenant, "alice@example.com", 1, &peppers)
             .await
@@ -466,11 +514,11 @@ async fn change_reset_and_history_know_the_previous_pepper() {
         let answer = reset
             .confirm_reset(w.tenant, &token, new, &policy(), &peppers, None)
             .await;
-        assert_eq!(answer.is_err(), refused, "{new}: {answer:?}");
+        assert_eq!(answer.is_err(), refused, "reset case #{n}");
     }
     let stored = w.alice().await.password_hash;
     assert!(stored.starts_with("v2."));
-    assert!(password::verify_password("Another-Passw0rd-3", &stored, Some(NEW)).unwrap());
+    assert!(password::verify_password(later_password(2), &stored, Some(NEW)).unwrap());
 }
 
 /// An account that signs in some other way still has its hash brought over
@@ -481,11 +529,11 @@ async fn a_step_up_accepts_the_previous_pepper_and_upgrades() {
     let w = World::new().await;
     w.store(LEGACY_OLD).await;
     let svc = w.service(config(Some(NEW), Some(OLD)));
-    svc.verify_current_password(w.tenant, w.alice, PASSWORD, None)
+    svc.verify_current_password(w.tenant, w.alice, released_password(), None)
         .await
         .unwrap();
     let stored = w.alice().await.password_hash;
-    assert!(password::verify_password(PASSWORD, &stored, Some(NEW)).unwrap());
+    assert!(password::verify_password(released_password(), &stored, Some(NEW)).unwrap());
 }
 
 /// The upgrade is computed from a password that verified a moment ago. If the
@@ -494,7 +542,7 @@ async fn a_step_up_accepts_the_previous_pepper_and_upgrades() {
 async fn an_upgrade_never_restores_a_password_that_was_replaced() {
     let _turn = ONE_AT_A_TIME.lock().await;
     let w = World::new().await;
-    let replacement = password::hash_password("Another-Passw0rd-3", Some(NEW)).unwrap();
+    let replacement = password::hash_password(later_password(2), Some(NEW)).unwrap();
     w.store(&replacement).await;
     password::upgrade_after_sign_in(
         &w.users,
@@ -502,7 +550,7 @@ async fn an_upgrade_never_restores_a_password_that_was_replaced() {
         Peppers::new(Some(NEW.into()), Some(OLD.into())),
         w.tenant,
         w.alice,
-        PASSWORD.into(),
+        released_password().into(),
         LEGACY_OLD,
     )
     .await;
@@ -524,7 +572,7 @@ async fn an_upgrade_skipped_for_want_of_a_permit_is_logged() {
         Peppers::new(Some(NEW.into()), Some(OLD.into())),
         w.tenant,
         w.alice,
-        PASSWORD.into(),
+        released_password().into(),
         LEGACY_OLD,
     )
     .await;
@@ -576,7 +624,7 @@ async fn servers_on_either_side_of_a_rolling_rotation_accept_each_other() {
     let announced = w.service(config(Some(OLD), Some(NEW)));
     let rotated = w.service(config(Some(NEW), Some(OLD)));
     for svc in [&announced, &rotated, &announced, &rotated] {
-        w.login(svc, "alice", PASSWORD).await.unwrap();
+        w.login(svc, "alice", released_password()).await.unwrap();
     }
 }
 
@@ -587,13 +635,19 @@ async fn a_hash_of_a_pepper_that_is_gone_is_a_wrong_password() {
     let _turn = ONE_AT_A_TIME.lock().await;
     let w = World::new().await;
     let svc = w.service(config(Some(NEW), None));
-    for stored in [
+    for (n, stored) in [
         LEGACY_OLD.to_owned(),
-        password::hash_password(PASSWORD, Some(OLD)).unwrap(),
-        password::hash_password(PASSWORD, None).unwrap(),
-    ] {
+        password::hash_password(released_password(), Some(OLD)).unwrap(),
+        password::hash_password(released_password(), None).unwrap(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         w.store(&stored).await;
-        assert_refused(w.login(&svc, "alice", PASSWORD).await, &stored);
+        assert_refused(
+            w.login(&svc, "alice", released_password()).await,
+            &format!("stored form #{n}"),
+        );
         assert_eq!(w.alice().await.password_hash, stored);
     }
 }
@@ -618,7 +672,7 @@ async fn the_query_of_the_deployment_guide_counts_hashes_by_pepper_version() {
         count().await,
         [serde_json::json!({ "version": "", "accounts": 1 })]
     );
-    let hash = password::hash_password(PASSWORD, Some(NEW)).unwrap();
+    let hash = password::hash_password(released_password(), Some(NEW)).unwrap();
     w.store(&hash).await;
     let version = hash.split('$').next().unwrap();
     assert_eq!(
@@ -675,9 +729,12 @@ fn compat_config(pepper: Option<&str>) -> AuthConfig {
 #[tokio::test]
 async fn with_the_1_7_setting_every_stored_hash_is_one_1_7_reads() {
     let _turn = ONE_AT_A_TIME.lock().await;
-    assert_eq!(verify_as_1_7(PASSWORD, LEGACY_NEW, Some(NEW)), Ok(true));
-    let v2 = password::hash_password(PASSWORD, Some(NEW)).unwrap();
-    assert!(verify_as_1_7(PASSWORD, &v2, Some(NEW)).is_err());
+    assert_eq!(
+        verify_as_1_7(released_password(), LEGACY_NEW, Some(NEW)),
+        Ok(true)
+    );
+    let v2 = password::hash_password(released_password(), Some(NEW)).unwrap();
+    assert!(verify_as_1_7(released_password(), &v2, Some(NEW)).is_err());
 
     let w = World::new().await;
     let svc = w.service(compat_config(Some(NEW)));
@@ -685,32 +742,36 @@ async fn with_the_1_7_setting_every_stored_hash_is_one_1_7_reads() {
 
     // Written by 1.7: a sign-in and a step-up leave it alone.
     w.store(LEGACY_NEW).await;
-    w.login(&svc, "alice", PASSWORD).await.unwrap();
-    svc.verify_current_password(w.tenant, w.alice, PASSWORD, None)
+    w.login(&svc, "alice", released_password()).await.unwrap();
+    svc.verify_current_password(w.tenant, w.alice, released_password(), None)
         .await
         .unwrap();
     assert_eq!(w.alice().await.password_hash, LEGACY_NEW);
 
     // Written by 1.8 before the setting was on: still verifies, and goes back.
     w.store(&v2).await;
-    assert_refused(w.login(&svc, "alice", "wrong").await, "wrong password");
+    assert_refused(
+        w.login(&svc, "alice", &axiam_test_support::other_password())
+            .await,
+        "wrong password",
+    );
     assert_eq!(w.alice().await.password_hash, v2);
     let before = w.alice().await;
-    w.login(&svc, "alice", PASSWORD).await.unwrap();
+    w.login(&svc, "alice", released_password()).await.unwrap();
     let after = w.alice().await;
     assert_eq!(
-        verify_as_1_7(PASSWORD, &after.password_hash, Some(NEW)),
+        verify_as_1_7(released_password(), &after.password_hash, Some(NEW)),
         Ok(true)
     );
     assert_eq!(after.credential_changed_at, before.credential_changed_at);
     assert_eq!(after.credential_version, before.credential_version);
 
-    let changed = "Changed-Passw0rd-2";
+    let changed = later_password(3);
     svc.change_password(
         w.tenant,
         w.alice,
         Uuid::new_v4(),
-        PASSWORD,
+        released_password(),
         changed,
         &policy(),
         &SurrealPasswordHistoryRepository::new(w.db.clone()),
@@ -727,7 +788,7 @@ async fn with_the_1_7_setting_every_stored_hash_is_one_1_7_reads() {
         .await
         .unwrap()
         .expect("a link");
-    let new = "Another-Passw0rd-3";
+    let new = later_password(2);
     reset
         .confirm_reset(w.tenant, &token, new, &policy(), &peppers, None)
         .await
@@ -748,10 +809,13 @@ async fn the_1_7_setting_changes_nothing_without_a_pepper() {
     let w = World::new().await;
     let before = w.alice().await.password_hash;
     let svc = w.service(compat_config(None));
-    w.login(&svc, "alice", PASSWORD).await.unwrap();
+    w.login(&svc, "alice", released_password()).await.unwrap();
     assert_eq!(w.alice().await.password_hash, before);
-    let written = compat_config(None).peppers().hash(PASSWORD).unwrap();
-    assert_eq!(verify_as_1_7(PASSWORD, &written, None), Ok(true));
+    let written = compat_config(None)
+        .peppers()
+        .hash(released_password())
+        .unwrap();
+    assert_eq!(verify_as_1_7(released_password(), &written, None), Ok(true));
 }
 
 /// An attempt costs one run with the setting as without it, for every form a
@@ -761,12 +825,16 @@ async fn the_1_7_setting_does_not_change_the_cost_of_an_attempt() {
     let _turn = ONE_AT_A_TIME.lock().await;
     let w = World::new().await;
     let svc = w.service(compat_config(Some(NEW)));
-    let v2 = password::hash_password(PASSWORD, Some(NEW)).unwrap();
+    let v2 = password::hash_password(released_password(), Some(NEW)).unwrap();
     for stored in [LEGACY_NEW, v2.as_str()] {
         w.store(stored).await;
         for name in ["alice", "nobody"] {
             let before = password::argon2_runs();
-            assert_refused(w.login(&svc, name, "wrong").await, name);
+            assert_refused(
+                w.login(&svc, name, &axiam_test_support::other_password())
+                    .await,
+                name,
+            );
             assert_eq!(password::argon2_runs() - before, 1, "{name}");
         }
     }

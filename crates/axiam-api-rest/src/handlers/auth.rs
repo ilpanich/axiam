@@ -931,11 +931,13 @@ pub async fn logout<C: Connection + Clone>(
     request_body = RefreshRequest,
     responses(
         (status = 200, description = "Tokens refreshed", body = RefreshSuccessResponse),
-        (status = 401, description = "Invalid refresh token, or a reactor refused the new \
-                                      access token on `token.pre_issue`, or is still being \
-                                      asked about this refresh token; the answer does not \
-                                      tell them apart, and neither of the last two uses \
-                                      up the refresh token"),
+        (status = 401, description = "Invalid or used refresh token, or a reactor refused \
+                                      the new access token on `token.pre_issue`, or the \
+                                      account has too many such questions open; the answer \
+                                      does not tell them apart, and neither of the last \
+                                      two uses up the refresh token. While a reactor is \
+                                      asked, a second request with the same token waits \
+                                      for the first one before it is answered"),
     )
 )]
 pub async fn refresh<C: Connection + Clone>(

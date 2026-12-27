@@ -168,7 +168,8 @@ pub struct UnlockResponse {
     pub report: AccountLockReport,
     /// The account's status after the unlock: `Active`, unless the account was
     /// `Inactive` or `Locked` before the report, or has been given a status
-    /// other than `Locked` since, which the unlock leaves alone.
+    /// other than `Locked` since, which the unlock leaves alone. `Inactive`
+    /// while an erasure of the account is pending.
     pub account_status: UserStatus,
     /// Whether a password-reset mail was enqueued to the address `outcome`
     /// chose. `false` for an account whose password is not AXIAM's (directory

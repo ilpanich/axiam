@@ -830,7 +830,10 @@ pub struct SsoHandoffRequest {
     responses(
         (status = 200, description = "Session issued; cookies set",
          body = SsoLoginSuccessResponse),
-        (status = 401, description = "Code not found, expired, or already used"),
+        (status = 400, description = "`code` is empty"),
+        (status = 401, description = "Code not found, expired or already used, sent by \
+                                      another browser than the one that signed in, or \
+                                      the account may no longer sign in"),
     )
 )]
 pub async fn sso_handoff_public<C: Connection + Clone>(

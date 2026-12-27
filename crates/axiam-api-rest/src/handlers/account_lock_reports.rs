@@ -739,7 +739,9 @@ fn status_after_unlock(before: Option<&UserStatus>) -> Option<UserStatus> {
 /// on the chosen address, marked verified, its password replaced by an
 /// unusable one, and a `Locked` account returned to the status it had before
 /// the report: `Inactive` or `Locked` stay so, any other status and one that
-/// was not recorded become `Active`; the report is resolved
+/// was not recorded become `Active`. An account whose erasure is pending stays
+/// `Inactive`, and cancelling the erasure restores that status. An account that
+/// had no password of its own still has none. The report is resolved
 /// LAST (L3), so an unlock that fails part-way leaves it open and can simply
 /// be retried; then the reset mail is sent.
 #[utoipa::path(

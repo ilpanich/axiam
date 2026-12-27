@@ -1245,3 +1245,92 @@ Admin UI: vitest 2,836 passed.
 - On `8d12116`, every crate except db, scim, api-rest and server in its final state: 6,586 passed, 0 failed, 23 ignored (this count includes an earlier db and scim run).
 - On `8c7bacc`, the final server code: db, scim, api-rest and server 4,761 passed, 1 failed, 14 ignored; unit tests of all crates 3,913 passed, 0 failed, 2 ignored; doc tests 12 passed, 11 ignored. Clippy and fmt clean.
 - The failure: `bearer_route_patterns_test` took the new parameter `token_id` for a bearer value. It is the row id and registers nothing. Entered in the test's reviewed list (`d5b0dd3`); the test passes.
+
+## 10. Residuals for the next round
+
+Collected on 2026-12-27 from the EXECUTED blocks above and the running notes of the round. The blocks hold the detail.
+**Issue** says what exists: a number, `needs one` (a defect or a gap to close, not yet recorded on GitHub), or `-` (documented
+behaviour or a test gap; no issue proposed). No issue was opened for this list.
+
+### 10.1 Postponed work with a decision
+
+| Item | What | Issue |
+|---|---|---|
+| CA-03 (S6) | JWT signing keyring, next key published ahead of use, `kid` on purpose tokens. With it the missing runbooks for a JWT key rotation | needs one |
+| CA-04 (S6) | Versioned at-rest envelope with AAD, keyring, `rekey` job; old values stay readable, additive migration only | needs one |
+| CA-09 (S6) | COSE algorithm of each credential in a queryable column; no policy until upstream has a setter | needs one |
+| CA-05 (S6) | Central `CryptoPolicy` registry and a CycloneDX CBOM, after CA-03 and CA-04 | needs one |
+| CA-06 (S6) | Runbook for the break of an algorithm, last | needs one |
+| CA-07, server half | Dual publication and `id_token_signed_response_alg` per client; needs CA-03 | needs one |
+| CA-10, CA-11, CA-12 | Second OPAQUE suite; post-quantum PKI (waits for the ecosystem); TOTP, PGP and LDAP details | - (later round) |
+| H-141 | Tenant templates for the newer mail kinds. No route stores tenant templates today, and the schema refuses five kinds | needs one |
+| WASM-1 | The browser build of the Rust SDK can neither sign in nor renew a session | axiam-rust-sdk#180 |
+| S5-F5 | A report about an address change shows only that change, not the ones before it | #1102 (open) |
+
+### 10.2 Server
+
+| Area | Residual | Issue |
+|---|---|---|
+| Lock reports | An account that was already `Locked` before a report: applications hear that it is disabled, not that an administrator activates it later. Needs a marker on the report (a migration) | needs one |
+| Lock reports | Accounts locked and unlocked by an earlier release cannot be told apart and still count as having a password | - |
+| Lockout | Accounts without a password that SCIM or a provider created before the upgrade and that v132 cannot recognise stay lockable by wrong attempts | - |
+| Tokens | A deleted OAuth2 client's tokens live as long as their session; `rotate-secret` ends no issued token | needs one |
+| Tokens | A disabled service account named as the subject of a check is still evaluated | needs one |
+| Tokens | gRPC `ValidateToken` answers `valid: true` for an RPT without saying that it is one | - (documented) |
+| Tokens | `auth_time` can be up to 60 seconds too young; a user who is not signed in has 60 seconds under PAR | - |
+| Consent | The consent page shows only the client id | needs one |
+| Errors | About 105 handlers report a body error before a refusal that depends on the datastore | - |
+| Discovery | `private_key_jwt` may be advertised on a deployment without an absolute issuer, where it cannot work | needs one |
+| Organizations | The organization list ignores `search`; an operator has no overview over all organizations | needs one |
+| Operators | An operator's account can be disabled or taken over by the user administrators of its own organization | - (documented) |
+| Federation | Creating a provider takes two writes; `saml_metadata` finds only the tenant's own providers | needs one |
+| Federation | A native link without `state` behaves as before; a SAML provider that only speaks HTTP-POST cannot confirm a change; the comparison "signed in after the offer" uses the clocks of the replicas | - (documented) |
+| Federation | A managed account without any way to confirm a sign-in cannot use an invitation; a flag or link committed in the same instant is not seen | - (documented) |
+| Directory, SCIM | Addresses synced before the upgrade stay verified; the notices of a directory sync are lost at a shutdown; `externalId` has no length limit of its own; group answers list the first 1,000 members | - |
+| Directory, SCIM | A second unlock of an `Inactive` directory account activates it until the next sync; accounts already turned `Inactive` do not get their lock back | - |
+| Caches | Every SCIM group `PUT` empties the tenant's decision cache; the directory sync and an erasure only log a broadcast that failed | needs one |
+| SSF | An entry hidden by an access change just below the valve reads as vanished; no event after a sign-in refused at MFA setup | needs one |
+| Audit | Dead-lettered audit events must be signed again before a replay; already replayed lines are not repaired; a failed append spends the nonce | - |
+| Errors, SCIM | `active: false` over SCIM turns a lock without a report into `Inactive`; `metadata.provisioned_by` can be set, but nothing reads it any more | - |
+| Retention | Records of accounts erased earlier are not filled in; an administrator's delete leaves the address in audit rows until their retention ends | - |
+| Reactors | gRPC `CreateReactor` accepts `listen` combinations that REST refuses | needs one |
+| Reactors | Limits and waiting are per process; a veto after TOTP has used the code | - (documented) |
+| Queues | A queue deleted while the server runs is not declared again before a restart; the outbound consumers reset their retry delay too early | needs one |
+| PKI | A CA whose row cannot be written leaves its key without a row; Vault still copies `L`, `ST` and `street` from a CSR | needs one |
+| PKI | Connections opened before a CA is un-flagged stay authenticated; old bundle copies are never removed; an import can make AXIAM take over a bundle file written by hand | - (documented) |
+| TLS | The health check offers classical groups only, and panics in a debug build | needs one |
+| OAuth2 | `prompt=login` under PAR with a live session spends the `request_uri` on the first leg; a provider whose clock lags can end an honest sign-in in `login_required` | - |
+| OAuth2 | Revoking a registration token twice answers 204, and 404 after the cleanup; the text of the 409 can be wrong | - |
+| Passwords | The pepper tag shows which accounts share a pepper; the password history keeps its old hashes; changing `opaque_ksf` shows that an account exists; equal timing was reasoned, not measured | - (documented) |
+| Mail | The five-second limit for queuing a verification mail is in SCIM only | needs one |
+
+### 10.3 Delivery, tests, benchmarks
+
+| Residual | Issue |
+|---|---|
+| `infra/rpi5-k3s/scripts/04-backup.sh` very likely saves no database: it exports through `sh`, which the image does not contain, and only warns (read, not run) | needs one (the maintainer was asked) |
+| An image that fails its scan stays untagged in the registry; running the image jobs of an old release again moves `latest` back | - (documented) |
+| The benchmark cell `grpc_admin_validate.js` signs in as a user, but the RPC answers service accounts with `users:validate_credentials` only: it measures a refusal. Older than this round | needs one |
+| The mock HTTP server of the tests can hang when it is dropped: 96 calls in 26 files still lack the shared wrapper | needs one |
+| 15 tests in `federation_test` are not gated for a build without SAML; the test that searches the sources has known limits; other `FOR` loops on compound indexes were not searched for the slow path | - |
+| `infra/axiam-tech-vm/UPGRADE.md` names the old title of the upgrade section | - (the VM batch) |
+| The coverage tables and section texts of `claude_dev/threat-modeling-and-security.md` describe an earlier model | - |
+| SDKs: the C library's changed restore error waits for a version bump of the shared object; an empty AMQP key is accepted by C#, Go and Swift; gRPC client credentials and TLS settings in TypeScript | to be recorded in the SDK repositories |
+
+### 10.4 Never checked for real
+
+A Vault, an LDAP server or Active Directory, an SMTP server, Apple or a SAML provider against the changed flows; 1.7 beside 1.8 under
+load; a broker account with restricted rights; the Kubernetes and Compose files; two replicas that share a volume; the verifiers of the
+SDKs against this server; the first run of the new release workflow (scan in the registry, signing by digest, attestation).
+
+### 10.5 Decided against, or accepted
+
+H-132 (exchanged tokens on `/api/v1`), H-146 (a wrong step-up password counts), H-039 (the five-second tenant window), H-084 (directory
+addresses stay vouched for), H-148's double count in `optional` mode, the SKI rule of a CSR, key exchange groups without a classical part,
+S4-AB7, S4-AB10 and S4-AB12, the notes N3, N6 and S1 of the S3 re-check, the grace period of an unconfirmed address on exchanges (it would lock out every
+federated account), and the network condition of H-087, which does not exist.
+
+### 10.6 The owner's side
+
+Section 7 stands. In addition: the hosted settings of T-557, the operator decisions of the VM, one approval in the `production`
+environment for each axiam-opaque release, and advisories on GitHub for the PHP gate and the cookie defect in the Go and PHP SDKs.

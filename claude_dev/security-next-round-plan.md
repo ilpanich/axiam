@@ -1165,7 +1165,7 @@ Executor's run: 0 failed in the affected lib tests and binaries, clippy and fmt 
 **Not checked.** A real broker or SMTP server; the mail when revoking the sessions fails after the write (read, not tested).
 **Residual.** (1) No route stores a tenant's own mail template, although the resolver reads one, and the schema refuses five of the newer kinds. Widening that list is an `OVERWRITE` and
 belongs to a feature that edits templates; the guide that promised it is corrected. (2) SCIM may set a password and an address in one `PATCH`: neither the old address nor
-the unverified new one gets the notice. (3) `docs/api/asyncapi.yml` lists five of eleven mail types, in the wrong case; goes to the contract bump.
+the unverified new one gets the notice (closed by batch S5f). (3) `docs/api/asyncapi.yml` lists five of eleven mail types, in the wrong case; goes to the contract bump.
 
 ### EXECUTED batch S5a (2026-12-26): reactor events on first-party tokens (H-152), client address on token exchange (H-149)
 
@@ -1179,3 +1179,15 @@ Executor's run: 0 failed after one test that pinned the old event list was corre
 **Not checked.** A device sign-in or token exchange against a real broker; the gRPC crate's own tests (final gate).
 **Residual.** (1) A `fail_closed` reactor that is down ends console work within one access-token lifetime (intended, upgrade note). (2) A veto after the TOTP step uses up that code.
 (3) Older: gRPC `CreateReactor` accepts an enabled `listen` registration that REST refuses. (4) Older: a sign-in refused right after an MFA setup stores the factor without its SSF event.
+
+### EXECUTED batch S5f (2026-12-27): mail to the previous address after a change by SCIM or the directory (SCIM-NOTICE)
+
+- **SCIM** `5ef968f` (#1096): PUT and PATCH tell the previous verified address, with the link that locks the account. If the same `PATCH` set the password, the mail says so.
+- **Directory sync** `3ced3ed` (#1096): the same mail, sent beside the run. A changed address is now unverified and gets a verification mail; it used to inherit the old address's verification.
+- The replaced address is read in the write's own transaction, so each change is told once, also with two replicas.
+
+**Tests.** On the old behaviour seven SCIM tests and five directory tests failed; the repository test needs the new method and had no red run. Eight crates in full: 6,070 passed, 0 failed, 26 ignored.
+**Not anticipated.** Relying parties are told `email_verified: false` until the person confirms the synced address. Signing in is not affected (upgrade note).
+**Not checked.** A real OpenLDAP or Samba, a real SMTP server, a directory change through a booted server. That a provider sign-in changes no address is tested for OIDC in the browser and only read for the others.
+**Residual.** (1) Directory notices still waiting when the server stops are lost. (2) Older: queuing the verification mail has no time limit on the SCIM and REST paths.
+(3) Addresses the sync changed before this release stay marked as verified.

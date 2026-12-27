@@ -135,4 +135,28 @@ test.describe("Linked providers without a password", () => {
     await expect(section.getByText("Verification email sent.", { exact: false })).toBeVisible();
     expect(requests.map((r) => r.path)).toContain("/api/v1/users/me/resend-verification");
   });
+
+  test("explains a managed account and offers no change", async ({ page }) => {
+    await mockProfile(page, () => ({
+      managed: true,
+      links: [link("l-github", "GitHub", true)],
+      providers: [
+        {
+          id: "config-okta",
+          provider_name: "Okta",
+          provider_kind: "generic",
+          protocol: "OidcConnect",
+          linkable_in_browser: true,
+          linkable_with_native_token: false,
+        },
+      ],
+    }));
+
+    await page.goto("/profile");
+    const section = page.getByRole("region", { name: "Linked sign-in providers" });
+    await expect(section.getByRole("status")).toContainText(
+      "Your organization manages how you sign in.",
+    );
+    await expect(section.getByRole("button")).toHaveCount(0);
+  });
 });

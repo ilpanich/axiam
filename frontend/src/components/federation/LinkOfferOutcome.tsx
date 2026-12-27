@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { format, messagesFor, type Locale } from "@/i18n";
+import { isManagedRefusal } from "@/services/federationLinks";
 import { declines, type LinkOfferResult } from "@/services/linkOffer";
 
 /** The results a person has to act on after a completed sign-in. */
@@ -22,6 +23,7 @@ export function LinkOfferOutcome({
   onSwitch,
   onPassword,
   onRetry,
+  onManaged,
 }: {
   result: PendingLinkOfferResult;
   locale: Locale;
@@ -30,6 +32,8 @@ export function LinkOfferOutcome({
   onSwitch: () => void;
   onPassword: (password: string) => Promise<void>;
   onRetry: () => Promise<void>;
+  /** The confirmation was refused because a provider manages the account. */
+  onManaged: () => void;
 }) {
   const m = messagesFor(locale);
   const [startError, setStartError] = useState<string | null>(null);
@@ -43,7 +47,10 @@ export function LinkOfferOutcome({
   const confirmation = useStepUpConfirm({
     links: result.kind === "step_up_required" ? result.proofLinks : [],
     onStart: () => setStartError(null),
-    onError: setStartError,
+    onError: (error, err) => {
+      if (isManagedRefusal(err)) onManaged();
+      else setStartError(error);
+    },
     texts: {
       confirmWith: (provider) => format(m.linkOfferConfirmWith, { provider }),
       startFailed: (provider) => format(m.linkOfferConfirmStartFailed, { provider }),
@@ -75,6 +82,8 @@ export function LinkOfferOutcome({
     message = format(m.linkOfferUnreachable, {
       provider: result.providerName ?? m.linkOfferYourProvider,
     });
+  } else if (result.kind === "managed") {
+    message = m.linkOfferManaged;
   } else {
     message = result.message;
   }

@@ -7,6 +7,7 @@ import {
 } from "@/lib/apiError";
 import {
   federationLinksService,
+  isManagedRefusal,
   type LinkedProvider,
   type LinkProof,
   type LinkResult,
@@ -135,6 +136,8 @@ export type LinkOfferResult = { hop?: SsoLoginHop } & (
   /** `error` is the server's sentence about the last password tried. */
   | { kind: "password_required"; providerName?: string; error?: string }
   | { kind: "refused"; message: string; unavailable: boolean; offer: string }
+  /** The account is managed by a provider: nothing can be linked by hand. */
+  | { kind: "managed" }
   /** The server could not be reached or failed; the offer is kept. */
   | { kind: "retry"; providerName?: string }
   /** The session has ended; the offer is kept for after the next sign-in. */
@@ -199,6 +202,8 @@ export async function finishWithLinkOffer(proof?: LinkProof): Promise<LinkOfferR
       return done({ kind: "not_linked", providerName, hop });
     }
     const passwordSent = proof !== undefined && "current_password" in proof;
+    // Neither a retry nor a proof would change this answer.
+    if (isManagedRefusal(err)) return done({ kind: "managed", hop });
     // No answer, a failure of the server or a rate limit: nothing was decided.
     // A rate-limited password is asked for again instead (below).
     if (status === undefined || status >= 500 || (status === 429 && !passwordSent)) {

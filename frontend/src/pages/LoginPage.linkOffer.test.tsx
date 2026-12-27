@@ -586,4 +586,39 @@ describe("LoginPage with a stored link offer", () => {
     await waitFor(() => expect(navigate).toHaveBeenCalled());
     expect(apiMock.post.mock.calls.filter(([u]) => u === COMPLETE_URL)).toHaveLength(1);
   });
+
+  const managed = refusal(403, { reason_code: "managed_by_provider", message: "server text" });
+  const MANAGED = "Your organization manages how you sign in, so nothing was linked.";
+
+  it.each([
+    ["on completing the offer", { [COMPLETE_URL]: () => Promise.reject(managed) }],
+    [
+      "on starting the confirmation",
+      {
+        [COMPLETE_URL]: () => Promise.reject(required),
+        "/api/v1/users/me/federation-links": links,
+        "/api/v1/users/me/federation-links/step-up/start": () => Promise.reject(managed),
+      },
+    ],
+  ])("explains a managed account %s and goes on signed in", async (when, overrides) => {
+    server(overrides);
+    rememberLinkOffer(OFFER, HOP);
+    open();
+    await panel();
+    await signIn();
+    if (when === "on starting the confirmation") {
+      await userEvent.click(await screen.findByRole("button", { name: "Confirm with Okta" }));
+    }
+    expect(await screen.findByText(MANAGED, { exact: false })).toHaveFocus();
+    expect(screen.queryByText("server text")).toBeNull();
+    expect(readLinkOffer()).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(assign).toHaveBeenCalledWith(HOP.returnTo);
+    // The server keeps the offer; nothing here declines it.
+    expect(apiMock.post).not.toHaveBeenCalledWith(
+      `${OFFER_URL}/decline`,
+      expect.anything(),
+      expect.anything(),
+    );
+  });
 });

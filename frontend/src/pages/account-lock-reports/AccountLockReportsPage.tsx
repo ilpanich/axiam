@@ -246,6 +246,13 @@ export function AccountLockReportsPage() {
                 <ReportStatus status={selected.status} />
               </Field>
               <Field label="User ID">{selected.user_id}</Field>
+              {selected.previous_status && (
+                <Field label="Account status before the lock">
+                  {selected.previous_status === "PendingVerification"
+                    ? "Pending verification"
+                    : selected.previous_status}
+                </Field>
+              )}
               <Field label="Previous address">{selected.old_email}</Field>
               <Field label="Reported address">{selected.new_email}</Field>
               <Field label="Previous address restored">

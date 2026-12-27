@@ -384,6 +384,11 @@ export interface FederationConfig {
   provider_kind?: ProviderKind;
   provider_slug?: string | null;
   allow_tenant_inheritance?: boolean;
+  /**
+   * People linked to this provider can neither add nor remove sign-in
+   * providers themselves (LINK-MANAGED). Absent on an older server: off.
+   */
+  manages_accounts?: boolean;
   /** As stored. Empty means "use the per-kind default". */
   scopes?: string[];
   /** What an empty `scopes` resolves to, computed server-side. */
@@ -429,6 +434,7 @@ export interface CreateFederationConfigRequest {
   provider_kind?: ProviderKind;
   provider_slug?: string | null;
   allow_tenant_inheritance?: boolean;
+  manages_accounts?: boolean;
   scopes?: string[];
   authorization_endpoint?: string | null;
   token_endpoint?: string | null;
@@ -471,6 +477,7 @@ export interface UpdateFederationConfigRequest {
   // which inherited provider a tenant is shadowing.
   provider_slug?: string | null;
   allow_tenant_inheritance?: boolean;
+  manages_accounts?: boolean;
   scopes?: string[];
   authorization_endpoint?: string | null;
   token_endpoint?: string | null;

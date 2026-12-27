@@ -212,6 +212,62 @@ describe("LinkedProvidersSection", () => {
     expect(apiMock.post).not.toHaveBeenCalled();
     expect(apiMock.delete).not.toHaveBeenCalled();
   });
+
+  // LINK-MANAGED: the organization's provider manages the account.
+  const managedRefusal = {
+    isAxiosError: true,
+    response: { status: 403, data: { reason_code: "managed_by_provider", message: "server text" } },
+  };
+  const NOTICE = /organization manages how you sign in.*administrator/i;
+
+  it("shows the notice and no add or remove buttons for a managed account", async () => {
+    rememberInvitation({ federationConfigId: OKTA, token: TOKEN });
+    apiMock.get.mockResolvedValue(
+      res({ ...listing, managed: true, step_up: "unavailable", first_password: "reset_mail" }),
+    );
+    renderWithProviders(<LinkedProvidersSection />);
+    expect(await screen.findByRole("status")).toHaveTextContent(NOTICE);
+    expect(screen.getByText("ada@example.com", { exact: false })).toBeInTheDocument();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByText(/invited you/)).toBeNull();
+    expect(screen.queryByText(/Forgot password/)).toBeNull();
+  });
+
+  it("shows no notice when the server says nothing about management", async () => {
+    renderWithProviders(<LinkedProvidersSection />);
+    expect(await screen.findByRole("button", { name: "Link Okta" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Unlink GitHub" })).toBeInTheDocument();
+    expect(screen.queryByText(NOTICE)).toBeNull();
+  });
+
+  it.each(["link", "unlink"])("explains a %s refused as managed and drops the buttons", async (what) => {
+    apiMock.post.mockRejectedValue(managedRefusal);
+    apiMock.delete.mockRejectedValue(managedRefusal);
+    renderWithProviders(<LinkedProvidersSection />);
+    if (what === "link") {
+      await startLink("pw");
+    } else {
+      await userEvent.click(await screen.findByRole("button", { name: "Unlink GitHub" }));
+      await userEvent.type(screen.getByLabelText("Current password to unlink"), "pw");
+      await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+    }
+    expect(await screen.findByRole("status")).toHaveTextContent(NOTICE);
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByText("server text")).toBeNull();
+  });
+
+  it("explains a confirmation refused as managed", async () => {
+    apiMock.get.mockResolvedValue(
+      res({ ...listing, step_up: "provider", links: [{ ...listing.links[0], can_step_up: true }] }),
+    );
+    apiMock.post.mockRejectedValue(managedRefusal);
+    renderWithProviders(<LinkedProvidersSection />);
+    await userEvent.click(await screen.findByRole("button", { name: "Unlink GitHub" }));
+    await userEvent.click(screen.getByRole("button", { name: "Confirm with GitHub" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(NOTICE);
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(assign).not.toHaveBeenCalled();
+  });
 });
 
 // ─── H-134: confirming a change without a password ────────────────────────────

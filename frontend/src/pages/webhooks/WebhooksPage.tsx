@@ -230,7 +230,8 @@ function CreateWebhookFields({
           autoComplete="off"
         />
         <p className="text-xs text-muted-foreground">
-          Used for HMAC-SHA256 signature verification.
+          Used to sign deliveries, so the receiver can verify them: signature v1
+          (HMAC-SHA256) and v2 (HMAC-SHA-512).
         </p>
       </div>
 
@@ -353,7 +354,9 @@ function EditWebhookFields({
         </select>
         <p id="edit-wh-secret-grace-hint" className="text-xs text-muted-foreground">
           Applies only when you enter a new secret. Choose none when the
-          receiver, or the old secret, is no longer trusted.
+          receiver, or the old secret, is no longer trusted. While an old secret
+          is still valid, entering the current secret again with None ends the
+          old one&apos;s validity at once.
         </p>
       </div>
     </>

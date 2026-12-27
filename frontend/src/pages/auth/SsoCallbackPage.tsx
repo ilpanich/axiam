@@ -26,6 +26,8 @@ import {
 import { useAuthStore } from "@/stores/auth";
 import {
   federationLinksService,
+  isManagedRefusal,
+  MANAGED_ACCOUNT_MESSAGE,
   takePendingLink,
   takePendingStepUp,
   type StepUpAction,
@@ -397,6 +399,7 @@ function completionMessage(err: unknown, providerName: string): string {
 
 /** The message for a failure completing a profile link (U-2b). */
 function linkCompletionMessage(err: unknown, providerName: string): string {
+  if (isManagedRefusal(err)) return MANAGED_ACCOUNT_MESSAGE;
   const status = getApiErrorStatus(err);
   if (status === 409) {
     return `This ${providerName} account is already linked to another account. Sign in to that account and unlink it first, or ask your administrator.`;

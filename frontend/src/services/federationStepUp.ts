@@ -2,12 +2,19 @@ import { getApiErrorCode, getApiErrorMessage, getApiErrorReasonCode } from "@/li
 import {
   clearInvitation,
   federationLinksService,
+  isManagedRefusal,
+  MANAGED_ACCOUNT_MESSAGE,
   peekInvitation,
   rememberPendingLink,
   type MyFederationLinks,
   type PendingStepUp,
 } from "@/services/federationLinks";
-import { finishWithLinkOffer, readLinkOffer, type LinkOfferResult } from "@/services/linkOffer";
+import {
+  clearLinkOffer,
+  finishWithLinkOffer,
+  readLinkOffer,
+  type LinkOfferResult,
+} from "@/services/linkOffer";
 import { messagesFor, format, resolveLocale } from "@/i18n";
 import { ssoCallbackUrl } from "@/services/ssoLogin";
 
@@ -59,6 +66,7 @@ function returnErrorMessage(code: string, providerName: string): string {
 
 /** The server's sentence, or ours for a spent or foreign confirmation. */
 function failureMessage(err: unknown): string {
+  if (isManagedRefusal(err)) return MANAGED_ACCOUNT_MESSAGE;
   if (getApiErrorCode(err) === "authentication_failed") {
     return "This confirmation has expired or was already used, or you signed in with another account at the provider. Start again from your profile.";
   }
@@ -94,6 +102,10 @@ async function confirmOffer(
     const { step_up_token } = await federationLinksService.completeStepUp(state, code);
     return await finishWithLinkOffer({ step_up_token });
   } catch (err) {
+    if (isManagedRefusal(err)) {
+      clearLinkOffer();
+      return { kind: "managed", hop };
+    }
     return again(
       getApiErrorCode(err) === "authentication_failed" ? failed : getApiErrorMessage(err, failed),
       getApiErrorReasonCode(err) === "sign_in_too_old",

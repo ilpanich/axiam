@@ -101,6 +101,10 @@ export function useLinkOfferEnd({
         locale={localeOf(pending.result)}
         username={useAuthStore.getState().user?.username ?? ""}
         onContinue={() => goOn(pending)}
+        onManaged={() => {
+          clearLinkOffer();
+          settle({ kind: "managed", hop: pending.result.hop }, pending.target);
+        }}
         onSwitch={() => void switchAccount()}
         onRetry={async () => settle(await finishWithLinkOffer(), pending.target)}
         onPassword={async (password) =>

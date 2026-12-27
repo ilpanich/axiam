@@ -13,6 +13,8 @@ import {
   clearInvitation,
   clearPendingStepUp,
   federationLinksService,
+  isManagedRefusal,
+  MANAGED_ACCOUNT_MESSAGE,
   parseStepUpAction,
   peekInvitation,
   rememberPendingLink,
@@ -66,6 +68,8 @@ export function LinkedProvidersSection() {
   const [unlinkError, setUnlinkError] = useState<string | null>(null);
   const [stepUpError, setStepUpError] = useState<string | null>(null);
   const verification = useResendVerification();
+  // A change was refused as managed, whatever the listing said before.
+  const [refusedAsManaged, setRefusedAsManaged] = useState(false);
 
   // Being here means no step-up is under way: drop one that was abandoned.
   useEffect(() => clearPendingStepUp(), []);
@@ -79,21 +83,26 @@ export function LinkedProvidersSection() {
   });
 
   const links = data?.links ?? [];
+  // A provider manages this account: nothing here can change its links.
+  const managed = refusedAsManaged || data?.managed === true;
   // A server without the step-up sends nothing, which is the password form.
   const stepUp = data?.step_up ?? "password";
   const linkedConfigIds = new Set(links.map((l) => l.federation_config_id));
-  const linkable = (data?.providers ?? []).filter(
-    (p) => p.linkable_in_browser && !linkedConfigIds.has(p.id),
-  );
+  const linkable = managed
+    ? []
+    : (data?.providers ?? []).filter(
+        (p) => p.linkable_in_browser && !linkedConfigIds.has(p.id),
+      );
   const invitedProvider =
     invitation && stepUp !== "unavailable"
       ? linkable.find((p) => p.id === invitation.federationConfigId)
       : undefined;
   const linking = linkable.find((p) => p.id === linkingId) ?? null;
 
-  /** A refusal that means the listing no longer says how to confirm. */
-  const refreshOnStepUpRefusal = (err: unknown) => {
-    if (getApiErrorCode(err)?.startsWith("step_up_")) {
+  /** A refusal that means the listing is out of date. */
+  const refreshOnRefusal = (err: unknown) => {
+    if (isManagedRefusal(err)) setRefusedAsManaged(true);
+    if (isManagedRefusal(err) || getApiErrorCode(err)?.startsWith("step_up_")) {
       invalidateEntity(queryClient, "my-federation-links");
     }
   };
@@ -102,7 +111,7 @@ export function LinkedProvidersSection() {
     links,
     onStart: () => setStepUpError(null),
     onError: (message, err) => {
-      refreshOnStepUpRefusal(err);
+      refreshOnRefusal(err);
       setStepUpError(message);
     },
   });
@@ -128,7 +137,7 @@ export function LinkedProvidersSection() {
       window.location.assign(started.authorize_url);
     },
     onError: (err: unknown, provider) => {
-      refreshOnStepUpRefusal(err);
+      refreshOnRefusal(err);
       const status = getApiErrorStatus(err);
       if (status === 400 && invitation?.federationConfigId === provider.id) {
         // Expired, used, or not for this account: drop it so the next attempt
@@ -153,7 +162,7 @@ export function LinkedProvidersSection() {
       invalidateEntity(queryClient, "my-federation-links");
     },
     onError: (err: unknown) => {
-      refreshOnStepUpRefusal(err);
+      refreshOnRefusal(err);
       const status = getApiErrorStatus(err);
       setUnlinkError(
         // For the last way in (409) the server says what to do, which depends
@@ -215,7 +224,16 @@ export function LinkedProvidersSection() {
         </p>
       )}
 
-      {stepUp === "unavailable" && !error && (
+      {managed && (
+        <p
+          role="status"
+          className="mb-4 rounded-md border border-primary/30 bg-primary/10 p-3 text-sm text-foreground"
+        >
+          {MANAGED_ACCOUNT_MESSAGE}
+        </p>
+      )}
+
+      {stepUp === "unavailable" && !managed && !error && (
         <div className="mb-4 rounded-md border border-amber-400/30 bg-amber-400/10 p-3 text-sm">
           <p role="status" className="text-foreground">
             {unavailableText(data?.first_password)}
@@ -278,7 +296,7 @@ export function LinkedProvidersSection() {
                       {new Date(link.created_at).toLocaleDateString()}
                     </p>
                   </div>
-                  {stepUp === "unavailable" ? null : unlinkId !== link.id ? (
+                  {managed || stepUp === "unavailable" ? null : unlinkId !== link.id ? (
                     <Button
                       size="sm"
                       variant="ghost"
@@ -346,7 +364,7 @@ export function LinkedProvidersSection() {
             </ul>
           )}
 
-          {unlinkError && (
+          {unlinkError && !managed && (
             <p role="alert" className="flex items-start gap-2 text-sm text-destructive">
               <AlertCircle size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
               {unlinkError}

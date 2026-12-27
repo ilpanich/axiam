@@ -242,4 +242,30 @@ describe("SsoCallbackPage — step-up return", () => {
       }),
     );
   });
+
+  const managed = refusal(403, { reason_code: "managed_by_provider", message: "server text" });
+
+  it.each([
+    ["the confirmation", `${BASE}/step-up/complete`, LINK],
+    ["the start of the link", `${BASE}/start`, LINK],
+  ])("explains a managed account refused at %s", async (_name, refused, action) => {
+    apiMock.post.mockImplementation((url: string) =>
+      url === refused ? Promise.reject(managed) : answer(url),
+    );
+    pend(action);
+    arrive();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/organization manages how you sign in/);
+    expect(screen.queryByRole("link", { name: "Try again" })).toBeNull();
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("explains a managed account refused at the removal", async () => {
+    apiMock.delete.mockRejectedValue(managed);
+    pend(UNLINK);
+    arrive();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /organization manages how you sign in/,
+    );
+  });
 });

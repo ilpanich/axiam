@@ -1,4 +1,5 @@
 import api from "@/lib/api";
+import { getApiErrorReasonCode, getApiErrorStatus } from "@/lib/apiError";
 
 /**
  * Linking a sign-in provider to an account that already exists (U-2b).
@@ -65,6 +66,20 @@ export interface MyFederationLinks {
   /** Absent on a server without the step-up, which always means `password`. */
   step_up?: StepUpMethod;
   first_password?: FirstPassword;
+  /**
+   * The account is managed by a provider (LINK-MANAGED): the person can neither
+   * add nor remove one. Absent on an older server, which means `false`.
+   */
+  managed?: boolean;
+}
+
+/** What a managed account is told, on the listing and on a refused change. */
+export const MANAGED_ACCOUNT_MESSAGE =
+  "Your organization manages how you sign in. Only an administrator can add or remove your sign-in providers; ask yours.";
+
+/** The `403` every change of a managed account's providers answers with. */
+export function isManagedRefusal(err: unknown): boolean {
+  return getApiErrorStatus(err) === 403 && getApiErrorReasonCode(err) === "managed_by_provider";
 }
 
 /** `step_up_token` is a credential: keep it in memory only. */
@@ -102,6 +117,7 @@ export const federationLinksService = {
         providers: r.data.providers ?? [],
         step_up: r.data.step_up,
         first_password: r.data.first_password,
+        managed: r.data.managed ?? false,
       })),
 
   start: (

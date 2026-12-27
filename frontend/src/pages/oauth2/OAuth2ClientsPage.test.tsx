@@ -971,7 +971,7 @@ describe("OAuth2ClientsPage — H-063 revoking a registration token", () => {
     await renderAndConfirm();
     const dialog = screen.getByRole("dialog", { name: "Revoke Registration Token" });
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
-      "A client was already registered with this token. Delete that client instead."
+      "This token has already been used. If a client was registered with it, delete that client instead."
     );
     await waitFor(() => expect(listCalls()).toBe(2));
   });

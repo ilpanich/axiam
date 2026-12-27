@@ -173,6 +173,7 @@ interface ConfigFieldsProps {
   appleKeyId: string;
   buttonIcon: string;
   allowTenantInheritance: boolean;
+  managesAccounts: boolean;
   requirePkce: boolean;
   allowSha1Signatures: boolean;
   idpMetadataSigningCertPem: string;
@@ -197,6 +198,7 @@ interface ConfigFieldsProps {
   onButtonIconChange: (v: string) => void;
   onAllowTenantInheritanceChange: (v: boolean) => void;
   onRequirePkceChange: (v: boolean) => void;
+  onManagesAccountsChange: (v: boolean) => void;
   onAllowSha1SignaturesChange: (v: boolean) => void;
   onIdpMetadataSigningCertPemChange: (v: string) => void;
   idPrefix: string;
@@ -294,6 +296,7 @@ function ConfigFields(props: ConfigFieldsProps) {
     appleKeyId,
     buttonIcon,
     allowTenantInheritance,
+    managesAccounts,
     requirePkce,
     allowSha1Signatures,
     idpMetadataSigningCertPem,
@@ -737,6 +740,14 @@ function ConfigFields(props: ConfigFieldsProps) {
         </p>
       </div>
 
+      <ToggleField
+        id={`${idPrefix}-manages-accounts`}
+        label="This provider manages its accounts"
+        checked={managesAccounts}
+        onChange={props.onManagesAccountsChange}
+        description="People linked to this provider can neither add nor remove sign-in providers themselves. Turn it on for your company's provider. It does not replace disabling an account when someone leaves."
+      />
+
       {canOfferInheritance && (
         <ToggleField
           id={`${idPrefix}-allow-inheritance`}
@@ -792,6 +803,7 @@ function useConfigFormState() {
   const [appleKeyId, setAppleKeyId] = useState("");
   const [buttonIcon, setButtonIcon] = useState("");
   const [allowTenantInheritance, setAllowTenantInheritance] = useState(false);
+  const [managesAccounts, setManagesAccounts] = useState(false);
   const [requirePkce, setRequirePkce] = useState(false);
   const [allowSha1Signatures, setAllowSha1Signatures] = useState(false);
   const [idpMetadataSigningCertPem, setIdpMetadataSigningCertPem] =
@@ -861,6 +873,7 @@ function useConfigFormState() {
     setAppleKeyId("");
     setButtonIcon("");
     setAllowTenantInheritance(false);
+    setManagesAccounts(false);
     setRequirePkce(false);
     setAllowSha1Signatures(false);
     setIdpMetadataSigningCertPem("");
@@ -902,6 +915,7 @@ function useConfigFormState() {
     setAppleKeyId(config.apple_key_id ?? "");
     setButtonIcon(config.button_icon ?? "");
     setAllowTenantInheritance(config.allow_tenant_inheritance ?? false);
+    setManagesAccounts(config.manages_accounts ?? false);
     setRequirePkce(config.pkce_required ?? false);
     setAllowSha1Signatures(config.allow_sha1_signatures ?? false);
     // A certificate is public, so unlike the client secret it is returned
@@ -936,6 +950,7 @@ function useConfigFormState() {
     return {
       provider_slug: providerSlug.trim() ? providerSlug.trim() : null,
       allow_tenant_inheritance: allowTenantInheritance,
+      manages_accounts: managesAccounts,
       scopes: parseList(scopes),
       authorization_endpoint: authorizationEndpoint.trim() || null,
       token_endpoint: tokenEndpoint.trim() || null,
@@ -987,6 +1002,8 @@ function useConfigFormState() {
     setButtonIcon,
     allowTenantInheritance,
     setAllowTenantInheritance,
+    managesAccounts,
+    setManagesAccounts,
     requirePkce,
     setRequirePkce,
     allowSha1Signatures,
@@ -1042,6 +1059,7 @@ function configFieldProps(
     appleKeyId: form.appleKeyId,
     buttonIcon: form.buttonIcon,
     allowTenantInheritance: form.allowTenantInheritance,
+    managesAccounts: form.managesAccounts,
     requirePkce: form.requirePkce,
     allowSha1Signatures: form.allowSha1Signatures,
     idpMetadataSigningCertPem: form.idpMetadataSigningCertPem,
@@ -1065,6 +1083,7 @@ function configFieldProps(
     onButtonIconChange: form.setButtonIcon,
     onAllowTenantInheritanceChange: form.setAllowTenantInheritance,
     onRequirePkceChange: form.setRequirePkce,
+    onManagesAccountsChange: form.setManagesAccounts,
     onAllowSha1SignaturesChange: form.setAllowSha1Signatures,
     onIdpMetadataSigningCertPemChange: form.setIdpMetadataSigningCertPem,
   };

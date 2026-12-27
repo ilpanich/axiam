@@ -981,7 +981,7 @@ function RegistrationTokensPanel() {
         // The row is stale: it has been used in the meantime.
         refreshTokens();
         setRevokeError(
-          "A client was already registered with this token. Delete that client instead."
+          "This token has already been used. If a client was registered with it, delete that client instead."
         );
         return;
       }

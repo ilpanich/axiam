@@ -257,4 +257,21 @@ describe("AccountLockReportsPage", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(apiMock.post).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["Inactive", "Inactive"],
+    ["PendingVerification", "Pending verification"],
+    [undefined, null],
+    [null, null],
+  ])("shows the status before the lock (%s)", async (previous_status, shown) => {
+    apiMock.get.mockResolvedValue(page([{ ...openReport, previous_status }]));
+    renderWithProviders(<AccountLockReportsPage />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: /Review the report for owner@example.test/ }),
+    );
+    const dialog = screen.getByRole("dialog");
+    const label = within(dialog).queryByText("Account status before the lock");
+    if (shown === null) expect(label).toBeNull();
+    else expect(label!.nextElementSibling).toHaveTextContent(shown!);
+  });
 });

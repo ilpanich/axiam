@@ -324,4 +324,32 @@ describe("WebhooksPage", () => {
       expect(apiMock.delete).toHaveBeenCalledWith("/api/v1/webhooks/w2")
     );
   });
+
+  it("says how to end an old secret at once, and sends the current secret with None", async () => {
+    apiMock.get.mockResolvedValue(res(webhooks));
+    apiMock.put.mockResolvedValue(res(webhooks[0]));
+    renderWithProviders(<WebhooksPage />);
+    const dialog = await openEditOne();
+    const select = within(dialog).getByLabelText("Old secret keeps signing for");
+    expect(select).toHaveAccessibleDescription(
+      /entering the current secret again with None ends the old one's validity at once/,
+    );
+    await userEvent.selectOptions(select, "None");
+    await userEvent.type(within(dialog).getByLabelText("Rotate secret"), "current");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(apiMock.put).toHaveBeenCalledTimes(1));
+    expect(apiMock.put.mock.calls[0][1]).toMatchObject({
+      secret: "current",
+      secret_grace_secs: 0,
+    });
+  });
+
+  it("names both signature versions", async () => {
+    apiMock.get.mockResolvedValue(res([]));
+    renderWithProviders(<WebhooksPage />);
+    await userEvent.click(await screen.findByRole("button", { name: /New Webhook/ }));
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      /v1 \(HMAC-SHA256\) and v2 \(HMAC-SHA-512\)/,
+    );
+  });
 });

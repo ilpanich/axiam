@@ -194,6 +194,7 @@ const en = {
   linkOfferAnotherIdentity: "You signed in at {provider} with another account than the one linked here, so nothing was linked. Try again with the linked account.",
   linkOfferSessionEnded: "Your session has ended. Sign in again to finish linking {provider}.",
   linkOfferSignInAgain: "Sign in again",
+  linkOfferManaged: "Your organization manages how you sign in, so nothing was linked. Only an administrator can add or remove your sign-in providers; ask yours.",
 } as const;
 
 /** Every message the authentication surface can render. */
@@ -334,6 +335,7 @@ const it: Bundle = {
   linkOfferAnotherIdentity: "Hai effettuato l'accesso a {provider} con un account diverso da quello collegato qui, quindi nulla è stato collegato. Riprova con l'account collegato.",
   linkOfferSessionEnded: "La sessione è terminata. Accedi di nuovo per completare il collegamento di {provider}.",
   linkOfferSignInAgain: "Accedi di nuovo",
+  linkOfferManaged: "La tua organizzazione gestisce le modalità di accesso, quindi nulla è stato collegato. Solo un amministratore può aggiungere o rimuovere i tuoi provider di accesso: rivolgiti al tuo.",
 };
 
 /**
@@ -474,6 +476,7 @@ const fr: Bundle = {
   linkOfferAnotherIdentity: "Vous vous êtes connecté à {provider} avec un autre compte que celui associé ici, rien n’a donc été associé. Réessayez avec le compte associé.",
   linkOfferSessionEnded: "Votre session a pris fin. Reconnectez-vous pour terminer l’association de {provider}.",
   linkOfferSignInAgain: "Se reconnecter",
+  linkOfferManaged: "Votre organisation gère votre mode de connexion, rien n'a donc été associé. Seul un administrateur peut ajouter ou retirer vos fournisseurs de connexion : adressez-vous au vôtre.",
 };
 
 /**
@@ -617,6 +620,7 @@ const de: Bundle = {
   linkOfferAnotherIdentity: "Sie haben sich bei {provider} mit einem anderen Konto als dem hier verknüpften angemeldet, daher wurde nichts verknüpft. Versuchen Sie es mit dem verknüpften Konto erneut.",
   linkOfferSessionEnded: "Ihre Sitzung ist beendet. Melden Sie sich erneut an, um die Verknüpfung mit {provider} abzuschließen.",
   linkOfferSignInAgain: "Erneut anmelden",
+  linkOfferManaged: "Ihre Organisation verwaltet Ihre Anmeldung, daher wurde nichts verknüpft. Nur ein Administrator kann Ihre Anmeldeanbieter hinzufügen oder entfernen; wenden Sie sich an ihn.",
 };
 
 /**
@@ -756,6 +760,7 @@ const es: Bundle = {
   linkOfferAnotherIdentity: "Ha iniciado sesión en {provider} con una cuenta distinta de la vinculada aquí, así que no se vinculó nada. Inténtelo de nuevo con la cuenta vinculada.",
   linkOfferSessionEnded: "Su sesión ha finalizado. Vuelva a iniciar sesión para terminar de vincular {provider}.",
   linkOfferSignInAgain: "Iniciar sesión de nuevo",
+  linkOfferManaged: "Su organización gestiona cómo inicia sesión, por lo que no se ha vinculado nada. Solo un administrador puede añadir o quitar sus proveedores de acceso; consulte al suyo.",
 };
 
 /**

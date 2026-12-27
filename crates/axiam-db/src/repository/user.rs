@@ -143,7 +143,10 @@ impl std::fmt::Debug for UserRow {
             .field("status", &self.status)
             .field("mfa_enabled", &self.mfa_enabled)
             // SEC-043: never log the AES-256-GCM-encrypted MFA secret.
-            .field("mfa_secret", &self.mfa_secret.as_ref().map(|_| "[REDACTED]"))
+            .field(
+                "mfa_secret",
+                &self.mfa_secret.as_ref().map(|_| "[REDACTED]"),
+            )
             .field(
                 "totp_last_used_step",
                 &self.totp_last_used_step.as_ref().map(|_| "[REDACTED]"),

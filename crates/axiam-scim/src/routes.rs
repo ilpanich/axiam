@@ -77,7 +77,10 @@ pub fn scim_routes_with_rate_limits<C: Connection + Clone>(
                 web::get().to(schema::service_provider_config),
             )
             .route("/ResourceTypes", web::get().to(schema::resource_types))
-            .route("/ResourceTypes/{name}", web::get().to(schema::resource_type))
+            .route(
+                "/ResourceTypes/{name}",
+                web::get().to(schema::resource_type),
+            )
             .route("/Schemas", web::get().to(schema::schemas))
             .route("/Schemas/{id}", web::get().to(schema::schema_by_id))
             // B4: bulk operations are explicitly out of scope — return the

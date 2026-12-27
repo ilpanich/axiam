@@ -1259,7 +1259,10 @@ impl std::fmt::Debug for FederationConfig {
             // the one thing a reader wants to know is whether one is set.
             .field(
                 "button_icon",
-                &self.button_icon.as_ref().map(|i| format!("<{} chars>", i.len())),
+                &self
+                    .button_icon
+                    .as_ref()
+                    .map(|i| format!("<{} chars>", i.len())),
             )
             .field("created_at", &self.created_at)
             .field("updated_at", &self.updated_at)

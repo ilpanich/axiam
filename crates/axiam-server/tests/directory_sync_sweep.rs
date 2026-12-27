@@ -60,17 +60,19 @@ async fn fixture() -> Fixture {
         config.clone(),
         Arc::new(
             DirectoryClient::new(ClientLimits {
-            acquire_timeout: Duration::from_millis(300),
-            connect_timeout: Duration::from_millis(500),
-            operation_timeout: Duration::from_millis(500),
-            authentication_deadline: Duration::from_secs(2),
-            ..ClientLimits::default()
-        })
-        // The "unreachable" directory is a closed port on localhost. Since
-        // T23.3.7 the production policy refuses loopback outright (that would
-        // read as misconfigured); admitting it here keeps this suite about an
-        // outage, which is what it tests.
-        .with_address_policy(Arc::new(AddressPolicy::new().admitting_loopback_for_tests())),
+                acquire_timeout: Duration::from_millis(300),
+                connect_timeout: Duration::from_millis(500),
+                operation_timeout: Duration::from_millis(500),
+                authentication_deadline: Duration::from_secs(2),
+                ..ClientLimits::default()
+            })
+            // The "unreachable" directory is a closed port on localhost. Since
+            // T23.3.7 the production policy refuses loopback outright (that would
+            // read as misconfigured); admitting it here keeps this suite about an
+            // outage, which is what it tests.
+            .with_address_policy(Arc::new(
+                AddressPolicy::new().admitting_loopback_for_tests(),
+            )),
         ),
     ));
     let job = DirectorySync::new(

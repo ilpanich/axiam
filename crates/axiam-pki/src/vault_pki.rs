@@ -319,7 +319,9 @@ impl VaultPkiCaKeyStore {
             // Deliberately carries neither the token nor the request body.
             .send()
             .await
-            .map_err(|e| AxiamError::Internal(format!("vault pki: {url} could not be reached: {e}")))?;
+            .map_err(|e| {
+                AxiamError::Internal(format!("vault pki: {url} could not be reached: {e}"))
+            })?;
 
         let status = response.status();
         if let Some(refusal) = redirect_refusal(status, url) {

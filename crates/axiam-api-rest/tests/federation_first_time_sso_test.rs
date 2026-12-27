@@ -266,16 +266,18 @@ macro_rules! test_app {
                     // QUAL-07: OidcFederationService is a hoisted AppState
                     // singleton; build it with the same test-only encryption
                     // key, http_client, and jwks_cache used elsewhere here.
-                    state.federation.oidc_federation_service = Some(OidcFederationService::new(
-                        state.federation.federation_config_repo.clone(),
-                        state.federation.federation_link_repo.clone(),
-                        state.user_repo.clone(),
-                        state.http_client.clone(),
-                        std::sync::Arc::clone(&state.jwks_cache),
-                        TEST_FED_ENC_KEY,
-                    )
-                    // #877: as the composition root attaches it.
-                    .with_tenant_admission(Arc::new(state.tenant_repo.clone())));
+                    state.federation.oidc_federation_service = Some(
+                        OidcFederationService::new(
+                            state.federation.federation_config_repo.clone(),
+                            state.federation.federation_link_repo.clone(),
+                            state.user_repo.clone(),
+                            state.http_client.clone(),
+                            std::sync::Arc::clone(&state.jwks_cache),
+                            TEST_FED_ENC_KEY,
+                        )
+                        // #877: as the composition root attaches it.
+                        .with_tenant_admission(Arc::new(state.tenant_repo.clone())),
+                    );
                     let gate: Option<SharedReactorGate> = $gate;
                     if let Some(gate) = gate {
                         state.auth_service = state.auth_service.clone().with_reactor_gate(gate);

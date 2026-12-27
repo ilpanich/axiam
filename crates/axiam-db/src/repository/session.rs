@@ -1048,10 +1048,7 @@ impl<C: Connection> SurrealSessionRepository<C> {
             // this row's own id — on every sign-in. Written explicitly rather
             // than left absent, so that "absent" keeps meaning "written before
             // v115" and nothing else.
-            .bind((
-                "lineage_id",
-                input.lineage_id.unwrap_or(id).to_string(),
-            ));
+            .bind(("lineage_id", input.lineage_id.unwrap_or(id).to_string()));
         if let Some(expected) = expected_credential_version {
             query = query.bind(("expected_cv", expected));
         }

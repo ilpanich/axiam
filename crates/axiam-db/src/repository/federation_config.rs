@@ -762,10 +762,7 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
             .bind(("allowed_algorithms", allowed_algorithms))
             .bind(("tx_enabled", trust.enabled))
             .bind(("tx_audiences", trust.accepted_audiences.clone()))
-            .bind((
-                "tx_mapping",
-                trust.subject_mapping.as_str().to_string(),
-            ))
+            .bind(("tx_mapping", trust.subject_mapping.as_str().to_string()))
             .bind(("tx_scope_map", scope_map_json(&trust)))
             .bind(("tx_max_age", trust.max_token_age_secs))
             .bind(("tx_max_lifetime", trust.max_lifetime_secs))

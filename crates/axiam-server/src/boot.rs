@@ -473,9 +473,11 @@ where
     App::new()
         // Innermost, so everything outside it — audit, CORS, tracing — sees a
         // request that outlived it as an ordinary 503.
-        .wrap(axiam_api_rest::middleware::request_deadline::RequestDeadline::new(
-            deps.request_deadline,
-        ))
+        .wrap(
+            axiam_api_rest::middleware::request_deadline::RequestDeadline::new(
+                deps.request_deadline,
+            ),
+        )
         .wrap(SecurityHeadersMiddleware)
         // F4 P23W3-03 (T-325): the default builder's field set, with query
         // values (a SAML handle, `RelayState`, `state`, a reset token) and
@@ -522,9 +524,7 @@ where
         // R5.2: hand it the SAME resolved RateLimitConfig the /api/v1
         // wiring gets, so `AXIAM__RATE_LIMIT__SCIM_PER_MIN` (and the
         // posture log line) actually govern the provisioning surface.
-        .configure(|cfg| {
-            axiam_scim::scim_routes_with_rate_limits::<C>(cfg, &deps.rate_limit)
-        })
+        .configure(|cfg| axiam_scim::scim_routes_with_rate_limits::<C>(cfg, &deps.rate_limit))
         .configure(openapi_routes)
 }
 
@@ -3808,20 +3808,18 @@ where
         request_deadline: (config.db.engine == axiam_db::DbEngine::Ws)
             .then(|| std::time::Duration::from_secs(config.db.ws_request_deadline_secs)),
     };
-    let http_server = HttpServer::new(move || {
-        compose_app(deps.clone())
-    })
-    // D3 native mTLS: lift the rustls-VERIFIED client certificate off the TLS
-    // connection into the per-connection extensions so cert-auth handlers read
-    // the verified peer cert (via `HttpRequest::conn_data`) instead of a
-    // spoofable proxy header. Only fires on the rustls bind with client-auth
-    // enabled; on plaintext / server-auth-only connections there is no peer cert
-    // and nothing is inserted (backward compatible).
-    //
-    // The body lives in `crate::tls::lift_verified_client_certificate` so the
-    // route-level `tls_client_auth` tests (`tests/server_leaf_profile.rs`)
-    // install the very hook this listener does (#610).
-    .on_connect(crate::tls::lift_verified_client_certificate);
+    let http_server = HttpServer::new(move || compose_app(deps.clone()))
+        // D3 native mTLS: lift the rustls-VERIFIED client certificate off the TLS
+        // connection into the per-connection extensions so cert-auth handlers read
+        // the verified peer cert (via `HttpRequest::conn_data`) instead of a
+        // spoofable proxy header. Only fires on the rustls bind with client-auth
+        // enabled; on plaintext / server-auth-only connections there is no peer cert
+        // and nothing is inserted (backward compatible).
+        //
+        // The body lives in `crate::tls::lift_verified_client_certificate` so the
+        // route-level `tls_client_auth` tests (`tests/server_leaf_profile.rs`)
+        // install the very hook this listener does (#610).
+        .on_connect(crate::tls::lift_verified_client_certificate);
 
     // G8/B2: optional HTTP/2 window tuning for the TLS bind. Unset keys are
     // never forwarded to actix, so the default build is bit-identical to

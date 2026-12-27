@@ -495,9 +495,9 @@ pub async fn update<C: Connection + Clone>(
     // G-5 (D-52): a status written by an administrator can disable or enable
     // the account, which is a RISC event. What it was is read before the write.
     //
-    // O-7: so is the address, when the write carries one — read AFTER the
-    // reactor hook above, which may itself have set `email`. The previous
-    // address is told of the change (see `account_lock_reports`).
+    // So is the address, when the write carries one — read AFTER the reactor
+    // hook above, which may itself have set `email`: the new address may need
+    // the verification mail (below).
     let before = if input.status.is_some() || input.email.is_some() {
         state.user_repo.get_by_id(scope, target_id).await.ok()
     } else {
@@ -523,7 +523,10 @@ pub async fn update<C: Connection + Clone>(
     // repeating the request retries a revocation that failed.
     let shuts_out = input.status.as_ref().is_some_and(UserStatus::shuts_out);
 
-    let updated = state.user_repo.update(scope, target_id, input).await?;
+    let (updated, replaced_address) = state
+        .user_repo
+        .update_with_replaced_address(scope, target_id, input)
+        .await?;
 
     // A rename used to need work here: SRP derived `x` over
     // `username ":" password`, so this handler had to read the pre-update
@@ -625,16 +628,19 @@ pub async fn update<C: Connection + Clone>(
     // session can be stolen too, and the person whose recovery address moved
     // is the one who can tell whether they asked for it. Only a verified
     // previous address is told (see `notify_previous_address`).
-    if let Some(before) = before.as_ref() {
-        crate::handlers::account_lock_reports::notify_previous_address(
-            &state,
-            before,
-            &updated,
-            user.user_id,
-            &http_req,
-        )
-        .await;
-    }
+    crate::handlers::account_lock_reports::notify_previous_address(
+        &state,
+        replaced_address.as_ref(),
+        &updated,
+        false,
+        crate::handlers::account_lock_reports::AddressChangedBy {
+            actor_id: user.user_id,
+            actor_type: axiam_core::models::audit::ActorType::User,
+            ip_address: client_ip(&http_req),
+            source: serde_json::Value::Null,
+        },
+    )
+    .await;
 
     // The same request again retries what failed: the flush always runs, and
     // the revocation follows the status written.

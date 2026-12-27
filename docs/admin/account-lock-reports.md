@@ -3,21 +3,29 @@
 When an account's email address changes, AXIAM mails the **previous** address a
 notice with a "this wasn't me" link (see the
 [user guide](../user/email-change-notice.md)). It does so for a self-service
-change and for a change an administrator makes through `PUT /api/v1/users/{id}`,
+change, for a change an administrator makes through `PUT /api/v1/users/{id}`,
+and for a change a connected system makes through [SCIM](../api/scim-provisioning.md),
 provided the previous address had been verified: an address that never proved
-control is not given the power to take the account back.
+control is not given the power to take the account back. If a SCIM `PATCH` also
+set a password, the notice says so.
 
-An administrator's change through `PUT /api/v1/users/{id}` also clears the
+A notice that cannot be queued within five seconds is given up and logged. The
+change of address stands either way.
+
+An administrator's change through `PUT /api/v1/users/{id}`, and a change through
+SCIM, also clears the
 address's verification and mails the new address the first-verification link,
 exactly as a self-service change does: until that link is followed the new
 address receives no password reset, and a later change away from it sends no
 notice to it.
 
-Changes written by an upstream identity source (SCIM provisioning, directory
-sync, federation just-in-time updates) send no notice and keep their own
-verification semantics. The upstream source is authoritative for those
-accounts, and a revert would be overwritten at the next sync; protect them
-there.
+A connected system is not locked out by the link for good: it is refused only
+while the report is open, and writes its address again at its next run after the
+unlock. See
+[upstream-managed accounts](#what-the-lock-does-not-undo-residuals).
+
+Changes written by the directory sync send no notice and keep their own
+verification semantics.
 
 ## What following the link does
 
@@ -156,9 +164,16 @@ reactivate the account first.
 - **Certificates.** X.509 certificates issued to the account, and keys of
   service accounts it controlled, are not revoked by the lock. Revoke them under
   **PKI** if the takeover may have reached them.
-- **Upstream-managed accounts.** SCIM, directory sync and federation changes
-  send no notice (see above). Nothing in SCIM reactivates a locked account
-  while its report is open: `PUT /scim/v2/Users/{id}` with `active: true` and a
+- **Upstream-managed accounts.** After the unlock, a connected system that
+  still holds the other address writes it again at its next run. That is a new
+  change: the address it replaces gets a new notice, and the new one must be
+  verified again. If the report is genuine, correct the address in the connected
+  system **before** you unlock. If the change was genuine, unlock with
+  `reject_report`: the account is then on that address already, and the next run
+  changes nothing.
+
+  While the report is open, nothing in SCIM reactivates the account:
+  `PUT /scim/v2/Users/{id}` with `active: true` and a
   `PATCH` that sets `active` true (path form, add or replace, or the path-less
   value object) answer `409` in the SCIM error format, with no `scimType`
   (RFC 7644 defines only `uniqueness` for 409), and apply nothing, so the rest
@@ -170,8 +185,8 @@ reactivate the account first.
   report, and for a `password` written to either: SCIM never unlocks.
   `active: false` still ends the sessions of a locked account and leaves it
   `Locked`; writes that touch none of this still work. SCIM has
-  no bulk endpoint (`/Bulk` is `501`). Directory sync and federation
-  just-in-time updates are not guarded.
+  no bulk endpoint (`/Bulk` is `501`). Directory sync does not write the
+  username or address of a locked account either.
 - **Other replicas' caches.** With the record cache enabled, a replica other
   than the one that served the report may serve the account's previous record
   from that cache for at most its lifetime. Sign-in reads the account from the
@@ -181,7 +196,7 @@ reactivate the account first.
 
 | Action | When |
 |---|---|
-| `account.email_change_notice_sent` | the notice was queued for the previous address |
+| `account.email_change_notice_sent` | the notice was queued for the previous address. The actor is the account that made the change; for SCIM the row also has `source: "scim"` and, for a provisioning token, its `scim_token_id` |
 | `account.email_change_reported` | a valid link was used |
 | `account.locked` | the account was locked by the report |
 | `account.lock_incomplete` | a step of the lock (password, factors, sessions) failed; the unlock completes it |

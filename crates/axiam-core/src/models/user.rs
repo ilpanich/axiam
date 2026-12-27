@@ -472,8 +472,8 @@ pub struct UpdateUser {
     #[serde(skip)]
     #[schema(ignore = true)]
     pub hold_while_locked: bool,
-    /// Set by SCIM (H-085) and by `PUT /api/v1/users/{id}` on a write of
-    /// `email`: when it differs from the
+    /// Set by SCIM (H-085), the directory sync and `PUT /api/v1/users/{id}` on
+    /// a write of `email`: when it differs from the
     /// address the repository's own transaction reads, that write clears
     /// `email_verified_at`. Decided there and not on what the caller read
     /// earlier, so a change in between cannot leave the wrong address
@@ -481,6 +481,17 @@ pub struct UpdateUser {
     #[serde(skip)]
     #[schema(ignore = true)]
     pub unverify_changed_email: bool,
+}
+
+/// The address an account had until a write replaced it, as the write's own
+/// transaction read it (`UserRepository::update_with_replaced_address`).
+///
+/// No `Debug`: a log line must not carry the address.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ReplacedAddress {
+    pub email: String,
+    /// Whether the address was verified.
+    pub verified: bool,
 }
 
 // ---------------------------------------------------------------------------

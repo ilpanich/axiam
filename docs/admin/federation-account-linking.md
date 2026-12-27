@@ -190,9 +190,11 @@ has three placeholders of its own:
 It is sent after a change from the profile, a reset by mail (a first password
 included), the lock and the unlock of a [reported account](account-lock-reports.md),
 and a SCIM `PATCH` that sets a password. It is not sent when an account is
-created, for a directory account, or to an address that is not verified; a SCIM
-`PATCH` that also changes the address therefore causes only the verification
-mail. If the mail cannot be queued, the password change stands and the failure
+created, for a directory account, or to an address that is not verified. After a
+SCIM `PATCH` that also changes the address, the new address therefore gets only
+the verification mail; the
+[notice to the previous address](account-lock-reports.md) says that the password
+was changed too. If the mail cannot be queued, the password change stands and the failure
 is logged. There is no setting to switch it off.
 
 ## Apps

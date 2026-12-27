@@ -1358,6 +1358,17 @@ password reset included. See
   `amqp.internal_message_rejected` audit row. See
   [the password-changed mail](../admin/federation-account-linking.md#the-password-changed-mail).
 
+- **SCIM-NOTICE.** When a connected system changes a person's address through
+  SCIM, the previous address, if it was verified, now gets the same notice as
+  after a change in AXIAM, with the link that locks the account. **Moving a
+  company to a new mail domain sends one such mail per person**, besides the
+  verification mail to the new address: tell people beforehand. While an account
+  is locked by a report, SCIM gets `409` for its address, status and password
+  until an administrator unlocks it; if the change was genuine, unlock with
+  `reject_report`. A custom `email_change_notice` template needs the placeholder
+  `{{password_note}}` to say that the password was changed too. See
+  [account-lock reports](../admin/account-lock-reports.md).
+
 ### OAuth2, UMA and token exchange
 
 - **SB-16 (N3) — act** for UMA clients. The `uma-ticket` grant refuses

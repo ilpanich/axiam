@@ -832,6 +832,63 @@ async fn a_changed_address_is_unverified_whatever_its_writer_read() {
     }
 }
 
+/// SCIM-NOTICE: the write says which address it replaced, as its own
+/// transaction read it.
+#[tokio::test]
+async fn a_write_reports_the_address_it_replaced() {
+    const FIRST: &str = "first@example.com";
+    let (db, tenant_id) = setup().await;
+    let repo = SurrealUserRepository::new(db);
+    let user = repo
+        .create(CreateUser {
+            tenant_id,
+            username: "renamed".into(),
+            email: FIRST.into(),
+            password: fixture_password(),
+            metadata: None,
+        })
+        .await
+        .unwrap();
+    let to = |email: &str| UpdateUser {
+        email: Some(email.into()),
+        unverify_changed_email: true,
+        // The slot of the read must hold in the longest statement too.
+        username: Some("renamed".into()),
+        password_hash: Some(user.password_hash.clone()),
+        ..Default::default()
+    };
+    let replaced = async |input: UpdateUser| {
+        let (after, replaced) = repo
+            .update_with_replaced_address(tenant_id, user.id, input)
+            .await
+            .unwrap();
+        (after.email, replaced.map(|r| (r.email, r.verified)))
+    };
+    let verified = UpdateUser {
+        email_verified_at: Some(Some(chrono::Utc::now())),
+        ..Default::default()
+    };
+
+    assert_eq!(replaced(verified).await, (FIRST.into(), None));
+    assert_eq!(replaced(to(FIRST)).await, (FIRST.into(), None));
+    assert_eq!(
+        replaced(to("First@example.com")).await,
+        ("First@example.com".into(), Some((FIRST.into(), true)))
+    );
+    assert_eq!(
+        replaced(to("b@example.com")).await,
+        (
+            "b@example.com".into(),
+            Some(("First@example.com".into(), false))
+        )
+    );
+
+    // Two writers of one address: one of them replaced the old one.
+    let (one, two) = tokio::join!(replaced(to("c@example.com")), replaced(to("c@example.com")));
+    let told: Vec<_> = [one.1, two.1].into_iter().flatten().collect();
+    assert_eq!(told, [("b@example.com".to_owned(), false)]);
+}
+
 /// CA-02: every hash this repository makes itself, the random ones of directory
 /// accounts included, follows the setting that keeps the form of 1.7.
 #[tokio::test]

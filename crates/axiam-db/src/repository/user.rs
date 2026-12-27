@@ -9,8 +9,8 @@ use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::id::new_id;
 use axiam_core::models::email_verification::EmailVerificationRedemption;
 use axiam_core::models::user::{
-    Address, CollisionAttribute, CreateDirectoryAccount, CreateUser, IdentityCollision, UpdateUser,
-    User, UserStatus,
+    Address, CollisionAttribute, CreateDirectoryAccount, CreateUser, IdentityCollision,
+    ReplacedAddress, UpdateUser, User, UserStatus,
 };
 use axiam_core::provisioning::ProvisioningSink;
 use axiam_core::repository::{PaginatedResult, Pagination, UserRepository};
@@ -168,6 +168,13 @@ impl std::fmt::Debug for UserRow {
             .field("updated_at", &self.updated_at)
             .finish_non_exhaustive()
     }
+}
+
+/// The address a write is about to replace, read in its transaction.
+#[derive(SurrealValue)]
+struct PreviousAddressRow {
+    email: String,
+    verified: bool,
 }
 
 /// DB-side row struct that includes the record ID via `meta::id(id)`.
@@ -1000,6 +1007,17 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
     }
 
     async fn update(&self, tenant_id: Uuid, id: Uuid, input: UpdateUser) -> AxiamResult<User> {
+        self.update_with_replaced_address(tenant_id, id, input)
+            .await
+            .map(|(user, _)| user)
+    }
+
+    async fn update_with_replaced_address(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+        input: UpdateUser,
+    ) -> AxiamResult<(User, Option<ReplacedAddress>)> {
         let _forget = RecordCaches::user_write(self.record_caches.as_deref(), tenant_id, id);
         // Retried on an optimistic-concurrency loss, for the same reason
         // `increment_failed_logins` below is: this statement targets ONE row, so
@@ -1220,6 +1238,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 (input.hold_while_locked && written).then_some(refused)
             })
             .collect();
+            let mut previous_slot = None;
             let (query, update_slot) = if email_changes
                 || rotates_hash
                 || writes_status
@@ -1298,9 +1317,12 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 if email_changes {
                     q.push_str(
                         "LET $previous_email = (SELECT VALUE email FROM type::record('user', $id) \
-                             WHERE tenant_id = $tenant_id)[0]; ",
+                             WHERE tenant_id = $tenant_id)[0]; \
+                         SELECT email, (email_verified_at ?? NONE) != NONE AS verified \
+                             FROM type::record('user', $id) WHERE tenant_id = $tenant_id; ",
                     );
-                    slot += 1;
+                    previous_slot = Some(slot + 1);
+                    slot += 2;
                 }
                 if rotates_hash {
                     // QR6-1 (owner decision "Enforce in the repository"): a
@@ -1381,6 +1403,7 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 (update, 0)
             };
 
+            let written_email = input.email.clone();
             let db = self.db.current();
             let mut builder = db
                 .query(&query)
@@ -1544,7 +1567,18 @@ impl<C: Connection> UserRepository for SurrealUserRepository<C> {
                 }));
             };
 
-            Ok::<_, TxFail>(row.into_user(id)?)
+            let previous: Option<PreviousAddressRow> = match previous_slot {
+                Some(slot) => result.take(slot).map_err(DbError::from)?,
+                None => None,
+            };
+            let replaced = previous
+                .filter(|p| written_email.as_ref() != Some(&p.email))
+                .map(|p| ReplacedAddress {
+                    email: p.email,
+                    verified: p.verified,
+                });
+
+            Ok::<_, TxFail>((row.into_user(id)?, replaced))
         })
         .await?;
         if touches_provisioned_field {

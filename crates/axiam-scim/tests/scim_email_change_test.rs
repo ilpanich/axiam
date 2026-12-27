@@ -6,21 +6,26 @@
 //! sent the verification mail, as after `PUT /api/v1/users/{id}`. Addresses are
 //! compared as they are written, as everywhere in AXIAM.
 //!
-//! Also PWD-NOTICE: the mails a password written through SCIM causes.
+//! Also PWD-NOTICE: the mails a password written through SCIM causes. And
+//! SCIM-NOTICE: the previous address, if it was verified, is told of the
+//! change, with the link that locks the account.
 
 use std::sync::{Arc, Mutex};
 
 use actix_web::{App, test, web};
+use axiam_api_rest::RateLimitConfig;
 use axiam_api_rest::authz::AuthzChecker;
+use axiam_api_rest::extractors::scim_token::{ScimTokenPrincipal, ScimTokenResolver};
 use axiam_api_rest::permissions::PERMISSION_REGISTRY;
 use axiam_api_rest::state::AppState;
 use axiam_auth::config::AuthConfig;
 use axiam_auth::token::{AUD_USER, issue_access_token};
 use axiam_authz::AuthorizationEngine;
-use axiam_core::error::AxiamResult;
+use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::mail::{MailType, OutboundMailMessage};
 use axiam_core::models::organization::CreateOrganization;
 use axiam_core::models::role::AssignmentScope;
+use axiam_core::models::scim_token::SCIM_TOKEN_PREFIX;
 use axiam_core::models::tenant::{CreateTenant, TenantKind};
 use axiam_core::models::user::{CreateUser, UpdateUser, User, UserStatus};
 use axiam_core::repository::{
@@ -75,16 +80,48 @@ fn make_authz(db: &Surreal<TestDb>) -> Arc<dyn AuthzChecker> {
     ))
 }
 
+/// How the mail queue takes an email-change notice.
+#[derive(Clone, Copy, Default)]
+enum Notices {
+    #[default]
+    Queued,
+    Refused,
+    NeverAnswered,
+}
+
 /// The mail queue: records what is published.
 #[derive(Clone, Default)]
 struct RecordingMail {
     sent: Arc<Mutex<Vec<OutboundMailMessage>>>,
+    notices: Notices,
 }
 
 impl MailPublisher for RecordingMail {
     async fn publish(&self, msg: OutboundMailMessage) -> AxiamResult<()> {
+        if msg.mail_type == MailType::EmailChangeNotice {
+            match self.notices {
+                Notices::Queued => {}
+                Notices::Refused => return Err(AxiamError::Internal("queue down".into())),
+                Notices::NeverAnswered => std::future::pending().await,
+            }
+        }
         self.sent.lock().unwrap().push(msg);
         Ok(())
+    }
+}
+
+/// Resolves every provisioning token to one principal.
+struct OneToken(ScimTokenPrincipal);
+
+type Resolving<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+impl ScimTokenResolver for OneToken {
+    fn resolve<'a>(&'a self, _raw: &'a str) -> Resolving<'a, Option<ScimTokenPrincipal>> {
+        Box::pin(async { Some(self.0) })
+    }
+
+    fn touch<'a>(&'a self, _tenant_id: Uuid, _token_id: Uuid) -> Resolving<'a, ()> {
+        Box::pin(async {})
     }
 }
 
@@ -224,6 +261,17 @@ impl Fixture {
     }
 
     async fn send(&self, req: test::TestRequest) -> (u16, Value) {
+        let caller = user_with_role(&self.w, "admin").await;
+        self.send_as(req, caller, None).await
+    }
+
+    /// The request as `caller`, or as the provisioning token bound to it.
+    async fn send_as(
+        &self,
+        req: test::TestRequest,
+        caller: Uuid,
+        provisioning_token: Option<Uuid>,
+    ) -> (u16, Value) {
         let auth = test_auth_config();
         let mut state = AppState::for_test(self.w.db.clone(), auth.clone());
         state.mail.mail_outbound_publisher = Arc::new(self.mail.clone());
@@ -232,20 +280,20 @@ impl Fixture {
                 .app_data(web::Data::new(auth.clone()))
                 .app_data(web::Data::new(make_authz(&self.w.db)))
                 .app_data(web::Data::new(state))
+                .app_data(web::Data::new(Arc::new(OneToken(ScimTokenPrincipal {
+                    token_id: provisioning_token.unwrap_or_default(),
+                    user_id: caller,
+                    tenant_id: self.w.tenant_id,
+                }))
+                    as Arc<dyn ScimTokenResolver>))
                 .configure(axiam_scim::scim_routes::<TestDb>),
         )
         .await;
-        let caller = user_with_role(&self.w, "admin").await;
-        let token = issue_access_token(
-            caller,
-            self.w.tenant_id,
-            self.w.org_id,
-            &[],
-            &auth,
-            Uuid::new_v4().to_string(),
-            AUD_USER,
-        )
-        .unwrap();
+        let token = if provisioning_token.is_some() {
+            format!("{SCIM_TOKEN_PREFIX}any")
+        } else {
+            self.token(caller)
+        };
         let resp = test::call_service(
             &app,
             req.uri(&format!("/scim/v2/Users/{}", self.target))
@@ -257,6 +305,19 @@ impl Fixture {
         let status = resp.status().as_u16();
         let body = test::read_body(resp).await;
         (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+
+    fn token(&self, user_id: Uuid) -> String {
+        issue_access_token(
+            user_id,
+            self.w.tenant_id,
+            self.w.org_id,
+            &[],
+            &test_auth_config(),
+            Uuid::new_v4().to_string(),
+            AUD_USER,
+        )
+        .unwrap()
     }
 
     async fn put(&self, email: &str) -> (u16, Value) {
@@ -289,6 +350,12 @@ impl Fixture {
     fn sent(&self) -> Vec<OutboundMailMessage> {
         self.mail.sent.lock().unwrap().clone()
     }
+
+    fn sent_of(&self, mail_type: MailType) -> Vec<OutboundMailMessage> {
+        let mut sent = self.sent();
+        sent.retain(|m| m.mail_type == mail_type);
+        sent
+    }
 }
 
 /// The new address is unverified until its own link is followed, and the link
@@ -304,9 +371,8 @@ async fn a_changed_address_is_unverified_until_its_link_is_followed() {
         assert!(user.email_verified_at.is_none(), "put={put}");
         assert_eq!(user.status, UserStatus::Active);
 
-        let sent = f.sent();
+        let sent = f.sent_of(MailType::EmailVerification);
         assert_eq!(sent.len(), 1, "put={put}");
-        assert!(matches!(sent[0].mail_type, MailType::EmailVerification));
         assert_eq!(sent[0].to_address, NEW);
         assert_eq!(sent[0].user_id, f.target);
         let link = sent[0].template_context.to_string();
@@ -349,7 +415,8 @@ async fn another_letter_case_is_another_address() {
         let (status, _) = f.write(put, "Worker@example.com").await;
         assert_eq!(status, 200);
         assert!(f.user().await.email_verified_at.is_none(), "put={put}");
-        assert_eq!(f.sent().len(), 1, "put={put}");
+        assert_eq!(f.sent_of(MailType::EmailVerification).len(), 1, "put={put}");
+        assert_eq!(notices(&f), [(OLD.into(), "Worker@example.com".into())]);
     }
 }
 
@@ -416,7 +483,8 @@ async fn a_password_written_by_patch_is_mailed_once() {
 
 /// `PUT` does not write the password it may carry, so it mails nobody; nor
 /// does a `PATCH` of something else. An address written in the same request
-/// has not been verified and is sent only the verification mail.
+/// has not been verified and is sent only the verification mail; the previous
+/// one is told of both by the one notice.
 #[actix_rt::test]
 async fn nothing_is_mailed_without_a_password_or_to_an_unverified_address() {
     let f = Fixture::new().await;
@@ -443,7 +511,304 @@ async fn nothing_is_mailed_without_a_password_or_to_an_unverified_address() {
         .await;
     assert_eq!(status, 200, "{body}");
     assert!(f.user().await.password_hash != before);
-    let sent = f.sent();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].mail_type, MailType::EmailVerification);
+    let to = |m: &OutboundMailMessage| (m.mail_type.clone(), m.to_address.clone());
+    let mut sent: Vec<_> = f.sent().iter().map(to).collect();
+    sent.sort_by_key(|(_, address)| address.clone());
+    assert_eq!(
+        sent,
+        [
+            (MailType::EmailVerification, NEW.to_owned()),
+            (MailType::EmailChangeNotice, OLD.to_owned()),
+        ]
+    );
+    assert_eq!(
+        f.sent_of(MailType::EmailChangeNotice)[0].template_context["password_note"],
+        " The password of the account was changed in the same step."
+    );
+}
+
+// ---------------------------------------------------------------------------
+// SCIM-NOTICE
+// ---------------------------------------------------------------------------
+
+/// The recipient and the new address of every email-change notice so far.
+fn notices(f: &Fixture) -> Vec<(String, String)> {
+    let new = |m: &OutboundMailMessage| m.template_context["new_email"].as_str().unwrap().into();
+    f.sent_of(MailType::EmailChangeNotice)
+        .iter()
+        .map(|m| (m.to_address.clone(), new(m)))
+        .collect()
+}
+
+impl Fixture {
+    async fn write_account(&self, update: UpdateUser) {
+        SurrealUserRepository::new(self.w.db.clone())
+            .update(self.w.tenant_id, self.target, update)
+            .await
+            .unwrap();
+    }
+
+    /// A request to `/api/v1`, as `caller` or as nobody.
+    async fn api(&self, req: test::TestRequest, uri: &str, caller: Option<Uuid>) -> (u16, Value) {
+        let auth = test_auth_config();
+        let mut state = AppState::for_test(self.w.db.clone(), auth.clone());
+        state.mail.mail_outbound_publisher = Arc::new(self.mail.clone());
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(auth))
+                .app_data(web::Data::new(make_authz(&self.w.db)))
+                .app_data(web::Data::new(state))
+                .configure(|cfg| {
+                    axiam_api_rest::register_api_v1_routes::<TestDb>(
+                        cfg,
+                        &RateLimitConfig::default(),
+                    );
+                }),
+        )
+        .await;
+        let mut req = req.uri(uri).peer_addr("203.0.113.9:5000".parse().unwrap());
+        if let Some(caller) = caller {
+            req = req.insert_header(("Authorization", format!("Bearer {}", self.token(caller))));
+        }
+        let resp = test::call_service(&app, req.to_request()).await;
+        let status = resp.status().as_u16();
+        let body = test::read_body(resp).await;
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+
+    /// Follow the link of the newest notice, as its page does.
+    async fn report(&self) {
+        let sent = self.sent_of(MailType::EmailChangeNotice);
+        let link = sent.last().expect("a notice").template_context["action_url"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let part = |name: &str| {
+            let rest = link.split(&format!("{name}=")).nth(1).unwrap();
+            rest.split(['&', '#']).next().unwrap().to_owned()
+        };
+        let body = json!({
+            "tenant_id": part("tenant_id"),
+            "change_id": part("change_id"),
+            "token": part("token"),
+        });
+        let (status, body) = self
+            .api(
+                test::TestRequest::post().set_json(body),
+                "/api/v1/auth/email-change/report",
+                None,
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+    }
+
+    /// A reviewer resolves the open report with `outcome`.
+    async fn unlock(&self, outcome: &str) {
+        let reviewer = user_with_role(&self.w, "admin").await;
+        let open = "/api/v1/account-lock-reports?status=open";
+        let (status, reports) = self
+            .api(test::TestRequest::get(), open, Some(reviewer))
+            .await;
+        assert_eq!(status, 200, "{reports}");
+        let id = reports["items"][0]["id"].as_str().unwrap().to_owned();
+        let (status, body) = self
+            .api(
+                test::TestRequest::post().set_json(json!({ "outcome": outcome })),
+                &format!("/api/v1/account-lock-reports/{id}/unlock"),
+                Some(reviewer),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+    }
+
+    async fn notice_rows(&self) -> Vec<Value> {
+        let mut rows = self
+            .w
+            .db
+            .query(
+                "SELECT actor_id, actor_type, metadata FROM audit_log \
+                 WHERE action = 'account.email_change_notice_sent'",
+            )
+            .await
+            .unwrap();
+        rows.take(0).unwrap()
+    }
+}
+
+/// The previous address is told once per change, and the audit row names the
+/// account that made the request and how.
+#[actix_rt::test]
+async fn the_previous_address_is_told_once() {
+    for put in [true, false] {
+        let f = Fixture::new().await;
+        let (status, body) = f.write(put, NEW).await;
+        assert_eq!(status, 200, "put={put}: {body}");
+        assert_eq!(notices(&f), [(OLD.into(), NEW.into())], "put={put}");
+        let notice = &f.sent_of(MailType::EmailChangeNotice)[0];
+        assert_eq!(notice.user_id, f.target);
+        assert_eq!(notice.org_id, f.w.org_id);
+        assert_eq!(notice.template_context["password_note"], "");
+
+        // The next sync repeats the address: nothing changed.
+        let (status, _) = f.write(put, NEW).await;
+        assert_eq!(status, 200);
+        assert_eq!(notices(&f).len(), 1, "put={put}");
+        assert_eq!(f.notice_rows().await.len(), 1);
+    }
+}
+
+#[actix_rt::test]
+async fn the_audit_row_names_the_provisioning_token() {
+    let f = Fixture::new().await;
+    let provisioner = user_with_role(&f.w, "admin").await;
+    let token_id = Uuid::new_v4();
+    let request = || {
+        test::TestRequest::put().set_json(json!({
+            "userName": "worker", "active": true, "emails": [{ "value": NEW }]
+        }))
+    };
+    let (status, body) = f.send_as(request(), provisioner, Some(token_id)).await;
+    assert_eq!(status, 200, "{body}");
+    let rows = f.notice_rows().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["actor_id"], provisioner.to_string());
+    assert_eq!(rows[0]["actor_type"], "User");
+    assert_eq!(rows[0]["metadata"]["source"], "scim");
+    assert_eq!(rows[0]["metadata"]["scim_token_id"], token_id.to_string());
+    assert!(!rows[0].to_string().contains("example.com"));
+}
+
+/// An address nobody confirmed must not get a link that puts the account on it.
+#[actix_rt::test]
+async fn an_unverified_previous_address_is_not_told() {
+    for put in [true, false] {
+        let f = Fixture::new().await;
+        f.write_account(UpdateUser {
+            email_verified_at: Some(None),
+            ..Default::default()
+        })
+        .await;
+        assert_eq!(f.write(put, NEW).await.0, 200);
+        assert_eq!(notices(&f), [], "put={put}");
+        // A -> B -> C: B was never confirmed either.
+        assert_eq!(f.write(put, "third@example.com").await.0, 200);
+        assert_eq!(notices(&f), [], "put={put}");
+    }
+}
+
+/// A notice that cannot be queued changes nothing about the write, and holds
+/// the answer up for a few seconds at most.
+#[actix_rt::test]
+async fn the_change_stands_without_the_notice() {
+    for (how, put) in [(Notices::Refused, true), (Notices::NeverAnswered, false)] {
+        let mut f = Fixture::new().await;
+        f.mail.notices = how;
+        let started = std::time::Instant::now();
+        let (status, body) = f.write(put, NEW).await;
+        assert_eq!(status, 200, "{body}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(15));
+        assert_eq!(f.user().await.email, NEW);
+        assert_eq!(f.sent_of(MailType::EmailVerification).len(), 1);
+        assert!(f.notice_rows().await.is_empty());
+    }
+}
+
+/// The address first, the password in a later request: the first request told
+/// the previous address, and the second has no verified address to tell.
+#[actix_rt::test]
+async fn an_address_and_then_a_password_tell_the_previous_address_once() {
+    let f = Fixture::new().await;
+    assert_eq!(f.patch(NEW).await.0, 200);
+    let password = json!(generated_secret("New1"));
+    assert_eq!(f.patch_all(&[("password", password)]).await.0, 200);
+    assert_eq!(notices(&f), [(OLD.into(), NEW.into())]);
+    assert!(f.sent_of(MailType::PasswordChanged).is_empty());
+}
+
+/// The address told is the one this write replaced. Another writer moves the
+/// account while the request is on its way: the request read `OLD` and writes
+/// over `elsewhere`.
+#[actix_rt::test]
+async fn the_address_the_write_replaced_is_told() {
+    const ELSEWHERE: &str = "elsewhere@example.com";
+    let f = Fixture::new().await;
+    // Holds the SCIM write open, so that the other one commits first.
+    f.w.db
+        .query(format!(
+            "DEFINE EVENT slow ON TABLE user \
+             WHEN $event = 'UPDATE' AND $after.email = '{NEW}' THEN {{ sleep(500ms) }}"
+        ))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    let caller = user_with_role(&f.w, "admin").await;
+    let request = test::TestRequest::patch().set_json(json!({
+        "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+        "Operations": [{ "op": "replace", "path": "emails", "value": [{ "value": NEW }] }]
+    }));
+    let ((status, body), ()) = tokio::join!(f.send_as(request, caller, None), async {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        f.write_account(UpdateUser {
+            email: Some(ELSEWHERE.into()),
+            email_verified_at: Some(Some(chrono::Utc::now())),
+            ..Default::default()
+        })
+        .await;
+    });
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(f.user().await.email, NEW);
+    assert_eq!(notices(&f), [(ELSEWHERE.into(), NEW.into())]);
+}
+
+/// The link does what it does for every other change. SCIM can neither lift
+/// the lock nor bring its address back while the report is open; after the
+/// unlock its next sync writes it again, and that is a new change with a new
+/// notice, unless the reviewer kept the new address.
+#[actix_rt::test]
+async fn the_link_locks_the_account_against_scim() {
+    for put in [true, false] {
+        for outcome in ["restore_previous", "reject_report"] {
+            let f = Fixture::new().await;
+            let both = [
+                ("emails", json!([{ "value": NEW, "primary": true }])),
+                ("password", json!(generated_secret("New1"))),
+            ];
+            let (status, _) = if put {
+                f.put(NEW).await
+            } else {
+                f.patch_all(&both).await
+            };
+            assert_eq!(status, 200);
+            let scim_wrote = f.user().await.password_hash;
+            f.report().await;
+            let user = f.user().await;
+            assert_eq!(user.status, UserStatus::Locked);
+            assert_eq!(user.email, OLD);
+            assert!(user.email_verified_at.is_some());
+            assert!(user.password_hash != scim_wrote, "the password is replaced");
+
+            for write_as_put in [true, false] {
+                assert_eq!(f.write(write_as_put, NEW).await.0, 409);
+            }
+            assert_eq!(f.patch_all(&[("active", json!(true))]).await.0, 409);
+            let user = f.user().await;
+            assert_eq!(
+                (user.status, user.email.as_str()),
+                (UserStatus::Locked, OLD)
+            );
+            assert_eq!(notices(&f).len(), 1, "a refused write tells nobody");
+
+            f.unlock(outcome).await;
+            assert_eq!(f.write(put, NEW).await.0, 200);
+            let user = f.user().await;
+            assert_eq!(
+                (user.status, user.email.as_str()),
+                (UserStatus::Active, NEW)
+            );
+            let told = if outcome == "restore_previous" { 2 } else { 1 };
+            assert_eq!(notices(&f).len(), told, "{outcome}");
+            assert_eq!(user.email_verified_at.is_some(), told == 1, "{outcome}");
+        }
+    }
 }

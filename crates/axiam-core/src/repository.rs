@@ -69,7 +69,9 @@ use crate::models::{
     settings::{SecuritySettings, SetOrgSettings, SetTenantOverride, TenantSettingsOverride},
     tenant::{CreateTenant, Tenant, UpdateTenant},
     uma::{CreatePermissionTicket, PermissionTicket},
-    user::{CreateDirectoryAccount, CreateUser, IdentityCollision, UpdateUser, User},
+    user::{
+        CreateDirectoryAccount, CreateUser, IdentityCollision, ReplacedAddress, UpdateUser, User,
+    },
     webauthn_credential::{CreateWebauthnCredential, WebauthnCredential},
     webauthn_policy::WebauthnAttestationPolicy,
     webhook::{CreateWebhook, UpdateWebhook, Webhook},
@@ -368,6 +370,29 @@ pub trait UserRepository: Send + Sync {
         id: Uuid,
         input: UpdateUser,
     ) -> impl Future<Output = AxiamResult<User>> + Send;
+
+    /// [`Self::update`], and the address the write replaced: `None` when the
+    /// stored `email` stayed what it was.
+    ///
+    /// For the writers that tell the previous address of a change (O-7,
+    /// SCIM-NOTICE). The address comes from the write's own transaction. One the
+    /// caller read earlier may be older than a change by somebody else, and of
+    /// two writers of the same address only the first changed anything.
+    ///
+    /// The default implementation refuses, so a test double that never changes
+    /// an address needs nothing new.
+    fn update_with_replaced_address(
+        &self,
+        _tenant_id: Uuid,
+        _id: Uuid,
+        _input: UpdateUser,
+    ) -> impl Future<Output = AxiamResult<(User, Option<ReplacedAddress>)>> + Send {
+        async {
+            Err(AxiamError::Internal(
+                "this user repository does not report a replaced address".into(),
+            ))
+        }
+    }
 
     /// Redeem an email-verification token by its hash, in **one transaction**:
     /// consume the token, then mark the account's address verified (and a

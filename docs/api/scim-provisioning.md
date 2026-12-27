@@ -226,11 +226,14 @@ response instead of assuming what was sent.
 
 **A changed e-mail address must be verified again.** A `PUT` or `PATCH` that
 changes a user's address writes it unverified and mails it a verification link,
-as `PUT /api/v1/users/{id}` does. Until the link is followed, relying parties are
-told `email_verified: false` and no password reset is mailed to the address.
-Repeating the address the account has changes nothing. Addresses are compared as
-they are written, so another letter case is another address. Addresses the
-tenant's directory writes are not affected.
+as `PUT /api/v1/users/{id}` does. The previous address, if it was verified, gets
+[a notice with a link that locks the account](../admin/account-lock-reports.md).
+Moving a company to a new mail domain therefore sends two mails per person.
+Until the link is followed, relying parties are told `email_verified: false` and
+no password reset is mailed to the address. Repeating the address the account has
+changes nothing. Addresses are compared as they are written, so another letter
+case is another address. Addresses the tenant's directory writes are not
+affected.
 
 **Only an administrator unlocks an account.** While an account is locked, by an
 administrator or by its owner's report, a `PUT` or `PATCH` answers `409` and

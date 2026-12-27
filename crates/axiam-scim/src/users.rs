@@ -46,7 +46,10 @@
 use actix_web::http::StatusCode;
 use actix_web::{HttpRequest, HttpResponse, web};
 use axiam_core::error::{AxiamError, AxiamResult};
-use axiam_core::models::user::{Address, CreateUser, UpdateUser, User, UserStatus};
+use axiam_core::models::audit::ActorType;
+use axiam_core::models::user::{
+    Address, CreateUser, ReplacedAddress, UpdateUser, User, UserStatus,
+};
 use axiam_core::repository::{AccountLockReportRepository, Pagination, UserRepository};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -56,6 +59,7 @@ use uuid::Uuid;
 
 use axiam_api_rest::authz::AuthzData;
 use axiam_api_rest::extractors::client_info::{client_ip, user_agent};
+use axiam_api_rest::handlers::account_lock_reports::{AddressChangedBy, notify_previous_address};
 use axiam_api_rest::handlers::password_notice::{PasswordChangedBy, mail_password_changed};
 use axiam_api_rest::ssf_emitter::{
     ChangeType, CredentialDetail, CredentialType, InitiatingEntity, SsfSubject, with_cause,
@@ -797,7 +801,8 @@ async fn refuse_reactivation_with_open_report<C: Connection + Clone>(
 /// leaves it locked.
 ///
 /// A changed e-mail address is written unverified and is sent the verification
-/// mail (H-085); so is one a `PATCH` changes.
+/// mail (H-085); so is one a `PATCH` changes. The previous address, if it was
+/// verified, is told, with the link that locks the account (SCIM-NOTICE).
 pub async fn replace<C: Connection + Clone>(
     http_req: HttpRequest,
     user: ScimPrincipal,
@@ -849,9 +854,9 @@ pub async fn replace<C: Connection + Clone>(
         UserStatus::Inactive
     };
 
-    let updated = state
+    let (updated, replaced_address) = state
         .user_repo
-        .update(
+        .update_with_replaced_address(
             user.tenant_id(),
             id,
             UpdateUser {
@@ -905,6 +910,7 @@ pub async fn replace<C: Connection + Clone>(
             json!({ "id": updated.id, "username": updated.username }),
         )
         .await;
+    tell_previous_address(&state, &user, &http_req, replaced_address, &updated, false).await;
     if address_needs_verification(&current, &updated) {
         send_verification_mail(&state, &updated).await;
     }
@@ -913,6 +919,33 @@ pub async fn replace<C: Connection + Clone>(
     }
 
     Ok(HttpResponse::Ok().json(ScimUser::from_user(&updated, &http_req)))
+}
+
+/// SCIM-NOTICE: tell the address a write replaced, as after a change through
+/// `PUT /api/v1/users/{id}`. `password_changed`: the same request set the
+/// password, which the notice then says.
+///
+/// The audit row names the account the request was made as, which for a
+/// provisioning token is the one it is bound to, and then the token.
+async fn tell_previous_address<C: Connection + Clone>(
+    state: &AppState<C>,
+    caller: &ScimPrincipal,
+    http_req: &HttpRequest,
+    replaced: Option<ReplacedAddress>,
+    updated: &User,
+    password_changed: bool,
+) {
+    let mut source = json!({ "source": "scim" });
+    if let Some(token_id) = caller.token_id() {
+        source["scim_token_id"] = json!(token_id);
+    }
+    let by = AddressChangedBy {
+        actor_id: caller.user_id(),
+        actor_type: ActorType::User,
+        ip_address: client_ip(http_req),
+        source,
+    };
+    notify_previous_address(state, replaced.as_ref(), updated, password_changed, by).await;
 }
 
 /// Whether a write of the address left it unverified and nobody has been sent
@@ -1183,7 +1216,10 @@ pub async fn patch<C: Connection + Clone>(
         current
     } else {
         let password_written = update.password_hash.is_some();
-        let u = state.user_repo.update(user.tenant_id(), id, update).await?;
+        let (u, replaced_address) = state
+            .user_repo
+            .update_with_replaced_address(user.tenant_id(), id, update)
+            .await?;
         // Committed: a failure from here on is answered after the events are out.
         let mut failed: Option<AxiamError> = authz
             .get_ref()
@@ -1230,6 +1266,15 @@ pub async fn patch<C: Connection + Clone>(
                 json!({ "id": u.id, "username": u.username }),
             )
             .await;
+        tell_previous_address(
+            &state,
+            &user,
+            &http_req,
+            replaced_address,
+            &u,
+            password_written,
+        )
+        .await;
         if delta.email.is_some() && address_needs_verification(&current, &u) {
             send_verification_mail(&state, &u).await;
         }

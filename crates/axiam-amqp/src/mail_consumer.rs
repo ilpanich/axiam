@@ -177,6 +177,9 @@ where
     ctx.insert("email".into(), UNRESOLVED.into());
     ctx.insert("tenant_name".into(), UNRESOLVED.into());
     ctx.insert("org_name".into(), UNRESOLVED.into());
+    // Not identity: the optional sentence of the email-change notice. A notice
+    // queued by an earlier release carries none.
+    ctx.insert("password_note".into(), String::new());
 
     if !msg.user_id.is_nil()
         && let Ok(user) = user_repo.get_by_id(msg.tenant_id, msg.user_id).await

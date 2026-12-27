@@ -628,6 +628,8 @@ async fn every_key_the_templates_use_is_always_present() {
             "`{key}` must always be present, resolved or not"
         );
     }
+    // An email-change notice queued by an earlier release carries no note.
+    assert_eq!(ctx.get("password_note").map(String::as_str), Some(""));
 }
 
 // ---------------------------------------------------------------------------
@@ -714,6 +716,7 @@ fn publisher_site(mail_type: &MailType) -> PublisherSite {
                 "change_id",
                 "new_email",
                 "changed_at",
+                "password_note",
                 "action_url",
                 "expiry_time",
             ],

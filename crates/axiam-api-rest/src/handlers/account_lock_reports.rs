@@ -1,8 +1,9 @@
 //! Email-change notices and account-lock reports (O-7; SB-08 review L2,
 //! audit lead N1).
 //!
-//! When an account's email address changes — by its owner (step-up, SB-08) or
-//! by an administrator through `PUT /api/v1/users/{id}` — the address it had
+//! When an account's email address changes — by its owner (step-up, SB-08), by
+//! an administrator through `PUT /api/v1/users/{id}`, or by SCIM
+//! (SCIM-NOTICE) — the address it had
 //! BEFORE the change is told, if that address was verified. The notice carries
 //! a single-use "this wasn't me" link, valid for seven days and bound to the
 //! change (tenant, account, both addresses, change id).
@@ -60,7 +61,7 @@ use axiam_core::models::account_lock_report::{
 };
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::mail::{MailType, OutboundMailMessage};
-use axiam_core::models::user::{UpdateUser, User, UserStatus};
+use axiam_core::models::user::{ReplacedAddress, UpdateUser, User, UserStatus};
 use axiam_core::repository::{
     AccountLockReportRepository, AuditLogRepository, PaginatedResult, Pagination, TenantRepository,
     UserRepository,
@@ -208,31 +209,68 @@ pub(crate) async fn refuse_if_open_report<C: Connection + Clone>(
 }
 
 // ---------------------------------------------------------------------------
-// The notice (called by `users::update`)
+// The notice (called by every writer that changes an account's address)
 // ---------------------------------------------------------------------------
 
-/// Tell `before.email` that the account's address is now `after.email`, with
-/// the "this wasn't me" link.
+/// How long the notice may hold up its caller, whose write is already
+/// committed.
+const NOTICE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// What the notice adds, after its first paragraph, when the write that changed
+/// the address also set the password.
+const PASSWORD_NOTE: &str = " The password of the account was changed in the same step.";
+
+/// Who changed an address, for the notice's audit row.
+pub struct AddressChangedBy {
+    /// The account that made the request; nil for the system.
+    pub actor_id: Uuid,
+    /// What `actor_id` is.
+    pub actor_type: ActorType,
+    /// Where the request came from, if there was one.
+    pub ip_address: Option<String>,
+    /// What wrote the address, as further metadata of the row: ids and fixed
+    /// words, never an address. `Null` for the user routes.
+    pub source: serde_json::Value,
+}
+
+/// Tell the address a write replaced that the account's address is now
+/// `after.email`, with the "this wasn't me" link. Call it once per write, after
+/// it, with what `UserRepository::update_with_replaced_address` returned.
+/// `password_changed`: the same write set the password, and the notice says so.
 ///
 /// Sent only when the previous address was verified: an address that never
 /// proved its control must not be handed a link that puts the account back on
 /// it (a chain A → B (unverified) → C would otherwise let B's holder revert
 /// the account to B). Best-effort, like every mail AXIAM sends from a request
-/// that already committed its write: a failure is logged, never returned.
-pub(crate) async fn notify_previous_address<C: Connection + Clone>(
+/// that already committed its write: a failure is logged, never returned, and
+/// the caller waits at most [`NOTICE_TIMEOUT`].
+pub async fn notify_previous_address<C: Connection + Clone>(
     state: &AppState<C>,
-    before: &User,
+    replaced: Option<&ReplacedAddress>,
     after: &User,
-    actor_id: Uuid,
-    http_req: &HttpRequest,
+    password_changed: bool,
+    by: AddressChangedBy,
 ) {
-    if before.email == after.email || before.email_verified_at.is_none() {
+    let Some(previous) = replaced.filter(|r| r.verified) else {
         return;
+    };
+    let sending = send_notice(state, &previous.email, after, password_changed, by);
+    if tokio::time::timeout(NOTICE_TIMEOUT, sending).await.is_err() {
+        tracing::warn!(
+            tenant_id = %after.tenant_id,
+            user_id = %after.id,
+            "O-7: the email-change notice was not enqueued in time; continuing"
+        );
     }
-    if matches!(before.status, UserStatus::Deleted | UserStatus::Anonymized) {
-        return;
-    }
+}
 
+async fn send_notice<C: Connection + Clone>(
+    state: &AppState<C>,
+    previous_email: &str,
+    after: &User,
+    password_changed: bool,
+    by: AddressChangedBy,
+) {
     let raw_token = generate_token();
     let expires_at = Utc::now() + chrono::Duration::days(EMAIL_CHANGE_NOTICE_VALIDITY_DAYS);
     let notice = match state
@@ -241,7 +279,7 @@ pub(crate) async fn notify_previous_address<C: Connection + Clone>(
         .create_notice(CreateEmailChangeNotice {
             tenant_id: after.tenant_id,
             user_id: after.id,
-            old_email: before.email.clone(),
+            old_email: previous_email.to_owned(),
             new_email: after.email.clone(),
             token_hash: crate::handlers::gdpr::sha256_hex(&raw_token),
             expires_at,
@@ -278,7 +316,7 @@ pub(crate) async fn notify_previous_address<C: Connection + Clone>(
         tenant_id: after.tenant_id,
         org_id,
         user_id: after.id,
-        // The previous address, read from the user row before the write. The
+        // The previous address, read from the user row by the write. The
         // mail consumer sends this one type to the message's address (its
         // SEC-055 exception); every other type goes to the record's address.
         to_address: notice.old_email.clone(),
@@ -286,6 +324,7 @@ pub(crate) async fn notify_previous_address<C: Connection + Clone>(
             "change_id": notice.id.to_string(),
             "new_email": notice.new_email,
             "changed_at": notice.created_at.to_rfc3339(),
+            "password_note": if password_changed { PASSWORD_NOTE } else { "" },
             "action_url": report_url,
             "expiry_time": notice.expires_at.to_rfc3339(),
         }),
@@ -297,15 +336,22 @@ pub(crate) async fn notify_previous_address<C: Connection + Clone>(
         return;
     }
 
+    let mut metadata = serde_json::json!({ "user_id": after.id, "change_id": notice.id });
+    if let serde_json::Value::Object(source) = by.source {
+        metadata
+            .as_object_mut()
+            .expect("an object literal")
+            .extend(source);
+    }
     append_audit(
         state,
         after.tenant_id,
-        actor_id,
-        ActorType::User,
+        by.actor_id,
+        by.actor_type,
         AUDIT_NOTICE_SENT,
         after.id,
-        client_ip(http_req),
-        serde_json::json!({ "user_id": after.id, "change_id": notice.id }),
+        by.ip_address,
+        metadata,
     )
     .await;
 }

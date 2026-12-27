@@ -1191,3 +1191,17 @@ Executor's run: 0 failed after one test that pinned the old event list was corre
 **Not checked.** A real OpenLDAP or Samba, a real SMTP server, a directory change through a booted server. That a provider sign-in changes no address is tested for OIDC in the browser and only read for the others.
 **Residual.** (1) Directory notices still waiting when the server stops are lost. (2) Older: queuing the verification mail has no time limit on the SCIM and REST paths.
 (3) Addresses the sync changed before this release stay marked as verified.
+
+### EXECUTED batch S5b (2026-12-27): webhook signature v2 (H-131, CA-08), reply queues (H-034), token revocation (H-063)
+
+- **H-131, CA-08** `61c357d` (#1097): deliveries carry `v2` (HMAC-SHA-512) beside `v1`; it covers the delivery id and the event type. After a secret change the old secret keeps signing for
+  `secret_grace_secs` (default 24 hours, at most 7 days, 0 for none). Vectors in `sdks/webhook-signature-vectors.json`. Migration v140.
+- **H-034** `b360144` (#1098): a decision is sent to a queue the broker named, to direct reply-to, or to a queue listed in `AXIAM__AMQP__AUTHZ_REPLY_QUEUES`; otherwise to `axiam.authz.response`. Breaking for fixed names.
+- **H-063** `5a66cda` (#1099): `DELETE /api/v1/oauth2-clients/registration-tokens/{token_id}`. Migration v141.
+- **Admin UI**: the grace period beside a new webhook secret, a revoke button for unused registration tokens.
+
+**Tests.** Red first: six webhook, four registration, two reply-queue tests, and the ignored broker test, which is repaired. The repository, boot and later webhook tests came with the fix and had no red run.
+Executor's run: six crates in full, 5,513 passed, 0 failed, 29 ignored; 16 broker tests against a real RabbitMQ passed. Rotation and revocation races ran 20 rounds over HTTP and 40 on threads. Admin UI: vitest 2,806 passed.
+**Not anticipated.** The webhook `PUT` answers `409` when the secret keeps changing at the same moment. SurrealDB reads every right-hand side of an `UPDATE` from the row as it was, so the order of the columns does not matter.
+**Not checked.** An SDK verifier against this server; a rolling upgrade with an older replica (the note says: change no webhook secret until all replicas are upgraded).
+**Residual.** (1) A repeated revocation answers `204` only until the cleanup deletes the row, then `404`. (2) A registration that fails after spending its token leaves it used, so the text of the `409` can be wrong.

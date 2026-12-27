@@ -106,7 +106,8 @@ behind each placement.
 The eleven client SDKs are **not** in this repository — each lives in its own
 `ilpanich/axiam-<lang>-sdk` repo (rust, typescript, python, java, kotlin, csharp,
 php, go, swift, c, cplusplus) and vendors a copy of `sdks/CONTRACT.md`,
-`sdks/openapi.json` and `proto/`, which are maintained here and must be re-synced
+`sdks/openapi.json`, `sdks/management-registry.json`, `sdks/webhook-signature-vectors.json`
+and `proto/`, which are maintained here and must be re-synced
 downstream when they change.
 
 Seven of them — Rust, TypeScript, Python, Java, C#, PHP, Go — implement the full
@@ -227,7 +228,7 @@ This applies to every orchestrator run and every spawned executor, on **every wa
 - CA private keys: AES-256-GCM encrypted at rest (only for signing CAs)
 - Certificates: X.509 with RSA-4096, Ed25519, ECDSA P-384 or ECDSA P-521 (`KeyAlgorithm`); private keys never stored (returned once). P-384 for anything a browser validates (browsers refuse Ed25519 and P-521 TLS leaves); no P-256 (Chrome refuses P-256 CA keys from Chrome 164); no ML-DSA yet, issued or accepted
 - GnuPG: OpenPGP keys for audit signing and encrypted data exports
-- Webhook signatures: HMAC-SHA256
+- Webhook signatures: `v1` HMAC-SHA256 and `v2` HMAC-SHA-512, which also covers the delivery id and the event type (contract 1.75)
 - Audit logs: Append-only (no UPDATE/DELETE)
 - TLS 1.3 minimum for all external communication
 

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- SDK contract **1.75** (`sdks/CONTRACT.md` §34.19): webhook signature `v2` and the grace window of a
+  changed secret, provider step-up, native link attempts, link offers and accounts managed by their
+  provider (§38), one role on several scopes in the manifest (§27.6.1), guards that state their
+  audience, and `oauth2_clients.revoke_registration_token` (registry 206 → 207 operations, §27.1). The
+  SDKs vendor one more file, `sdks/webhook-signature-vectors.json`.
+
 ## [1.7.1] - 2026-12-22
 
 ### Changed

@@ -1194,10 +1194,10 @@ run at startup ([Schema migrations at startup](#schema-migrations-at-startup)):
 v123 (the DCR provenance flag), v124 and v125 (email-change notices and
 account-lock reports), v126 (`organization.deleting_at`), v127 (federation
 account linking) and v128 (the federated-only marker and invitation
-revocation). The SDK contract is **1.74**
-([§34.18](../../sdks/CONTRACT.md)): re-sync `CONTRACT.md`, `openapi.json` and
-`management-registry.json` into the eleven SDK repositories (`proto/` is
-unchanged), and upgrade integrations to the SDK releases that implement it.
+revocation). The SDK contract was **1.74** in 1.7.0 and is **1.75** now
+([§34.18 and §34.19](../../sdks/CONTRACT.md)): re-sync `CONTRACT.md`, `openapi.json`,
+`management-registry.json` and, new with 1.75, `webhook-signature-vectors.json`
+into the eleven SDK repositories (`proto/` is unchanged), and upgrade integrations to the SDK releases that implement it.
 
 **Going back to 1.7 — act** before you start, if you want to keep that option:
 without `AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT=true` on the first 1.8 replica,
@@ -1617,7 +1617,7 @@ password reset included. See
   (see [Docker (Compose)](#docker-compose)), not a pattern matching `release.yml` at any ref. The
   signing and publishing jobs run in the `production` environment.
 
-### SDKs (contract 1.74)
+### SDKs (contracts 1.74 and 1.75)
 
 - **SB-06 (C4), Go — act** if you implement `OidcStateStore`. A custom store
   must persist the new `BindingDigest` field, or every login is refused. A
@@ -1649,6 +1649,13 @@ password reset included. See
   `users.list_roles` returning `UserRoleAssignment`, and the linking rules of
   §38 are binding; an SDK built against 1.73 does not send `current_password`
   and gets the `400`s above.
+- **Contract 1.75 — act** when you upgrade an SDK to the release that
+  implements it. A route guard with no expected audience refuses to start until
+  you name one or set `accept_any_tenant_audience`, and refuses a UMA permission
+  token unless `accept_permission_tokens` is set. A manifest `apply` removes an
+  assignment of a role it names on a resource it does not list, so run `plan`
+  first. An SDK built against 1.74 keeps working against this server; it does not
+  know the new operations. The full list is in the contract's change log.
 
 ## Upgrading to the release with the 2026-11 security-audit fixes
 

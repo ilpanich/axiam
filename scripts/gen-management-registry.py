@@ -154,6 +154,26 @@ EXCLUDED_OPERATIONS: dict[tuple[str, str], str] = {
         "principals; a §38 operation with its own naming map, the same class "
         "as POST /users/me/resend-verification"
     ),
+    ("POST", "/api/v1/users/me/federation-links/step-up/start"): (
+        "H-134, CONTRACT §38 (contract 1.75) -- self-service on the caller's OWN "
+        "account (confirm a change to its sign-in providers), not administration "
+        "of other principals; a §38 operation with its own naming map"
+    ),
+    ("POST", "/api/v1/users/me/federation-links/step-up/complete"): (
+        "H-134, CONTRACT §38 (contract 1.75) -- self-service on the caller's OWN "
+        "account (confirm a change to its sign-in providers), not administration "
+        "of other principals; a §38 operation with its own naming map"
+    ),
+    ("POST", "/api/v1/users/me/federation-links/native/start"): (
+        "H-136, CONTRACT §38 (contract 1.75) -- self-service on the caller's OWN "
+        "account (start a native link of a sign-in provider), not administration "
+        "of other principals; a §38 operation with its own naming map"
+    ),
+    ("POST", "/api/v1/users/me/federation-links/offer/complete"): (
+        "LINK-AT-SIGN-IN, CONTRACT §38 (contract 1.75) -- self-service on the caller's OWN "
+        "account (accept the offer to link a sign-in provider), not administration "
+        "of other principals; a §38 operation with its own naming map"
+    ),
     ("POST", "/api/v1/users/me/resend-verification"): (
         "§25 account lifecycle, not §27 management -- this is self-service on "
         "the caller's OWN record, the authenticated sibling of the excluded "

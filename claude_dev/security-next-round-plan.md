@@ -132,6 +132,7 @@ applied. These replace every "ask maintainer" mark in sections 4 and 5.
 | LINK-AT-SIGN-IN (SAML, Apple) | 2026-12-25: for this one case their return answers with a redirect to the sign-in page (`error=account_exists` and the offer) instead of the `409` JSON; upgrade note |
 | LINK-AT-SIGN-IN (proof) | 2026-12-25: any complete local sign-in to the account made after the offer counts, a passkey included |
 | PWD-NOTICE | 2026-12-26: every successful password change sends the account's owner a mail that names the linked providers (batch S5e; closes the S5c residual) |
+| SCIM-NOTICE | 2026-12-26: an address change by SCIM or by the directory sync mails the previous verified address like any other change, with the link that locks the account. Replaces the O-7 rule that such changes send no notice. A provider sign-in changes no existing address; a test keeps it so. Batch S5f |
 | VM-UPGRADE | 2026-12-26 (maintainer request): with the examples and benchmarks, after S5 and the contract bump, the scripts and documents of `infra/axiam-tech-vm` (and runbook §13.2, §13.3) explain and carry out the upgrade of the running 1.7.1 deployment to this round's release: backup first, the new settings, a truthful way back |
 | H-140 (last CA on gRPC) | 2026-12-26: when the last CA is un-flagged or revoked, the gRPC listener follows the REST rule instead of keeping its previous set: under `required` it refuses every client until a CA is flagged again. An operator's own bundle is not affected. Upgrade note; batch S4d |
 | S4-AB1 | 2026-12-26: importing a CA takes exactly one certificate (400 otherwise); from CAs already stored, only the certificate AXIAM shows is trusted. Upgrade note |
@@ -1165,3 +1166,16 @@ Executor's run: 0 failed in the affected lib tests and binaries, clippy and fmt 
 **Residual.** (1) No route stores a tenant's own mail template, although the resolver reads one, and the schema refuses five of the newer kinds. Widening that list is an `OVERWRITE` and
 belongs to a feature that edits templates; the guide that promised it is corrected. (2) SCIM may set a password and an address in one `PATCH`: neither the old address nor
 the unverified new one gets the notice. (3) `docs/api/asyncapi.yml` lists five of eleven mail types, in the wrong case; goes to the contract bump.
+
+### EXECUTED batch S5a (2026-12-26): reactor events on first-party tokens (H-152), client address on token exchange (H-149)
+
+- **H-152** `771742a` (#1094): `token.pre_issue` is asked before a console sign-in's session exists, before a refresh consumes its token and in `POST /auth/device`, which asks `login.post_auth` first.
+  A refused refresh leaves the session and its token usable. Tenant and account are read again after the wait. A tenant without an interceptor pays no extra call.
+- **H-149** `e358528` (#1095): `axiam_client_ip` on a token exchange is recorded as stated by the backend and never used for a decision.
+
+**Tests.** With the old call sites restored, eleven of the thirteen new service tests and all six new HTTP tests failed; the other two hold on both versions. H-149 is a feature and had no red run.
+Executor's run: 0 failed after one test that pinned the old event list was corrected; clippy, fmt and layering clean. Console sign-in and refresh also ran once against a real RabbitMQ over TLS.
+**Not anticipated.** A lockout that starts while a reactor is asked also refuses the sign-in. The stated address is personal data, so audit minimisation and erasure cover it.
+**Not checked.** A device sign-in or token exchange against a real broker; the gRPC crate's own tests (final gate).
+**Residual.** (1) A `fail_closed` reactor that is down ends console work within one access-token lifetime (intended, upgrade note). (2) A veto after the TOTP step uses up that code.
+(3) Older: gRPC `CreateReactor` accepts an enabled `listen` registration that REST refuses. (4) Older: a sign-in refused right after an MFA setup stores the factor without its SSF event.

@@ -215,6 +215,8 @@ at the first start.
 - The admin UI names the action when a role is unassigned
   ([#1052](https://github.com/ilpanich/axiam/issues/1052)), and a build without SAML works again
   ([#1060](https://github.com/ilpanich/axiam/issues/1060)).
+- `AXIAM__AUTH__SSO_SPA_ORIGINS` and `AXIAM__SERVER__CORS_ALLOWED_ORIGINS` take origins separated by commas;
+  either variable used to stop the server at start ([#1134](https://github.com/ilpanich/axiam/issues/1134)).
 
 ## [1.7.1] - 2026-12-22
 

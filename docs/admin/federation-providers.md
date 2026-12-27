@@ -16,8 +16,8 @@ provider, `federation:create`; it carries no secret).
 | SAML | `<issuer>/api/v1/auth/federation/saml/acs/form` (`saml_acs_url`) | the effective issuer |
 
 When the SPA is served from the same host as the API there is one OIDC URL. When
-`AXIAM__AUTH__SSO_SPA_ORIGINS` lists additional origins, one URL per origin is
-returned; register the one for the address your users sign in from (or all of
+`AXIAM__AUTH__SSO_SPA_ORIGINS` (origins separated by commas, or a TOML array in
+`config/default.toml`) lists additional origins, one URL per origin is returned; register the one for the address your users sign in from (or all of
 them). A redirect URI whose origin is neither the issuer's nor listed there is
 refused at sign-in start.
 

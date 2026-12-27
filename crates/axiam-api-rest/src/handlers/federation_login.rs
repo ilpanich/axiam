@@ -503,8 +503,8 @@ fn require_spa_origin(
     // last hop with nothing to go on.
     Err(validation_err(
         "redirect_uri must be on an origin this deployment owns; add the SPA's \
-         origin to AXIAM__AUTH__SSO_SPA_ORIGINS if it is served from a different \
-         host than the API",
+         origin to AXIAM__AUTH__SSO_SPA_ORIGINS (comma-separated) if it is served \
+         from a different host than the API",
     ))
 }
 

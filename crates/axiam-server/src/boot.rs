@@ -4424,6 +4424,37 @@ mod tests {
             .expect("deserialize")
     }
 
+    /// The list-valued settings load from their variables, as names separated
+    /// by commas, and from a TOML array.
+    #[test]
+    fn origin_lists_are_read_from_the_environment_and_from_a_file() {
+        const SPA: &str = "AXIAM__AUTH__SSO_SPA_ORIGINS";
+        const CORS: &str = "AXIAM__SERVER__CORS_ALLOWED_ORIGINS";
+        const A: &str = "https://app.example.com";
+        const B: &str = "http://localhost:5173";
+        for (value, expected) in [
+            (A.to_owned(), vec![A]),
+            (format!(" {A} ,, {B}, "), vec![A, B]),
+            (" ".to_owned(), vec![]),
+        ] {
+            let cfg = config_from(&[(SPA, &value), (CORS, &value)]);
+            assert_eq!(cfg.auth.sso_spa_origins, expected, "{value:?}");
+            assert_eq!(cfg.server.cors_allowed_origins, expected, "{value:?}");
+        }
+
+        let file = format!(
+            "[auth]\nsso_spa_origins = [\"{A}\", \"{B}\"]\n\
+             [server]\ncors_allowed_origins = [\"{A}\", \"{B}\"]\n"
+        );
+        let cfg: super::AppConfig = config::Config::builder()
+            .add_source(config::File::from_str(&file, config::FileFormat::Toml))
+            .build()
+            .and_then(|c| c.try_deserialize())
+            .expect("the TOML form");
+        assert_eq!(cfg.auth.sso_spa_origins, [A, B]);
+        assert_eq!(cfg.server.cors_allowed_origins, [A, B]);
+    }
+
     /// PQ-1: the variable reaches the LDAP client, which does not take the
     /// process default. (`tests/outbound_kex_preference.rs` has the others.)
     #[test]

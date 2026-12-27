@@ -189,7 +189,7 @@ Four consequences that matter for everything below.
 
 1. **One origin.** The SPA at `https://axiam-iam.duckdns.org/` and the API at
    `…/api` are the same scheme, host and port, so no browser ever issues a
-   preflight. `AXIAM__SERVER__CORS_ALLOWED_ORIGINS` stays **empty**.
+   preflight. `AXIAM__SERVER__CORS_ALLOWED_ORIGINS` (comma-separated) stays **empty**.
 2. **One proxy in front of the backend.** That is what makes `TRUSTED_HOPS=0`
    correct — see §6.2 before changing anything about the edge.
 3. **The backend terminates its own TLS.** No AXIAM credential crosses the pod

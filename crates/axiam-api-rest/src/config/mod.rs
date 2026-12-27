@@ -17,6 +17,9 @@ pub struct ServerConfig {
     /// Bind port (default: 8090).
     pub port: u16,
     /// Allowed CORS origins. Empty disables cross-origin requests (restrictive).
+    /// `AXIAM__SERVER__CORS_ALLOWED_ORIGINS`: origins separated by commas, or a
+    /// TOML array.
+    #[serde(deserialize_with = "axiam_core::string_list::comma_separated")]
     pub cors_allowed_origins: Vec<String>,
     /// Optional direct-TLS termination. Disabled by default — the recommended
     /// deployment terminates TLS at the proxy/load-balancer layer (ASVS V9.1.x,

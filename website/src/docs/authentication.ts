@@ -1122,7 +1122,7 @@ const responseJson = assertion.toJSON();   // → back to the SDK, unchanged`,
       },
       {
         type: "warn",
-        text: "**Where the code may be delivered is not the caller's choice.** On the two cross-site flows the provider never sees the SPA URL, so nothing else would have checked it, and an unchecked `redirect_uri` there is an authentication bypass rather than an open redirect. The target is confined to the deployment's own issuer origin plus anything an operator names in `AXIAM__AUTH__SSO_SPA_ORIGINS`. Comparison is by origin, not by prefix — a different port, a different scheme, a path suffix and a `https://host@attacker.example/` userinfo trick are all different origins — and the check runs at login start, again at the mint, and on the error redirect.",
+        text: "**Where the code may be delivered is not the caller's choice.** On the two cross-site flows the provider never sees the SPA URL, so nothing else would have checked it, and an unchecked `redirect_uri` there is an authentication bypass rather than an open redirect. The target is confined to the deployment's own issuer origin plus anything an operator names in `AXIAM__AUTH__SSO_SPA_ORIGINS` (comma-separated). Comparison is by origin, not by prefix — a different port, a different scheme, a path suffix and a `https://host@attacker.example/` userinfo trick are all different origins — and the check runs at login start, again at the mint, and on the error redirect.",
       },
       {
         type: "note",

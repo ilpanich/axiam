@@ -255,6 +255,6 @@ data:
   # The sixth of that set — TLS on the backend — is NOT commented out. It is
   # AXIAM__SERVER__TLS__ENABLED above, and it is `true` on every cluster.
   #
-  # AXIAM__SERVER__CORS_ALLOWED_ORIGINS stays EMPTY on the topology `k8s/`
-  # describes: the SPA and the API are the same scheme, host and port, so no
-  # browser ever issues a preflight. Origin is not about processes.
+  # AXIAM__SERVER__CORS_ALLOWED_ORIGINS (comma-separated) stays EMPTY on the
+  # topology `k8s/` describes: the SPA and the API are the same scheme, host
+  # and port, so no browser ever issues a preflight. Origin is not about processes.

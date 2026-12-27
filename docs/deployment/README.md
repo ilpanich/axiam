@@ -1295,6 +1295,8 @@ upgrade.
 | `AXIAM__PKI__ALLOW_SYSTEM_COMMON_NAMES` | `false` | Allows certificates whose common name starts with `system:`. |
 | `AXIAM__OUTBOUND_TLS__PREFER_STRONGEST_KEX` | `false` | Offers SecP384r1MLKEM1024 first on outgoing connections. A value that is not a boolean stops the start. |
 
+`AXIAM__AUTH__SSO_SPA_ORIGINS` and `AXIAM__SERVER__CORS_ALLOWED_ORIGINS` can now be set: origins separated by commas. Before, either variable stopped the start.
+
 New members of the API, all optional: `manages_accounts` (default `false`) and
 `token_exchange.allowed_client_ids` (`[]`) and `single_use` (`false`) on a
 federation configuration; `secret_grace_secs` (86400, at most 604800) when a

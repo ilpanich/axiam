@@ -235,8 +235,8 @@ pub struct AuthConfig {
     #[serde(default)]
     pub revocation_feed_enabled: bool,
     /// Extra browser origins this deployment will hand a **federation SSO
-    /// handoff code** to (`AXIAM__AUTH__SSO_SPA_ORIGINS`; a list, set the same
-    /// way as `AXIAM__SERVER__CORS_ALLOWED_ORIGINS`).
+    /// handoff code** to (`AXIAM__AUTH__SSO_SPA_ORIGINS`: origins separated by
+    /// commas, or a TOML array).
     ///
     /// # Why this exists
     ///
@@ -279,6 +279,7 @@ pub struct AuthConfig {
     /// requirement the SAML and Apple flows have imposed since beta08. The
     /// shipped same-origin topology needs nothing. The `400` names this
     /// variable, so the failure says what to set.
+    #[serde(deserialize_with = "axiam_core::string_list::comma_separated")]
     pub sso_spa_origins: Vec<String>,
     /// Optional password pepper: the `secret` input of Argon2id
     /// ([`crate::password`]), and the key of client-secret hashes.

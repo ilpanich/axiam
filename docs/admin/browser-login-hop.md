@@ -263,7 +263,7 @@ the deployment guides describe, and the one the admin UI is built for
 (`baseURL: "/"`).
 
 A deployment serving the admin UI from a different host than the API cannot
-complete the hop. `AXIAM__AUTH__SSO_SPA_ORIGINS`, which governs where a
+complete the hop. `AXIAM__AUTH__SSO_SPA_ORIGINS` (comma-separated), which governs where a
 federation SSO handoff code may be sent, does not change that — the cookie is
 the binding constraint, not the redirect check.
 

@@ -156,12 +156,12 @@ export const CONFIGURATION_PAGES: DocPage[] = [
           ],
           [
             "AXIAM__AUTH__SSO_SPA_ORIGINS",
-            "Extra browser origins a federated sign-in may return the browser to. Empty (the default) means the issuer's own origin only, which is right whenever the admin UI is served from the same origin as the API. Set it when the SPA is on a different host: every federated sign-in — SAML, Apple, OIDC and plain OAuth2 — is refused with a 400 for any other origin. On SAML and Apple this is the only check there is, because the identity provider never sees the SPA redirect URI; on OIDC and OAuth2 the provider's own registered-redirect comparison sits behind it as a second layer. Compared as scheme + host + port, so a different port needs its own entry.",
+            "Extra browser origins a federated sign-in may return the browser to, separated by commas (a TOML array in `config/default.toml`). Empty (the default) means the issuer's own origin only, which is right whenever the admin UI is served from the same origin as the API. Set it when the SPA is on a different host: every federated sign-in — SAML, Apple, OIDC and plain OAuth2 — is refused with a 400 for any other origin. On SAML and Apple this is the only check there is, because the identity provider never sees the SPA redirect URI; on OIDC and OAuth2 the provider's own registered-redirect comparison sits behind it as a second layer. Compared as scheme + host + port, so a different port needs its own entry.",
             "https://app.acme.dev",
           ],
           [
             "AXIAM__SERVER__CORS_ALLOWED_ORIGINS",
-            "Allowed CORS origins; empty disables cross-origin requests (restrictive default). The supported topologies serve the admin UI and the API from one origin, so this stays empty in both.",
+            "Allowed CORS origins, separated by commas (a TOML array in `config/default.toml`); empty disables cross-origin requests (restrictive default). The supported topologies serve the admin UI and the API from one origin, so this stays empty in both.",
             "https://admin.acme.dev",
           ],
           [

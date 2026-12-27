@@ -138,7 +138,7 @@ mod tests {
     #[test]
     fn the_recorded_certificate_is_found_by_its_fingerprint() {
         let ((der, pem), (_, other)) = (certificate("recorded"), certificate("other"));
-        for text in [
+        for (i, text) in [
             pem.clone(),
             pem.replace('\n', "\r\n"),
             format!("{other}{pem}"),
@@ -146,9 +146,16 @@ mod tests {
             format!("-----BEGIN CERTIFICATE-----\n%%\n-----END CERTIFICATE-----\n{pem}"),
             // Labels an import used to accept.
             pem.replace(" CERTIFICATE-----", " X509 CERTIFICATE-----"),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let found = recorded_certificate(&ca(text.clone(), &der)).expect("found");
-            assert_eq!((found.der, found.pem), (der.clone(), pem.clone()), "{text}");
+            assert_eq!(
+                (found.der, found.pem),
+                (der.clone(), pem.clone()),
+                "spelling #{i}"
+            );
         }
         assert!(recorded_certificate(&ca(other, &der)).is_err());
         assert!(recorded_certificate(&ca(String::new(), &der)).is_err());

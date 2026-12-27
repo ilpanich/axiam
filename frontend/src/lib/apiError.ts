@@ -232,6 +232,16 @@ export function getApiErrorMessage(err: unknown, fallback?: string): string {
 }
 
 /**
+ * The server's own sentence, redacted, or `undefined` when the body carries
+ * none — for a caller whose fallback beats the slug {@link getApiErrorMessage}
+ * would end on.
+ */
+export function getApiServerMessage(err: unknown): string | undefined {
+  const text = asErrorLike(err)?.response?.data?.message;
+  return typeof text === "string" && text.length > 0 ? redactSecrets(text) : undefined;
+}
+
+/**
  * The machine-readable slug from an API error body, or `undefined`.
  *
  * The counterpart to {@link getApiErrorMessage}: this is the field to branch

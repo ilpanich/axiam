@@ -70,6 +70,35 @@ describe("Topbar", () => {
     expect(screen.getByText("Organization Details")).toBeInTheDocument();
   });
 
+  // A client consent asks a different question than a scope release, in the
+  // language the request named; the breadcrumb must say the same thing.
+  it.each([
+    ["en", "address", "Share your details"],
+    ["en", "openid", "Allow an application"],
+    ["it", "address", "Condividi i tuoi dati"],
+    ["it", "openid", "Autorizza un'applicazione"],
+    ["fr", "openid", "Autoriser une application"],
+    ["de", "openid", "Anwendung zulassen"],
+    ["es", "openid", "Autorizar una aplicación"],
+  ])("names the consent question in %s for scope %s", async (locale, scope, crumb) => {
+    const { router: appRouter } = await import("@/router");
+    type Route = { path?: string; handle?: unknown; children?: Route[] };
+    const find = (routes: Route[]): Route | undefined =>
+      routes.map((r) => (r.path === "consent" ? r : find(r.children ?? []))).find(Boolean);
+    const returnTo = `/oauth2/authorize?client_id=app&scope=${scope}`;
+    renderTopbar(vi.fn(), {
+      routes: [
+        {
+          path: "/consent",
+          element: <Topbar onMenuClick={vi.fn()} />,
+          handle: find(appRouter.routes as Route[])?.handle,
+        },
+      ],
+      initialPath: `/consent?ui_locale=${locale}&return_to=${encodeURIComponent(returnTo)}`,
+    });
+    expect(screen.getByRole("navigation", { name: "Breadcrumb" })).toHaveTextContent(crumb);
+  });
+
   it("calls onMenuClick when the hamburger button is clicked", async () => {
     const onMenuClick = vi.fn();
     renderTopbar(onMenuClick);

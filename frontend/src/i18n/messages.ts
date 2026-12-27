@@ -130,6 +130,8 @@ const en = {
   verifyAction: "Verify",
   verifying: "Verifying...",
   // ─── Consent (W7, X7 G8) ────────────────────────────────────────────────
+  consentCrumb: "Share your details",
+  consentClientCrumb: "Allow an application",
   consentHeading: "Share your details?",
   consentIntro:
     "{client} is asking to see some of your details. Nothing is shared unless you allow it.",
@@ -274,6 +276,8 @@ const it: Bundle = {
   mfaPasskeyAction: "Usa invece una passkey o una chiave di sicurezza",
   verifyAction: "Verifica",
   verifying: "Verifica in corso...",
+  consentCrumb: "Condividi i tuoi dati",
+  consentClientCrumb: "Autorizza un'applicazione",
   consentHeading: "Vuoi condividere i tuoi dati?",
   consentIntro:
     "{client} chiede di vedere alcuni dei tuoi dati. Nulla viene condiviso se non lo consenti.",
@@ -414,6 +418,8 @@ const fr: Bundle = {
   mfaPasskeyAction: "Utiliser plutôt une clé d'accès ou une clé de sécurité",
   verifyAction: "Vérifier",
   verifying: "Vérification en cours...",
+  consentCrumb: "Partager vos informations",
+  consentClientCrumb: "Autoriser une application",
   consentHeading: "Partager vos informations ?",
   consentIntro:
     "{client} demande à consulter certaines de vos informations. Rien n'est partagé sans votre autorisation.",
@@ -558,6 +564,8 @@ const de: Bundle = {
     "Stattdessen einen Passkey oder Sicherheitsschlüssel verwenden",
   verifyAction: "Bestätigen",
   verifying: "Wird überprüft...",
+  consentCrumb: "Ihre Daten freigeben",
+  consentClientCrumb: "Anwendung zulassen",
   consentHeading: "Ihre Daten freigeben?",
   consentIntro:
     "{client} möchte einige Ihrer Daten einsehen. Ohne Ihre Zustimmung wird nichts weitergegeben.",
@@ -698,6 +706,8 @@ const es: Bundle = {
   mfaPasskeyAction: "Usa una clave de acceso o una llave de seguridad",
   verifyAction: "Verificar",
   verifying: "Verificando...",
+  consentCrumb: "Compartir tus datos",
+  consentClientCrumb: "Autorizar una aplicación",
   consentHeading: "¿Compartir tus datos?",
   consentIntro:
     "{client} solicita ver algunos de tus datos. No se comparte nada si no lo autorizas.",

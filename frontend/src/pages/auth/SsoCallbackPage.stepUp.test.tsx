@@ -204,6 +204,16 @@ describe("SsoCallbackPage — step-up return", () => {
     expect(storedText()).toBe("");
   });
 
+  it("shows what the server said when it refuses the confirmation", async () => {
+    const message =
+      "Authentication failed: you signed in with another Okta account than the one linked to this account";
+    apiMock.post.mockRejectedValue(refusal(401, { error: "authentication_failed", message }));
+    pend(UNLINK);
+    arrive();
+    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+    expect(apiMock.delete).not.toHaveBeenCalled();
+  });
+
   it("offers Try again as a link back to the profile", async () => {
     pend(UNLINK);
     arrive("state=step-state&error=sign_in_too_old");

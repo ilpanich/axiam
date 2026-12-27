@@ -109,6 +109,13 @@ describe("the consent question", () => {
 });
 
 describe("answering", () => {
+  it("offers both answers as the project's buttons", () => {
+    renderConsent();
+    for (const name of [MESSAGES.en.consentAllowAction, MESSAGES.en.consentDenyAction]) {
+      expect(screen.getByRole("button", { name })).toHaveClass("inline-flex", "rounded-md", "h-10");
+    }
+  });
+
   /** Allow records the consent, then resumes the authorization request. */
   it("records the consent and returns to the authorization request", async () => {
     apiMock.post.mockResolvedValueOnce({ data: { consent_type: "x", version: "y" } });

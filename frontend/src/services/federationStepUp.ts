@@ -3,6 +3,7 @@ import {
   getApiErrorMessage,
   getApiErrorReasonCode,
   getApiErrorStatus,
+  getApiServerMessage,
 } from "@/lib/apiError";
 import {
   clearInvitation,
@@ -111,10 +112,14 @@ async function confirmOffer(
       clearLinkOffer();
       return { kind: "managed", hop };
     }
-    return again(
-      getApiErrorCode(err) === "authentication_failed" ? failed : getApiErrorMessage(err, failed),
-      getApiErrorReasonCode(err) === "sign_in_too_old",
-    );
+    const said = getApiServerMessage(err);
+    // For a 401 the offer's own sentence is in the person's language; the
+    // server's, which says why, follows it.
+    const message =
+      getApiErrorCode(err) === "authentication_failed"
+        ? [failed, said].filter(Boolean).join(" ")
+        : getApiErrorMessage(err, failed);
+    return again(message, getApiErrorReasonCode(err) === "sign_in_too_old");
   }
 }
 
@@ -151,8 +156,22 @@ export async function finishStepUp(
     };
   }
 
+  let step_up_token: string;
   try {
-    const { step_up_token } = await federationLinksService.completeStepUp(state, code);
+    ({ step_up_token } = await federationLinksService.completeStepUp(state, code));
+  } catch (err) {
+    // The server says which of the reasons it was (another account, another
+    // session, a spent code): show its sentence.
+    return {
+      kind: "failed",
+      message: isManagedRefusal(err)
+        ? MANAGED_ACCOUNT_MESSAGE
+        : (getApiServerMessage(err) ?? failureMessage(err)),
+      canRetry: getApiErrorReasonCode(err) === "sign_in_too_old",
+    };
+  }
+
+  try {
     if (action.kind === "unlink") {
       const providerName = linkName(action.linkId) ?? "The provider";
       await federationLinksService.unlink(action.linkId, { step_up_token });

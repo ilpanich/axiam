@@ -96,6 +96,9 @@ const SKIP_REFRESH = [
   "/api/v1/auth/webauthn/authenticate/finish",
 ];
 
+// Completions that spend a single-use state and code. They are never sent
+// twice, and the server's answer is the one the person has to read.
+const SINGLE_USE_RE = /\/federation-links\/(?:step-up\/)?complete$/;
 
 /**
  * Completing a link offer answers 401 for three reasons, and only an aged-out
@@ -124,7 +127,9 @@ api.interceptors.response.use(
     }
 
     // Skip refresh for login, logout, and the refresh endpoint itself
-    const isSkipRefresh = SKIP_REFRESH.some((u) => originalRequest.url?.includes(u));
+    const isSkipRefresh =
+      SKIP_REFRESH.some((u) => originalRequest.url?.includes(u)) ||
+      SINGLE_USE_RE.test(originalRequest.url ?? "");
     const isAuthenticated = useAuthStore.getState().isAuthenticated;
 
     if (

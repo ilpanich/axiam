@@ -41,6 +41,7 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router";
 
+import { Button } from "@/components/ui/button";
 import { format, resolveLocale, sanitizeDisplay, useMessages } from "@/i18n";
 import {
   type ConsentRequest,
@@ -180,12 +181,18 @@ export function ConsentPage() {
           localised (W5 shipped five locales), so text-matching would bind the
           conformance rig to whichever locale the run happened to pick. */}
       <div className="mt-6 flex gap-3">
-        <button id="consent-allow" type="button" onClick={allow} disabled={saving}>
+        <Button id="consent-allow" type="button" onClick={allow} disabled={saving}>
           {saving ? m.consentSaving : m.consentAllowAction}
-        </button>
-        <button id="consent-deny" type="button" onClick={resume} disabled={saving}>
+        </Button>
+        <Button
+          id="consent-deny"
+          type="button"
+          variant="outline"
+          onClick={resume}
+          disabled={saving}
+        >
           {m.consentDenyAction}
-        </button>
+        </Button>
       </div>
     </main>
   );

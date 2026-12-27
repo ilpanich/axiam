@@ -35,6 +35,7 @@
  */
 
 import { sanitizeReturnTo } from "./returnTo";
+import { messagesFor, resolveLocale } from "@/i18n";
 
 /** Mirrors `axiam_oauth2::fapi::SENSITIVE_SCOPES`, in the same order. */
 export const SENSITIVE_SCOPES = ["address", "phone"] as const;
@@ -85,4 +86,16 @@ export function parseConsentRequest(
   return sensitive.length > 0
     ? { kind: "release", clientId, scopes: sensitive }
     : { kind: "client", clientId, scopes: [...asked] };
+}
+
+/**
+ * The breadcrumb of the consent screen: it names the question the page asks, in
+ * the page's language. `search` is the query string of `/consent`.
+ */
+export function consentCrumb(search: string): string {
+  const params = new URLSearchParams(search);
+  const m = messagesFor(resolveLocale(params.get("ui_locale")));
+  return parseConsentRequest(params.get("return_to"))?.kind === "client"
+    ? m.consentClientCrumb
+    : m.consentCrumb;
 }

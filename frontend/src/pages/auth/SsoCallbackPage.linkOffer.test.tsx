@@ -196,6 +196,13 @@ describe("SsoCallbackPage — a link offer", () => {
       true,
     ],
     [
+      "a refusal with the server's reason",
+      "code=c&state=step",
+      refusal(401, { error: "authentication_failed", message: "Another session started this." }),
+      /Okta could not confirm .* Another session started this\./,
+      false,
+    ],
+    [
       "a spent confirmation",
       "code=c&state=step",
       refusal(401, { error: "authentication_failed" }),

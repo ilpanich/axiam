@@ -1,4 +1,4 @@
-import { useNavigate, useMatches } from "react-router";
+import { useLocation, useNavigate, useMatches } from "react-router";
 import {
   Menu,
   LogOut,
@@ -36,6 +36,7 @@ interface TopbarProps {
 export function Topbar({ onMenuClick }: TopbarProps) {
   const navigate = useNavigate();
   const matches = useMatches();
+  const { search } = useLocation();
   const {
     user,
     tenantSlug,
@@ -224,13 +225,14 @@ export function Topbar({ onMenuClick }: TopbarProps) {
     navigate("/login");
   };
 
-  // Build breadcrumb from current route matches
-  const breadcrumbs = matches
-    .filter(
-      (m) =>
-        m.handle && typeof (m.handle as { crumb?: string }).crumb === "string",
-    )
-    .map((m) => (m.handle as { crumb: string }).crumb);
+  // Build breadcrumb from current route matches. A crumb that depends on the
+  // query string (the consent screen's) is a function of it.
+  const breadcrumbs = matches.flatMap((m) => {
+    const crumb = (m.handle as { crumb?: string | ((search: string) => string) })
+      ?.crumb;
+    if (!crumb) return [];
+    return [typeof crumb === "function" ? crumb(search) : crumb];
+  });
 
   return (
     <header className="h-14 flex items-center justify-between px-4 border-b border-primary/10 bg-[#0d0d2b]/60 backdrop-blur-xs shrink-0">

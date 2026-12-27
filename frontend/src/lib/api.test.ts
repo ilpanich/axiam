@@ -457,3 +457,20 @@ describe("completing a link offer", () => {
     expect(adapter).not.toHaveBeenCalled();
   });
 });
+
+describe("single-use requests", () => {
+  // The body carries a state and a code the server consumes: a 401 is its
+  // answer, and sending the same request again can only lose that answer.
+  it.each([
+    "/api/v1/users/me/federation-links/step-up/complete",
+    "/api/v1/users/me/federation-links/complete",
+  ])("neither refreshes nor replays %s", async (url: string) => {
+    signedIn();
+    const post = vi.spyOn(api, "post").mockResolvedValue({ data: {} });
+    const adapter = vi.fn().mockResolvedValue({ data: "repeated" });
+    const error = { config: cfg({ url, adapter }), response: { status: 401 } };
+    await expect(resHandler.rejected(error)).rejects.toBe(error);
+    expect(post).not.toHaveBeenCalled();
+    expect(adapter).not.toHaveBeenCalled();
+  });
+});

@@ -1452,8 +1452,9 @@ password reset included. See
   **Plan the audit log as well:** a refresh that a reactor enriched, vetoed or
   left unanswered writes one row, about four per hour for each open console; 500
   people with the console open for eight hours make some 16,000 rows a day. A
-  reactor that answers `allow` writes none. One account can have four of these
-  questions open at a time in each server process; more are refused. Without a
+  reactor that answers `allow` writes none. One account can have four questions
+  about sign-ins and four about refreshes open at a time in each server process;
+  more are refused, under `fail_open` too. Without a
   registered reactor nothing changes. See [reactors](../admin/reactors.md).
 - **SB-04 (C6).** An RFC 7592 update cannot add the CIBA grant to a client
   that was not registered with an initial access token. Clients registered

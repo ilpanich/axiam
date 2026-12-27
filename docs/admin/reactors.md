@@ -99,8 +99,11 @@ OAuth2 grant sends:
 - **A refused sign-in leaves no session. A refused refresh does not use up the
   refresh token**, so the session goes on when the reactor allows again; until
   then no access token is renewed. Of two refreshes with the same token at the
-  same moment, one asks. The other is refused at once, as a refresh with a used
-  token is.
+  same moment (two tabs of a browser), one asks. The other waits for it, at most
+  six seconds, and is then refused as a refresh with a used token is; by then
+  the browser has the new cookies, so trying again succeeds. If the first one was
+  refused, so is the other, without another question. If it was given up, the
+  other asks. At most four requests wait for one token; more are refused at once.
 - **A veto of a refresh binds only with `fail_closed`.** The refused token stays
   valid, so its holder can ask again, and with `fail_open` a moment without an
   answer (the reactor is down, or the tenant's places below are taken) lets the
@@ -246,15 +249,22 @@ every other request wait behind it. That is deliberate: a concurrency
 bound that queued would have turned into an unbounded latency bound on the
 login path.
 
-**One account cannot take all of these places.** For sign-ins to the console and
-refreshes, at most four questions about one account are open at the same time,
-sign-ins and refreshes together, and at most one about each refresh token. A
-request above that is refused at once, as a vetoed one is; no reactor is asked,
-its refresh token stays valid, and no `reactor.*` row is written. A browser has
-one question open at a time, so people do not notice this. The limit holds for
-each server process on its own, as the cap above does: with three replicas an
-account can have twelve. Certificate sign-ins and the OAuth2 grants are not
-counted; they have rate limits of their own.
+**One account cannot take all of these places.** At most four questions about
+the console sign-ins of one account are open at the same time, and at most four
+about its refreshes, with at most one about each refresh token. The two are
+counted apart, so neither can keep the other out. A request above that is
+refused, as a vetoed one is, **whatever the reactor's `failure_policy`: these
+limits refuse under `fail_open` too**, because no reactor is asked. Its refresh
+token stays valid, and no `reactor.*` row is written; the server log has one
+line a minute for such an account. A person reaches the limit only with more
+than four sign-ins, or more than four sessions renewing, within the seconds your
+reactor needs to answer. The limit holds for each server process on its own, as
+the cap above does: with three replicas an account can have twelve questions of
+each kind.
+
+Not counted, and bounded by rate limits of their own: certificate sign-ins, the
+OAuth2 grants, and the first sign-in of a person through a directory or a
+provider, whose `login.post_auth` is asked before there is an account to count.
 
 ### The listener idempotency note
 

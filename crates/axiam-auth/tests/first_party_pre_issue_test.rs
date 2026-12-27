@@ -314,6 +314,34 @@ impl Fixture {
         .await;
     }
 
+    /// Long enough for a request to arrive where it waits.
+    async fn a_moment(&self) {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+
+    /// Drives the requests until one asks and the others wait for it.
+    async fn none_answers<A: Future, B: Future>(
+        &self,
+        first: &mut std::pin::Pin<Box<A>>,
+        waiting: &mut [std::pin::Pin<Box<B>>],
+    ) {
+        let answered = std::future::poll_fn(|cx| {
+            let mut ready = first.as_mut().poll(cx).is_ready();
+            for request in waiting.iter_mut() {
+                ready |= request.as_mut().poll(cx).is_ready();
+            }
+            if ready {
+                std::task::Poll::Ready(())
+            } else {
+                std::task::Poll::Pending
+            }
+        });
+        tokio::select! {
+            () = answered => panic!("a request was answered"),
+            () = async { self.asked(1).await; self.a_moment().await } => {}
+        }
+    }
+
     async fn enrol_totp(&self) -> totp_rs::Totp {
         let enrolment = self
             .svc
@@ -624,69 +652,184 @@ async fn an_account_or_tenant_stopped_during_a_refresh_gets_no_token() {
     }
 }
 
-/// Of two refreshes with one token, one asks and rotates. The other is refused
-/// at once, without a question.
+/// Two tabs of a browser share a refresh token. Of two refreshes with it, one
+/// asks and rotates; the other waits for that and is refused only then, so
+/// that a tab that tries its request again finds the rotated cookies.
 #[tokio::test]
-async fn concurrent_refreshes_ask_and_rotate_once() {
+async fn a_second_refresh_is_refused_after_the_first_has_rotated() {
+    let f = fixture(&[PRE_ISSUE]).await;
+    let out = f.signed_in().await;
+    f.gate.take();
+    let held = f.hold(PRE_ISSUE);
+    let answered = std::sync::Mutex::new(Vec::new());
+
+    let (first, second, ()) = tokio::join!(
+        async {
+            let first = f.refresh(&out.refresh_token).await;
+            answered.lock().unwrap().push("first");
+            first
+        },
+        async {
+            f.asked(1).await;
+            let second = f.refresh(&out.refresh_token).await;
+            answered.lock().unwrap().push("second");
+            second
+        },
+        async {
+            f.asked(1).await;
+            f.a_moment().await;
+            assert!(answered.lock().unwrap().is_empty(), "both wait");
+            held.add_permits(100);
+        }
+    );
+
+    let first = first.expect("the one that asked");
+    assert!(text(&second.expect_err("used by the first")).contains(UNKNOWN_REFRESH_TOKEN));
+    assert_eq!(*answered.lock().unwrap(), ["first", "second"]);
+    assert_eq!(f.gate.take_events(), [PRE_ISSUE]);
+    assert_eq!(f.sessions().await.len(), 1);
+    f.refresh(&first.refresh_token).await.expect("rotated");
+}
+
+/// A veto refuses whoever waited for it too, without another question, and the
+/// token stays valid.
+#[tokio::test]
+async fn a_veto_refuses_the_waiting_refreshes_too() {
+    let f = fixture(&[PRE_ISSUE]).await;
+    let out = f.signed_in().await;
+    f.gate.take();
+    f.gate.deny(PRE_ISSUE);
+    let held = f.hold(PRE_ISSUE);
+
+    let (first, second, ()) = tokio::join!(
+        f.refresh(&out.refresh_token),
+        async {
+            f.asked(1).await;
+            f.refresh(&out.refresh_token).await
+        },
+        async {
+            f.asked(1).await;
+            f.a_moment().await;
+            held.add_permits(100);
+        }
+    );
+
+    for refusal in [first, second] {
+        assert!(text(&refusal.expect_err("vetoed")).contains(UNKNOWN_REFRESH_TOKEN));
+    }
+    assert_eq!(f.gate.take_events(), [PRE_ISSUE], "asked once");
+    f.gate.answer(PRE_ISSUE, ReactorOutcome::Allow);
+    f.refresh(&out.refresh_token).await.expect("not used up");
+}
+
+/// The request that asked goes away before the answer. One that waited for it
+/// neither hangs nor gets a token nobody was asked about: it asks itself.
+#[tokio::test]
+async fn a_waiting_refresh_asks_when_the_first_one_is_gone() {
     let f = fixture(&[PRE_ISSUE]).await;
     let out = f.signed_in().await;
     f.gate.take();
     let held = f.hold(PRE_ISSUE);
 
-    let (first, second) = tokio::join!(f.refresh(&out.refresh_token), async {
+    let mut first = Box::pin(f.refresh(&out.refresh_token));
+    let mut second = Box::pin(async {
         f.asked(1).await;
-        let second = in_time(f.refresh(&out.refresh_token)).await;
+        f.refresh(&out.refresh_token).await
+    });
+    tokio::select! {
+        _ = &mut first => panic!("nobody answered"),
+        _ = &mut second => panic!("answered before the first one"),
+        () = async { f.asked(1).await; f.a_moment().await } => {}
+    }
+    drop(first);
+    let (second, ()) = tokio::join!(in_time(second), async {
+        f.asked(2).await;
         held.add_permits(1);
-        second
     });
 
-    first.expect("the one that asked");
-    let refusal = second.expect_err("refused while the question is open");
-    assert!(text(&refusal).contains(UNKNOWN_REFRESH_TOKEN));
-    assert_eq!(f.gate.take_events(), [PRE_ISSUE]);
+    second.expect("asked and allowed");
+    assert_eq!(f.gate.take_events(), [PRE_ISSUE; 2]);
     assert_eq!(f.sessions().await.len(), 1);
 }
 
-/// B1: one account has a few questions open and no more, sign-ins and
-/// refreshes together. What is refused above that spends nothing, and the
-/// places come back with the answers.
+/// A few requests wait for one refresh token and no more; the others are
+/// refused at once. One that goes away makes room.
+#[tokio::test]
+async fn a_refresh_token_has_a_few_waiting_requests_and_no_more() {
+    let f = fixture(&[PRE_ISSUE]).await;
+    let out = f.signed_in().await;
+    f.gate.take();
+    let held = f.hold(PRE_ISSUE);
+    let refresh = || f.refresh(&out.refresh_token);
+
+    let mut first = Box::pin(refresh());
+    let mut waiting: Vec<_> = (0..4).map(|_| Box::pin(refresh())).collect();
+    f.none_answers(&mut first, &mut waiting).await;
+    let refusal = in_time(refresh()).await.expect_err("the sixth");
+    assert!(text(&refusal).contains(UNKNOWN_REFRESH_TOKEN));
+
+    waiting.pop();
+    waiting.push(Box::pin(refresh()));
+    f.none_answers(&mut first, &mut waiting).await;
+
+    held.add_permits(1);
+    in_time(first).await.expect("the one that asked");
+    for waiting in waiting {
+        in_time(waiting).await.expect_err("used up");
+    }
+    assert_eq!(f.gate.take_events(), [PRE_ISSUE]);
+}
+
+/// B1: one account has a few questions open about its refreshes and a few about
+/// its sign-ins, and no more; neither takes the other's places. What is refused
+/// above that spends nothing, and the places come back with the answers.
 #[tokio::test]
 async fn an_account_has_a_few_questions_open_and_no_more() {
-    for event in [LOGIN, PRE_ISSUE] {
-        let f = fixture(&[PRE_ISSUE, event]).await;
-        let mut tokens = Vec::new();
-        for _ in 0..5 {
-            tokens.push(f.signed_in().await.refresh_token);
-        }
-        f.gate.take();
-        let sessions = f.sessions().await.len();
-        let held = f.hold(PRE_ISSUE);
-
-        let (a, b, c, d, ()) = tokio::join!(
-            f.refresh(&tokens[0]),
-            f.refresh(&tokens[1]),
-            f.refresh(&tokens[2]),
-            f.refresh(&tokens[3]),
-            async {
-                f.asked(4).await;
-                let fifth = in_time(f.refresh(&tokens[4])).await.unwrap_err();
-                assert!(text(&fifth).contains(UNKNOWN_REFRESH_TOKEN));
-                in_time(f.login()).await.expect_err("a sign-in counts too");
-                let mut asked = f.gate.take_events();
-                if event != LOGIN {
-                    // Recorded by this gate; nobody listens to it.
-                    asked.retain(|asked| *asked != LOGIN);
-                }
-                assert_eq!(asked, [PRE_ISSUE; 4], "nobody was asked");
-                assert_eq!(f.sessions().await.len(), sessions);
-                held.add_permits(100);
-            }
-        );
-
-        assert!([a, b, c, d].iter().all(Result::is_ok));
-        f.refresh(&tokens[4]).await.expect("the token was not used");
-        f.login().await.expect("and the account signs in again");
+    let f = fixture(&[LOGIN, PRE_ISSUE]).await;
+    let mut tokens = Vec::new();
+    for _ in 0..5 {
+        tokens.push(f.signed_in().await.refresh_token);
     }
+    f.gate.take();
+    let sessions = f.sessions().await.len();
+
+    let held = f.hold(PRE_ISSUE);
+    let (a, b, c, d, sign_in, ()) = tokio::join!(
+        f.refresh(&tokens[0]),
+        f.refresh(&tokens[1]),
+        f.refresh(&tokens[2]),
+        f.refresh(&tokens[3]),
+        async {
+            f.asked(4).await;
+            f.login().await
+        },
+        async {
+            // The sign-in has asked both its questions beside the four.
+            f.asked(6).await;
+            let fifth = in_time(f.refresh(&tokens[4])).await.unwrap_err();
+            assert!(text(&fifth).contains(UNKNOWN_REFRESH_TOKEN));
+            assert_eq!(f.gate.seen.lock().unwrap().len(), 6, "nobody was asked");
+            assert_eq!(f.sessions().await.len(), sessions);
+            held.add_permits(100);
+        }
+    );
+    assert!([a, b, c, d].iter().all(Result::is_ok));
+    sign_in.expect("a sign-in has places of its own");
+    let last = f.refresh(&tokens[4]).await.expect("the token was not used");
+
+    f.gate.take();
+    let held = f.hold(LOGIN);
+    let (a, b, c, d, ()) = tokio::join!(f.login(), f.login(), f.login(), f.login(), async {
+        f.asked(4).await;
+        in_time(f.login()).await.expect_err("the fifth sign-in");
+        assert_eq!(f.gate.seen.lock().unwrap().len(), 4, "nobody was asked");
+        in_time(f.refresh(&last.refresh_token))
+            .await
+            .expect("a refresh passes");
+        held.add_permits(100);
+    });
+    assert!([a, b, c, d].iter().all(Result::is_ok));
+    f.login().await.expect("and the account signs in again");
 }
 
 /// B1: a caller that goes away while it waits gives its place back.

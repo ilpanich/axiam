@@ -952,9 +952,10 @@ async fn one_accounts_refreshes_leave_room_for_another_users_sign_in() {
         let refresh = |c: &&(String, Value)| c.1["door"] == "first_party_refresh";
         calls.iter().filter(refresh).count()
     };
-    // Until every refresh waits for the reactor or was refused.
+    // Until every refresh asked, waits for the one that did, or was refused.
+    let waiting = 4 * tokens.len();
     let settled = async {
-        while asked() + refreshes.iter().filter(|r| r.is_finished()).count()
+        while asked() + waiting + refreshes.iter().filter(|r| r.is_finished()).count()
             < MORE_THAN_THE_TENANT_HAS
         {
             tokio::time::sleep(Duration::from_millis(20)).await;

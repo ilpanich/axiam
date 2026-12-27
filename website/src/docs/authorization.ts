@@ -354,7 +354,7 @@ export const AUTHORIZATION_PAGES: DocPage[] = [
       { type: "h", id: "org-actions", text: "Actions a role cannot carry into a tenant" },
       {
         type: "p",
-        text: "A handful of actions operate on the organization rather than on a tenant, and for those, holding the permission is not enough: the caller's own record must live in the organization scope. Creating, updating or deleting organizations and tenants, every CA operation — including the mTLS trust-anchor flag — and the FIDO metadata refresh are all refused to a principal that lives in an ordinary tenant, however its roles are written. The guard keys on where the principal lives, which is a row it cannot edit, and fails closed when that cannot be resolved.",
+        text: "A handful of actions operate on the organization rather than on a tenant, and for those, holding the permission is not enough: the caller's own record must live in the organization scope. Creating, updating or deleting organizations and tenants, every CA operation — including the mTLS trust-anchor flag — and the FIDO metadata refresh are all refused to a principal that lives in an ordinary tenant, however its roles are written. The guard keys on where the principal lives, which is a row it cannot edit, and fails closed when that cannot be resolved. Creating an organization takes one thing more since 1.8.0: the caller must be a **deployment operator**, that is the account created at bootstrap or one listed in `AXIAM__DEPLOYMENT_OPERATORS`, with their own sign-in to AXIAM.",
       },
       {
         type: "p",

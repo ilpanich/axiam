@@ -1239,3 +1239,9 @@ Admin UI: vitest 2,836 passed.
 
 **Checks.** Architecture Invariants scripts, website build, frontend vitest (2,836), type check and lint, clippy of `axiam-api-rest` and fmt pass.
 **Not anticipated.** All eleven SDKs had that sign-out behaviour; it is corrected in the fan-out.
+
+### The S5 gate: full server tier (2026-12-27)
+
+- On `8d12116`, every crate except db, scim, api-rest and server in its final state: 6,586 passed, 0 failed, 23 ignored (this count includes an earlier db and scim run).
+- On `8c7bacc`, the final server code: db, scim, api-rest and server 4,761 passed, 1 failed, 14 ignored; unit tests of all crates 3,913 passed, 0 failed, 2 ignored; doc tests 12 passed, 11 ignored. Clippy and fmt clean.
+- The failure: `bearer_route_patterns_test` took the new parameter `token_id` for a bearer value. It is the row id and registers nothing. Entered in the test's reviewed list (`d5b0dd3`); the test passes.

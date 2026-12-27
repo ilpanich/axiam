@@ -1249,20 +1249,31 @@ and `~/axiam-tech/`. Not in it: messages waiting in RabbitMQ (mail and webhooks 
 `./run.sh rollback <archive>` puts the **database** back on the same VM. It leaves Vault and
 `docker/.secrets/` alone, and refuses an archive whose database credentials differ.
 
-**Rebuilding a lost VM from an archive has no script and has never been tried end to end.** Each
-part has been shown to be readable, not the whole. The outline, on a new VM after `./run.sh install
---until edge` with the archive's version:
+#### Rebuilding a lost VM from an archive
 
-1. Unpack the archive in a private directory and verify `sha256sum -c SHA256SUMS`.
-2. Unpack `secrets.tar.gz` into `~/axiam/docker/.secrets/` and `config.tar.gz` into
-   `~/axiam-tech/`, **before** the first start: the database volume accepts only its old password.
-3. Fill the empty volume `docker_surrealdb-data` from `database.tar.gz`, keeping the file owners.
-4. Start Vault alone, initialise it with throwaway shares, restore `vault.snap` with
-   `vault operator raft snapshot restore -force`, **restart Vault's container** (until then it still
-   asks for the throwaway shares), and unseal it with your own three.
-5. `./run.sh install --from config`, and check as after an upgrade.
+For a VM that is gone, with its disk. You need a new, empty VM on the same public address
+(`./run.sh vm apply`), an archive that was made **with** Vault's part, and three of your five shares:
 
-Try it on a spare VM without public DNS before you rely on it (O-14).
+```bash
+./run.sh rebuild ~/axiam-infra/backups/axiam-tech/axiam-<version>-<time>.tar
+```
+
+It installs the release the archive was made with, gets a new TLS certificate, puts the secrets,
+the database and Vault's data back, and starts AXIAM. It asks for your three shares twice: to test
+Vault's copy, and to unseal the real one. It refuses a VM that already holds data. Issuer, signing
+key, passwords, sessions and the shares are those of the archive; everything written after it is
+lost, as with a restore.
+
+- If it stops before AXIAM starts, run it again. It removes the volumes it had begun to fill.
+  If it stops later, go on with `./run.sh install --from config`.
+- The server's Vault token lives for 32 days without renewal. **An archive older than that still
+  holds all secrets, but the test of Vault's copy fails**, because it reads them with that token.
+  There is no script for this case; so take a backup at least once a month.
+- Check afterwards as after an upgrade (`infra/axiam-tech-vm/UPGRADE.md`, step 5).
+
+Rehearsed twice in the closed test system, with 1.7.1 and with the release after it: all sign-ins,
+sessions and tokens of the archive worked. Not rehearsed: a real new VM, and with it the stages
+`base`, `docker` and `caddy` (O-14).
 
 ### 13.4 Snapshots of the instance
 
@@ -1283,7 +1294,7 @@ compute while keeping the address, delete the instance only:
 
 A later `./run.sh vm apply` recreates it on the same address; then run `./run.sh install`
 again and unseal. The data volumes were on the instance's disk, so take a backup **before** you
-delete it, and restore it by hand as §13.3 outlines, or start clean.
+delete it. Then use `./run.sh rebuild <archive>` (§13.3) in place of `./run.sh install`, or start clean.
 
 To delete everything: `./run.sh dns destroy`, then remove the `prevent_destroy` line in
 `tofu/vm/main.tf`, `./run.sh vm apply`, and `tofu -chdir=tofu/vm destroy`. Revoke the Cloudflare
@@ -1325,5 +1336,5 @@ token when you no longer need it.
 | O-10 | `rpi5-prod-google-federation-guide.md` §7.3 tells you to keep running `just prod-up` after a Shamir init, and `prod-up` then exits (no `vault-init.json`). Its scoped token is also never renewed. Either `prod-up` learns a "Vault already initialised elsewhere" mode, or the guide adopts `axiam-tech-up`'s flow | maintainer |
 | O-11 | Not yet run: stages `preflight`, `base`, `docker`, `caddy`, `cert` and `edge` on a real Ubuntu 24.04 VM with real DNS, and the browser-driven modules against the hosted suite | first `run.sh install`; first plan |
 | O-13 | `rpi5-prod-google-federation-guide.md` §4.5 says "Caddy starts as root and reads the files before dropping" and installs the key `0600 root`. The Debian/Ubuntu `caddy` package runs Caddy as user `caddy` from the start, so it cannot read that key. On axiam.tech this stopped Caddy, and the dry-run renewal failed (2026-12-14); fixed here with the key `root:caddy 0640` in a `0755` directory (a `0750` directory then hid the certificate from the operator's `axiam-tech-up`). The Pi guide needs the same fix | maintainer |
-| O-14 | Rebuild a lost VM from a backup archive (§13.3), once, on a spare VM | maintainer |
+| O-14 | `./run.sh rebuild` (§13.3) once on a real, spare VM | maintainer |
 | O-12 | Port 8443 is AXIAM's own listener, so `/health`, `/ready` and `/health/jobs` answer there to anyone, although Caddy hides them on 443 (§8.4). The conformance baseline has the same shape. Decide whether `/health/jobs` should need authentication, or be bound to the loopback only | maintainer |

@@ -419,9 +419,9 @@ stage_verify() {
         | tee -a "$CONF_DIR/footprint.log"
     chown "$OPERATOR:" "$CONF_DIR/footprint.log"
     # For you to read, not a failure: what the server itself warned about.
-    printf '\n  Warnings and errors in the log since axiam-server started (what they mean: UPGRADE.md, step 6):\n'
+    printf '\n  Warnings and errors in the log since axiam-server started (what they mean: UPGRADE.md, step 5):\n'
     docker inspect --format '  (started {{.State.StartedAt}}, {{.RestartCount}} automatic restarts)' axiam-server
-    docker logs axiam-server 2>&1 | jq -rR 'fromjson? | select(.level == "WARN" or .level == "ERROR") | .level + "  " + .fields.message' \
+    docker logs axiam-server 2>&1 | jq -rR 'fromjson? | select(.level == "WARN" or .level == "ERROR" or (.fields.message // "" | startswith("No deployment operator"))) | .level + "  " + .fields.message' \
         | cut -c1-230 | sort | uniq -c | sort -rn | head -20
     (( fail == 0 )) || die "Some checks failed (above). Fix, then: sudo $0 --only verify"
     cat <<NEXT

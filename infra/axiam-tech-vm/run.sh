@@ -10,6 +10,7 @@
 #   ./run.sh upgrade [--dry-run] <version>        back up, then move the VM to a release (UPGRADE.md)
 #   ./run.sh rollback <archive>                   go back: old release, database of the backup
 #   ./run.sh rollback --keep-data <version>       go back: old release, present database
+#   ./run.sh rebuild <archive>                    a lost VM: fill a new, empty one (runbook §13.3)
 #   ./run.sh accounts                             user IDs of the organization-level accounts
 #   ./run.sh up [args...]                         run axiam-tech-up on the VM (unseal, window, tenant)
 #   ./run.sh ssh [command...]                     SSH to the VM
@@ -32,7 +33,7 @@ SSH_USER="${AXIAM_TECH_VM_USER:-ubuntu}"
 say()  { printf '→ %s\n' "$*"; }
 ok()   { printf '✓ %s\n' "$*"; }
 die()  { printf '✗ %s\n' "$*" >&2; exit 1; }
-usage() { sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-1}"; }
+usage() { sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-1}"; }
 
 if command -v tofu >/dev/null 2>&1; then TF=tofu
 elif command -v terraform >/dev/null 2>&1; then TF=terraform
@@ -162,6 +163,17 @@ vm_backup() { # vm_backup <axiam-tech-data backup args>: the archive ends up in 
     ok "$here ($(du -h "$here" | cut -f1)): the same as on the VM. It is a SECRET: keep it off shared disks."
 }
 
+archive_version() { # archive_version <archive>
+    local v; v="$(tar -xOf "$1" ./MANIFEST 2>/dev/null | sed -n 's/^version=//p')"
+    [[ "$v" =~ $VERSION_RE ]] || die "$1 is not an archive of ./run.sh backup."
+    printf '%s' "$v"
+}
+send_archive() {
+    say "Sending the archive"
+    vm_ssh 'mkdir -p -m 700 axiam-tech-backups'
+    scp -q "$1" "$SSH_USER@$(vm_out ipv4):axiam-tech-backups/"
+}
+
 (( $# >= 1 )) || usage 1
 CMD="$1"; shift
 
@@ -285,8 +297,7 @@ PLAN
             archive="${1:-}"
             [[ -s "$archive" ]] || die "usage: ./run.sh rollback <archive> | --keep-data <version>
       Archives: $BACKUP_DIR"
-            ver="$(tar -xOf "$archive" ./MANIFEST 2>/dev/null | sed -n 's/^version=//p')"
-            [[ "$ver" =~ $VERSION_RE ]] || die "$archive is not an archive of ./run.sh backup."
+            ver="$(archive_version "$archive")"
         fi
         cur="$(install_env AXIAM_IMAGE_TAG)"
         if [[ -n "$archive" ]]; then
@@ -299,14 +310,25 @@ PLAN
         "$HERE/run.sh" install --from checkout --until edge \
             || { set_version "$cur"; die "The preparation failed. Nothing was replaced; host/install.env names $cur again."; }
         if [[ -n "$archive" ]]; then
-            say "Sending the archive"
-            vm_ssh 'mkdir -p -m 700 axiam-tech-backups'
-            scp -q "$archive" "$SSH_USER@$(vm_out ipv4):axiam-tech-backups/"
+            send_archive "$archive"
             "$HERE/run.sh" data restore "axiam-tech-backups/$(basename "$archive")" \
                 || { set_version "$cur"; die "The restore did not finish; host/install.env names $cur again. Read the messages above before you start anything."; }
         fi
         "$HERE/run.sh" install --from config || die "$ver did not come up cleanly: read the messages above."
         ok "The VM runs $ver again."
+        ;;
+    rebuild)
+        need_install_env
+        archive="${1:-}"
+        [[ -s "$archive" ]] || die "usage: ./run.sh rebuild <archive>      (a NEW, empty VM; runbook §13.3)"
+        ver="$(archive_version "$archive")"
+        say "Building AXIAM $ver on a new VM, with the data of $(basename "$archive")"
+        confirm "rebuild" "Type rebuild to go on: "
+        set_version "$ver"
+        "$HERE/run.sh" install --until config
+        send_archive "$archive"
+        "$HERE/run.sh" data rebuild "axiam-tech-backups/$(basename "$archive")"
+        "$HERE/run.sh" install --from stack
         ;;
     up)
         exec ssh -t "$SSH_USER@$(vm_out ipv4)" axiam-tech-up "$@"

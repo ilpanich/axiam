@@ -5,11 +5,12 @@
 #                                    write one archive to ~/axiam-tech-backups and prove it
 #   axiam-tech-data check <archive>  restore the database copy into a throwaway container
 #   axiam-tech-data restore <archive>  REPLACE the database with the copy; asks first
+#   axiam-tech-data rebuild <archive>  fill a NEW, empty VM from an archive (runbook §13.3)
 #   axiam-tech-data latest           path and SHA-256 of the newest archive
 #   axiam-tech-data accounts         user IDs of the organization-level accounts
 #   axiam-tech-data schema           number of the newest schema migration in the database
 #
-# From your PC: ./run.sh backup | upgrade | rollback | accounts (UPGRADE.md).
+# From your PC: ./run.sh backup | upgrade | rollback | rebuild | accounts (UPGRADE.md).
 #
 # What `backup` does, in this order, so that a failure costs as little as possible:
 #   1. Vault, while everything runs. A snapshot needs a root token, and this VM
@@ -97,7 +98,7 @@ unpack_volume() { docker run --rm -i --network none -v "$1:/v" busybox tar -C /v
 
 # ── cleanup: whatever happens, no throwaway container, no root token, and the
 # stack as it was found ─────────────────────────────────────────────────────
-WORK=""; ROOT_TOKEN=""; RESTART=()
+WORK=""; ROOT_TOKEN=""; RESTART=(); NEW_VOLUMES=()
 cleanup() {
     local rc=$?
     trap - EXIT
@@ -105,6 +106,8 @@ cleanup() {
     docker rm -fv "$CHECK-db" "$CHECK-vault" >/dev/null 2>&1 || true
     docker volume rm "$CHECK-db" >/dev/null 2>&1 || true
     [[ -z "$WORK" ]] || rm -rf "$WORK"
+    # A rebuild that did not finish leaves nothing half filled.
+    (( rc == 0 || ${#NEW_VOLUMES[@]} == 0 )) || docker volume rm "${NEW_VOLUMES[@]}" >/dev/null 2>&1 || true
     local c
     for c in "${RESTART[@]}"; do
         running "$c" || { say "Starting $c again"; docker start "$c" >/dev/null || rc=1; }
@@ -163,14 +166,16 @@ snapshot_vault() { # snapshot_vault <file>
     ok "Vault snapshot, $(stat -c %s "$1") bytes; the temporary root token is revoked"
 }
 
-check_vault() { # check_vault <file>: restores it, unseals it with SHARES, reads AXIAM's secrets
+# Restores the snapshot, unseals it with SHARES and reads AXIAM's secrets. With a
+# volume, the data that passed this test is then copied into it.
+check_vault() { # check_vault <file> <image> [volume]
     say "Restoring the Vault snapshot into a throwaway container"
     local v=(docker exec -i -e VAULT_ADDR=http://127.0.0.1:8200) out names
     docker run -d --name "$CHECK-vault" --network none --cap-add IPC_LOCK -e SKIP_CHOWN=true -e VAULT_LOCAL_CONFIG='
         {"storage":{"raft":{"path":"/vault/file","node_id":"axiam-vault-0"}},"api_addr":"http://127.0.0.1:8200",
          "cluster_addr":"http://127.0.0.1:8201","disable_mlock":true,
          "listener":{"tcp":{"address":"127.0.0.1:8200","tls_disable":true}}}' \
-        "$(image_of axiam-vault)" server >/dev/null
+        "$2" server >/dev/null
     for _ in $(seq 1 30); do
         out="$("${v[@]}" "$CHECK-vault" vault operator init -key-shares=1 -key-threshold=1 -format=json 2>/dev/null)" && break
         sleep 1
@@ -207,7 +212,11 @@ import json, sys
 have = {k for k, v in json.load(sys.stdin)["data"]["data"].items() if v}
 need = {"auth_pepper", "opaque_setup_key", "mfa_encryption_key", "pki_encryption_key", "jwt_private_key_pem"}
 sys.exit("missing: %s" % sorted(need - have)) if need - have else print(len(have))' <<<"$out" 2>/dev/null)" \
-        || die "The restored Vault does not give AXIAM's secrets back. This backup is NOT good."
+        || die "The restored Vault does not give AXIAM's secrets back. A share is wrong, or this backup is NOT good."
+    if [[ -n "${3:-}" ]]; then
+        docker stop "$CHECK-vault" >/dev/null
+        docker run --rm --network none --volumes-from "$CHECK-vault:ro" -v "$3:/new" busybox cp -a /vault/file/. /new/
+    fi
     docker rm -fv "$CHECK-vault" >/dev/null
     SHARES=()
     ok "The Vault snapshot restores: your shares unseal it, and the server's token reads $names secrets from it"
@@ -269,7 +278,7 @@ backup() {
     tag="$(image_of axiam-server)"; tag="${tag##*:}"
     stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 
-    if [[ -n "$vault" ]]; then snapshot_vault "$WORK/vault.snap"; check_vault "$WORK/vault.snap"
+    if [[ -n "$vault" ]]; then snapshot_vault "$WORK/vault.snap"; check_vault "$WORK/vault.snap" "$(image_of axiam-vault)"
     else warn "No Vault snapshot, as you asked. If Vault's data is lost too, this archive does not bring it back."; fi
 
     if running axiam-server; then RESTART=(axiam-server); fi
@@ -361,11 +370,52 @@ WARN
     warn "axiam-server is stopped. Start it with AXIAM $then_version only: a newer one would migrate the database again."
 }
 
+# ── rebuild: a new VM, with the settings in place and nothing started yet ───
+rebuild() { # rebuild <archive>
+    local version v share tenant image
+    open_archive "$1"
+    version="$(sed -n 's/^version=//p' "$WORK/MANIFEST")"
+    [[ "$version" == "$AXIAM_IMAGE_TAG" ]] || die "The archive is of AXIAM $version, this VM is set up for $AXIAM_IMAGE_TAG."
+    [[ -s "$WORK/vault.snap" ]] || die "The archive has no Vault snapshot (--without-vault). AXIAM cannot be rebuilt from it."
+    for v in surrealdb-data vault-raft-data gdpr-audit-dlq; do
+        ! docker volume inspect "docker_$v" >/dev/null 2>&1 \
+            || die "This VM already holds data (volume docker_$v). rebuild is for a new VM only."
+    done
+    check_db "$WORK"
+    [[ -t 0 ]] || die "rebuild needs a terminal."
+    say "Vault's snapshot opens with three of the shares it was made with (hidden)."
+    while (( ${#SHARES[@]} < 3 )); do
+        read -r -s -p "  share: " share; echo
+        [[ -z "$share" ]] || SHARES+=("$share")
+    done
+
+    say "Putting the secrets back"
+    # The certificate of the archive has no key there; certbot issued a new pair.
+    docker run --rm -i --network none -v "$SECRETS_DIR:/v" busybox \
+        tar -C /v --exclude ./server-tls/fullchain.pem -xzpf - < "$WORK/secrets.tar.gz"
+    tenant="$(tar -xzOf "$WORK/config.tar.gz" ./settings.env | grep '^AXIAM_CERT_TENANT_ID=' || true)"
+    if [[ -n "$tenant" ]] && ! grep -q '^AXIAM_CERT_TENANT_ID=' "$CONF_DIR/settings.env"; then
+        printf '%s\n' "$tenant" >> "$CONF_DIR/settings.env"
+    fi
+
+    # Labelled as Compose labels its own, so that it adopts them.
+    for v in surrealdb-data vault-raft-data gdpr-audit-dlq; do
+        docker volume create --label com.docker.compose.project=docker --label "com.docker.compose.volume=$v" "docker_$v" >/dev/null
+        NEW_VOLUMES+=("docker_$v")
+    done
+    unpack_volume docker_surrealdb-data < "$WORK/database.tar.gz"
+    [[ ! -s "$WORK/audit-dlq.tar.gz" ]] || unpack_volume docker_gdpr-audit-dlq < "$WORK/audit-dlq.tar.gz"
+    image="$(grep -oE 'image: hashicorp/vault:\S+' "$AXIAM_DIR/docker/docker-compose.prod.yml" | head -1 | cut -d' ' -f2)"
+    check_vault "$WORK/vault.snap" "$image" docker_vault-raft-data
+    ok "Database, Vault and secrets are those of $(sed -n 's/^created=//p' "$WORK/MANIFEST"). Next: axiam-tech-up, and three shares again."
+}
+
 case "${1:-}" in
     backup)  shift; backup "$@" ;;
     check)   open_archive "${2:?usage: axiam-tech-data check <archive>}"; cat "$WORK/MANIFEST"; check_db "$WORK"
              ok "Archive intact" ;;
     restore) restore "${2:?usage: axiam-tech-data restore <archive>}" ;;
+    rebuild) rebuild "${2:?usage: axiam-tech-data rebuild <archive>}" ;;
     latest)
         # shellcheck disable=SC2012
         newest="$(ls -1t "$BACKUP_DIR"/axiam-*.tar 2>/dev/null | head -1 || true)"
@@ -382,6 +432,6 @@ for a in json.load(sys.stdin)[0]:
     note = "   <- BOOTSTRAP_ADMIN_EMAIL" if a["email"].lower() == sys.argv[1].lower() else ""
     print("%-36s  %-10s  %-8s  %s, %s%s" % (a["id"], a["created_at"][:10], a["status"], a["username"], a["email"], note))' \
             "$BOOTSTRAP_ADMIN_EMAIL" ;;
-    -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//' ;;
-    *) die "usage: axiam-tech-data backup|check|restore|latest|accounts|schema (--help)" ;;
+    -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *) die "usage: axiam-tech-data backup|check|restore|rebuild|latest|accounts|schema (--help)" ;;
 esac

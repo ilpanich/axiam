@@ -605,6 +605,34 @@ impl<C: Connection> SurrealFederationConfigRepository<C> {
         Self { db }
     }
 
+    /// [`FederationConfigRepository::delete`], answering the configuration it
+    /// removed, in the same statement: what the audit says of it cannot be older
+    /// than the delete.
+    pub async fn delete_returning(
+        &self,
+        tenant_id: Uuid,
+        id: Uuid,
+    ) -> AxiamResult<FederationConfig> {
+        let result = self
+            .db
+            .current()
+            .query(
+                "DELETE type::record('federation_config', $id) \
+                 WHERE tenant_id = $tenant_id RETURN BEFORE",
+            )
+            .bind(("id", id.to_string()))
+            .bind(("tenant_id", tenant_id.to_string()))
+            .await
+            .map_err(DbError::from)?;
+
+        let mut result = result
+            .check()
+            .map_err(|e| DbError::Migration(e.to_string()))?;
+        let rows: Vec<FederationConfigRow> = result.take(0).map_err(DbError::from)?;
+        let row = take_first_or_not_found(rows, "federation_config", &id.to_string())?;
+        row.try_into_entry(id).map_err(Into::into)
+    }
+
     /// Body of `list_all`.
     ///
     /// The projection is the narrowed, secret-free one (SECHRD-09) — the same
@@ -1054,30 +1082,7 @@ impl<C: Connection> FederationConfigRepository for SurrealFederationConfigReposi
     }
 
     async fn delete(&self, tenant_id: Uuid, id: Uuid) -> AxiamResult<()> {
-        let result = self
-            .db
-            .current()
-            .query(
-                "DELETE type::record('federation_config', $id) \
-                 WHERE tenant_id = $tenant_id RETURN BEFORE",
-            )
-            .bind(("id", id.to_string()))
-            .bind(("tenant_id", tenant_id.to_string()))
-            .await
-            .map_err(DbError::from)?;
-
-        let mut result = result
-            .check()
-            .map_err(|e| DbError::Migration(e.to_string()))?;
-        let rows: Vec<FederationConfigRow> = result.take(0).map_err(DbError::from)?;
-        if rows.is_empty() {
-            return Err(DbError::NotFound {
-                entity: "federation_config".into(),
-                id: id.to_string(),
-            }
-            .into());
-        }
-        Ok(())
+        self.delete_returning(tenant_id, id).await.map(|_| ())
     }
 
     async fn list(

@@ -166,6 +166,59 @@ async fn deleting_a_managing_provider_is_audited_as_its_end() {
     assert_eq!(end["metadata"]["reason"], "deleted");
 }
 
+/// S5g2-R3: also when an update that switches the setting on overlaps the
+/// delete: an end is recorded whenever a beginning was. The delete stops at each
+/// of its waits in turn, and the update runs to its end there.
+#[actix_rt::test]
+async fn an_update_during_the_delete_of_a_provider_leaves_no_open_end() {
+    use std::future::poll_fn;
+    use std::task::Poll;
+
+    set_up!(w, idp, app, corp, admin);
+    let _ = corp;
+    for stop_at in 1.. {
+        let name = format!("Provider{stop_at}");
+        let config = create_oauth2_provider(&app, &admin, &idp, &name).await;
+        let uri = format!("{CONFIGS}/{config}");
+        let mut delete = Box::pin(call(&app, req("DELETE", &uri, &admin, "", None)));
+        let mut waits = 0;
+        let finished = poll_fn(|cx| match delete.as_mut().poll(cx) {
+            Poll::Ready(answer) => Poll::Ready(Some(answer)),
+            Poll::Pending => {
+                waits += 1;
+                if waits == stop_at {
+                    Poll::Ready(None)
+                } else {
+                    Poll::Pending
+                }
+            }
+        })
+        .await;
+        let answered = finished.is_some();
+        let on = Some(json!({ "manages_accounts": true }));
+        let (updated, ..) = call(&app, req("PUT", &uri, &admin, "", on)).await;
+        let (status, body, _) = match finished {
+            Some(answer) => answer,
+            None => delete.await,
+        };
+        assert_eq!(status, 204, "{body}");
+
+        let changed = w.audit_rows("federation.manages_accounts_changed").await;
+        let said = |on: bool| {
+            let row = |row: &&Value| {
+                row["metadata"]["federation_config_id"] == config.as_str()
+                    && row["metadata"]["manages_accounts"] == json!(on)
+            };
+            changed.iter().filter(row).count()
+        };
+        assert_eq!(said(true), usize::from(updated == 200), "wait {stop_at}");
+        assert_eq!(said(true), said(false), "wait {stop_at}: {changed:?}");
+        if answered {
+            break;
+        }
+    }
+}
+
 /// Every request of the person to change the links is refused, whatever proof
 /// it brings, before a proof is spent, a provider asked or a row written.
 #[actix_rt::test]

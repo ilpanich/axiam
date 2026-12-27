@@ -1756,9 +1756,12 @@ pub async fn delete<C: Connection + Clone>(
         .check(&user, authz.get_ref().as_ref())
         .await?;
     let id = path.into_inner();
-    let repo = &state.federation.federation_config_repo;
-    let mut config = repo.get_by_id(user.tenant_id, id).await?;
-    repo.delete(user.tenant_id, id).await?;
+    // From the deleted row: an update a moment before the delete counts.
+    let mut config = state
+        .federation
+        .federation_config_repo
+        .delete_returning(user.tenant_id, id)
+        .await?;
     // The accounts linked to it are managed no longer.
     let managed = std::mem::take(&mut config.manages_accounts);
     audit_manages_accounts(&state, &http_req, &user, &config, managed, Some("deleted")).await;

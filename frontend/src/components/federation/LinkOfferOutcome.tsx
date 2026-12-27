@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState, useLayoutEffect } from "react";
 
 import { useStepUpConfirm } from "@/components/federation/useStepUpConfirm";
 import { Button } from "@/components/ui/button";
@@ -42,7 +42,7 @@ export function LinkOfferOutcome({
   const [sending, setSending] = useState(false);
   const alertRef = useRef<HTMLDivElement>(null);
   const passwordErrorRef = useRef<HTMLParagraphElement>(null);
-  useEffect(() => (passwordErrorRef.current ?? alertRef.current)?.focus(), [result]);
+  useLayoutEffect(() => (passwordErrorRef.current ?? alertRef.current)?.focus(), [result]);
 
   const confirmation = useStepUpConfirm({
     links: result.kind === "step_up_required" ? result.proofLinks : [],

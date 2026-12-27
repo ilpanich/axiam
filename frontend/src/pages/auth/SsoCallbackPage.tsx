@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useLayoutEffect } from "react";
 import { useNavigate, useSearchParams, Link } from "react-router";
 import { AlertCircle, Loader2 } from "lucide-react";
 
@@ -95,7 +95,7 @@ export function SsoCallbackPage() {
   const [retry, setRetry] = useState<StepUpAction | null>(null);
   // Focus moves to the failure, which is all the page then has to say.
   const errorRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (error) errorRef.current?.focus();
   }, [error]);
 

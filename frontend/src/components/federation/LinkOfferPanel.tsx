@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 
 import { Button } from "@/components/ui/button";
 import { format, type Bundle } from "@/i18n";
@@ -24,7 +24,9 @@ export function LinkOfferPanel({
 }) {
   const provider = info.provider_name;
   const headingRef = useRef<HTMLHeadingElement>(null);
-  useEffect(() => headingRef.current?.focus(), []);
+  // A layout effect: the focus is there with the commit that shows the panel,
+  // not some time after it.
+  useLayoutEffect(() => headingRef.current?.focus(), []);
 
   return (
     <div

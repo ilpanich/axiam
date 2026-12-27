@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useLayoutEffect } from "react";
 import { useLocation } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, CheckCircle2, Link2, Loader2, Unlink } from "lucide-react";
@@ -78,7 +78,7 @@ export function LinkedProvidersSection() {
   useEffect(() => clearPendingStepUp(), []);
   // Coming back from a provider, focus lands on what happened.
   const outcomeRef = useRef<HTMLParagraphElement>(null);
-  useEffect(() => outcomeRef.current?.focus(), []);
+  useLayoutEffect(() => outcomeRef.current?.focus(), []);
 
   const { data, isLoading, error } = useQuery({
     queryKey: ["my-federation-links"],

@@ -99,7 +99,14 @@ every linked provider, so a link somebody else made does not go unnoticed.
 
 An organization that relies on GitHub or another plain OAuth2 provider as its
 only way in should know that its people can set an AXIAM password too. Removing
-somebody at the provider is not enough: disable the AXIAM account as well.
+somebody at the provider is not enough: disable the AXIAM account as well. To
+keep people from setting that password, let the provider
+[manage its accounts](#accounts-managed-by-the-companys-provider).
+
+An older account that never got a password, and that nothing marks as such, is
+asked for its current password, which nobody can give: one that SCIM created
+without a password in an earlier release, for example. Its owner sets one with
+*Forgot password*, or an administrator helps as below.
 
 **What an administrator does** for an account the mail excludes:
 

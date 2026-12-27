@@ -1392,13 +1392,28 @@ password reset included. See
   directory sync changes is now unverified, as after a change by SCIM: relying
   parties are told `email_verified: false` until the person follows the link.
   Signing in is not affected, and addresses the sync wrote earlier stay as they
-  are. While an account
+  are. **Act when you move to a new mail domain:** for seven days after the move,
+  whoever receives mail at the old domain can lock each moved account with the
+  link in that mail, those of your administrators included. Keep the old domain
+  and its mailboxes under your control for at least that long, and keep one
+  administrator with `users:review_lock_reports` whose address does not move.
+  The link also goes to addresses that an earlier release's directory sync marked
+  as verified although nobody proved to receive mail there; AXIAM cannot tell
+  these from others, so make sure before the first change that the addresses your
+  directory holds today are the right ones. While an account
   is locked by a report, SCIM gets `409` for its address, status and password
   and the sync leaves its address alone,
   until an administrator unlocks it; if the change was genuine, unlock with
   `reject_report`. A custom `email_change_notice` template needs the placeholder
   `{{password_note}}` to say that the password was changed too. See
   [account-lock reports](../admin/account-lock-reports.md).
+
+- **S5-F2.** Unlocking an account after a lock report now returns it to the status
+  it had before the report. An account that was already deactivated or locked by
+  an administrator used to become active; it now stays as it was, and gets no
+  reset mail until you activate or unlock it. The report shows the earlier
+  status (`previous_status`); reports from before the upgrade have none and are
+  resolved as before. Schema migration v144 (additive).
 
 ### OAuth2, UMA and token exchange
 
@@ -1408,13 +1423,6 @@ password reset included. See
   act. A device-grant user token and a token minted by a token exchange before
   this release name no live session and are refused. The RPT carries the
   session as `sid` and ends with it.
-- **S5-F2.** Unlocking an account after a lock report now returns it to the status
-  it had before the report. An account that was already deactivated or locked by
-  an administrator used to become active; it now stays as it was, and gets no
-  reset mail until you activate or unlock it. The report shows the earlier
-  status (`previous_status`); reports from before the upgrade have none and are
-  resolved as before. Schema migration v144 (additive).
-
 - **Wave-5 F1 — act** if a resource server forwards RPTs. An RPT (any token
   carrying UMA `permissions`) is refused with `401` on `/api/v1` and the
   console-sign-in routes; present it only to the UMA-protected resource.
@@ -4650,6 +4658,7 @@ there is no second chance, by construction:
 |---|---|---|
 | `ip_address` | the `/24` (IPv4) or `/48` (IPv6) prefix, e.g. `203.0.113.42` → `203.0.113.0/24` | seeing a pattern, correlating a burst, answering "was this the office" |
 | `metadata.user_agent`, where a producer sets one | a coarse family — `Firefox`, `Chrome`, `curl`, `other` | the part an investigation reads |
+| `metadata.forwarded_for_claimed`, `metadata.client_ip_unverified` | the same prefix as `ip_address` | the same; the log events of a token exchange that name `client_ip_unverified` shorten it too |
 
 An address that does not parse is **dropped** rather than written through: a
 value that cannot be parsed cannot be shown to have been minimised, and passing
@@ -4658,7 +4667,6 @@ the common `realip_remote_addr` shape does not lose a field for no reason, and
 a v4-mapped v6 address is minimised as the v4 address it is.
 
 **What it does not touch, deliberately.** The structured metadata domain
-| `metadata.forwarded_for_claimed`, `metadata.client_ip_unverified` | the same prefix as `ip_address` | the same; the log events of a token exchange that name `client_ip_unverified` shorten it too |
 producers write is accountability evidence other controls depend on — the
 client, profile and disposition on a refresh-token replay (T-254), the names of
 released claims (T-241), the provider and external subject on a JIT provision

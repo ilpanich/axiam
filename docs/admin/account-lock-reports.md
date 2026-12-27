@@ -108,6 +108,18 @@ nor the new one, and never by replying to a mail: either may be in the hands of
 whoever changed the address (an expired domain, a former employer's mailbox, a
 compromised account).
 
+Before you decide, also look at:
+
+- **Earlier changes of the same account.** The report is about one change. After
+  A → B → C the holder of B can report the second one, which ends the link that A
+  was sent. Look for `account.email_change_notice_sent` rows of the account in
+  the last seven days; if there is an older change, ask whether the person still
+  reads the *first* address, and do not take B for the owner's because the
+  report came from there.
+- **The providers linked to the account** (*Users → the user → Federated
+  Identities*), with the date of each link. The lock removes none. Remove one that
+  was added about the time of the change and that the person does not recognise.
+
 ## Unlocking
 
 **Unlock and reset password** in the report's dialog, or
@@ -159,7 +171,33 @@ does not help either: its link is refused on an account whose status is
 account is `Inactive` for another reason, which the unlock leaves as it is:
 reactivate the account first.
 
+## Before you move to a new mail domain
+
+Changing everybody's address, through SCIM, the directory or the API, sends every
+person whose old address was verified a notice with a link that is valid for
+seven days. Whoever receives mail at the old domain can use it, and so lock every
+moved account, the reviewers' own included.
+
+- Keep the old domain registered, and its mailboxes under your control, for at
+  least seven days after the last change.
+- Keep one administrator who holds `users:review_lock_reports` on an address that
+  does not move, so that somebody can still unlock accounts. Nobody resolves a
+  report about their own account.
+- Tell people beforehand that the mail is genuine and that they need not follow
+  its link.
+
 ## What the lock does not undo (residuals)
+
+- **A chain of changes.** After A → B → C the holder of B can report first. That
+  puts the account on B and ends the link A was sent, and the unlock offers only B
+  and C. The reviewer has to look for the first change; see
+  [Reviewing a report](#reviewing-a-report). To give the account back to A, unlock
+  it and change its address to A at once. A is sent the link that verifies it,
+  and after that *Forgot password* works there.
+- **Linked providers.** The lock ends the sessions but removes no link to a
+  sign-in provider. While the report is open the account does not sign in
+  through one either; after the unlock it does. Check the links before you
+  unlock.
 
 - **What the account did while it was taken over.** If the account belonged to
   an administrator, anything created or changed with it in the meantime (users,

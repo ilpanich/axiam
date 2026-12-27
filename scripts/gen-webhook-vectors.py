@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """AXIAM webhook signature vectors (contract 1.75, CONTRACT 13.1). Standard library only.
 
-Prints the content of sdks/webhook-signature-vectors.json. With --check, compares
-it with that file and exits 1 when they differ.
+Writes sdks/webhook-signature-vectors.json. With --check, writes nothing, compares
+the vectors with that file and exits 1 when they differ.
 """
 import hashlib, hmac, json, pathlib, re, sys
 
@@ -112,13 +112,14 @@ for c in cases:
     got = verify(c)
     assert (got is not None) == (c["expect"] == "accept") and got == c["signed_by"], (c["name"], got)
 assert v2_input(T, D, "a", b"b\nc") == v2_input(T, D, "a\nb", b"c")  # why control characters are refused
-vectors = json.dumps({"contract": "1.75", "tolerance_secs": 300, "cases": cases}, indent=2, ensure_ascii=True)
+vectors = json.dumps({"contract": "1.75", "tolerance_secs": 300, "cases": cases}, indent=2, ensure_ascii=True) + "\n"
 if sys.argv[1:] == ["--check"]:
-    if COMMITTED.read_text() != vectors + "\n":
-        sys.exit(f"{COMMITTED.name} is not what this script prints: run it into sdks/{COMMITTED.name}, "
+    if COMMITTED.read_text() != vectors:
+        sys.exit(f"{COMMITTED.name} is not what this script computes: run it without --check, "
                  "or put back what was changed there")
     print(f"{COMMITTED.name}: {len(cases)} cases, in sync")
 elif sys.argv[1:]:
     sys.exit("usage: gen-webhook-vectors.py [--check]")
 else:
-    print(vectors)
+    COMMITTED.write_text(vectors)
+    print(f"{COMMITTED.name}: {len(cases)} cases, written")

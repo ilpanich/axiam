@@ -2153,7 +2153,7 @@ X-Axiam-Delivery: 018f3c2a-8f11-7b0e-9a54-2c1f7d3e5b90
       { type: "h", id: "verify", text: "Verifying a delivery" },
       {
         type: "p",
-        text: "Every SDK ships the verifier, so this is not a thing to hand-roll: `verify_webhook` in Rust and Python, `verifyWebhook` in TypeScript, `AxiamWebhooks.verify` in Java, Kotlin and Swift, `AxiamWebhooks.Verify` in C#, `AxiamWebhooks::verify` in PHP, `webhook.Verify` in Go, `axiam_webhook_verify` in C and `axiam::webhook::verify` in C++. Each takes the secret, the raw `X-Axiam-Signature` value, the raw body bytes and an optional tolerance defaulting to **300 s**, compares in constant time, and fails closed and quiet — the error never carries the expected signature.",
+        text: "Every SDK ships the verifier, so this is not a thing to hand-roll: `verify_webhook` in Rust and Python, `verifyWebhook` in TypeScript, `AxiamWebhooks.verify` in Java, Kotlin and Swift, `AxiamWebhooks.Verify` in C#, `AxiamWebhooks::verify` in PHP, `webhook.Verify` in Go, `axiam_webhook_verify` in C and `axiam::webhook::verify` in C++. Each takes the secret, the raw `X-Axiam-Signature` value, the raw body bytes, the `X-Axiam-Delivery` and `X-Axiam-Event` values that `v2` needs, and an optional tolerance defaulting to **300 s**, compares in constant time, and fails closed and quiet — the error never carries the expected signature.",
       },
       {
         type: "codegroup",
@@ -2187,20 +2187,24 @@ async fn receive(req: HttpRequest, body: web::Bytes) -> HttpResponse {
           },
           {
             label: "TypeScript",
-            code: `import { verifyWebhook, WebhookVerifyError } from 'axiam-sdk';
+            code: `import { verifyWebhook, WebhookVerifyError } from 'axiam-sdk/node';
 
 app.post('/webhooks/axiam', (req, res) => {
   try {
     // req.rawBody is the exact bytes off the wire — express.json() alone
     // discards them; capture them with its verify callback.
-    verifyWebhook(secret, req.header('X-Axiam-Signature'), req.rawBody);
+    // \`secret\` is a Sensitive<string>.
+    const event = verifyWebhook(secret, req.header('X-Axiam-Signature') ?? '', req.rawBody, {
+      deliveryId: req.header('X-Axiam-Delivery'),
+      eventType: req.header('X-Axiam-Event'),
+      requireV2: true,                 // needs a server of contract 1.75
+    });
+    handle(event);                     // event.event, event.body; dedup on event.deliveryId
   } catch (err) {
     if (err instanceof WebhookVerifyError) return res.status(400).end();
     throw err;
   }
 
-  const type = req.header('X-Axiam-Event');
-  const deliveryId = req.header('X-Axiam-Delivery');   // dedup on this
   res.status(200).end();
 });`,
           },
@@ -2232,16 +2236,19 @@ if err != nil {
     return
 }
 
-if _, err := webhook.Verify(
+event, err := webhook.Verify(
     axiam.Sensitive(webhookSecret),
     r.Header.Get("X-Axiam-Signature"),
     body,
-); err != nil {
+    webhook.WithDelivery(r.Header.Get("X-Axiam-Delivery"), r.Header.Get("X-Axiam-Event")),
+    webhook.WithRequireV2(),   // needs a server of contract 1.75
+)
+if err != nil {
     http.Error(w, "invalid webhook signature", http.StatusUnauthorized)
     return
 }
 
-deliveryID := r.Header.Get("X-Axiam-Delivery")   // dedup on this
+handle(event)   // event.EventType, event.Body; dedup on event.DeliveryID
 w.WriteHeader(http.StatusOK)`,
           },
         ],

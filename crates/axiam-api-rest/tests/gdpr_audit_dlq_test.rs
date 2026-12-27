@@ -599,6 +599,43 @@ fn replay_filter_from_docs() -> String {
     readme[start..end].to_string()
 }
 
+/// Whether `jq` is there. CI must have it; a developer machine without it skips
+/// rather than fails.
+async fn jq_present() -> bool {
+    let present = tokio::process::Command::new("jq")
+        .arg("--version")
+        .output()
+        .await
+        .is_ok_and(|o| o.status.success());
+    if !present {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "jq is required to check the replay recipe in CI"
+        );
+        eprintln!("jq not installed: replay recipe not checked");
+    }
+    present
+}
+
+/// The statements the recipe's filter makes of `lines`, passed to it in `file`.
+async fn replay_statements(file: &std::path::Path, lines: &str) -> String {
+    tokio::fs::write(file, lines).await.unwrap();
+    let out = tokio::process::Command::new("jq")
+        .arg("-r")
+        .arg(replay_filter_from_docs())
+        .arg(file)
+        .output()
+        .await
+        .expect("run jq");
+    let _ = tokio::fs::remove_file(file).await;
+    assert!(
+        out.status.success(),
+        "the recipe's jq filter failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
 /// The recipe turns each line of the file into a `CREATE audit_log` statement.
 /// This runs the recipe's own filter, taken from the README, over lines written
 /// by the dead-letter writer and applies the statements to a migrated datastore:
@@ -609,17 +646,7 @@ fn replay_filter_from_docs() -> String {
 /// `GET /api/v1/audit-logs/system` to nobody.
 #[actix_web::test]
 async fn the_replay_recipe_in_the_docs_restores_dead_lettered_rows() {
-    let jq_present = std::process::Command::new("jq")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success());
-    if !jq_present {
-        // CI has jq; a developer machine without it skips rather than fails.
-        assert!(
-            std::env::var_os("CI").is_none(),
-            "jq is required to check the replay recipe in CI"
-        );
-        eprintln!("jq not installed: replay recipe not checked");
+    if !jq_present().await {
         return;
     }
 
@@ -695,21 +722,7 @@ async fn the_replay_recipe_in_the_docs_restores_dead_lettered_rows() {
     }
     contents.push_str(&serde_json::to_string(&bare_form).unwrap());
     contents.push('\n');
-    std::fs::write(&file, contents).unwrap();
-
-    let out = std::process::Command::new("jq")
-        .arg("-r")
-        .arg(replay_filter_from_docs())
-        .arg(&file)
-        .output()
-        .expect("run jq");
-    let _ = std::fs::remove_file(&file);
-    assert!(
-        out.status.success(),
-        "the recipe's jq filter failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let statements = String::from_utf8(out.stdout).unwrap();
+    let statements = replay_statements(&file, &contents).await;
     assert_eq!(statements.lines().count(), 4, "one statement per line");
 
     f.db.query(statements)
@@ -782,16 +795,7 @@ async fn the_replay_recipe_in_the_docs_restores_dead_lettered_rows() {
 async fn the_replay_recipe_does_not_bring_an_erased_person_back() {
     use axiam_core::repository::ErasureProofRepository as _;
 
-    if !std::process::Command::new("jq")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
-    {
-        assert!(
-            std::env::var_os("CI").is_none(),
-            "jq is required to check the replay recipe in CI"
-        );
-        eprintln!("jq not installed: replay recipe not checked");
+    if !jq_present().await {
         return;
     }
 
@@ -853,20 +857,7 @@ async fn the_replay_recipe_does_not_bring_an_erased_person_back() {
             axiam_audit::dead_letter::encode_line(&record).unwrap() + "\n"
         })
         .collect();
-    std::fs::write(&file, contents).unwrap();
-    let out = std::process::Command::new("jq")
-        .arg("-r")
-        .arg(replay_filter_from_docs())
-        .arg(&file)
-        .output()
-        .expect("run jq");
-    let _ = std::fs::remove_file(&file);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let statements = String::from_utf8(out.stdout).unwrap();
+    let statements = replay_statements(&file, &contents).await;
     assert_eq!(statements.lines().count(), 5, "one statement per line");
     f.db.query(statements)
         .await
@@ -932,16 +923,7 @@ async fn the_replay_recipe_does_not_bring_an_erased_person_back() {
 async fn a_replayed_line_equals_the_row_the_erasure_scrubbed() {
     use axiam_core::repository::ErasureProofRepository as _;
 
-    if !std::process::Command::new("jq")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
-    {
-        assert!(
-            std::env::var_os("CI").is_none(),
-            "jq is required to check the replay recipe in CI"
-        );
-        eprintln!("jq not installed: replay recipe not checked");
+    if !jq_present().await {
         return;
     }
 
@@ -1063,20 +1045,8 @@ async fn a_replayed_line_equals_the_row_the_erasure_scrubbed() {
         .iter()
         .map(|row| serde_json::to_string(row).unwrap() + "\n")
         .collect();
-    std::fs::write(&file, lines).unwrap();
-    let out = std::process::Command::new("jq")
-        .arg("-r")
-        .arg(replay_filter_from_docs())
-        .arg(&file)
-        .output()
-        .expect("run jq");
-    let _ = std::fs::remove_file(&file);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    for statement in String::from_utf8(out.stdout).unwrap().lines() {
+    let statements = replay_statements(&file, &lines).await;
+    for statement in statements.lines() {
         f.db.query(statement)
             .await
             .expect("the recipe's statement runs")

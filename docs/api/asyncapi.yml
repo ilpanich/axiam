@@ -37,7 +37,7 @@ info:
   license:
     name: Apache-2.0
   x-milestone: "1.0.0"
-  x-last-verified: "2026-07-06"
+  x-last-verified: "2026-12-27"
 servers:
   rabbitmq:
     url: "{host}:{port}"
@@ -97,12 +97,14 @@ channels:
       durable). No DLQ — this is a response queue, not subject to poison-message
       dead-lettering. SA-15 (N2), H-034: a request whose AMQP `reply_to`
       property names an exclusive queue the broker named (`amq.gen-…`),
-      RabbitMQ direct reply-to (`amq.rabbitmq.reply-to`), or a queue the
+      RabbitMQ direct reply-to (`amq.rabbitmq.reply-to`, bare or with the
+      token RabbitMQ adds), or a queue the
       operator listed in `AXIAM__AMQP__AUTHZ_REPLY_QUEUES` is answered on that
       queue instead (default exchange, routing key = `reply_to`). This shared
       queue receives the answers to all other requests: those that name no
       queue, and those that name one that is not honoured, a name beginning
-      `axiam.` included (the server logs a warning). An answer that is here
+      `axiam.` included (the server logs a warning, at most one per tenant and
+      minute). An answer that is here
       because the request's `reply_to` was not honoured carries a per-message
       expiration of 60 seconds; the others carry none. Every response is signed with the
       requester's tenant subkey and bound to the request's `nonce`; the
@@ -878,8 +880,13 @@ components:
         metadata. `to_address` is present for delivery only — MUST NOT be
         logged in audit events (D-16); consumers MUST exclude it from any
         audit records they produce. `to_address` is advisory only — the
-        actual recipient is always resolved server-side from
+        actual recipient is resolved server-side from
         `user_id`+`tenant_id` to prevent recipient hijacking (SEC-055).
+        Two types are exceptions and go to `to_address`: `notification`,
+        whose recipient an administrator entered in a rule, and
+        `email_change_notice`, which goes to the address the account had
+        before the change and is sent only while the server's record of that
+        change names the same address.
       required:
         - mail_type
         - tenant_id
@@ -893,11 +900,17 @@ components:
         mail_type:
           type: string
           enum:
-            - PasswordReset
-            - EmailVerification
-            - Notification
-            - DeletionCancel
-            - ExportReady
+            - password_reset
+            - email_verification
+            - notification
+            - deletion_cancel
+            - export_ready
+            - ciba_approval
+            - email_change_notice
+            - federation_linked
+            - federation_link_invitation
+            - federation_unlinked
+            - password_changed
         tenant_id:
           type: string
           format: uuid
@@ -910,8 +923,9 @@ components:
         to_address:
           type: string
           description: >-
-            Delivery address, advisory only. MUST NOT appear in audit log
-            metadata (D-16).
+            Delivery address, advisory only except for `notification` and
+            `email_change_notice`. MUST NOT appear in audit log metadata
+            (D-16).
         template_context:
           type: object
           additionalProperties: true

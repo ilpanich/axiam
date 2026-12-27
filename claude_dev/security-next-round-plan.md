@@ -1,6 +1,7 @@
 # AXIAM security work, next development round: plan
 
-Status: IN EXECUTION since 2026-12-22 (decisions of that date: section 2.1; progress: section 9).
+Status: EXECUTED between 2026-12-22 and 2026-12-27, waiting for review and merge: one pull request per repository, #1135 here.
+S6 is postponed by decision. Decisions: section 2.1; progress: section 9; what stays open: section 10.
 Written 2026-12-21; amended 2026-12-22 with batch B11 (crypto-agility, section 4) and the H-009
 note. Maintainer
 decisions are quoted from the execution session's decision log ("HARDENING DECISIONS" and "ROUND CLOSE"
@@ -1265,6 +1266,34 @@ The maintainer decided: fix all three, fix the backup script, update `CLAUDE.md`
 
 Vitest: 2,861 passed, lines 96.99 %, branches 91.48 %. Server: unit tests of the touched crates, 75 federation sign-in tests, clippy, fmt.
 
+### EXECUTED SDK fan-out for contract 1.75 (2026-12-27)
+
+- All eleven SDKs implement the SDK-facing changes of 1.75 with tests, carry the re-synced contract files, and got their B7 items, examples
+  and benchmarks. The OPAQUE bindings have the new header. Each repository has one pull request, which lists its issues, tests and notes.
+- **Run against a real server.** Ten SDKs (not Swift) ran against the 1.8.0 server of this branch: sign-in, TOTP, OPAQUE, roles, manifests,
+  and gRPC except in PHP. Webhooks were not part of it. Defects it found, all also in 1.7.1:
+  - TypeScript sent JSON instead of protobuf over gRPC, could not load OPAQUE in Node, and refused two gRPC calls of a service account
+    before sending them.
+  - Java and PHP sent a tenant UUID as a slug, so the sign-in failed.
+  - The result of an OPAQUE enrolment could not be passed to the user requests without a conversion.
+  - In C, a resource description the manifest does not state counted as drift.
+- **Contract text.** §5.2.3 rule 1 was clarified without a new version (`c230b50`). An SDK whose TLS stack cannot name the key exchange group
+  reports `"unknown"` (§6.2 rule 5); several reported nothing.
+- **Not anticipated.** The reviews and the live run found many defects older than this round. The maintainer gave a standing approval to fix
+  them; each has an issue in its repository.
+
+### EXECUTED checks of the pull request (2026-12-27)
+
+The first run on GitHub used Rust 1.101.0, which was newer than the toolchain here.
+
+- **Formatting and lints** of 1.101.0. No rule was switched off.
+- **RUSTSEC-2026-0716.** `ammonia` 4.2.7. It comes in through SurrealDB only, and AXIAM does not call its HTML functions.
+- **CodeQL.** Assertion messages no longer print whole responses or rows, literal test passwords are generated, and the generator of the
+  webhook vectors writes its file instead of printing it. All of it is test and tool code.
+- **SonarCloud.** Blocking calls in async code: `jq` in tests, and the read of the trust anchor bundle at start.
+- **Admin UI.** On the account-linking step of the sign-in page the focus is set together with the text, so a screen reader cannot miss it on a slow machine.
+- **`tools/db-query-bench`** compiles again.
+
 ## 10. Residuals for the next round
 
 Collected on 2026-12-27 from the EXECUTED blocks above and the running notes of the round. The blocks hold the detail.
@@ -1332,15 +1361,14 @@ one issue per gap; #1104 to #1129 were opened for this list on 2026-12-27.
 | The benchmark cell `grpc_admin_validate.js` signs in as a user, but the RPC answers service accounts with `users:validate_credentials` only: it measures a refusal. Older than this round | #1128 |
 | The mock HTTP server of the tests can hang when it is dropped: 96 calls in 26 files still lack the shared wrapper | #1129 |
 | 15 tests in `federation_test` are not gated for a build without SAML; the test that searches the sources has known limits; other `FOR` loops on compound indexes were not searched for the slow path | - |
-| `infra/axiam-tech-vm/UPGRADE.md` names the old title of the upgrade section | - (the VM batch) |
 | The coverage tables and section texts of `claude_dev/threat-modeling-and-security.md` describe an earlier model | - |
 | SDKs: the C library's changed restore error waits for a version bump of the shared object; an empty AMQP key is accepted by C#, Go and Swift; gRPC client credentials and TLS settings in TypeScript | to be recorded in the SDK repositories |
 
 ### 10.4 Never checked for real
 
 A Vault, an LDAP server or Active Directory, an SMTP server, Apple or a SAML provider against the changed flows; 1.7 beside 1.8 under
-load; a broker account with restricted rights; the Kubernetes and Compose files; two replicas that share a volume; the verifiers of the
-SDKs against this server; the first run of the new release workflow (scan in the registry, signing by digest, attestation).
+load; a broker account with restricted rights; the Kubernetes and Compose files; two replicas that share a volume; the webhook verifiers of
+the SDKs against this server, and Swift against any real server; the first run of the new release workflow (scan in the registry, signing by digest, attestation).
 
 ### 10.5 Decided against, or accepted
 
@@ -1353,3 +1381,5 @@ federated account), and the network condition of H-087, which does not exist.
 
 Section 7 stands. In addition: the hosted settings of T-557, the operator decisions of the VM, one approval in the `production`
 environment for each axiam-opaque release, and advisories on GitHub for the PHP gate and the cookie defect in the Go and PHP SDKs.
+Findings of SonarCloud in the SDK pull requests that were traced and look like false positives wait for the owner's decision; each pull
+request names them with the reason.

@@ -1240,8 +1240,9 @@ first start longer; see
 
 1. **Read the log of the first start.** Warnings name a CA that holds more than one
    PEM block (S4-AB1), a client-CA bundle that looks like yours (S4-AB3), a gRPC
-   listener left on the old bundle path (S4-AB2), missing operators (H-105), and
-   the compatibility setting for as long as it is on.
+   listener left on the old bundle path (S4-AB2), and the compatibility setting for
+   as long as it is on. That nobody can create an organization (H-105) is logged at
+   level INFO: look for `No deployment operator`.
 2. **Set `manages_accounts`** on your company's own provider, if you have one
    (LINK-MANAGED).
 3. **Push large SCIM groups once more** if they have more than 1,000 members:

@@ -2789,8 +2789,7 @@ pub(crate) mod tests {
         let user = result.expect("provisioned").user;
         assert!(
             user.username.starts_with("user@example.com-"),
-            "{}",
-            user.username
+            "the newcomer gets a variant of the taken name"
         );
         assert_eq!(user.email, "user@example.com");
         let links = svc.federation_link_repo.created.lock().unwrap();

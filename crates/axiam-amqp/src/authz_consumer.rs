@@ -19,6 +19,7 @@ use crate::connection::queues;
 use crate::messages::{
     AuthzRequest, AuthzResponse, MIN_ACCEPTED_KEY_VERSION, is_fresh, verify_tenant_signature,
 };
+use crate::reply_queue::{RefusalWarnings, ReplyQueues, ReplyRoute};
 
 /// Outcome of processing a single AMQP authorization-request delivery.
 ///
@@ -39,7 +40,7 @@ pub enum AuthzOutcome {
     NackDrop,
     /// The request was accepted and evaluated; the caller must publish this
     /// serialized, signed [`AuthzResponse`] payload to the queue
-    /// [`response_routing_key`] names for the delivery's `reply_to`, then ack
+    /// [`ReplyQueues::route`] names for the delivery's `reply_to`, then ack
     /// the original delivery once the broker confirms the publish.
     Publish(Vec<u8>),
 }
@@ -303,43 +304,13 @@ fn publish_signed(
     }
 }
 
-/// SA-15 (N2): the routing key (on the default exchange) a decision is
-/// published with. A request whose AMQP `reply_to` property names a queue is
-/// answered there, so a producer can read its decisions from a queue only it
-/// consumes; without one (or with an empty one) the decision goes to the shared
-/// [`queues::AUTHZ_RESPONSE`] queue, as before. Either way the response is
-/// signed and bound to its request (see [`AuthzResponse`]), so the route is not
-/// what a requester trusts.
-///
-/// SR1-5: a `reply_to` naming one of the server's own queues
-/// ([`is_server_internal_queue`]) is not honoured — the decision goes to the
-/// shared queue, as for a request without one. Publishing there with the
-/// server's broker credentials would let any requester write into the mail,
-/// outbound, audit or authz queues (and their retry and dead-letter queues),
-/// where each such message is refused and audited: cheap noise that buries
-/// real alerts. The shared queue rather than no answer, so a misconfigured but
-/// honest requester still gets its (signed) decision; nothing else about the
-/// name is restricted, since integrators may use named reply queues.
-pub fn response_routing_key(reply_to: Option<&str>) -> &str {
-    match reply_to {
-        Some(queue) if !queue.is_empty() && !is_server_internal_queue(queue) => queue,
-        _ => queues::AUTHZ_RESPONSE,
-    }
-}
-
-/// Whether `queue` is one of the server's own queues: every queue AXIAM
-/// declares is named `axiam.…`.
-pub fn is_server_internal_queue(queue: &str) -> bool {
-    queue.starts_with("axiam.")
-}
-
 /// Start consuming authorization requests from the `axiam.authz.request` queue.
 ///
 /// Each message is deserialized, evaluated through the authorization engine,
 /// and the result is published — signed with the request's tenant subkey and
-/// bound to its `nonce` (SA-15, N2) — to the request's AMQP `reply_to` queue,
-/// or to `axiam.authz.response` when it names none. Messages are acknowledged
-/// on success or nacked on failure.
+/// bound to its `nonce` (SA-15, N2) — to the request's AMQP `reply_to` queue
+/// when `reply_queues` honours it (H-034), else to `axiam.authz.response`.
+/// Messages are acknowledged on success or nacked on failure.
 ///
 /// SEC-022/SECHRD-08: Every `AuthzRequest` is verified before processing —
 /// the per-tenant subkey is derived from `master_signing_key` + the
@@ -362,6 +333,7 @@ pub async fn start_authz_consumer<R, P, Res, S, G, N, T>(
     nonce_repo: N,
     tenants: T,
     replay_skew: chrono::Duration,
+    reply_queues: ReplyQueues,
 ) where
     R: RoleRepository + 'static,
     P: PermissionRepository + 'static,
@@ -389,6 +361,7 @@ pub async fn start_authz_consumer<R, P, Res, S, G, N, T>(
         }
     };
 
+    let mut refusals = RefusalWarnings::default();
     while let Some(delivery_result) = consumer.next().await {
         let delivery = match delivery_result {
             Ok(d) => d,
@@ -428,30 +401,26 @@ pub async fn start_authz_consumer<R, P, Res, S, G, N, T>(
         };
 
         // SA-15 (N2): answer on the request's `reply_to` queue when it names
-        // one, otherwise on the shared response queue as before.
+        // one that is honoured (H-034), otherwise on the shared response queue.
         let reply_to = delivery
             .properties
             .reply_to()
             .as_ref()
             .map(|queue| queue.as_str().to_owned());
-        if let Some(queue) = reply_to.as_deref()
-            && is_server_internal_queue(queue)
-        {
-            // SR1-5: logged, not audited — an audit row per refused
-            // `reply_to` would be the very noise the refusal prevents.
-            warn!(
-                delivery_tag = tag,
-                reply_to = queue,
-                "authz request names a server-internal queue as reply_to; \
-                 answering on the shared response queue instead (SR1-5)"
-            );
+        let route = reply_queues.route(reply_to.as_deref());
+        if let ReplyRoute::Refused(queue) = route {
+            // Only a verified request gets here, so its tenant is proven.
+            let tenant_id = serde_json::from_slice::<AuthzRequest>(&delivery.data)
+                .map(|request| request.tenant_id)
+                .unwrap_or_default();
+            refusals.record(tenant_id, queue);
         }
-        let routing_key = response_routing_key(reply_to.as_deref()).to_owned();
+        let routing_key = route.routing_key();
 
         let confirm = match channel
             .basic_publish(
                 "".into(),
-                routing_key.as_str().into(),
+                routing_key.into(),
                 BasicPublishOptions::default(),
                 &payload,
                 BasicProperties::default()

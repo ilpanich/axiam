@@ -595,6 +595,13 @@ pub async fn serve<C>(
 where
     C: Connection + Clone + 'static,
 {
+    // H-034: a list that cannot be read stops the start, before a lease is
+    // taken or the broker is contacted.
+    let authz_reply_queues = config
+        .amqp
+        .authz_reply_queues()
+        .map_err(std::io::Error::other)?;
+
     let audit_minimisation =
         axiam_core::audit_minimisation::AuditMinimisation::new(config.audit.minimise);
     // The messaging profile (G-8, D-59). `AXIAM__AMQP__ENABLED=false` composes
@@ -2530,6 +2537,7 @@ where
                 authz_nonce_repo,
                 authz_tenant_repo,
                 amqp_replay_skew,
+                authz_reply_queues,
             )
             .await;
             died.raise("AMQP authz consumer");

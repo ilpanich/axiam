@@ -3,6 +3,9 @@
 use axiam_core::error::AxiamError;
 use serde::Deserialize;
 
+use crate::error::AmqpError;
+use crate::reply_queue::ReplyQueues;
+
 /// Documented dev/test-only default AMQP master signing key (SECHRD-08 /
 /// D-05c). Used ONLY as a fallback in debug builds (`cfg!(debug_assertions)`
 /// — i.e. never in the `cargo build --release` binary that ships in the
@@ -175,6 +178,12 @@ pub struct AmqpConfig {
     /// `AXIAM__AMQP__INTERNAL_QUEUES__*`.
     #[serde(default)]
     pub internal_queues: InternalQueuesConfig,
+    /// The named queues an authorization request may ask its answer on, beside
+    /// those the broker names (H-034). `AXIAM__AMQP__AUTHZ_REPLY_QUEUES`:
+    /// separated by commas, each an exact name or a prefix ending in `*`; empty
+    /// by default. Read through [`AmqpConfig::authz_reply_queues`], whose error
+    /// stops the server at start.
+    pub authz_reply_queues: String,
 }
 
 /// The server-internal queues (`axiam.mail.outbound` and the outbound kinds'
@@ -233,6 +242,7 @@ impl std::fmt::Debug for AmqpConfig {
             .field("max_retries", &self.max_retries)
             .field("connect_timeout_ms", &self.connect_timeout_ms)
             .field("internal_queues", &self.internal_queues)
+            .field("authz_reply_queues", &self.authz_reply_queues)
             .field(
                 "signing_key",
                 &self.signing_key.as_ref().map(|_| "<redacted>"),
@@ -282,11 +292,22 @@ impl Default for AmqpConfig {
             signing_key: None,
             replay_skew_secs: default_replay_skew_secs(),
             internal_queues: InternalQueuesConfig::default(),
+            authz_reply_queues: String::new(),
         }
     }
 }
 
 impl AmqpConfig {
+    /// The reply queues the authorization consumer honours (H-034).
+    ///
+    /// # Errors
+    ///
+    /// [`AmqpError::Config`] when an entry is not a queue name or prefix that
+    /// may be listed; see [`ReplyQueues::parse`].
+    pub fn authz_reply_queues(&self) -> Result<ReplyQueues, AmqpError> {
+        ReplyQueues::parse(&self.authz_reply_queues)
+    }
+
     /// Resolve the configured signing key to a mandatory master key
     /// (SECHRD-08 / D-05c).
     ///

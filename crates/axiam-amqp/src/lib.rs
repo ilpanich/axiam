@@ -15,6 +15,7 @@ pub mod notification_publisher;
 pub mod outbound;
 pub mod reactor;
 mod reconnect;
+pub mod reply_queue;
 pub mod trust_anchor_reload;
 pub mod webhook_publisher;
 
@@ -49,6 +50,7 @@ pub use reactor::{
     ReactorTransport, ReplyDecision, ReplyRejection, RepositoryAuditSink, RepositoryReactorSource,
     UnavailableReactorTransport, recent_health, run_chain,
 };
+pub use reply_queue::ReplyQueues;
 pub use trust_anchor_reload::{
     TrustAnchorReloadPublisher, keep_trust_anchor_reload_consumer, run_trust_anchor_reload_consumer,
 };

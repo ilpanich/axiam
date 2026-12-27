@@ -1521,6 +1521,18 @@ password reset included. See
 - **O-7c** and **SB-14** above: SCIM `active: true` on an account with an open
   lock report is `409`, and SCIM `DELETE` now ends the account's credentials.
 
+### AMQP
+
+- **H-034 — act** if something other than an AXIAM SDK publishes authorization
+  requests over AMQP, or an SDK does so through a transport of your own. Before
+  the upgrade, search your AMQP publishers for `reply_to`. A fixed queue name
+  must be listed in `AXIAM__AMQP__AUTHZ_REPLY_QUEUES`, or its requests time out:
+  the decision is made and goes to the shared `axiam.authz.response` queue.
+  Better: declare an exclusive queue with an empty name, as the requesters
+  bundled with the SDKs do. The variable is ignored by older servers, so set it
+  first. An entry that may not be listed stops the server at start. See
+  [Reply queues of authorization requests](#reply-queues-of-authorization-requests-h-034).
+
 ### Webhooks
 
 - **H-131, CA-08 — act** if a receiver parses `X-Axiam-Signature` by hand.
@@ -1796,7 +1808,9 @@ request's `reply_to` queue when one is set. Consumers that ignore unknown
 fields are unaffected. A requester that sets `reply_to` now receives its answer
 on that queue instead of the shared `axiam.authz.response`, except a queue
 named `axiam.…`, which is reserved: such a request is answered on the shared
-queue.
+queue. (Since the 2026-12 fixes only broker-named and listed queues are
+answered on; see
+[Reply queues of authorization requests](#reply-queues-of-authorization-requests-h-034).)
 
 ### Back-channel logout tokens name their key (#880, contract 1.69)
 
@@ -3296,6 +3310,28 @@ configure and it is not covered here.
 | `AXIAM__AMQP__CONNECT_TIMEOUT_MS` | `30000` | Budget for one connection attempt. lapin has none of its own, so without this a broker whose port is published but whose TLS listener never answers leaves the connect pending forever — no error, no retry, no log line. Raise it for a broker behind a slow link; do not disable it. |
 | `AXIAM__AMQP__INTERNAL_QUEUES__REQUIRE_SIGNATURE` | `true` | Whether the mail and outbound consumers refuse a message without the signed envelope ([SA-14](#the-server-internal-queues-are-signed-too-sa-14)). Set `false` for **one** rolling deployment only. A failing envelope is refused either way. |
 | `AXIAM__AMQP__INTERNAL_QUEUES__MAX_AGE_SECS` | `86400` | How long a signed message may wait in the mail and outbound queues before it is refused as stale, and how long its nonce is kept ([SA-14](#the-server-internal-queues-are-signed-too-sa-14)). Covers the longest retry schedule and a day-long consumer outage; raised to `AXIAM__AMQP__REPLAY_SKEW_SECS` if set lower. A future-dated `issued_at` is still bounded by the replay skew. |
+| `AXIAM__AMQP__AUTHZ_REPLY_QUEUES` | *(empty)* | Named queues that an authorization request may ask its answer on, beside those the broker names: comma-separated, each exact or a prefix ending in `*` ([Reply queues of authorization requests](#reply-queues-of-authorization-requests-h-034)). |
+
+### Reply queues of authorization requests (H-034)
+
+The server publishes a decision with its own rights on the broker. It therefore
+answers on the queue that a request's `reply_to` names only when that is
+
+1. an exclusive queue the broker named (`amq.gen-…`; what the requesters bundled
+   with the SDKs use), or RabbitMQ direct reply-to (`amq.rabbitmq.reply-to`); or
+2. a queue listed in `AXIAM__AMQP__AUTHZ_REPLY_QUEUES`, for example
+   `billing.authz-replies,orders.replies.*`: names separated by commas, each
+   exact or a prefix of at least four characters that ends in one `*`. The other
+   characters may be letters, digits and `_ . : -`. An entry that reaches names
+   beginning `axiam.` or `amq.`, or is malformed, stops the server at start.
+
+Any other request is decided too, and its answer goes to the shared
+`axiam.authz.response` queue. The server then logs a warning that names the
+tenant and the queue, at most one per tenant and minute, and counts
+`axiam_authz_reply_queue_refused_total`. A requester that reads only its own
+queue times out, which denies. List only queues that belong to consumers of
+decisions: whoever may publish requests can have the server write into every
+listed queue.
 
 ## Minimal profile (no broker)
 

@@ -192,6 +192,26 @@ async fn boot_refuses_the_decision_cache_broadcast_without_a_broker() {
     );
 }
 
+/// H-034: a list of reply queues with an entry that may not be listed stops the
+/// start, with the broker on (before it is contacted) and off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn boot_refuses_a_bad_list_of_authz_reply_queues() {
+    for enabled in [true, false] {
+        let db = fresh_db().await;
+        let mut config = minimal_config();
+        config.amqp.enabled = enabled;
+        config.amqp.url = "amqps://127.0.0.1:1".into();
+        config.amqp.authz_reply_queues = "billing.replies,axiam.webhook".into();
+
+        let message = refused(config, &db, ServeOptions::default()).await;
+        assert!(
+            message.contains("AXIAM__AMQP__AUTHZ_REPLY_QUEUES")
+                && message.contains("axiam.webhook"),
+            "{message}"
+        );
+    }
+}
+
 /// An enabled reactor registration in ANY tenant: a `fail_closed` reactor with
 /// no transport would deny logins there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

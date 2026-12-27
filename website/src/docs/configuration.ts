@@ -108,6 +108,11 @@ export const CONFIGURATION_PAGES: DocPage[] = [
             "86400",
           ],
           [
+            "AXIAM__AMQP__AUTHZ_REPLY_QUEUES",
+            "The named queues that an authorization request over AMQP may ask its answer on through `reply_to`, beside exclusive queues the broker named (`amq.gen-…`) and RabbitMQ direct reply-to, which are always answered (default empty). Names separated by commas, each exact or a prefix of at least four characters ending in `*`. An entry that reaches names beginning `axiam.` or `amq.`, or is malformed, stops the server at start. A request that names any other queue is decided, and answered on the shared `axiam.authz.response` queue.",
+            "billing.authz-replies,orders.replies.*",
+          ],
+          [
             "AXIAM__SERVER__HOST",
             "REST bind address (default 127.0.0.1). Set 0.0.0.0 in a container.",
             "0.0.0.0",

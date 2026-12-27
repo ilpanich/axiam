@@ -95,11 +95,14 @@ channels:
     description: >-
       Outbound authorization decision responses (queue: `axiam.authz.response`,
       durable). No DLQ — this is a response queue, not subject to poison-message
-      dead-lettering. SA-15 (N2): a request whose AMQP `reply_to` property
-      names a queue is answered on that queue instead (default exchange,
-      routing key = `reply_to`); this shared queue receives only the answers
-      to requests that name none, or that name one of the server's own
-      `axiam.` queues (not honoured, SR1-5). Every response is signed with the
+      dead-lettering. SA-15 (N2), H-034: a request whose AMQP `reply_to`
+      property names an exclusive queue the broker named (`amq.gen-…`),
+      RabbitMQ direct reply-to (`amq.rabbitmq.reply-to`), or a queue the
+      operator listed in `AXIAM__AMQP__AUTHZ_REPLY_QUEUES` is answered on that
+      queue instead (default exchange, routing key = `reply_to`). This shared
+      queue receives the answers to all other requests: those that name no
+      queue, and those that name one that is not honoured, a name beginning
+      `axiam.` included (the server logs a warning). Every response is signed with the
       requester's tenant subkey and bound to the request's `nonce`; the
       signature authenticates it to holders of that subkey (the server or any
       of the tenant's producers), so where several services share a tenant
@@ -491,7 +494,8 @@ components:
       title: Authorization decision response
       summary: >-
         Authorization decision published to the request's AMQP `reply_to`
-        queue, or to `axiam.authz.response` when the request names none
+        queue when the server honours it (see `axiam.authz.response`), or to
+        `axiam.authz.response` otherwise
         (source: crates/axiam-amqp/src/messages.rs, `AuthzResponse`).
       contentType: application/json
       payload:

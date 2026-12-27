@@ -109,7 +109,7 @@ export const CONFIGURATION_PAGES: DocPage[] = [
           ],
           [
             "AXIAM__AMQP__AUTHZ_REPLY_QUEUES",
-            "The named queues that an authorization request over AMQP may ask its answer on through `reply_to`, beside exclusive queues the broker named (`amq.gen-…`) and RabbitMQ direct reply-to, which are always answered (default empty). Names separated by commas, each exact or a prefix of at least four characters ending in `*`. An entry that reaches names beginning `axiam.` or `amq.`, or is malformed, stops the server at start. A request that names any other queue is decided, and answered on the shared `axiam.authz.response` queue, where the answer is dropped after 60 seconds.",
+            "The named queues that an authorization request over AMQP may ask its answer on through `reply_to`, beside exclusive queues the broker named (`amq.gen-…`) and RabbitMQ direct reply-to, which are always answered (default empty). Names separated by commas, each exact or a prefix of at least four characters ending in `*`. An entry that reaches names beginning `axiam.` or `amq.`, or is malformed, stops the server at start. A request that names any other queue is decided, and answered on the shared `axiam.authz.response` queue, where the answer is dropped after 60 seconds, once no older unread answer without an expiration waits before it.",
             "billing.authz-replies,orders.replies.*",
           ],
           [

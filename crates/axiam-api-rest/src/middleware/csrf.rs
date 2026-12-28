@@ -320,6 +320,17 @@ pub fn generate_csrf_token() -> String {
     hex::encode(bytes)
 }
 
+/// Whether `value` has the form of a token [`generate_csrf_token`] issues.
+///
+/// Anything that repeats a cookie back to a caller checks this first, so that
+/// no other content of a request header is reflected.
+pub fn is_csrf_token(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// Build the `axiam_access` httpOnly cookie (per D-05).
 ///
 /// - `httpOnly(true)` — not accessible from JavaScript

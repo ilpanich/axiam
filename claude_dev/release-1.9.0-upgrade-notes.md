@@ -127,3 +127,18 @@ update of one that keeps it enabled, of its name for example, is refused too.
 
 **What to do.** Register with `enabled: false`, or use mode `intercept`. A stored row is still read; disable
 or delete it.
+
+## Origins on the CORS list get credentialed access
+
+**What changes.** For the origins of `AXIAM__SERVER__CORS_ALLOWED_ORIGINS` the server now sends
+`Access-Control-Allow-Credentials: true`, allows `X-Tenant-ID` and `X-Axiam-Tenant` and exposes
+`X-CSRF-Token` and `Retry-After`. A page on such an origin, on the same site as the API, can use and read its
+user's cookie session. `null` in the list is now ignored. `GET /api/v1/auth/me` returns `X-CSRF-Token` to a
+cookie session.
+
+**Who is affected.** Deployments that have set the list. It is empty by default, and then nothing changes.
+
+**What to do.** Before upgrading, remove every origin you do not trust as much as AXIAM itself, among them
+ones that were listed for calls with a bearer token only, and development origins such as
+`http://localhost:…`. See
+[Browser applications on another origin](../docs/deployment/README.md#browser-applications-on-another-origin-cors).

@@ -1842,7 +1842,7 @@ export const OPERATE_PAGES: DocPage[] = [
           [
             "CORS names your actual admin origins",
             "`AXIAM__SERVER__CORS_ALLOWED_ORIGINS`",
-            "Origins separated by commas. Empty disables cross-origin requests, which is the safe default — so the risk is over-broadening it, not forgetting it.",
+            "Origins separated by commas. Empty disables cross-origin requests, which is the safe default — so the risk is over-broadening it, not forgetting it. A listed origin gets credentialed access to its users' sessions.",
           ],
           [
             "Proxy hop count is accurate — and check the counter says so",

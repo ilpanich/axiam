@@ -1,6 +1,8 @@
 //! Authentication endpoints — login, logout, refresh, and MFA.
 
+use actix_web::http::header;
 use actix_web::{HttpMessage, HttpRequest, HttpResponse, web};
+use axiam_auth::carrier::{Carrier, access_token_carrier};
 use axiam_auth::config::AuthConfig;
 use axiam_auth::service::{LoginInput, LoginOutput, RefreshInput, VerifyMfaInput};
 use axiam_auth::token::{AccessTokenSpec, CnfClaim, validate_access_token};
@@ -26,8 +28,9 @@ use crate::extractors::cert_auth::CertificateAuthenticated;
 use crate::extractors::client_info::{client_ip, user_agent};
 use crate::handlers::password_notice::{PasswordChangedBy, mail_password_changed};
 use crate::middleware::csrf::{
-    HEADER_CSRF, access_cookie, clear_access_cookie, clear_csrf_cookie, clear_op_session_cookies,
-    clear_refresh_cookie, csrf_cookie, generate_csrf_token, refresh_cookie,
+    COOKIE_ACCESS, COOKIE_CSRF, HEADER_CSRF, access_cookie, clear_access_cookie, clear_csrf_cookie,
+    clear_op_session_cookies, clear_refresh_cookie, csrf_cookie, generate_csrf_token,
+    is_csrf_token, refresh_cookie,
 };
 use crate::ssf_emitter::{CredentialDetail, with_cause};
 use crate::state::AppState;
@@ -1510,21 +1513,44 @@ pub async fn setup_confirm_mfa<C: Connection + Clone>(
     .await
 }
 
+/// The request's CSRF token, when a cookie session asks and the cookie holds a
+/// value AXIAM issues.
+fn session_csrf_token(req: &HttpRequest) -> Option<String> {
+    let access = req.cookie_0_18(COOKIE_ACCESS);
+    // The cookie wins over an `Authorization` header, so a request that
+    // carries it was authenticated by it.
+    if !matches!(
+        access_token_carrier(access.as_ref().map(|c| c.value()), None),
+        Some((Carrier::Cookie, _))
+    ) {
+        return None;
+    }
+    req.cookie_0_18(COOKIE_CSRF)
+        .map(|c| c.value().to_owned())
+        .filter(|value| is_csrf_token(value))
+}
+
 /// `GET /api/v1/auth/me`
 ///
-/// Returns the authenticated user's profile. Requires a valid session cookie.
+/// Returns the authenticated user's profile. For a cookie session the answer
+/// also carries `X-CSRF-Token`, the value of the `axiam_csrf` cookie: a page on
+/// another origin of the CORS list cannot read the cookie, and has no other way
+/// to learn the token after a reload.
 #[utoipa::path(
     get,
     path = "/api/v1/auth/me",
     tag = "auth",
     responses(
-        (status = 200, description = "Authenticated user info", body = MeResponse),
+        (status = 200, description = "Authenticated user info", body = MeResponse,
+         headers(("X-CSRF-Token" = String,
+                  description = "The CSRF token of the session; cookie sessions only"))),
         (status = 401, description = "Unauthorized"),
     ),
     security(("bearer" = []))
 )]
 #[allow(clippy::too_many_arguments)] // Actix DI extractors
 pub async fn me<C: Connection + Clone>(
+    http_req: HttpRequest,
     user: AuthenticatedUser,
     state: web::Data<AppState<C>>,
 ) -> Result<HttpResponse, AxiamApiError> {
@@ -1684,7 +1710,14 @@ pub async fn me<C: Connection + Clone>(
     // got it there.
     let principal_tenant = state.tenant_repo.get_by_id(principal_tenant_id).await.ok();
 
-    Ok(HttpResponse::Ok().json(MeResponse {
+    let mut response = HttpResponse::Ok();
+    // The answer is personal and may carry the token: it is not to be stored.
+    response.insert_header((header::CACHE_CONTROL, "no-store"));
+    if let Some(token) = session_csrf_token(&http_req) {
+        response.insert_header((HEADER_CSRF, token));
+    }
+
+    Ok(response.json(MeResponse {
         user: LoginUserInfo {
             id: user.user_id,
             username: u.username,

@@ -161,7 +161,7 @@ export const CONFIGURATION_PAGES: DocPage[] = [
           ],
           [
             "AXIAM__SERVER__CORS_ALLOWED_ORIGINS",
-            "Allowed CORS origins, separated by commas (a TOML array in `config/default.toml`); empty disables cross-origin requests (restrictive default). The supported topologies serve the admin UI and the API from one origin, so this stays empty in both.",
+            "Allowed CORS origins, separated by commas (a TOML array in `config/default.toml`); empty disables cross-origin requests (restrictive default). A listed origin is trusted with its users' sessions: its pages may send the session cookies and read `X-CSRF-Token`, so list only origins you control. `*` stops the server from starting and `null` is ignored. The supported topologies serve the admin UI and the API from one origin, so this stays empty in both.",
             "https://admin.acme.dev",
           ],
           [

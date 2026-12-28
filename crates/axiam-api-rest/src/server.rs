@@ -20,7 +20,7 @@ use crate::config::rate_limit::RateLimitKeyMode;
 use crate::extractors::rate_limit::{ClientAwareKeyExtractor, XForwardedForKeyExtractor};
 use crate::handlers;
 use crate::middleware::authz::AuthzMiddleware;
-use crate::middleware::csrf::CsrfMiddleware;
+use crate::middleware::csrf::{CsrfMiddleware, HEADER_CSRF};
 use crate::middleware::rate_limit_shared::RateLimitShared;
 use crate::middleware::tenant_path::TenantPathScope;
 use crate::openapi::api_doc;
@@ -2167,8 +2167,17 @@ pub fn register_api_v1_routes_with<C: surrealdb::Connection + Clone>(
 /// Build CORS middleware from configuration.
 ///
 /// An empty `allowed_origins` slice yields a restrictive default policy
-/// (denying cross-origin requests). A populated slice restricts CORS to the
-/// specified origins.
+/// (denying cross-origin requests).
+///
+/// A populated slice restricts CORS to the specified origins, and **trusts
+/// them with the browser session**: they may send credentials, name a tenant
+/// (`X-Tenant-ID`, `X-Axiam-Tenant`) and read `X-CSRF-Token` and
+/// `Retry-After`, which is what a page on another origin of the API's site
+/// needs to work with the session cookies (axiam-rust-sdk#180).
+///
+/// Two entries are never credentialed. `*` is refused: actix-cors fails to
+/// build the service, so the server does not start. `null`, the origin of
+/// sandboxed and local documents, which anyone can produce, is left out.
 pub fn build_cors(allowed_origins: &[String]) -> Cors {
     let mut cors = Cors::default()
         .allowed_methods(vec!["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
@@ -2180,8 +2189,32 @@ pub fn build_cors(allowed_origins: &[String]) -> Cors {
         .allowed_header("X-CSRF-Token")
         .max_age(3600);
 
+    let mut listed = false;
     for origin in allowed_origins {
+        if origin.eq_ignore_ascii_case("null") {
+            tracing::warn!(
+                "AXIAM__SERVER__CORS_ALLOWED_ORIGINS: `null` is ignored, it names no origin \
+                 that could be trusted"
+            );
+            continue;
+        }
+        if origin == "*" {
+            tracing::error!(
+                "AXIAM__SERVER__CORS_ALLOWED_ORIGINS: `*` is not allowed, the listed origins \
+                 are trusted with credentials; name each origin"
+            );
+        }
+        listed = true;
         cors = cors.allowed_origin(origin);
+    }
+
+    // Nothing is added without a list.
+    if listed {
+        cors = cors
+            .supports_credentials()
+            .allowed_header("X-Tenant-ID")
+            .allowed_header("X-Axiam-Tenant")
+            .expose_headers([HEADER_CSRF, header::RETRY_AFTER.as_str()]);
     }
     cors
 }

@@ -423,6 +423,40 @@ dependency bump that makes the name available.
 |---|---|
 | `AXIAM__DB__ALLOW_MEMORY_ENGINE` | **Development only.** `true` lets the server start against a positively-identified `memory` datastore instead of refusing. Never set it in a deployment; single-use redemption is not guaranteed when it is honoured. Unset (the default) fails closed. |
 
+## Browser applications on another origin (CORS)
+
+The admin UI and the supported topologies serve pages and API from one origin, and
+`AXIAM__SERVER__CORS_ALLOWED_ORIGINS` stays empty (the default): no cross-origin request is allowed.
+
+Set it for an application of your own on another origin, `https://app.example.com` calling
+`https://iam.example.com`.
+
+> **Every listed origin is trusted with its users' sessions.** Its pages send requests with the
+> session cookies, read the answers and read the CSRF token, so they can do whatever the signed-in
+> user can. List only origins you control as tightly as AXIAM itself.
+
+For a listed origin, and only for it, the server sends `Access-Control-Allow-Credentials: true`,
+allows the request headers `Authorization`, `Content-Type`, `Accept`, `X-CSRF-Token`, `X-Tenant-ID`
+and `X-Axiam-Tenant`, and exposes `X-CSRF-Token` and `Retry-After`. `*` stops the server from
+starting, and `null` is ignored with a warning. Entries are compared as written: scheme, host and
+port, without a trailing slash.
+
+A session with cookies needs more than the list:
+
+- **Both origins on one site**, the same scheme and registrable domain. The cookies are
+  `SameSite=Strict`, so a browser sends none from another site, listed or not. Two names under a
+  public suffix (two `*.github.io` pages) are two sites.
+- **HTTPS**, because the cookies are `Secure`.
+- **`credentials: 'include'`** on every request, sign-in included.
+- **The CSRF token from the header.** The `axiam_csrf` cookie belongs to the API's host and the page
+  cannot read it. Sign-in and refresh answer with `X-CSRF-Token`, and after a reload
+  `GET /api/v1/auth/me` does (for cookie sessions, with `Cache-Control: no-store`). Send it on every
+  request that changes something.
+
+A session whose access token has expired cannot be renewed after a reload: `/auth/me` answers `401`,
+and the refresh needs the token the page no longer has. The user signs in again. A federated sign-in
+that returns to the application also needs `AXIAM__AUTH__SSO_SPA_ORIGINS`.
+
 ## Schema migrations at startup
 
 Every replica runs the schema migrations when it starts, before it serves a

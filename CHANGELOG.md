@@ -49,6 +49,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its RS256 refusal module instead of skipping it. Run `just conformance-register` again to get them.
 ### Security
 
+- **Breaking.** The origins of `AXIAM__SERVER__CORS_ALLOWED_ORIGINS` now get credentialed access: they may
+  send the session cookies, name a tenant (`X-Tenant-ID`, `X-Axiam-Tenant`) and read `X-CSRF-Token` and
+  `Retry-After`, so the list must hold trusted origins only. The list is still empty by default, and nothing
+  changes without it. `null` in the list is ignored. `GET /api/v1/auth/me` returns `X-CSRF-Token` to a
+  cookie session and is `Cache-Control: no-store`
+  ([axiam-rust-sdk#180](https://github.com/ilpanich/axiam-rust-sdk/issues/180)).
 - **Breaking.** A permission check about a user who is locked, inactive, deleted or anonymized, or about a
   service account that is not active, is denied on REST, gRPC, AMQP and UMA, whatever roles the account
   holds. The temporary lockout after wrong passwords changes nothing. Every change of such a status, by the

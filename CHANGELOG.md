@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-28
+
 The items marked **Breaking** can turn a request or a configuration that works on 1.7.1 into a refusal.
 What to do about each, in which order, is in the
 [upgrade notes](docs/deployment/README.md#upgrading-from-171-to-180). Schema migrations v129 to v145 run
@@ -188,6 +190,48 @@ at the first start.
   audience, and `oauth2_clients.revoke_registration_token` (registry 206 → 207 operations, §27.1). The
   SDKs vendor one more file, `sdks/webhook-signature-vectors.json`.
 
+- Accounts managed by a provider, and texts from the review (LINK-MANAGED)
+
+- Grace period for a webhook secret and revoking registration tokens (H-131, H-063)
+
+- Record the end user's address a backend states on a token exchange (H-149)
+
+- Tell the account's owner that the password changed (PWD-NOTICE)
+
+- Confirm a link offer with the account's password (LINK-AT-SIGN-IN)
+
+- Offer to link a provider to the existing account at sign-in (LINK-AT-SIGN-IN)
+
+- Offer the link after a SAML or Apple sign-in too (LINK-AT-SIGN-IN)
+
+- Link a provider to the existing account at sign-in (LINK-AT-SIGN-IN)
+
+- Store offers to link a provider at sign-in (LINK-AT-SIGN-IN)
+
+- Confirm provider changes by a new sign-in at a linked provider (H-134)
+
+- Let outgoing TLS prefer the strongest key exchange (PQ-1)
+
+- Offer the two NIST-curve hybrid groups (PQ-1)
+
+- A setting keeps password hashes readable for 1.7 (CA-02)
+
+- Ask user.pre_create before SCIM creates an account
+
+- Ask user.pre_create before every just-in-time account (PC-1)
+
+- Confirm how many assignments a global role widens (RS-2)
+
+- Allow one role on several scopes (RS-1)
+
+- Assign one role on several scopes (RS-1)
+
+- Bind a provider's exchange to clients, and to one use (H-092)
+
+- Name the current tenant on login and /auth/me (UI-1)
+
+- Show the current tenant when there is no other to pick (UI-1)
+
 ### Changed
 
 - SCIM accepts bodies of 256 KiB and 1,000 operations; at most 1,000 members per request, now also for `POST`
@@ -197,6 +241,292 @@ at the first start.
   ([#1040](https://github.com/ilpanich/axiam/issues/1040)).
 - SAML providers and Sign in with Apple return to the application's callback page with `error=account_exists`
   when the address is taken, instead of showing JSON.
+
+- The checks of the pull request, second pass
+
+- The pepper version cache needs no digest of the pepper
+
+- Generated nonces, keys, secrets and peppers in this branch's tests (CodeQL)
+
+- No zeroed key buffer in the directory notice test (CodeQL)
+
+- Generated fixture passwords in two SCIM tests (CodeQL)
+
+- No certificate text in a CA text assertion message (CodeQL)
+
+- No username in a SAML assertion message (CodeQL)
+
+- Generated passwords and no result values in messages, axiam-auth (CodeQL)
+
+- No row values in assertion messages, no literal password, axiam-db (CodeQL)
+
+- Generated passwords and nonces, no response values in messages, api-rest (CodeQL)
+
+- Record the SDK fan-out, the live run and the pull request checks
+
+- Run jq without blocking the runtime, from one helper
+
+- axiam-opaque-wasm's lock names the current crate versions
+
+- Satisfy two lints of clippy 1.101.0
+
+- Format with rustfmt 1.101.0
+
+- An empty tenant scope the caller passed is refused, not dropped (1.75)
+
+- Record the last fixes and the issues of the residuals
+
+- Check the vendored webhook signature vectors in every SDK repo
+
+- Name both webhook signatures and all vendored files in CLAUDE.md
+
+- The missing deployment operator is logged at INFO (H-105)
+
+- Finish the upgrade guide and add a rebuild (VM-UPGRADE)
+
+- Residuals for the next round
+
+- The MCP example needs the server to allow plain http
+
+- What the hardening round changed
+
+- The hardening round enters the model (2.50.0)
+
+- One upgrade section from 1.7.1 to 1.8.0
+
+- Record the full server tier of wave S5
+
+- The id of a registration token is not a bearer value (H-063)
+
+- Record the second S5 review and the contract bump
+
+- Regenerate the spec and the registry for 1.75
+
+- Correct 1.75 after its review
+
+- More signature vectors for the edges of the header
+
+- Webhook signature v2 (H-131, CA-08)
+
+- Verify webhook signature v2 in the samples
+
+- List the mail types the server writes
+
+- SDK contract 1.75
+
+- Say when a refresh, an unlock and a sign-in handoff answer what
+
+- An account's open questions are limited under fail_open too (S5g2-R4, S5g2-R5)
+
+- The account event a report on a locked account leaves open (S5g2-R1)
+
+- Record batch S5g
+
+- Describe what an unlock does to a pending erasure (S5g-L2)
+
+- Say when an unread answer on the shared queue is dropped (S5g-N6)
+
+- What to know before a move to a new mail domain (S5-F4, F5, F6, N1, N2)
+
+- Compare the webhook vectors with their generator (S5-B11)
+
+- Upgrade a running 1.7.1 deployment (VM-UPGRADE)
+
+- Record the decision on accounts managed by a provider
+
+- Record batch S5b
+
+- Record batch S5f
+
+- Record batch S5a and the address-change notice decision
+
+- Record batch S5e
+
+- Record batch S5d and the password notice decision
+
+- Record batch S5c
+
+- Record batch S4h and close the S4 gate
+
+- Record the second S4 review and batches S4f and S4g
+
+- Record batch S4e, the outgoing key-exchange order (PQ-1)
+
+- Record the retry rule for the outbound consumers (S4-AB8)
+
+- Record batch S4d, findings of the first S4 review
+
+- See every user and group repository in the provisioning-sink scan
+
+- Record the outgoing key-exchange order (PQ-1)
+
+- State two accepted limits of the trust-anchor and address changes (S4-AB7, S4-AB12)
+
+- Record batch S4c, hybrid key-exchange groups (PQ-1)
+
+- Record the review of S4a and S4b and the decisions on it
+
+- Record the decision on the last CA of the gRPC listener (H-140)
+
+- Record batch S4b, trust anchors on every replica (H-140, H-142)
+
+- Plan the upgrade path of the axiam.tech VM
+
+- Record batch S4a, deployment operators (H-105)
+
+- Look for user repositories without the peppers; three guide notes (S3-N2, N4, N5)
+
+- Close the S3 gate
+
+- Record batch S3g
+
+- Drop the mock IdP off the test task so it cannot hang
+
+- Record batch S3f and the review of S3c
+
+- Record the pepper rollback decision (CA-02)
+
+- Record batch S3c and the S3 review
+
+- Record batches S3d and S3e
+
+- Record the LINK-AT-SIGN-IN decisions
+
+- Plan account linking during a provider sign-in (LINK-AT-SIGN-IN)
+
+- Say that a typo counts twice under optional OPAQUE (H-148)
+
+- Record batch S3b and three decisions
+
+- Record batch S3a and two decisions
+
+- Record who may set a first password by reset mail
+
+- Record the S5 design decisions
+
+- Close the S2 gate
+
+- Record the S2h follow-up and the decisions of 2026-12-25
+
+- Record the S2 re-check and batch S2h
+
+- Record batch S2g
+
+- Say how young auth_time can look after a re-authentication (N2)
+
+- A refused unassign keeps its reason in the dialog (S2-R6, #1050)
+
+- Record the S2 review and batch S2f
+
+- Record that the Go and TypeScript issues are open
+
+- Logout ends only a session the client's sign-in created (1.75 draft)
+
+- The session rules from the SDK re-check (1.75 draft)
+
+- Record the decisions from the S2 review
+
+- Match the tenant name exactly in the tenants list spec
+
+- Record S2e
+
+- Record when the last two SDK issues are opened
+
+- The final session rules (1.75 draft)
+
+- Record the federation lockout and browser build decisions
+
+- Record the organization list decision
+
+- Record S2d
+
+- Abandon waiting retries on a session change, late 401 rule (1.75 draft)
+
+- The session matrix as required tests (1.75 draft)
+
+- Record the standing approval for older SDK defects
+
+- Bind requests to their session, clear credentials on logout (1.75 draft)
+
+- Record the SCIM hook and older SDK defect decisions
+
+- user.pre_create covers just-in-time accounts (1.75 draft)
+
+- Record S2c
+
+- Add the rules from the third SDK review (1.75 draft)
+
+- A permission entry's exp follows the time-claim rule (1.75 draft)
+
+- Allow fractional time claims, keep the resolved tenant (1.75 draft)
+
+- Add the rules found by the SDK reviews (1.75 draft)
+
+- Record the decisions on older SDK defects
+
+- Record two approved SDK fixes outside the plan
+
+- Record the decision on the PHP gate and voter
+
+- Close the gaps found by the first SDK port (1.75 draft)
+
+- Require updated examples and benchmarks in every repository
+
+- Strict audience and RPT rules for every SDK guard (1.75 draft)
+
+- Drop the mock identity provider outside the test runtime
+
+- Record S2b, the SDK decisions and the early SDK items
+
+- Draft contract 1.75, decided items
+
+- Record RS-1, RS-2 and the early SDK items
+
+- Postpone the key-rotation step S6 and record the test cadence
+
+- Record the make-global confirmation and pre_create decisions (RS-2, PC-1)
+
+- Record S2a and the RS-1 frontend
+
+- Record the decision on one role over several scopes (RS-1)
+
+- Record part B of the S1 gate
+
+- Exchanged tokens carry the session of their subject (S1 gate B)
+
+- Record part A of the S1 gate
+
+- Record the S1 gate decisions and the strongest-group opt-in
+
+- Record S1e
+
+- State the current sign-csr refusals in the API text (H-111)
+
+- Record S1d
+
+- Record S1c
+
+- Record S1b
+
+- Set a throwaway MFA key and fail CI on a broken matrix setup (E2E-2)
+
+- Set a throwaway PKI encryption key so the PKI specs run (E2E-1)
+
+- Record S1a, E2E-1, E2E-2 and the PQ-1 decision
+
+- Record step 0, B6, CA-01 and UI-1 as executed
+
+- SCIM keeps a lockout; say what the pepper keys (CA-01)
+
+- Pepper rotation invalidates every password hash (CA-01)
+
+- Record the RPT examination and the SCIM limit decision
+
+- Record the UI-1 decision
+
+- Record the next-round decisions and open the execution record
+
+- crypto-agility assessment and next-round batch B11
 
 ### Fixed
 
@@ -217,6 +547,358 @@ at the first start.
   ([#1060](https://github.com/ilpanich/axiam/issues/1060)).
 - `AXIAM__AUTH__SSO_SPA_ORIGINS` and `AXIAM__SERVER__CORS_ALLOWED_ORIGINS` take origins separated by commas;
   either variable used to stop the server at start ([#1134](https://github.com/ilpanich/axiam/issues/1134)).
+
+- Ammonia 4.2.7 in surreal-race-probe's lock (RUSTSEC-2026-0716)
+
+- Read the trust anchor bundle asynchronously at boot
+
+- Move focus in a layout effect, with the commit that shows the text
+
+- db-query-bench builds again
+
+- The webhook vector generator writes its file, does not print it
+
+- Ammonia 4.2.7 for RUSTSEC-2026-0716
+
+- Renew the session before a single-use completion
+
+- Consent buttons and breadcrumb, and no replay of single-use completions
+
+- Keep the session across a reload or a new tab (#1130)
+
+- Refresh the session one tab at a time (#1131)
+
+- Make the Pi backup save the database, and fail when it does not (#1132)
+
+- Read the origin lists from their environment variables (#1134)
+
+- The end of a provider's management is read from the deleted row (S5g2-R3)
+
+- A failed read is not audited as a changed certificate (S5g2-R2)
+
+- A cancelled erasure that opens a reported account says so (S5g2-R1)
+
+- Audit the end of the management when its provider is deleted (S5g-L5)
+
+- A lock and an unlock give an account no password of its own (S5g-M2, S5g-L2)
+
+- Audit a device refused after the wait, and name no client as an account (S5g-N1, S5g-N2)
+
+- Clear the account of reactor audit rows at an erasure (S5g-L3)
+
+- Let a second refresh wait for the first, and count sign-ins and refreshes apart (S5g-M1, S5g-L1)
+
+- Let an invitation work for a managed account (LINK-MANAGED)
+
+- Wait at most five seconds for a verification mail (SCIM-NOTICE)
+
+- Shorten the stated client address in the log as well (S5-B10)
+
+- Say truthfully what a used registration token means (S5-B8)
+
+- Let unread authorization answers expire (S5-B5, B6, B9)
+
+- End a webhook secret's grace window without another secret (S5-B4)
+
+- Return an unlocked account to its status before the report (S5-F2)
+
+- Name the account in the audit rows of a reactor (S5-B7)
+
+- Read the device certificate again after a reactor answered (S5-B2)
+
+- Bound the open reactor questions of one account (S5-B1, B3)
+
+- Keep step-up and native link rows from release 1.7.1 (S5-F1)
+
+- Let a provider manage its accounts' links (LINK-MANAGED)
+
+- Let an unused initial access token be revoked (H-063)
+
+- Answer an AMQP authorization request only on a broker-named or listed reply queue (H-034)
+
+- Sign a webhook's event type and delivery id, and keep a replaced secret for a grace window (H-131)
+
+- Tell the previous address about address changes made by the directory sync (SCIM-NOTICE)
+
+- Tell the previous address about address changes made by SCIM (SCIM-NOTICE)
+
+- Ask the reactors about first-party tokens and devices (H-152)
+
+- Keep a link offer through an aged session or a bad step-up token (LINK-AT-SIGN-IN)
+
+- Keep a link offer that is still valid (LINK-AT-SIGN-IN)
+
+- Tell an expired link offer from a wrong password (LINK-AT-SIGN-IN)
+
+- Start a native provider link on the server (H-136)
+
+- Take a SAML or Apple answer as the proof for a link change (H-134)
+
+- Confirm a link change by a new sign-in at a linked provider (H-134)
+
+- Let accounts of plain OAuth2 providers set a password by reset mail (H-134)
+
+- Judge the client-CA bundle by one read, and never lose the replaced file (CD-11, CD-12)
+
+- Truthful texts on trust anchors that cannot be read or are missing (S4-AB6)
+
+- Keep a copy of a bundle AXIAM did not mark, and warn of a detached gRPC listener (S4-AB2, S4-AB5)
+
+- A bundle of unknown ownership never reaches the gRPC listener (H-140, S4-AB4)
+
+- Outbound consumers wait longer until they are subscribed (S4-AB8)
+
+- Offer SecP384r1MLKEM1024 behind X25519 on outgoing connections (PQ-1)
+
+- Do not refuse a file operation because the last one has only just ended (S4-AB2)
+
+- Take the operator's own sign-in to create an organization (H-105, S4-AB9)
+
+- Wait longer between broker attempts until a consumer is subscribed (S4-AB8)
+
+- Say what a trust-anchor change did on each listener (S4-AB6)
+
+- Let the last trusted CA leave the gRPC listener, live and at start (H-140, S4-AB3, S4-AB4)
+
+- Change the trust anchors in memory before any file is touched (S4-AB2, S4-AB5)
+
+- Take exactly one certificate per CA import and trust only that one (S4-AB1)
+
+- Say what flagging a CA changes under an own bundle (H-142)
+
+- End TLS session resumption when a trust anchor is removed (H-140)
+
+- Make every replica follow a change of the mTLS trust anchors (H-140)
+
+- Only a deployment operator may create an organization (H-105)
+
+- PUT /users decides inside the write whether an address changed (S3-N1)
+
+- A directory step-up notices a lock set during the bind (S3-L2)
+
+- The pepper rotation guide says which accounts it leaves behind (CA-02)
+
+- SCIM decides inside the write whether an address changed (S3-L6)
+
+- The audit replay recipe scrubs what the erasure scrubs (S3-L3)
+
+- The check of the current password notices a lock set meanwhile (S3-L1, S3-L2)
+
+- The session sweep reads each table by key range and settles before deleting participations (S3-M1, S3-L4)
+
+- Let the password pepper be rotated (CA-02)
+
+- Clear consent client data of accounts deleted earlier (CONSENT-IP)
+
+- Search every user and group by externalId (SCIM-SEARCH)
+
+- Give every OPAQUE start answer the same size and cost (OPAQUE-LEN)
+
+- The cleanup job deletes expired sessions (SESSION-SWEEP)
+
+- Erasure clears the consent address and user agent (CONSENT-IP)
+
+- OPAQUE refunds only its own failed attempt (H-148)
+
+- Password change counts wrong passwords (H-003)
+
+- SCIM address changes must be verified again (H-085)
+
+- SCIM accepts 256 KiB and 1,000 operations (H-145)
+
+- SCIM removes every member of a large group (SCIM-1000)
+
+- Clear the delete mark a crashed organization delete left (H-139)
+
+- Keep a replayed audit line from restoring an erased user (H-073)
+
+- Drop the reset link on a directory deactivation (H-147)
+
+- Sweep dead password-reset and verification tokens (H-143)
+
+- Erase session participations and declare address stores (H-074)
+
+- Let a finished export job go, and erase export jobs (H-072)
+
+- Flush cached decisions on the revoking writes #1054 missed (N1)
+
+- Build the login hop without the saml feature
+
+- Keep an administrator's lock in the directory sync (N4)
+
+- Count failed logins once an account has shown its own password (N3)
+
+- Give a first SAML sign-in the OIDC answers for a taken name or address (A-O4)
+
+- Ask for consent when a client cannot be read (N6)
+
+- Ask for consent to a client that registered itself (N5)
+
+- Repeat the cache invalidation when a revocation is retried (N1)
+
+- Date an accepted re-authentication no earlier than its start (S2-B L2, #1047)
+
+- Finish a pushed request that sends a signed-in user away (S2-R3, #1048)
+
+- Keep at most ten login-hop cookies (S2-B L4, #1049)
+
+- Bind a login-hop record to its request (S2-B L1, #1046)
+
+- 404 when no role assignment was removed (S2-R6, #1050)
+
+- Say what unassign and inherit changes do (S2-B L5, L6, #1052)
+
+- One custody migration per CA at a time (S2-B answer 5, #1051)
+
+- Drop the fake Vault outside the test's task (#1053)
+
+- Certify no system: common name and no = in a name (S2-R4, O2, Q6)
+
+- Record an exchange refused for the account's status (S2 L2, L3)
+
+- Honour nbf and fractional dates in every ID token check (S2 L1, Q1)
+
+- Refuse an erased status in a service account update (S2-R5)
+
+- Treat a SCIM account created without a password as such (S2-R1)
+
+- Let only an administrator lift an account lock, never SCIM (S2-R2)
+
+- Count no failed attempt for an account without a password (S2-R1)
+
+- Refuse a locked-out account at browser federation sign-in
+
+- Honour the offset when listing organizations
+
+- Bind the login hop to a server-side record (H-009)
+
+- Count only grants that reach the tenant in the exchange (H-087)
+
+- Refuse a locked-out account on exchange and native grants (H-091)
+
+- Honour nbf and bound the time claims of presented tokens (H-089)
+
+- Resolve a tenant only inside the named organization (H-065)
+
+- Keep a locked account's identity and status from SCIM and PUT /users (H-144 follow-up)
+
+- Never reuse a stored provider secret for another purpose or host (H-155 follow-up)
+
+- Link an inherited SAML provider as the sign-in path resolves it (H-138)
+
+- Stop reading the user-writable federation marker (H-137)
+
+- Delete the links of a vanished directory account (H-135)
+
+- Take only a display name from Apple's unsigned user field (H-066)
+
+- Refuse a user-writable directory external_id (H-083)
+
+- Directory sync leaves the identity of a locked account alone (H-144)
+
+- Ask about every widening at organization scope (RS-2)
+
+- Judge the caller before the body on network/decide (RS-1 batch)
+
+- Correct two false texts about roles
+
+- Do not send an inactive unlocked account to password reset
+
+- Ask login.post_auth before an exchange creates an account (H-153)
+
+- Refuse a UMA requesting-party token as a sign-in (RPT, F1)
+
+- re-check the account after a native sign-in (S1 gate B native sign-in)
+
+- Refuse Deleted and Anonymized in a user update (S1 gate B PUT status)
+
+- Refuse a plain-HTTP metadata client while HTTP is off (S1 gate B F13)
+
+- Never reach the IPv6 metadata services (S1 gate B F12)
+
+- Accept in client assertions the issuer discovery publishes (S1 gate B F11)
+
+- JWKS error text, external times, CIBA replay and audience (S1 gate B F7-F10, F14)
+
+- Recognise a late replay of an authorization code (S1 gate B F5, F6)
+
+- Leave no live issuer behind a custody migration (S1 gate B F3, F4)
+
+- Certify and match one subject, not one that reads as another (S1 gate B F1, F2)
+
+- Correct the documented revocation limits (S1 gate M, G)
+
+- Make the gRPC machine check mandatory (S1 gate H, I)
+
+- Write NULL to every OPAQUE FFI out-parameter first (S1 gate L)
+
+- Check an audit event's tenant before spending its nonce (S1 gate J)
+
+- Read a stored lockout threshold of 0 as 1 (S1 gate 1)
+
+- Ask the account status when a password is reset (S1 gate D, E)
+
+- Announce a disable whose revocation failed, and fail SCIM's (S1 gate B, C)
+
+- re-check the account after its session commits (S1 gate A, N)
+
+- Check the session a token names on strict gRPC (S1 gate F, M)
+
+- Hold a CSR's O and OU to the organization and tenant names (H-056)
+
+- Require an operator flag for plaintext metadata fetches (H-099, H-098)
+
+- Refuse embedded and Azure platform addresses outbound (H-097, H-101)
+
+- Apply the RSA modulus floor to intermediate CSRs (H-109)
+
+- Refuse custody migration of a CA that may not sign (H-055)
+
+- Apply the public-client grant rule on client update (H-121)
+
+- Refuse client assertions when no issuer URL is configured (H-014)
+
+- Bound DPoP iat arithmetic and keep replay rows past the window (H-016, H-019)
+
+- Prove a public client's binding before a code replay revokes (H-013)
+
+- Issue the authorization code in the principal's own tenant (H-010)
+
+- Never redirect a server error before the redirect_uri is validated (H-008)
+
+- Consume the OPAQUE state when ksf is NULL (H-053)
+
+- Never decide a batch item without its ancestors (H-042)
+
+- Refuse audit events of suspended and deleted tenants (H-036)
+
+- Bind the session check to the token's subject (H-041)
+
+- Refuse the token of a disabled or deleted machine principal (H-026)
+
+- Bind the path tenant to the caller's organization (H-102)
+
+- Drop the cached account on every user-row write (H-040)
+
+- Drop reset links of locked or inactive accounts (H-147)
+
+- End sessions when REST disables or locks a user (H-025)
+
+- Refuse a lockout threshold of 0 and close its oracle (H-104)
+
+- re-check the account before a setup token completes (H-001)
+
+- Move image tags only when verified, and survive re-runs (H-028, H-029, H-030)
+
+- Pin checkout by commit in the website link check (H-027)
+
+- Move Docker Hub tags only after signature verification (H-030)
+
+- Carry the index digest from the job that created it (H-029)
+
+- Attest build provenance for the OPAQUE C ABI assets (H-032)
+
+- Publish the image that was scanned, not a second build (H-028)
 
 ## [1.7.1] - 2026-12-22
 

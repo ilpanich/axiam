@@ -1289,7 +1289,8 @@ The first run on GitHub used Rust 1.101.0, which was newer than the toolchain he
 - **Formatting and lints** of 1.101.0. No rule was switched off.
 - **RUSTSEC-2026-0716.** `ammonia` 4.2.7. It comes in through SurrealDB only, and AXIAM does not call its HTML functions.
 - **CodeQL.** Assertion messages no longer print whole responses or rows, literal test passwords are generated, and the generator of the
-  webhook vectors writes its file instead of printing it. All of it is test and tool code.
+  webhook vectors writes its file instead of printing it. A second pass generated the remaining keys, nonces and tokens in tests.
+  In server code, the in-memory cache of pepper versions no longer takes a SHA-256 digest of the pepper; the versions are unchanged.
 - **SonarCloud.** Blocking calls in async code: `jq` in tests, and the read of the trust anchor bundle at start.
 - **Admin UI.** On the account-linking step of the sign-in page the focus is set together with the text, so a screen reader cannot miss it on a slow machine.
 - **`tools/db-query-bench`** compiles again.

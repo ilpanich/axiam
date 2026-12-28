@@ -63,6 +63,8 @@ All taken by the maintainer on 2026-12-28, with the multiple-choice tool. No def
 | JWT key halves that do not match | The server refuses to start. Upgrade note |
 | #1113 | Refuse disabled and deleted service accounts, and also users that are `Inactive`, `Locked`, deleted or anonymized. **Not** a temporary lock after wrong passwords. Upgrade note |
 | #1112 | Tokens of a deleted client end; rotating a service account's secret ends its tokens. Upgrade note |
+| #1112, UMA | UMA permission tokens also carry `client_id`, so they end with their client (decided during execution) |
+| Dead letters | Refused audit events and authorization requests are kept, failed mails are not (personal data, live links); decided during execution |
 | #1102 | **Show only**: the report lists the changes of the last seven days, the reviewer corrects the address by hand. No new choice in the unlock request |
 | #1121 | Links are deleted 7 days after the entry vanished, configurable; deactivation stays immediate |
 | #1110 | All kinds can be replaced; saving is refused when a text lacks the link its mail needs. Organization and tenant routes, admin UI, SDK operations. The widened assertion is approved |
@@ -88,6 +90,7 @@ All taken by the maintainer on 2026-12-28, with the multiple-choice tool. No def
 | A6 | #1123 | gRPC accepts an enabled `listen` reactor that REST refuses | One rule in `axiam-core`, used by both, create and update | both APIs | S | |
 | A7 | #1133 | The Vault StatefulSet does not start | Call `vault` directly; start the container in CI under the manifest's restrictions | CI start | S | infra |
 | A8 | axiam-rust-sdk#180 | The browser build can neither sign in, renew nor sign out | Session mode without a readable token, renewal by session, CSRF token from the response header, a logout that is always sent, credentials on `fetch`; Chromium test in CI. Server half: credentials and the exposed CSRF header for listed origins | real browser against a real server | D: new session mode | Q |
+| A9 | new | `axiam.audit.events` and `axiam.authz.request` name a dead-letter exchange that nothing declares: the broker drops what they refuse | Declare the exchange and bind the existing dead-letter queue; no queue argument changes. Mail stays dropped by decision, its documentation is corrected | refused message arrives in the dead-letter queue, real broker | S | |
 
 ### Wave 2: postponed crypto work
 
@@ -232,7 +235,7 @@ on JDK 21 only. *Found on the way:* K7.
 
 No high or medium finding, seven low. To fix: two protected APIs ignore an exchanged token's client; a rotation cut-off can move backwards.
 To document: clock requirement in both directions, the five-second leeway of metadata-document clients, and (residual) a token exchanged
-before the original client was deleted lives until its `exp`. Open decision: `client_id` in UMA permission tokens.
+before the original client was deleted lives until its `exp`. By decision, UMA permission tokens also name their client.
 
 ### A3 unroutable messages, `6e35511`, and A4 deleted queues (#1124), `02b8ef6`
 

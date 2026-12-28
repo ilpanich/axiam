@@ -167,18 +167,16 @@ where
     }
 }
 
-#[actix_web::test]
-async fn a_request_to_a_federation_route_is_audited_and_keyed_on_its_principal() {
-    let db: Surreal<Db> = Surreal::new::<Mem>(()).await.unwrap();
-    db.use_ns("test").use_db("test").await.unwrap();
-    axiam_db::run_migrations(&db).await.unwrap();
-
-    let auth = auth_config();
-    let audit_repo = SurrealAuditLogRepository::new(db.clone());
-    let audit_middleware = AuditMiddleware::spawn(audit_repo.clone());
-    let deps = AppDeps {
-        audit_middleware: audit_middleware.clone(),
-        cors_allowed_origins: Vec::new(),
+/// What `serve` hands to `compose_app`, over an in-memory datastore.
+fn app_deps(
+    db: &Surreal<Db>,
+    auth: &AuthConfig,
+    audit_middleware: AuditMiddleware,
+    cors_allowed_origins: Vec<String>,
+) -> AppDeps<Db> {
+    AppDeps {
+        audit_middleware,
+        cors_allowed_origins,
         rest_authz: Arc::new(DenyAllAuthzChecker),
         auth_config: auth.clone(),
         session_validator: Arc::new(LiveSessions),
@@ -201,7 +199,19 @@ async fn a_request_to_a_federation_route_is_audited_and_keyed_on_its_principal()
         },
         route_options: RouteOptions::default(),
         request_deadline: None,
-    };
+    }
+}
+
+#[actix_web::test]
+async fn a_request_to_a_federation_route_is_audited_and_keyed_on_its_principal() {
+    let db: Surreal<Db> = Surreal::new::<Mem>(()).await.unwrap();
+    db.use_ns("test").use_db("test").await.unwrap();
+    axiam_db::run_migrations(&db).await.unwrap();
+
+    let auth = auth_config();
+    let audit_repo = SurrealAuditLogRepository::new(db.clone());
+    let audit_middleware = AuditMiddleware::spawn(audit_repo.clone());
+    let deps = app_deps(&db, &auth, audit_middleware.clone(), Vec::new());
     let app = init_service(compose_app(deps.clone())).await;
     assert_machine_tokens_are_checked(&app, &db, &auth).await;
 
@@ -362,4 +372,42 @@ fn a_commented_out_wrap_does_not_satisfy_the_scan() {
     assert!(code.contains(".configure(x)"));
     let kept = strip_comments("let u = \"https://a.example\"; // gone");
     assert_eq!(kept, "let u = \"https://a.example\"; ");
+}
+
+/// The CORS list in the composed app: the management API, SCIM and `/oauth2`
+/// alike answer a listed origin, its refusals included, and nobody else.
+#[actix_web::test]
+async fn the_cors_list_covers_every_surface_of_the_composed_app() {
+    const LISTED: &str = "https://app.example.test";
+    let db: Surreal<Db> = Surreal::new::<Mem>(()).await.unwrap();
+    db.use_ns("test").use_db("test").await.unwrap();
+    axiam_db::run_migrations(&db).await.unwrap();
+    let auth = auth_config();
+    let audit = AuditMiddleware::spawn(SurrealAuditLogRepository::new(db.clone()));
+    let app = init_service(compose_app(app_deps(
+        &db,
+        &auth,
+        audit,
+        vec![LISTED.into()],
+    )))
+    .await;
+
+    for path in ["/api/v1/roles", "/scim/v2/Users", "/oauth2/userinfo"] {
+        for (origin, given) in [(LISTED, true), ("https://other.example.test", false)] {
+            let req = TestRequest::get()
+                .uri(path)
+                .peer_addr("198.51.100.8:4000".parse().unwrap())
+                .insert_header(("Origin", origin))
+                .to_request();
+            let resp = call_service(&app, req).await;
+            assert_eq!(resp.status().as_u16(), 401, "{path}");
+            for (name, value) in [
+                ("access-control-allow-origin", LISTED),
+                ("access-control-allow-credentials", "true"),
+            ] {
+                let sent = resp.headers().get(name).map(|v| v.to_str().unwrap());
+                assert_eq!(sent, given.then_some(value), "{path} {origin} {name}");
+            }
+        }
+    }
 }

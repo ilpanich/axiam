@@ -201,6 +201,11 @@ async fn a_listed_origin_gets_a_credentialed_cross_origin_session() {
         Some("true")
     );
     let allowed = header(&resp, "access-control-allow-headers").unwrap();
+    // A removed origin is forgotten by browsers within five minutes.
+    assert_eq!(
+        header(&resp, "access-control-max-age").as_deref(),
+        Some("300")
+    );
     for name in ["x-csrf-token", "x-tenant-id", "x-axiam-tenant"] {
         assert!(allowed.contains(name), "{name} is not allowed");
     }
@@ -331,4 +336,96 @@ async fn me_returns_the_csrf_token_of_a_cookie_session() {
     let resp = test::call_service(&app, req).await;
     assert_eq!(resp.status().as_u16(), 200);
     assert_eq!(header(&resp, "x-csrf-token"), None);
+}
+
+/// M1 — an `http` origin that is not the loopback can be taken over by anyone
+/// on the network path, so it is never given the session. It keeps the answer
+/// it had before.
+#[actix_rt::test]
+async fn a_plain_http_origin_is_listed_but_never_credentialed() {
+    const PLAIN: &str = "http://intranet.example.test";
+    let w = world().await;
+    let app = app!(w, [LISTED, PLAIN]);
+
+    let req = test::TestRequest::default()
+        .method(Method::OPTIONS)
+        .uri("/api/v1/auth/me")
+        .peer_addr(PEER.parse::<SocketAddr>().unwrap())
+        .insert_header(("Origin", PLAIN))
+        .insert_header(("Access-Control-Request-Method", "GET"))
+        .insert_header(("Access-Control-Request-Headers", "authorization"))
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(header(&resp, "access-control-allow-origin").unwrap(), PLAIN);
+    assert_eq!(header(&resp, "access-control-allow-credentials"), None);
+    let allowed = header(&resp, "access-control-allow-headers").unwrap();
+    assert!(!allowed.contains("x-tenant-id") && !allowed.contains("x-axiam-tenant"));
+    let resp = test::call_service(&app, preflight(PLAIN)).await;
+    assert_eq!(resp.status().as_u16(), 400, "the tenant headers");
+
+    let resp = sign_in!(app, w, PLAIN);
+    assert_eq!(header(&resp, "access-control-allow-origin").unwrap(), PLAIN);
+    assert_eq!(header(&resp, "access-control-allow-credentials"), None);
+    assert_eq!(header(&resp, "access-control-expose-headers"), None);
+}
+
+#[actix_rt::test]
+async fn loopback_http_origins_are_credentialed() {
+    let origins = [
+        "http://localhost:5173",
+        "http://app.localhost",
+        "http://127.0.0.1:3000",
+        "http://127.0.0.2",
+        "http://[::1]:8080",
+    ];
+    let w = world().await;
+    let app = app!(w, origins);
+    for origin in origins {
+        let resp = test::call_service(&app, preflight(origin)).await;
+        assert_eq!(resp.status().as_u16(), 200, "{origin}");
+        assert_eq!(
+            header(&resp, "access-control-allow-credentials").as_deref(),
+            Some("true"),
+            "{origin}"
+        );
+    }
+}
+
+/// L4 — only the listed origin itself, byte for byte.
+#[actix_rt::test]
+async fn a_near_miss_of_a_listed_origin_gets_nothing() {
+    let w = world().await;
+    let app = app!(w, [LISTED]);
+    for origin in [
+        "https://app.example.test.evil.test",
+        "https://evil-app.example.test",
+        "https://app.example.test:8443",
+        "http://app.example.test",
+        "https://APP.example.test",
+        "https://app.example.test/",
+        "https://app.example.test.",
+    ] {
+        let resp = test::call_service(&app, preflight(origin)).await;
+        assert_eq!(resp.status().as_u16(), 400, "{origin}");
+        assert_eq!(header(&resp, "access-control-allow-origin"), None);
+        let resp = test::call_service(&app, me(origin, "").to_request()).await;
+        assert_eq!(
+            header(&resp, "access-control-allow-origin"),
+            None,
+            "{origin}"
+        );
+        assert_eq!(header(&resp, "access-control-allow-credentials"), None);
+    }
+    // A cache must not hand one origin's answer to another.
+    for resp in [
+        test::call_service(&app, preflight(LISTED)).await,
+        test::call_service(&app, me(LISTED, "").to_request()).await,
+    ] {
+        assert!(header(&resp, "vary").unwrap().contains("origin"));
+        assert_eq!(
+            header(&resp, "access-control-allow-origin").unwrap(),
+            LISTED
+        );
+    }
 }

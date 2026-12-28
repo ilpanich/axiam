@@ -9,6 +9,7 @@ pub mod ciba_list_limiter;
 pub mod cimd;
 pub mod client_managed_by_cache;
 pub mod config;
+pub mod cors;
 pub mod directory_address_notice;
 pub mod error;
 pub mod extractors;
@@ -35,6 +36,7 @@ pub mod webhook_consumer;
 
 pub use authz::{AuthzChecker, AuthzData, RequirePermission};
 pub use config::{RateLimitConfig, RateLimitPosture, RateLimitProfile, ServerConfig};
+pub use cors::{CorsPolicy, build_cors};
 pub use error::AxiamApiError;
 pub use extractors::auth::{
     ACTIVE_TENANT_HEADER, AuthenticatedPrincipal, AuthenticatedUser, ConsoleSignIn,
@@ -46,7 +48,7 @@ pub use extractors::tenant::TenantContext;
 pub use health::HealthChecker;
 pub use openapi::ApiDoc;
 pub use server::{
-    RouteOptions, api_v1_routes, build_cors, build_governor, health_routes, openapi_routes,
+    RouteOptions, api_v1_routes, build_governor, health_routes, openapi_routes,
     register_api_v1_routes, register_api_v1_routes_with,
 };
 pub use state::AppState;

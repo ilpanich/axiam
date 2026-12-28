@@ -132,10 +132,13 @@ or delete it.
 
 ## Origins on the CORS list get credentialed access
 
-**What changes.** For the origins of `AXIAM__SERVER__CORS_ALLOWED_ORIGINS` the server now sends
+**What changes.** For the `https` origins of `AXIAM__SERVER__CORS_ALLOWED_ORIGINS`, and `http` ones on the
+loopback (`localhost`, `*.localhost`, `127.0.0.0/8`, `[::1]`), the server now sends
 `Access-Control-Allow-Credentials: true`, allows `X-Tenant-ID` and `X-Axiam-Tenant` and exposes
 `X-CSRF-Token` and `Retry-After`. A page on such an origin, on the same site as the API, can use and read its
-user's cookie session. `null` in the list is now ignored. `GET /api/v1/auth/me` returns `X-CSRF-Token` to a
+user's cookie session. Any other `http` origin keeps the answer of 1.8, without credentials: a browser
+application served that way cannot use the session and has to move to `https`. Preflight answers are kept
+for 5 minutes instead of an hour. `null` in the list is now ignored. `GET /api/v1/auth/me` returns `X-CSRF-Token` to a
 cookie session.
 
 **Who is affected.** Deployments that have set the list. It is empty by default, and then nothing changes.

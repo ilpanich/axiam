@@ -426,20 +426,33 @@ dependency bump that makes the name available.
 ## Browser applications on another origin (CORS)
 
 The admin UI and the supported topologies serve pages and API from one origin, and
-`AXIAM__SERVER__CORS_ALLOWED_ORIGINS` stays empty (the default): no cross-origin request is allowed.
+`AXIAM__SERVER__CORS_ALLOWED_ORIGINS` stays empty (the default): no preflight succeeds and no page on
+another origin can read an answer. This is not a filter on requests. A request that needs no
+preflight, such as a plain `GET` or a form post, is still processed; what protects those are the
+`SameSite=Strict` cookies and the CSRF token.
 
 Set it for an application of your own on another origin, `https://app.example.com` calling
 `https://iam.example.com`.
 
-> **Every listed origin is trusted with its users' sessions.** Its pages send requests with the
+> **A listed `https` origin is trusted with its users' sessions.** Its pages send requests with the
 > session cookies, read the answers and read the CSRF token, so they can do whatever the signed-in
 > user can. List only origins you control as tightly as AXIAM itself.
 
-For a listed origin, and only for it, the server sends `Access-Control-Allow-Credentials: true`,
+Only `https` origins, and `http` origins on the loopback (`localhost`, `*.localhost`, `127.0.0.0/8`,
+`[::1]`), get the session. Any other `http` origin can be served by whoever is on the network path:
+it stays listed, its pages can read answers to requests they authenticate themselves (a bearer
+token), and it gets no credentials, no tenant headers and no `X-CSRF-Token`.
+
+For an origin that gets the session, and only for it, the server sends `Access-Control-Allow-Credentials: true`,
 allows the request headers `Authorization`, `Content-Type`, `Accept`, `X-CSRF-Token`, `X-Tenant-ID`
 and `X-Axiam-Tenant`, and exposes `X-CSRF-Token` and `Retry-After`. `*` stops the server from
 starting, and `null` is ignored with a warning. Entries are compared as written: scheme, host and
-port, without a trailing slash.
+port, in lower case, without a default port or a trailing slash.
+
+**To take an origin's access away**, remove it from the list, restart every replica and end the
+sessions of the users who used it (revoke their sessions; a password reset does it too). A browser
+keeps a preflight answer for up to five minutes, and whatever the origin read before, a CSRF token
+included, it still has.
 
 A session with cookies needs more than the list:
 
@@ -454,7 +467,10 @@ A session with cookies needs more than the list:
   request that changes something.
 
 A session whose access token has expired cannot be renewed after a reload: `/auth/me` answers `401`,
-and the refresh needs the token the page no longer has. The user signs in again. A federated sign-in
+and the refresh needs the token the page no longer has. The user only **looks** signed out: the
+session is still alive and the refresh cookie is still in the browser, and this page cannot end it.
+Where the application shows its sign-in form, link to the sign-out on AXIAM's own origin too. A
+federated sign-in
 that returns to the application also needs `AXIAM__AUTH__SSO_SPA_ORIGINS`.
 
 ## Schema migrations at startup

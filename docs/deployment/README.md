@@ -3674,11 +3674,24 @@ plugin's `scope` grammar in a token is a *possible* third option, and it means
 minting a second, RabbitMQ-shaped token; it is not what these variables
 configure and it is not covered here.
 
-### A message no queue takes
+### A queue deleted while the server runs
 
 Every publish to a queue is `mandatory`: a message that no queue takes is an
 error, not a success. A delivery whose retry copy cannot be queued stays on its
 queue and is tried again, after a wait that grows from 1 s to 30 s.
+
+What is deleted decides what happens next:
+
+| Deleted queue | What happens |
+|---|---|
+| An outbound queue (`axiam.webhook`, `axiam.ssf_push`, `axiam.scim_push`, `axiam.ciba_ping`, their `.retry` and `.dlq`), `axiam.authz.response`, or a reactor's queue | Declared again when it is next needed: by the consumer within seconds of the deletion, or by the publisher or consumer at the next message. |
+| `axiam.mail.outbound` | The mail publisher declares it again. The mail consumer is cancelled, and the server stops as for any lost consumer; the restart brings it back. |
+| `axiam.authz.request`, `axiam.audit.events` | The server stops, and declares the queue when it starts again. |
+
+The messages that were **in** a deleted queue are gone; nothing brings them
+back. All of this needs the `configure` right on the queues, which starting the
+server needs too. An account that lost it after the start keeps consuming the
+queues that exist, and a publish to a missing one fails.
 
 ### Configuration reference
 

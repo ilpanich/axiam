@@ -16,7 +16,7 @@ use lapin::{BasicProperties, Channel};
 use tracing::{error, info, warn};
 
 use crate::confirm::{self, Published};
-use crate::connection::queues;
+use crate::connection::{declare_response_queue, queues};
 use crate::error::AmqpError;
 use crate::messages::{
     AuthzRequest, AuthzResponse, MIN_ACCEPTED_KEY_VERSION, is_fresh, verify_tenant_signature,
@@ -324,6 +324,22 @@ fn publish_signed(
     }
 }
 
+/// Publish to the shared response queue, declaring it again if it is gone.
+async fn publish_shared_response(
+    channel: &Channel,
+    payload: &[u8],
+    properties: BasicProperties,
+) -> Result<Published, AmqpError> {
+    let queue = queues::AUTHZ_RESPONSE;
+    let published = confirm::publish_to_queue(channel, queue, payload, properties.clone()).await?;
+    if published != Published::Unroutable {
+        return Ok(published);
+    }
+    warn!("Shared authz response queue is gone - declaring it again");
+    declare_response_queue(channel).await?;
+    confirm::publish_to_queue(channel, queue, payload, properties).await
+}
+
 /// Publish to the requester's own queue.
 async fn publish_reply(
     channel: &Channel,
@@ -465,13 +481,7 @@ pub async fn start_authz_consumer<R, P, Res, S, G, N, T>(
         let routing_key = route.routing_key();
 
         let published = if matches!(route, ReplyRoute::Refused(_) | ReplyRoute::Shared) {
-            confirm::publish_to_queue(
-                &channel,
-                queues::AUTHZ_RESPONSE,
-                &payload,
-                answer_properties(&route),
-            )
-            .await
+            publish_shared_response(&channel, &payload, answer_properties(&route)).await
         } else {
             // A requester's own queue: it is gone with the requester, and
             // there is nothing to keep the decision for.

@@ -3,7 +3,7 @@
 use lapin::{BasicProperties, Channel};
 use tracing::error;
 
-use crate::confirm::{self, OneAtATime};
+use crate::confirm::{self, PublishChannels};
 use crate::connection::queues;
 use crate::error::AmqpError;
 use crate::messages::NotificationEvent;
@@ -11,13 +11,13 @@ use crate::messages::NotificationEvent;
 /// Publishes notification events to the `axiam.notifications` queue.
 #[derive(Clone)]
 pub struct NotificationPublisher {
-    channel: OneAtATime,
+    channel: PublishChannels,
 }
 
 impl NotificationPublisher {
     pub fn new(channel: Channel) -> Self {
         Self {
-            channel: OneAtATime::new(channel),
+            channel: PublishChannels::new(channel),
         }
     }
 

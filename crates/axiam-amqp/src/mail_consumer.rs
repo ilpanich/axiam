@@ -10,8 +10,8 @@
 //! [`MAX_RETRIES`] exhausted attempts the message is dead-lettered and a
 //! PII-minimal `email.delivery_failed` audit event is appended (D-16).
 
-use crate::confirm;
-use crate::connection::queues;
+use crate::confirm::{self, Published};
+use crate::connection::{declare_mail_queues, queues};
 use crate::error::AmqpError;
 use crate::internal_envelope::{
     InternalQueueGate, InternalSigner, MAIL_PURPOSE, Rejection, rejection_audit_entry,
@@ -612,12 +612,18 @@ where
     None
 }
 
-/// Publish a retry copy. Only the consume loop publishes on `channel`, one
-/// message at a time.
+/// Publish a retry copy, declaring the mail queues again if they are gone. Only
+/// the consume loop publishes on `channel`, one message at a time.
 async fn republish_mail(channel: &Channel, payload: &[u8]) -> Result<(), AmqpError> {
     let properties = BasicProperties::default().with_delivery_mode(2);
-    let published =
-        confirm::publish_to_queue(channel, queues::MAIL_OUTBOUND, payload, properties).await?;
+    let queue = queues::MAIL_OUTBOUND;
+    let mut published =
+        confirm::publish_to_queue(channel, queue, payload, properties.clone()).await?;
+    if published == Published::Unroutable {
+        warn!("Mail queue is gone - declaring it again");
+        declare_mail_queues(channel).await?;
+        published = confirm::publish_to_queue(channel, queue, payload, properties).await?;
+    }
     confirm::require_queued(published, "mail retry")
 }
 

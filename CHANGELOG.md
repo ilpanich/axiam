@@ -69,6 +69,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (or SSF, SCIM, CIBA) retry, a queued mail or an authorization answer on `axiam.authz.response` could be
   lost without a trace. A delivery whose retry copy cannot be queued now stays queued and is tried again,
   with a wait that grows to 30 seconds; a mail retry is acked only once its copy is confirmed.
+- A queue deleted while the server runs is declared again
+  ([#1124](https://github.com/ilpanich/axiam/issues/1124)): the outbound queues and their dead-letter
+  queues, `axiam.mail.outbound` on publish, `axiam.authz.response` and reactor queues, with the same
+  arguments as at start. See the deployment guide for what each deletion does.
 - The Kubernetes Vault StatefulSet (`k8s/vault/statefulset.yml`) starts
   ([#1133](https://github.com/ilpanich/axiam/issues/1133)). It runs `vault` directly: the image's
   entrypoint needs a capability the pod drops, and loaded the configuration twice. CI now starts the

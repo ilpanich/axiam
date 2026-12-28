@@ -48,7 +48,7 @@ use super::publisher::AmqpOutboundPublisher;
 use super::retry::OutboundRetryConfig;
 use super::topology::OutboundTopology;
 use super::wire;
-use crate::connection::AmqpManager;
+use crate::connection::{AmqpManager, declare_outbound_queues};
 use crate::error::AmqpError;
 use crate::internal_envelope::{
     InternalQueueGate, Rejection, outbound_purpose, rejection_audit_entry,
@@ -131,6 +131,11 @@ pub(crate) trait Settlement: Send + Sync {
 
 /// Publishes the TTL-delayed retry copy.
 pub(crate) trait RetryPublisher: Send + Sync {
+    /// Called before a delivery is nacked into the dead-letter queue.
+    fn before_dead_letter(&self, _kind: OutboundKind) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
+    }
+
     fn publish_retry(
         &self,
         msg: &OutboundMessage,
@@ -168,6 +173,10 @@ impl Settlement for LapinSettlement<'_> {
 }
 
 impl RetryPublisher for AmqpOutboundPublisher {
+    async fn before_dead_letter(&self, kind: OutboundKind) {
+        self.restore_dead_letter_queue(kind).await;
+    }
+
     async fn publish_retry(&self, msg: &OutboundMessage, ttl_ms: u64) -> Result<(), String> {
         AmqpOutboundPublisher::publish_retry(self, msg, ttl_ms)
             .await
@@ -345,6 +354,7 @@ where
             );
             let queue = OutboundTopology::for_kind(kind).primary;
             record(audit, rejection_audit_entry(&queue, rejection)).await;
+            retry.before_dead_letter(kind).await;
             let _ = settle.nack(false).await;
             return false;
         }
@@ -397,6 +407,7 @@ where
 
             // Terminal: nack requeue=false -> the primary queue's DLX -> the DLQ
             // (replayable).
+            retry.before_dead_letter(kind).await;
             let _ = settle.nack(false).await;
         }
     }
@@ -437,8 +448,19 @@ struct BrokerSession<A> {
 impl<A: AuditLogRepository> ConsumerSession for BrokerSession<A> {
     type Channel = Channel;
 
-    fn open(&self) -> impl Future<Output = Result<Channel, AmqpError>> + Send {
-        self.amqp.create_channel()
+    /// A channel with the kind's queues declared on it: the consumer ends when
+    /// one is deleted (the broker cancels it), and comes back through here.
+    async fn open(&self) -> Result<Channel, AmqpError> {
+        let channel = self.amqp.create_channel().await?;
+        match declare_outbound_queues(&channel, self.kind).await {
+            Ok(()) => Ok(channel),
+            Err(e) => {
+                // A broker user that may consume but no longer declare keeps
+                // consuming; the refusal closed the channel.
+                warn!(kind = %self.kind, error = %e, "Could not declare the outbound queues");
+                self.amqp.create_channel().await
+            }
+        }
     }
 
     fn consume(
@@ -494,7 +516,9 @@ async fn supervise(kind: OutboundKind, session: impl ConsumerSession) {
 /// the kind slug.
 ///
 /// `publisher` is the kind's publisher, used for the TTL-delayed retry
-/// republish; clone it from the one the producers hold. `gate` verifies every
+/// republish; clone it from the one the producers hold. The consumer declares
+/// the kind's queues again whenever it (re)starts, and so does the publisher
+/// when a queue is gone. `gate` verifies every
 /// delivery's signed envelope (SA-14).
 pub fn spawn_outbound_consumer<A>(
     amqp: Arc<AmqpManager>,
@@ -508,11 +532,12 @@ pub fn spawn_outbound_consumer<A>(
 where
     A: AuditLogRepository + 'static,
 {
+    let amqp_for_repair = Arc::clone(&amqp);
     let session = BrokerSession {
         amqp,
         kind,
         deliverers,
-        publisher,
+        publisher: publisher.with_topology_repair(Arc::clone(&amqp_for_repair)),
         audit_repo,
         cfg,
         gate,

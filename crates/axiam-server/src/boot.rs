@@ -2597,10 +2597,10 @@ where
                 .await
                 .expect("Failed to create AMQP mail outbound publisher channel");
             (
-                MailTransportPublisher::Amqp(MailOutboundPublisher::new(
-                    mail_pub_channel,
-                    internal_signer(&internal_queues),
-                )),
+                MailTransportPublisher::Amqp(
+                    MailOutboundPublisher::new(mail_pub_channel, internal_signer(&internal_queues))
+                        .with_topology_repair(Arc::clone(amqp)),
+                ),
                 None,
             )
         }
@@ -3344,10 +3344,13 @@ where
                 .create_publisher_channel()
                 .await
                 .expect("Failed to create AMQP cleanup mail channel");
-            MailTransportPublisher::Amqp(MailOutboundPublisher::new(
-                cleanup_mail_pub_channel,
-                internal_signer(&internal_queues),
-            ))
+            MailTransportPublisher::Amqp(
+                MailOutboundPublisher::new(
+                    cleanup_mail_pub_channel,
+                    internal_signer(&internal_queues),
+                )
+                .with_topology_repair(Arc::clone(amqp)),
+            )
         }
         // The same in-process channel the rest of the process publishes to.
         None => mail_outbound_publisher.clone(),

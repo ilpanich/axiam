@@ -101,7 +101,8 @@ impl OutboundTransport {
                     .unwrap_or_else(|e| {
                         panic!("Failed to create the AMQP {kind} publisher channel: {e}")
                     });
-                let publisher = AmqpOutboundPublisher::new(channel, signer.clone());
+                let publisher = AmqpOutboundPublisher::new(channel, signer.clone())
+                    .with_topology_repair(Arc::clone(manager));
                 publishers.insert(kind, publisher.clone());
                 Arc::new(publisher)
             }

@@ -8,11 +8,13 @@
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::mail::OutboundMailMessage;
 use axiam_core::repository::MailPublisher;
-use lapin::{BasicProperties, Channel};
-use tracing::error;
+use std::sync::Arc;
 
-use crate::confirm::{self, OneAtATime};
-use crate::connection::queues;
+use lapin::{BasicProperties, Channel};
+use tracing::{error, warn};
+
+use crate::confirm::{self, PublishChannels, Published};
+use crate::connection::{AmqpManager, declare_mail_queues, queues};
 use crate::error::AmqpError;
 use crate::internal_envelope::{InternalSigner, MAIL_PURPOSE};
 
@@ -25,16 +27,27 @@ use crate::internal_envelope::{InternalSigner, MAIL_PURPOSE};
 /// ([`crate::internal_envelope`]); the mail consumer refuses anything else.
 #[derive(Clone)]
 pub struct MailOutboundPublisher {
-    channel: OneAtATime,
+    channel: PublishChannels,
     signer: InternalSigner,
+    repair: Option<Arc<AmqpManager>>,
 }
 
 impl MailOutboundPublisher {
     pub fn new(channel: Channel, signer: InternalSigner) -> Self {
         Self {
-            channel: OneAtATime::new(channel),
+            channel: PublishChannels::new(channel),
             signer,
+            repair: None,
         }
+    }
+
+    /// Declare the mail queues again, on a channel of `amqp`, when the queue is
+    /// gone (deleted at run time), and publish once more. Further publish
+    /// channels are opened on `amqp` too.
+    pub fn with_topology_repair(mut self, amqp: Arc<AmqpManager>) -> Self {
+        self.channel = self.channel.growing(Arc::clone(&amqp));
+        self.repair = Some(amqp);
+        self
     }
 
     async fn publish_inner(&self, msg: OutboundMailMessage) -> Result<(), AmqpError> {
@@ -46,11 +59,22 @@ impl MailOutboundPublisher {
         let properties = BasicProperties::default()
             .with_content_type("application/json".into())
             .with_delivery_mode(2); // persistent
-        let published = self
+        let mut published = self
             .channel
-            .publish(queues::MAIL_OUTBOUND, &payload, properties)
+            .publish(queues::MAIL_OUTBOUND, &payload, properties.clone())
             .await
             .inspect_err(|e| error!(error = %e, "Mail publish not confirmed by broker"))?;
+        if published == Published::Unroutable
+            && let Some(amqp) = &self.repair
+        {
+            warn!("Mail queue is gone - declaring it again");
+            let channel = amqp.create_channel().await?;
+            declare_mail_queues(&channel).await?;
+            published = self
+                .channel
+                .publish(queues::MAIL_OUTBOUND, &payload, properties)
+                .await?;
+        }
         confirm::require_queued(published, "mail")
     }
 }

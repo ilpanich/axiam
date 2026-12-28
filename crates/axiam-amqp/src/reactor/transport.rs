@@ -89,7 +89,7 @@ use uuid::Uuid;
 
 use axiam_core::models::reactor::Reactor;
 
-use crate::confirm::{self, OneAtATime};
+use crate::confirm::{self, PublishChannels, Published};
 use crate::connection::AmqpManager;
 use crate::error::AmqpError;
 
@@ -144,8 +144,8 @@ pub const REACTOR_TRANSPORT_DISCONNECTED: &str =
 #[derive(Clone)]
 struct Session {
     channel: Channel,
-    /// The same channel, for publishing.
-    publisher: OneAtATime,
+    /// `channel` and further ones, for publishing.
+    publisher: PublishChannels,
     reply_queue: String,
 }
 
@@ -335,11 +335,23 @@ impl LapinReactorTransport {
         // topic exchange.
         let queue = queue_name(reactor.tenant_id, reactor.id);
         let transport = |e: AmqpError| DispatchFailure::Transport(e.to_string());
-        let published = session
+        let mut published = session
             .publisher
-            .publish(&queue, &body, props)
+            .publish(&queue, &body, props.clone())
             .await
             .map_err(transport)?;
+        if published == Published::Unroutable {
+            // Deleted or expired since this process declared it.
+            self.shared.declared_map().remove(&reactor.id);
+            declare_reactor_topology_on(&session.channel, &self.shared, reactor)
+                .await
+                .map_err(transport)?;
+            published = session
+                .publisher
+                .publish(&queue, &body, props)
+                .await
+                .map_err(transport)?;
+        }
         confirm::require_queued(published, "reactor event").map_err(transport)
     }
 }
@@ -625,7 +637,7 @@ async fn declare_exchange(channel: &Channel) -> Result<(), AmqpError> {
 /// Returns `Ok(())` when the reply stream ended cleanly (the broker closed the
 /// consumer) and `Err` when it could not be established at all — the caller
 /// treats both as "reconnect", and only distinguishes them in the log.
-async fn run_reply_session(amqp: &AmqpManager, shared: &Shared) -> Result<(), AmqpError> {
+async fn run_reply_session(amqp: &Arc<AmqpManager>, shared: &Shared) -> Result<(), AmqpError> {
     // Confirms so a publish that the broker refuses fails at once rather than
     // as a timeout one reactor budget later.
     let channel = amqp.create_publisher_channel().await?;
@@ -666,7 +678,7 @@ async fn run_reply_session(amqp: &AmqpManager, shared: &Shared) -> Result<(), Am
         .map_err(AmqpError::Channel)?;
 
     shared.set_session(Some(Session {
-        publisher: OneAtATime::new(channel.clone()),
+        publisher: PublishChannels::new(channel.clone()).growing(Arc::clone(amqp)),
         channel,
         reply_queue: reply_queue_name.clone(),
     }));

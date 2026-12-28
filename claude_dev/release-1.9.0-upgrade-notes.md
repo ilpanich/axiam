@@ -61,12 +61,15 @@ token, above all an account that rotates its own secret; whoever deletes a clien
 
 Resource servers that only verify signatures are not affected: they accept a token until its `exp`.
 
-## A message no queue takes is an error
+## A message no queue takes is an error; deleted queues come back (#1124)
 
 **What changes.** AXIAM publishes to its queues with `mandatory`, so a publish to a queue that does not
-exist now fails instead of being dropped by the broker.
+exist now fails instead of being dropped by the broker. The server declares a deleted queue again, with
+the same arguments as at start, and opens up to eight publish channels per publisher.
 
 **Who is affected.** Deployments where something deletes AXIAM's queues at run time (a policy, a script,
 an operator). Errors about failed publishes can appear where messages were lost silently until now.
+A broker configured with a low `channel_max` must allow the additional channels (at most about 60).
 
-**What to do.** Nothing is required.
+**What to do.** Nothing is required. No queue argument changes, so no queue has to be deleted or
+recreated. See [A queue deleted while the server runs](../docs/deployment/README.md#a-queue-deleted-while-the-server-runs).

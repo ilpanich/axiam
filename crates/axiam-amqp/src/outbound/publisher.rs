@@ -1,13 +1,18 @@
 //! Enqueue and re-enqueue outbound messages.
 
-use lapin::{BasicProperties, Channel};
-use tracing::error;
+use std::sync::Arc;
 
-use axiam_core::outbound::{OutboundError, OutboundFuture, OutboundMessage, OutboundPublisher};
+use lapin::{BasicProperties, Channel};
+use tracing::{error, warn};
+
+use axiam_core::outbound::{
+    OutboundError, OutboundFuture, OutboundKind, OutboundMessage, OutboundPublisher,
+};
 
 use super::topology::OutboundTopology;
 use super::wire;
-use crate::confirm::{self, OneAtATime};
+use crate::confirm::{self, PublishChannels, Published};
+use crate::connection::{AmqpManager, declare_outbound_dlq, declare_outbound_queues};
 use crate::error::AmqpError;
 use crate::internal_envelope::InternalSigner;
 
@@ -21,13 +26,15 @@ use crate::internal_envelope::InternalSigner;
 /// SA-14 (N3): every message is sealed in the server-only signed envelope;
 /// the consume loop refuses anything else.
 ///
-/// A publish no queue takes is an error. Publishes of one publisher (and of its
-/// clones) wait for each other's confirm, so that the broker's answer is known
-/// to be about the message it is read for.
+/// A publish no queue takes is an error. Each publish waits for its confirm on
+/// a channel of its own, so that the broker's answer is known to be about the
+/// message it is read for; without [`Self::with_topology_repair`] there is one
+/// channel, and publishes wait for each other.
 #[derive(Clone)]
 pub struct AmqpOutboundPublisher {
-    channel: OneAtATime,
+    channel: PublishChannels,
     signer: InternalSigner,
+    repair: Option<Arc<AmqpManager>>,
 }
 
 /// Properties of a primary-queue publish: JSON, persistent.
@@ -47,9 +54,19 @@ impl AmqpOutboundPublisher {
     /// Wrap a confirm-enabled publisher channel; `signer` seals every message.
     pub fn new(channel: Channel, signer: InternalSigner) -> Self {
         Self {
-            channel: OneAtATime::new(channel),
+            channel: PublishChannels::new(channel),
             signer,
+            repair: None,
         }
+    }
+
+    /// Declare the kind's queues again, on a channel of `amqp`, when the broker
+    /// has no queue for a message (deleted at run time), and publish once more.
+    /// Further publish channels are opened on `amqp` too.
+    pub fn with_topology_repair(mut self, amqp: Arc<AmqpManager>) -> Self {
+        self.channel = self.channel.growing(Arc::clone(&amqp));
+        self.repair = Some(amqp);
+        self
     }
 
     async fn publish_to(
@@ -65,14 +82,36 @@ impl AmqpOutboundPublisher {
         })?;
 
         // The default (nameless) exchange routes by queue name.
-        let published = self
+        let mut published = self
             .channel
-            .publish(queue, &payload, properties)
+            .publish(queue, &payload, properties.clone())
             .await
             .inspect_err(|e| {
                 error!(kind = %msg.kind, error = %e, "Outbound publish not confirmed by broker");
             })?;
+        if published == Published::Unroutable
+            && let Some(amqp) = &self.repair
+        {
+            warn!(kind = %msg.kind, %queue, "Outbound queue is gone - declaring it again");
+            // Its own channel: a refused declaration closes the channel.
+            let channel = amqp.create_channel().await?;
+            declare_outbound_queues(&channel, msg.kind).await?;
+            published = self.channel.publish(queue, &payload, properties).await?;
+        }
         confirm::require_queued(published, msg.kind.as_str())
+    }
+
+    /// Before a delivery is dead-lettered: the broker drops it without a word
+    /// if the DLQ is gone.
+    pub(crate) async fn restore_dead_letter_queue(&self, kind: OutboundKind) {
+        let Some(amqp) = &self.repair else { return };
+        let restored = async {
+            let channel = amqp.create_channel().await?;
+            declare_outbound_dlq(&channel, kind).await
+        };
+        if let Err(e) = restored.await {
+            warn!(%kind, error = %e, "Could not declare the dead-letter queue");
+        }
     }
 
     /// Publish to the kind's primary queue (first attempt, or a message that

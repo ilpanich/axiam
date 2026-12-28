@@ -1,4 +1,5 @@
-//! Over a real RabbitMQ: a message no queue takes is an error.
+//! Over a real RabbitMQ: a message no queue takes is an error, and a queue
+//! deleted while the connection stays open is declared again.
 //!
 //! The tests delete and declare the server's own queues, so they need a broker
 //! nothing else is using (`just dev-up`, or CI's) and run one at a time:
@@ -11,22 +12,42 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+use axiam_amqp::authz_consumer::start_authz_consumer;
 use axiam_amqp::connection::queues;
-use axiam_amqp::messages::{MailType, OutboundMailMessage};
+use axiam_amqp::messages::{
+    AuthzRequest, CURRENT_KEY_VERSION, MailType, OutboundMailMessage, derive_tenant_key,
+    sign_payload,
+};
 use axiam_amqp::outbound::{OutboundTopology, run_outbound_consumer, spawn_outbound_consumer};
+use axiam_amqp::reactor::{LapinReactorTransport, ReactorTransport};
 use axiam_amqp::{
     AmqpConfig, AmqpManager, AmqpOutboundPublisher, AmqpTlsConfig, InternalQueueGate,
-    InternalSigner, MailOutboundPublisher, OutboundDeliverers, OutboundRetryConfig,
+    InternalSigner, MailOutboundPublisher, OutboundDeliverers, OutboundRetryConfig, ReplyQueues,
+    start_mail_consumer,
 };
+use axiam_authz::AuthorizationEngine;
+use axiam_core::models::email::{ProviderConfig, SetOrgEmailConfig, SmtpConfig};
+use axiam_core::models::reactor::{FailurePolicy, Reactor, ReactorMode};
 use axiam_core::outbound::{
     DeliveryOutcome, OutboundDeliverer, OutboundError, OutboundFuture, OutboundKind,
     OutboundMessage,
 };
-use axiam_core::repository::MailPublisher;
-use axiam_db::{SurrealAmqpNonceRepository, SurrealAuditLogRepository};
+use axiam_core::repository::{EmailConfigRepository, MailPublisher, UserRepository};
+use axiam_db::repository::{
+    SurrealGroupRepository, SurrealPermissionRepository, SurrealResourceRepository,
+    SurrealRoleRepository, SurrealScopeRepository, SurrealTenantRepository,
+};
+use axiam_db::{
+    SurrealAccountLockReportRepository, SurrealAmqpNonceRepository, SurrealAuditLogRepository,
+    SurrealEmailConfigRepository, SurrealEmailTemplateRepository, SurrealOrganizationRepository,
+    SurrealUserRepository,
+};
 use chrono::Utc;
-use lapin::options::{BasicGetOptions, QueueDeclareOptions, QueueDeleteOptions};
+use lapin::options::{
+    BasicGetOptions, BasicPublishOptions, QueueDeclareOptions, QueueDeleteOptions,
+};
 use lapin::types::FieldTable;
+use lapin::{BasicProperties, Channel};
 use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, Mem};
 use uuid::Uuid;
@@ -104,6 +125,17 @@ async fn exists(amqp: &AmqpManager, queue: &str) -> bool {
         )
         .await
         .is_ok()
+}
+
+async fn wait_for_queue(amqp: &AmqpManager, queue: &str) {
+    let started = std::time::Instant::now();
+    while !exists(amqp, queue).await {
+        assert!(
+            started.elapsed() < PATIENCE,
+            "{queue} was not declared again"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 /// The body of the next message on `queue`, if one comes in time.
@@ -330,6 +362,105 @@ async fn an_unroutable_publish_is_an_error() {
     amqp.declare_queues().await.expect("restore queues");
 }
 
+/// The server's publishers: concurrent publishes to a deleted queue declare it
+/// again, and each of them ends up in it.
+#[tokio::test]
+#[ignore = "needs a live RabbitMQ broker"]
+async fn concurrent_publishes_to_a_deleted_queue_are_all_kept() {
+    let amqp = connect().await;
+    let kind = OutboundKind::Webhook;
+    let topology = fresh_topology(&amqp, kind).await;
+    let publisher = AmqpOutboundPublisher::new(
+        amqp.create_publisher_channel().await.expect("channel"),
+        InternalSigner::new(master_key()),
+    )
+    .with_topology_repair(Arc::clone(&amqp));
+    delete(&amqp, &topology.retry).await;
+
+    let mut tasks = Vec::new();
+    for _ in 0..2_000 {
+        let publisher = publisher.clone();
+        tasks.push(tokio::spawn(async move {
+            publisher.publish_retry(&message(kind), 60_000).await
+        }));
+    }
+    for task in tasks {
+        task.await.expect("task").expect("publish");
+    }
+
+    let channel = amqp.create_channel().await.expect("channel");
+    let retry = channel
+        .queue_declare(
+            topology.retry.as_str().into(),
+            QueueDeclareOptions {
+                passive: true,
+                ..QueueDeclareOptions::default()
+            },
+            FieldTable::default(),
+        )
+        .await
+        .expect("the retry queue");
+    assert_eq!(retry.message_count(), 2_000);
+    delete(&amqp, &topology.retry).await;
+}
+
+#[tokio::test]
+#[ignore = "needs a live RabbitMQ broker"]
+async fn a_deleted_retry_queue_loses_no_delivery() {
+    let amqp = connect().await;
+    let kind = OutboundKind::Webhook;
+    let topology = fresh_topology(&amqp, kind).await;
+    let (publisher, attempts) = consumer(&amqp, kind, retry()).await;
+    delete(&amqp, &topology.retry).await;
+
+    publisher.publish(&message(kind)).await.expect("enqueue");
+
+    wait_for_attempts(&attempts, 2).await;
+    assert!(exists(&amqp, &topology.retry).await);
+}
+
+/// The broker cancels the consumer of a deleted queue; the queue and the
+/// consumer come back, and a later message arrives.
+#[tokio::test]
+#[ignore = "needs a live RabbitMQ broker"]
+async fn a_deleted_primary_queue_is_declared_again() {
+    let amqp = connect().await;
+    let kind = OutboundKind::SsfPush;
+    let topology = fresh_topology(&amqp, kind).await;
+    let (publisher, attempts) = consumer(&amqp, kind, None).await;
+
+    delete(&amqp, &topology.primary).await;
+    wait_for_queue(&amqp, &topology.primary).await;
+    wait_for_consumers(&amqp, &topology.primary).await;
+    publisher.publish(&message(kind)).await.expect("enqueue");
+
+    wait_for_attempts(&attempts, 1).await;
+}
+
+#[tokio::test]
+#[ignore = "needs a live RabbitMQ broker"]
+async fn a_dead_letter_reaches_a_dlq_deleted_at_run_time() {
+    let amqp = connect().await;
+    let kind = OutboundKind::ScimPush;
+    let topology = fresh_topology(&amqp, kind).await;
+    let (publisher, _attempts) = consumer(
+        &amqp,
+        kind,
+        Some(DeliveryOutcome::DeadLetter {
+            reason: "gone".into(),
+        }),
+    )
+    .await;
+    delete(&amqp, &topology.dlq).await;
+
+    publisher.publish(&message(kind)).await.expect("enqueue");
+
+    assert!(
+        next_on(&amqp, &topology.dlq).await.is_some(),
+        "the dead letter was dropped"
+    );
+}
+
 /// A retry copy that cannot be queued leaves the delivery with the broker: it
 /// comes again after a growing wait, not at once. (A consumer without the means
 /// to declare the retry queue stands in for any reason it stays unusable.)
@@ -409,6 +540,71 @@ impl OutboundDeliverer for AlwaysRetry {
 }
 
 // ---------------------------------------------------------------------------
+// Authorization responses
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+#[ignore = "needs a live RabbitMQ broker"]
+async fn a_deleted_shared_response_queue_loses_no_decision() {
+    let amqp = connect().await;
+    delete(&amqp, queues::AUTHZ_REQUEST).await;
+    amqp.declare_queues().await.expect("declare queues");
+    let db = setup_db().await;
+    let engine = AuthorizationEngine::new(
+        SurrealRoleRepository::new(db.clone()),
+        SurrealPermissionRepository::new(db.clone()),
+        SurrealResourceRepository::new(db.clone()),
+        SurrealScopeRepository::new(db.clone()),
+        SurrealGroupRepository::new(db.clone()),
+    );
+    tokio::spawn(start_authz_consumer(
+        amqp.create_publisher_channel().await.expect("channel"),
+        engine,
+        master_key(),
+        SurrealAmqpNonceRepository::new(db.clone()),
+        SurrealTenantRepository::new(db),
+        chrono::Duration::seconds(300),
+        ReplyQueues::parse("").expect("an empty list"),
+    ));
+    wait_for_consumers(&amqp, queues::AUTHZ_REQUEST).await;
+    delete(&amqp, queues::AUTHZ_RESPONSE).await;
+
+    let channel: Channel = amqp.create_publisher_channel().await.expect("channel");
+    let tenant_id = Uuid::new_v4();
+    let mut request = AuthzRequest {
+        correlation_id: Uuid::new_v4(),
+        tenant_id,
+        subject_id: Uuid::new_v4(),
+        action: "read".into(),
+        resource_id: Uuid::new_v4(),
+        scope: None,
+        key_version: CURRENT_KEY_VERSION,
+        nonce: Uuid::new_v4(),
+        issued_at: Utc::now(),
+        hmac_signature: None,
+    };
+    let key = derive_tenant_key(&master_key(), tenant_id, CURRENT_KEY_VERSION);
+    request.hmac_signature = Some(sign_payload(&key, &serde_json::to_vec(&request).unwrap()));
+    channel
+        .basic_publish(
+            "".into(),
+            queues::AUTHZ_REQUEST.into(),
+            BasicPublishOptions::default(),
+            &serde_json::to_vec(&request).unwrap(),
+            BasicProperties::default(),
+        )
+        .await
+        .expect("publish")
+        .await
+        .expect("confirm");
+
+    assert!(
+        next_on(&amqp, queues::AUTHZ_RESPONSE).await.is_some(),
+        "the decision was dropped"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // Mail
 // ---------------------------------------------------------------------------
 
@@ -423,4 +619,136 @@ fn mail_message(org_id: Uuid, user_id: Uuid) -> OutboundMailMessage {
         attempt_count: 0,
         enqueued_at: Utc::now(),
     }
+}
+
+/// The queue is deleted while a mail that failed to send waits for its retry:
+/// the retry copy must still be queued.
+#[tokio::test]
+#[ignore = "needs a live RabbitMQ broker"]
+async fn a_mail_retry_survives_a_deleted_queue() {
+    let amqp = connect().await;
+    delete(&amqp, queues::MAIL_OUTBOUND).await;
+    amqp.declare_queues().await.expect("declare queues");
+
+    let db = setup_db().await;
+    let org_id = Uuid::new_v4();
+    let tenant_id = Uuid::new_v4();
+    let user_id = SurrealUserRepository::new(db.clone())
+        .create(axiam_core::models::user::CreateUser {
+            tenant_id,
+            username: "alice".into(),
+            email: "alice@example.com".into(),
+            password: format!("fixture-{}", Uuid::new_v4()),
+            metadata: None,
+        })
+        .await
+        .expect("seed user")
+        .id;
+    let email_key: [u8; 32] = {
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&master_key()[..32]);
+        key
+    };
+    let email_repo = SurrealEmailConfigRepository::new(db.clone(), email_key);
+    email_repo
+        .set_org_config(
+            org_id,
+            SetOrgEmailConfig {
+                enabled: true,
+                from_name: "Test".into(),
+                from_email: "test@example.com".into(),
+                reply_to: None,
+                provider: ProviderConfig::Smtp(SmtpConfig {
+                    host: "127.0.0.1".into(),
+                    port: 1, // nothing listens: every send fails
+                    username: "user".into(),
+                    password: Uuid::new_v4().to_string(),
+                    starttls: false,
+                }),
+            },
+        )
+        .await
+        .expect("email config");
+
+    let signer = InternalSigner::new(master_key());
+    let gate = InternalQueueGate::new(
+        master_key(),
+        true,
+        chrono::Duration::seconds(300),
+        chrono::Duration::days(1),
+        SurrealAmqpNonceRepository::new(db.clone()),
+    );
+    let publisher = MailOutboundPublisher::new(
+        amqp.create_publisher_channel().await.expect("channel"),
+        signer.clone(),
+    );
+    tokio::spawn(start_mail_consumer(
+        amqp.create_channel().await.expect("channel"),
+        gate,
+        signer,
+        axiam_email::EmailEgress::default(),
+        email_repo,
+        SurrealAuditLogRepository::new(db.clone()),
+        SurrealUserRepository::new(db.clone()),
+        SurrealEmailTemplateRepository::new(db.clone()),
+        SurrealTenantRepository::new(db.clone()),
+        SurrealOrganizationRepository::new(db.clone()),
+        SurrealAccountLockReportRepository::new(db),
+    ));
+    wait_for_consumers(&amqp, queues::MAIL_OUTBOUND).await;
+
+    let mut msg = mail_message(org_id, user_id);
+    msg.tenant_id = tenant_id;
+    publisher.publish(msg).await.expect("enqueue");
+    // Inside the backoff before the retry copy is published.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    delete(&amqp, queues::MAIL_OUTBOUND).await;
+
+    assert!(
+        next_on(&amqp, queues::MAIL_OUTBOUND).await.is_some(),
+        "the mail was dropped"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Reactors
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+#[ignore = "needs a live RabbitMQ broker"]
+async fn a_deleted_reactor_queue_is_declared_again() {
+    let amqp = connect().await;
+    let transport = LapinReactorTransport::start(Arc::clone(&amqp), master_key());
+    let started = std::time::Instant::now();
+    while !transport.is_connected() {
+        assert!(started.elapsed() < PATIENCE, "no reactor session");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let reactor = Reactor {
+        id: Uuid::new_v4(),
+        tenant_id: Uuid::new_v4(),
+        name: "listener".into(),
+        description: String::new(),
+        events: vec!["login.post_auth".into()],
+        mode: ReactorMode::Listen,
+        priority: 0,
+        timeout_ms: 5_000,
+        failure_policy: FailurePolicy::FailOpen,
+        enabled: true,
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_seen_at: None,
+    };
+    let queue = axiam_amqp::reactor::protocol::queue_name(reactor.tenant_id, reactor.id);
+    let publish = || transport.publish_listen(&reactor, "login.post_auth", serde_json::json!({}));
+    publish().await.expect("first event");
+    delete(&amqp, &queue).await;
+
+    publish().await.expect("event after the deletion");
+
+    assert!(
+        next_on(&amqp, &queue).await.is_some(),
+        "the event was dropped"
+    );
+    delete(&amqp, &queue).await;
 }

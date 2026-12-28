@@ -9,13 +9,15 @@
 //! the broker may acknowledge several publishes at once. The return is only
 //! attributed to the right publish while **one publish at a time** waits for
 //! its confirm on a channel; publishers shared between tasks use
-//! [`OneAtATime`].
+//! [`PublishChannels`], which gives each publish a channel to itself.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use lapin::options::BasicPublishOptions;
 use lapin::{BasicProperties, Channel, Confirmation};
+use tokio::sync::Semaphore;
 
+use crate::connection::AmqpManager;
 use crate::error::AmqpError;
 
 /// What the broker did with a publish it answered.
@@ -66,30 +68,64 @@ pub(crate) async fn publish_to_queue(
     )
 }
 
-/// A confirm-enabled channel shared by concurrent publishers. Clones share it.
+/// How many publishes of one publisher may wait for their confirm at once.
+const CHANNELS: usize = 8;
+
+/// The confirm-enabled channels of one publisher. Clones share them.
 #[derive(Clone)]
-pub(crate) struct OneAtATime {
-    channel: Channel,
-    turn: Arc<tokio::sync::Mutex<()>>,
+pub(crate) struct PublishChannels {
+    /// The channel the publisher was built with.
+    first: Channel,
+    /// Opens further channels; without it the publisher has `first` alone.
+    amqp: Option<Arc<AmqpManager>>,
+    idle: Arc<Mutex<Vec<Channel>>>,
+    turns: Arc<Semaphore>,
 }
 
-impl OneAtATime {
+impl PublishChannels {
     pub(crate) fn new(channel: Channel) -> Self {
         Self {
-            channel,
-            turn: Arc::default(),
+            idle: Arc::new(Mutex::new(vec![channel.clone()])),
+            first: channel,
+            amqp: None,
+            turns: Arc::new(Semaphore::new(1)),
         }
     }
 
-    /// [`publish_to_queue`], after the publishes already waiting.
+    /// Let up to [`CHANNELS`] publishes wait for the broker side by side.
+    pub(crate) fn growing(mut self, amqp: Arc<AmqpManager>) -> Self {
+        self.amqp = Some(amqp);
+        self.turns = Arc::new(Semaphore::new(CHANNELS));
+        self
+    }
+
+    fn idle(&self) -> std::sync::MutexGuard<'_, Vec<Channel>> {
+        self.idle.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// [`publish_to_queue`] on a channel nothing else publishes on meanwhile.
     pub(crate) async fn publish(
         &self,
         queue: &str,
         payload: &[u8],
         properties: BasicProperties,
     ) -> Result<Published, AmqpError> {
-        let _turn = self.turn.lock().await;
-        publish_to_queue(&self.channel, queue, payload, properties).await
+        let _turn = self
+            .turns
+            .acquire()
+            .await
+            .map_err(|e| AmqpError::Publish(e.to_string()))?;
+        let idle = self.idle().pop().filter(|c| c.status().connected());
+        let channel = match (idle, &self.amqp) {
+            (Some(channel), _) => channel,
+            (None, Some(amqp)) => amqp.create_publisher_channel().await?,
+            (None, None) => self.first.clone(),
+        };
+        let published = publish_to_queue(&channel, queue, payload, properties).await;
+        // A cancelled publish does not get here: its confirm is still due, so
+        // the channel is not used again.
+        self.idle().push(channel);
+        published
     }
 }
 

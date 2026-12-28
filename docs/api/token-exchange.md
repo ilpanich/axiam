@@ -254,9 +254,11 @@ exp = now + min(subject_token_remaining, configured_max_exchange_lifetime)
 exchange launders lifetime: hold a token for its last 30 seconds, exchange it,
 hold the result for a further 15 minutes.
 
-Revoking the subject's session does **not** retroactively revoke tokens
-exchanged from it — they are separate tokens. That is why the cap matters and
-why it is documented rather than left to be discovered.
+A token exchanged from a **user's** token carries the session of that token
+(`sid`), so AXIAM refuses it and introspection reports it inactive once the
+session ends. A token of a service account or a client names no session. A
+resource server that verifies only the signature accepts any of them until
+`exp`, which is why the cap matters.
 
 The exchanged token names the client that ran the exchange, so it ends when
 **that** client is deleted. Deleting the

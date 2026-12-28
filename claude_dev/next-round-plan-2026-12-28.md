@@ -296,3 +296,20 @@ unparsable CORS entry stops the start there, an entry that cannot work is named 
 
 **Wave 1 is complete.** Every review finding is fixed or documented. The last fixes were checked by reading the diff, not by another review; they
 are part of the review at the end of the server work.
+
+### B1, task 3d: deployment side of the JWT key rollover (#1104), `f2e6133`
+
+Vault scripts, Compose, Kubernetes, VM settings, runbook and website. Security event tokens are signed at delivery, so an undelivered one gets the
+new key. The runbook's commands were tried with openssl and a development Vault, not yet with a server.
+
+### New: a repeated seed removed keys from Vault, `1bb7aeb`
+
+`vault-seed.sh` (and so every repeated `just prod-up`) wrote the secret from a fixed list: `directory_encryption_key`, `saml_pairwise_key` and an
+operator's own fields were lost. Directory sign-in failed after the next start; a new pairwise key would give users new identities at service
+providers. Now every field is kept, and a payload that drops one is refused. `vault.md` 5.5 describes the recovery from an older version of the
+secret; Vault keeps ten by default. 103 script tests, 9 of them failed before. *Residuals:* the seeder writes a version even if nothing changed;
+after `vault kv delete` of the latest version it makes new keys.
+
+### New: UMA discovery names a key address that does not exist
+
+Decision of 2026-12-28: `jwks_uri` becomes `/oauth2/jwks`, in this round, contract 1.76. Done with B1.

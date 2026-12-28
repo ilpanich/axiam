@@ -236,6 +236,8 @@ on JDK 21 only. *Found on the way:* K7.
 No high or medium finding, seven low. To fix: two protected APIs ignore an exchanged token's client; a rotation cut-off can move backwards.
 To document: clock requirement in both directions, the five-second leeway of metadata-document clients, and (residual) a token exchanged
 before the original client was deleted lives until its `exp`. By decision, UMA permission tokens also name their client.
+Fixed in `346d751` and `2501180`, five tests failed before. The cut-off also got a gap closed for a slow database write. *Consequence:* after a
+rotation on a replica whose clock is far ahead, the account cannot sign in until that time; in the upgrade notes.
 
 ### A3 unroutable messages, `6e35511`, and A4 deleted queues (#1124), `02b8ef6`
 

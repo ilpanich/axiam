@@ -318,6 +318,6 @@ Decision of 2026-12-28: `jwks_uri` becomes `/oauth2/jwks`, in this round, contra
 
 Affected and fixed: Kotlin `47bcd39`, Python (async) `290e778`, Go `54ccc4c`, Java `7b57c34`, Rust `cf53a2e`. The restore runs whatever happens to the
 caller, for at most the client's request deadline; in Rust the whole change runs in a task of its own. A cancelled `apply` in Kotlin now throws
-instead of returning a report. C# was protected already; TypeScript, PHP, C and C++ offer no way to cancel. Swift has a gap while the removal is
-on the wire; being fixed. *Residual, all eleven:* a removal that times out although the server did it gets no restore; §27.6.1 does not say what to
+instead of returning a report. C# was protected already; TypeScript, PHP, C and C++ offer no way to cancel. Swift had a gap while the removal
+was on the wire: `4ff9d2d`. Java `a37cea6`: an interrupt no longer leaves `apply` as an undeclared exception; `plan` still does that (residual). *Residual, all eleven:* a removal that times out although the server did it gets no restore; §27.6.1 does not say what to
 do with an unknown outcome. Proposal for the next round: read the assignment again, then decide.

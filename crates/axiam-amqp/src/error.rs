@@ -50,7 +50,11 @@ pub enum AmqpError {
          is actually bound there (`rabbitmq-diagnostics listeners`) and that its certificate \
          chains to the configured CA bundle."
     )]
-    ConnectTimeout { url: String, timeout_ms: u64 },
+    ConnectTimeout {
+        /// The broker's URL without the account.
+        url: String,
+        timeout_ms: u64,
+    },
 }
 
 impl AmqpError {

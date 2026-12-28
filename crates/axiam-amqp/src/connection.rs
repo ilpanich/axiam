@@ -6,7 +6,7 @@ use lapin::types::FieldTable;
 use lapin::{Channel, Connection, ConnectionProperties};
 use tracing::{info, warn};
 
-use crate::config::AmqpConfig;
+use crate::config::{AmqpConfig, redact_amqp_url};
 use crate::error::AmqpError;
 use crate::outbound::OutboundTopology;
 use axiam_core::outbound::OutboundKind;
@@ -362,7 +362,7 @@ impl AmqpManager {
         )
         .await
         .map_err(|_| AmqpError::ConnectTimeout {
-            url: config.url.clone(),
+            url: redact_amqp_url(&config.url),
             timeout_ms: config.connect_timeout_ms,
         })?
         .map_err(AmqpError::Connection)?;

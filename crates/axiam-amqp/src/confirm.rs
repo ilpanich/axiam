@@ -12,6 +12,7 @@
 //! sees to both, also when a caller stops waiting.
 
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use lapin::options::BasicPublishOptions;
 use lapin::{BasicProperties, Channel, Confirmation};
@@ -59,6 +60,29 @@ async fn publish_and_confirm(
         Confirmation::Nack(_) => Ok(Published::Nacked),
         Confirmation::NotRequested => Err(failed("the channel has no publisher confirms")),
     }
+}
+
+/// How long one publish may take, with the wait for its turn, a declaration and
+/// the confirm. A broker with a memory or disk alarm keeps the connection open
+/// and answers nothing, for as long as the alarm lasts.
+const PUBLISH_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Give up on `publish` after [`PUBLISH_TIMEOUT`].
+///
+/// The message may be with the broker by then, or still get there: the error
+/// says that nobody confirmed it, not that it was not sent. A caller that
+/// publishes again must put up with two.
+pub(crate) async fn within_limit<T>(
+    publish: impl Future<Output = Result<T, AmqpError>>,
+) -> Result<T, AmqpError> {
+    tokio::time::timeout(PUBLISH_TIMEOUT, publish)
+        .await
+        .unwrap_or_else(|_| {
+            Err(failed(format!(
+                "the broker did not confirm within {} s; the message may still arrive",
+                PUBLISH_TIMEOUT.as_secs()
+            )))
+        })
 }
 
 /// How many publishes of one publisher may wait for their confirm at once.

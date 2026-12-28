@@ -88,7 +88,7 @@ pub fn seal_mail(
 
 impl MailPublisher for MailOutboundPublisher {
     async fn publish(&self, msg: OutboundMailMessage) -> AxiamResult<()> {
-        self.publish_inner(msg)
+        confirm::within_limit(self.publish_inner(msg))
             .await
             .map_err(|e| AxiamError::Internal(e.to_string()))
     }

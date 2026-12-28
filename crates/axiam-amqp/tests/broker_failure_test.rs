@@ -21,7 +21,8 @@ use axiam_amqp::authz_consumer::start_authz_consumer;
 use axiam_amqp::cache_invalidation::declare_cache_invalidation_topology;
 use axiam_amqp::connection::queues;
 use axiam_amqp::messages::{
-    AuditEventMessage, AuthzRequest, CURRENT_KEY_VERSION, derive_tenant_key, sign_payload,
+    AuditEventMessage, AuthzRequest, CURRENT_KEY_VERSION, MailType, OutboundMailMessage,
+    derive_tenant_key, sign_payload,
 };
 use axiam_amqp::outbound::{OutboundTopology, run_outbound_consumer, spawn_outbound_consumer};
 use axiam_amqp::reactor::protocol::{REACTOR_EXCHANGE, queue_name};
@@ -30,7 +31,7 @@ use axiam_amqp::reactor::{
 };
 use axiam_amqp::{
     AmqpManager, AmqpOutboundPublisher, CacheInvalidationPublisher, InternalQueueGate,
-    InternalSigner, OutboundDeliverers, OutboundRetryConfig, ReplyQueues,
+    InternalSigner, MailOutboundPublisher, OutboundDeliverers, OutboundRetryConfig, ReplyQueues,
     run_cache_invalidation_consumer, start_mail_consumer,
 };
 use axiam_authz::AuthorizationEngine;
@@ -43,7 +44,9 @@ use axiam_core::outbound::{
     DeliveryOutcome, OutboundDeliverer, OutboundError, OutboundFuture, OutboundKind,
     OutboundMessage,
 };
-use axiam_core::repository::{AmqpNonceRepository, AuditLogFilter, AuditLogRepository, Pagination};
+use axiam_core::repository::{
+    AmqpNonceRepository, AuditLogFilter, AuditLogRepository, MailPublisher, Pagination,
+};
 use axiam_db::repository::{
     SurrealGroupRepository, SurrealPermissionRepository, SurrealResourceRepository,
     SurrealRoleRepository, SurrealScopeRepository, SurrealTenantRepository,
@@ -205,6 +208,14 @@ async fn lone_publisher(amqp: &Arc<AmqpManager>) -> AmqpOutboundPublisher {
     )
 }
 
+async fn mail_publisher(amqp: &Arc<AmqpManager>) -> MailOutboundPublisher {
+    MailOutboundPublisher::new(
+        amqp.create_publisher_channel().await.expect("channel"),
+        InternalSigner::new(master_key()),
+    )
+    .with_topology_repair(Arc::clone(amqp))
+}
+
 /// The kind's three queues, empty.
 async fn fresh_topology(amqp: &AmqpManager, kind: OutboundKind) -> OutboundTopology {
     let topology = OutboundTopology::for_kind(kind);
@@ -245,6 +256,19 @@ fn delivery(kind: OutboundKind) -> OutboundMessage {
         event_type: "user.created".into(),
         payload: serde_json::json!({}),
         attempt: 0,
+    }
+}
+
+fn mail() -> OutboundMailMessage {
+    OutboundMailMessage {
+        mail_type: MailType::PasswordReset,
+        tenant_id: Uuid::new_v4(),
+        org_id: Uuid::new_v4(),
+        user_id: Uuid::new_v4(),
+        to_address: String::new(),
+        template_context: serde_json::json!({}),
+        attempt_count: 0,
+        enqueued_at: Utc::now(),
     }
 }
 
@@ -806,6 +830,65 @@ async fn outages_do_not_use_up_channel_numbers() {
         open = account.channels().await;
     }
     account.remove().await;
+}
+
+/// The broker keeps the connection open and answers nothing, as it does with a
+/// memory or disk alarm. Every publish ends, those waiting for a turn too.
+#[tokio::test]
+#[ignore = "needs a live RabbitMQ broker"]
+async fn publishes_end_when_the_broker_stops_answering() {
+    let admin = connect().await;
+    fresh_queues(&admin).await;
+    let kind = OutboundKind::Webhook;
+    let topology = fresh_topology(&admin, kind).await;
+    let outage = Outage::proxy().await;
+    let amqp = connect_as(None, Some(outage.port)).await;
+    let publisher = outbound_publisher(&amqp).await;
+    let mails = mail_publisher(&amqp).await;
+    let broadcast =
+        CacheInvalidationPublisher::new(Arc::clone(&amqp) as Arc<_>, master_key(), Uuid::new_v4());
+    let event = InvalidationEvent::Tenant {
+        tenant_id: Uuid::new_v4(),
+    };
+    declare_cache_invalidation_topology(
+        &admin.create_channel().await.expect("channel"),
+        Uuid::new_v4(),
+    )
+    .await
+    .expect("topology");
+    broadcast.publish_event(event).await.expect("broadcast");
+
+    outage.hold_answers(true);
+    let mut waiting = Vec::new();
+    for _ in 0..20 {
+        let publisher = publisher.clone();
+        waiting.push(tokio::spawn(async move {
+            publisher.publish(&delivery(kind)).await.is_err()
+        }));
+    }
+    for _ in 0..10 {
+        let mails = mails.clone();
+        waiting.push(tokio::spawn(
+            async move { mails.publish(mail()).await.is_err() },
+        ));
+    }
+    waiting.push(tokio::spawn(async move {
+        broadcast.publish_event(event).await.is_err()
+    }));
+    let started = tokio::time::Instant::now();
+    for publish in waiting {
+        let ended = tokio::time::timeout_at(started + PATIENCE, publish).await;
+        let failed = ended.expect("a publish waits without a limit");
+        assert!(failed.expect("no panic"), "nobody confirmed it");
+    }
+
+    // A failed publish is not one that did not happen.
+    assert!(messages(&admin, &topology.primary).await >= 1);
+    outage.hold_answers(false);
+    eventually("publishing works again", async || {
+        publisher.publish(&delivery(kind)).await.is_ok() && mails.publish(mail()).await.is_ok()
+    })
+    .await;
 }
 
 // ---------------------------------------------------------------------------

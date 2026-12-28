@@ -77,6 +77,16 @@ impl AmqpOutboundPublisher {
         properties: BasicProperties,
         issued_at: chrono::DateTime<chrono::Utc>,
     ) -> Result<(), AmqpError> {
+        confirm::within_limit(self.publish_unlimited(queue, msg, properties, issued_at)).await
+    }
+
+    async fn publish_unlimited(
+        &self,
+        queue: &str,
+        msg: &OutboundMessage,
+        properties: BasicProperties,
+        issued_at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), AmqpError> {
         let payload = wire::seal(&self.signer, msg, issued_at).map_err(|e| {
             error!(kind = %msg.kind, error = %e, "Failed to serialize outbound message");
             AmqpError::Publish(e.to_string())
@@ -107,12 +117,15 @@ impl AmqpOutboundPublisher {
             return true; // no means to look
         };
         let dlq = OutboundTopology::for_kind(kind).dlq;
-        if amqp.has_queue(&dlq).await {
-            return true;
-        }
-        warn!(%kind, queue = %dlq, "Dead-letter queue is gone - declaring it again");
-        amqp.restore_queues(outbound_queues(kind)).await;
-        amqp.has_queue(&dlq).await
+        let ready = async {
+            if amqp.has_queue(&dlq).await {
+                return Ok(true);
+            }
+            warn!(%kind, queue = %dlq, "Dead-letter queue is gone - declaring it again");
+            amqp.restore_queues(outbound_queues(kind)).await;
+            Ok(amqp.has_queue(&dlq).await)
+        };
+        confirm::within_limit(ready).await.unwrap_or(false)
     }
 
     /// Publish to the kind's primary queue (first attempt, or a message that

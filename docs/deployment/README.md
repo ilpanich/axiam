@@ -3715,6 +3715,11 @@ again rather than refused as a replay. So a delivery, a mail, an authorization
 decision or an audit row can exist twice. A copy that somebody publishes does not
 carry the mark and is still refused.
 
+A publish waits at most 10 seconds for the broker, also while a memory or disk
+alarm makes the broker stop answering. After that it counts as failed, although
+the message may still arrive: a mail or delivery that is then sent again can
+arrive twice.
+
 If the broker stays away for longer than the reconnect attempts last, or closes
 the channel of the authorization, audit or mail consumer, the server stops so
 that it is started again.

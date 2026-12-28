@@ -88,6 +88,11 @@ A broker configured with a low `channel_max` must allow the additional channels 
   does for any lost consumer, and the orchestrator restarts it. Until now the consumer could stay
   subscribed to nothing without a sign. This includes a broker that stays away for longer than the
   reconnect attempts last. A server that is not restarted automatically needs that now.
+- A publish that the broker does not confirm within 10 seconds fails with "the message may still arrive".
+  It is not configurable. The message can be delivered all the same: a mail or a webhook can then arrive
+  twice if it is sent again, and `mail_sent: false` in the answer to a link invitation means that nobody
+  confirmed the mail, not that it was not sent. Every link in such a mail is valid. A change of roles or
+  permissions answers `503` as for any unreachable broker: the change is stored, and repeating it is safe.
 - An audit event the broker delivers again after a lost connection is recorded, so an event can be in the
   log twice. Its producer's metadata is equal in both rows.
 - A failed delivery whose dead-letter queue is missing and cannot be declared is attempted again until the

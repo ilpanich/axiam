@@ -31,9 +31,10 @@ impl NotificationPublisher {
         let properties = BasicProperties::default()
             .with_content_type("application/json".into())
             .with_delivery_mode(2);
-        let published = self
+        let publish = self
             .channel
-            .publish(queues::NOTIFICATIONS, &payload, properties)
+            .publish(queues::NOTIFICATIONS, &payload, properties);
+        let published = confirm::within_limit(publish)
             .await
             .inspect_err(|e| error!(error = %e, "Notification publish not confirmed by broker"))?;
         confirm::require_queued(published, "notification")

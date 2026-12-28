@@ -165,6 +165,7 @@ use tokio::sync::Mutex as TokioMutex;
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
+use crate::confirm::within_limit;
 use crate::connection::{TemporaryChannel, exchanges, to_the_end};
 use crate::error::AmqpError;
 use crate::messages::{
@@ -894,7 +895,14 @@ impl CacheInvalidationPublisher {
     /// state, so cloning it out of the slot and releasing the guard keeps the
     /// reopen logic single-threaded while letting publishes proceed
     /// concurrently — which is what the AMQP channel already supports.
+    ///
+    /// The time limit covers both: the error of a mutation whose invalidation
+    /// was not confirmed says that the change was written and asks for a retry.
     async fn publish_payload(&self, payload: &[u8]) -> Result<(), AmqpError> {
+        within_limit(self.publish_payload_unlimited(payload)).await
+    }
+
+    async fn publish_payload_unlimited(&self, payload: &[u8]) -> Result<(), AmqpError> {
         let mut slot = Arc::clone(&self.channel).lock_owned().await;
         let (channels, generations) = (
             Arc::clone(&self.channels),

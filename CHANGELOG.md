@@ -85,6 +85,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   processed, not refused as a replay of itself. An audit event can therefore be recorded twice.
 - A failed webhook, SSF, SCIM or CIBA delivery stays queued while its dead-letter queue is missing and
   cannot be declared; it was dropped.
+- A publish to the broker ends after 10 seconds at the latest. With a broker that kept the connection open
+  and answered nothing, as it does with a memory or disk alarm, a password reset, a resent verification
+  mail, an account deletion request, linking, unlinking or inviting to link a provider, and a change of
+  roles or permissions waited without a limit
+  ([#1124](https://github.com/ilpanich/axiam/issues/1124)).
 - Broker outages no longer use up channel numbers, and one reactor queue the server may not declare no
   longer fails the round trips of other reactors.
 - The Kubernetes Vault StatefulSet (`k8s/vault/statefulset.yml`) starts

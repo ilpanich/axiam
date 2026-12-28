@@ -201,3 +201,22 @@ The code was right. Seven values (unset, zero, negative, too large) on `exp`, `i
 The three gRPC clients take CA and client certificate from their session. Certificate and key always come from one source. Six of nine new tests
 failed before; whole suite 3,115 passed on Node 22. *Residual:* a `customCa` passed directly to a gRPC client replaces the default roots, while
 CONTRACT §6 says it adds one. Stricter than the contract, so not a hole; changing it alters a default and is not part of this round.
+
+### K4 failed role restore (C, Swift), C `41fdb16`, Swift `ad621df`
+
+The restore's own error is reported as data. C holds it by value at the end of the apply report: SOVERSION 6, recompile. In Swift the restore's
+error had also replaced the original one; both are reported now. C 104 tests, also under ASan, UBSan and valgrind; Swift 1,816. C++ already did it.
+
+### A1 subject's status (#1113), `3e22fa6`, `bddef00`
+
+Status and assignments are read in one request, single and batch; every write of a status drops the cached decisions. *Differently than
+expected:* SurrealDB already removes the edges of a deleted record, so the leftover `member_of` edges do not exist; the delete is explicit now.
+One server test cached its allow for an account that was no longer active; it now caches it before, with the same assertions.
+
+### A2 tokens end with client and secret (#1112), `98b5312`
+
+One admission rule for REST, gRPC, introspection, exchange and the UMA `claim_token`. Migration v146 adds `tokens_valid_after`. *Not
+anticipated:* `iat` is a whole second, so a sign-in within two seconds after a rotation waits; a metadata-document client registered again
+under its URL must not revive old tokens; a rotation also ends tokens obtained with a certificate. A token exchanged from a deleted client's
+token lives until its own `exp`. `axiam-server` 469 tests, `axiam-api-rest` 2,675 with one mistake in a new test, fixed and run alone.
+Not verified: several replicas with differing clocks.

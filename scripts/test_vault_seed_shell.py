@@ -51,6 +51,8 @@ STORED = {
     "auth_pepper": "the-existing-pepper",
     "jwt_private_key_pem": "EXISTING PRIVATE PEM",
     "jwt_public_key_pem": "EXISTING PUBLIC PEM",
+    "jwt_next_public_keys_pem": "EXISTING NEXT PEM",
+    "jwt_previous_public_keys_pem": "EXISTING PREVIOUS PEM",
 }
 
 STORED_VERSION = 7

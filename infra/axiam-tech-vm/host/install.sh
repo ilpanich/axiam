@@ -46,6 +46,7 @@ SWAP_GB="${SWAP_GB:-2}"
 DEPLOYMENT_OPERATORS="${DEPLOYMENT_OPERATORS:-}"
 PASSWORD_HASH_1_7_COMPAT="${PASSWORD_HASH_1_7_COMPAT:-}"
 AMQP_AUTHZ_REPLY_QUEUES="${AMQP_AUTHZ_REPLY_QUEUES:-}"
+JWT_PREVIOUS_KEYS_UNTIL="${JWT_PREVIOUS_KEYS_UNTIL:-}"
 AXIAM_DIR="$OP_HOME/axiam"
 CONF_DIR="$OP_HOME/axiam-tech"
 HOSTS=("$ISSUER_HOST" "$APEX_HOST" "www.$APEX_HOST")
@@ -58,15 +59,24 @@ render() { # render <template> <dest>: replace @VAR@ placeholders
         -e "s|@DEPLOYMENT_OPERATORS@|$DEPLOYMENT_OPERATORS|g" \
         -e "s|@PASSWORD_HASH_1_7_COMPAT@|$PASSWORD_HASH_1_7_COMPAT|g" \
         -e "s|@AMQP_AUTHZ_REPLY_QUEUES@|$AMQP_AUTHZ_REPLY_QUEUES|g" \
+        -e "s|@JWT_PREVIOUS_KEYS_UNTIL@|$JWT_PREVIOUS_KEYS_UNTIL|g" \
         -e '/: ""  # optional$/d' "$1" > "$2"
 }
 
 # A value the server refuses would stop it at start, after the database has been
 # migrated. So the same rules are applied here, before anything changes.
 check_optional_settings() {
-    python3 - "$DEPLOYMENT_OPERATORS" "$PASSWORD_HASH_1_7_COMPAT" "$AMQP_AUTHZ_REPLY_QUEUES" <<'PY' || die "install.env: fix the setting named above. Nothing was changed."
-import re, sys, uuid
-operators, compat, queues = sys.argv[1:]
+    python3 - "$DEPLOYMENT_OPERATORS" "$PASSWORD_HASH_1_7_COMPAT" "$AMQP_AUTHZ_REPLY_QUEUES" "$JWT_PREVIOUS_KEYS_UNTIL" <<'PY' || die "install.env: fix the setting named above. Nothing was changed."
+import datetime, re, sys, uuid
+operators, compat, queues, until = sys.argv[1:]
+if until:
+    try:
+        ok = (re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)", until)
+              and datetime.datetime.fromisoformat(until))
+    except ValueError:
+        ok = None
+    if not ok:
+        sys.exit(f"JWT_PREVIOUS_KEYS_UNTIL: {until!r} is not an RFC 3339 time such as 2030-01-31T12:00:00Z")
 if operators:
     for entry in operators.split(","):
         if not re.fullmatch(r"\s*[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\s*", entry) or uuid.UUID(entry.strip()).int == 0:

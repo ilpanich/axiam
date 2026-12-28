@@ -256,6 +256,12 @@ services:
       # AXIAM__OUTBOUND_TLS__PREFER_STRONGEST_KEX: "true"
       AXIAM__AUTH__JWT_PRIVATE_KEY_PEM: "${AXIAM__AUTH__JWT_PRIVATE_KEY_PEM:?JWT private key missing - run 'just prod-up' instead of raw docker compose}"
       AXIAM__AUTH__JWT_PUBLIC_KEY_PEM: "${AXIAM__AUTH__JWT_PUBLIC_KEY_PEM:?JWT public key missing - run 'just prod-up' instead of raw docker compose}"
+      # Only during a rollover of the JWT signing key ("Rotating the JWT signing
+      # key" in docs/deployment/README.md). Public keys, one or more PEM blocks;
+      # empty means unset.
+      AXIAM__AUTH__JWT_NEXT_PUBLIC_KEYS_PEM: "${AXIAM__AUTH__JWT_NEXT_PUBLIC_KEYS_PEM:-}"
+      AXIAM__AUTH__JWT_PREVIOUS_PUBLIC_KEYS_PEM: "${AXIAM__AUTH__JWT_PREVIOUS_PUBLIC_KEYS_PEM:-}"
+      AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL: "${AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL:-}"
       # -- Rate-limit keying -------------------------------------------------
       #
       # trusted_hops = (reverse proxies between the client and the server) - 1,

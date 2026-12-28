@@ -210,6 +210,21 @@ export const CONFIGURATION_PAGES: DocPage[] = [
             "-----BEGIN PUBLIC KEY----- …",
           ],
           [
+            "AXIAM__AUTH__JWT_NEXT_PUBLIC_KEYS_PEM",
+            "Optional, only during a signing-key rollover: public keys (PEM, one or more) that are published and accepted and do not sign yet (field `jwt_next_public_keys_pem` in Vault or a mounted Secret). See [Rotating the JWT signing key](https://github.com/ilpanich/axiam/blob/main/docs/deployment/README.md#rotating-the-jwt-signing-key).",
+            "unset",
+          ],
+          [
+            "AXIAM__AUTH__JWT_PREVIOUS_PUBLIC_KEYS_PEM",
+            "Optional, only during a rollover: public keys (PEM, one or more) that no longer sign and still verify (field `jwt_previous_public_keys_pem`).",
+            "unset",
+          ],
+          [
+            "AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL",
+            "Optional, RFC 3339. After this moment the previous keys are neither accepted nor published. Not a secret.",
+            "2030-01-31T12:00:00Z",
+          ],
+          [
             "AXIAM__AUTH__MFA_ENCRYPTION_KEY",
             "AES-256-GCM key (32-byte hex) encrypting TOTP MFA secrets at rest.",
             "<64 hex chars>",

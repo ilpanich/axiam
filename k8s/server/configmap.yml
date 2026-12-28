@@ -146,6 +146,10 @@ data:
   # once going back is ruled out ("Going back to 1.7" in
   # docs/deployment/README.md). Not together with auth_pepper_previous.
   # AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT: "true"
+  # Only during a rollover of the JWT signing key: after this moment (RFC 3339)
+  # the keys in `jwt_previous_public_keys_pem` are neither accepted nor
+  # published ("Rotating the JWT signing key" in docs/deployment/README.md).
+  # AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL: "2030-01-31T12:00:00Z"
   # Who may create an organization, besides the account created at bootstrap:
   # user IDs, separated by commas. A deployment that was set up before 1.8 has
   # to name one ("Deployment operators" in docs/deployment/README.md).

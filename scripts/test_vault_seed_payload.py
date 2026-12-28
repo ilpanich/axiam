@@ -52,6 +52,21 @@ class PreservesExistingSecrets(unittest.TestCase):
         fresh, _ = build({}, {}, keygen=lambda: ("p", "u"))
         self.assertNotIn("auth_pepper_previous", fresh)
 
+    def test_the_jwt_rollover_keys_survive_and_are_never_minted(self):
+        # A re-seed during a signing-key rollover would otherwise drop the
+        # public keys that tokens of the other pair still verify under.
+        names = ("jwt_next_public_keys_pem", "jwt_previous_public_keys_pem")
+        existing = {name: f"existing-{name}" for name in names}
+        # Nothing in the environment may stand in for them.
+        env = {name.upper(): "from-env" for name in names}
+        out, minted = build(existing, env, keygen=lambda: ("p", "u"))
+        for name in names:
+            self.assertEqual(out[name], f"existing-{name}")
+            self.assertNotIn(name, minted)
+        fresh, _ = build({}, env, keygen=lambda: ("p", "u"))
+        for name in names:
+            self.assertNotIn(name, fresh)
+
     def test_seeding_twice_is_a_no_op(self):
         first, _ = build({}, {}, keygen=lambda: ("p", "u"))
         second, minted = build(first, {}, keygen=lambda: ("p", "u"))

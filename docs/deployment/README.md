@@ -591,6 +591,9 @@ never in git):
 | `AXIAM__DB__PASSWORD` | SurrealDB password |
 | `AXIAM__AUTH__JWT_PRIVATE_KEY_PEM` | Ed25519 JWT signing private key (PEM). Generate with `openssl genpkey -algorithm ed25519` (see `just prod-up` for the exact commands). |
 | `AXIAM__AUTH__JWT_PUBLIC_KEY_PEM` | Ed25519 JWT verification public key (PEM), paired with the private key above. |
+| `AXIAM__AUTH__JWT_NEXT_PUBLIC_KEYS_PEM` | **Optional**, only during a rollover of the pair above: public keys (PEM) that are published and accepted and do not sign yet. See [Rotating the JWT signing key](#rotating-the-jwt-signing-key). |
+| `AXIAM__AUTH__JWT_PREVIOUS_PUBLIC_KEYS_PEM` | **Optional**, only during a rollover: public keys (PEM) that no longer sign and still verify. |
+| `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` | **Optional.** RFC 3339 time after which the previous keys are neither accepted nor published. Not a secret. |
 | `AXIAM__AUTH__MFA_ENCRYPTION_KEY` | AES-256-GCM key (32 bytes, hex) encrypting TOTP MFA secrets at rest. Generate with `openssl rand -hex 32`. |
 | `AXIAM__AUTH__PKI_ENCRYPTION_KEY` | AES-256-GCM key (32 bytes, hex) encrypting CA signing private keys at rest. Generate with `openssl rand -hex 32`. |
 | `AXIAM__AUTH__FEDERATION_ENCRYPTION_KEY` | AES-256-GCM key (32 bytes, hex) encrypting SAML/OIDC federation client secrets at rest (SECHRD-09). Generate with `openssl rand -hex 32`. |
@@ -1109,6 +1112,192 @@ each with a SCIM `PATCH` (it does not read the old hash), or restore the backup.
 The `PATCH` needs a SCIM client, and 1.7 refuses it, as 1.8 does, where the
 tenant requires OPAQUE. 1.7 also skips the entries of the password history that
 have the new form, so those passwords can be used again there.
+
+### Rotating the JWT signing key
+
+AXIAM signs every token with one Ed25519 key pair. Writing a new pair over the
+old one still works, but every access and ID token signed by the old key stops
+verifying, and while the replicas restart one after the other they reject each
+other's tokens. The **rollover** below avoids both. It uses three optional
+settings. Empty means unset.
+
+| Setting | Name in Vault or as a file | What it holds |
+|---|---|---|
+| `AXIAM__AUTH__JWT_NEXT_PUBLIC_KEYS_PEM` | `jwt_next_public_keys_pem` | Public keys that are published and accepted, and do not sign yet. One or more PEM blocks. |
+| `AXIAM__AUTH__JWT_PREVIOUS_PUBLIC_KEYS_PEM` | `jwt_previous_public_keys_pem` | Public keys that no longer sign, still published and accepted. One or more PEM blocks. |
+| `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` | plain setting, not a secret | RFC 3339 time, such as `2030-01-31T12:00:00Z`. After it, the previous keys are neither accepted nor published. Unset: until you remove them, with a warning at each start. |
+
+Only **public** keys go into the first two: the server refuses to start with a
+private key there. It also refuses to start when the two halves of the active
+pair do not match.
+
+**Before you start**, every replica runs a release that reads these settings
+(1.9 or later). A 1.8 replica ignores them and would reject the new key.
+
+The server reads all of this once, at start. "Roll" below means: replace every
+replica and wait until the last old one is gone (`kubectl rollout restart
+deploy/axiam-server -n axiam && kubectl rollout status deploy/axiam-server -n
+axiam`, or recreate the Compose service).
+
+#### Step 1: publish the new key
+
+Generate the new pair on a machine you trust:
+
+```bash
+umask 077
+openssl genpkey -algorithm ed25519 -out jwt_new.pem
+openssl pkey -in jwt_new.pem -pubout -out jwt_new.pub.pem
+# The key ID (kid) under which AXIAM publishes this key
+openssl pkey -pubin -in jwt_new.pub.pem -outform DER | tail -c 32 \
+    | openssl dgst -sha256 -r | cut -c1-16
+```
+
+Set `jwt_next_public_keys_pem` to `jwt_new.pub.pem`, change nothing else, and
+roll (the commands for each way of storing secrets are
+[below](#where-to-write-the-values)). Then check the published key set. It must
+list two keys, one of them with the `kid` printed above:
+
+```bash
+curl -fsS https://id.example.com/oauth2/jwks | jq -r '.keys[].kid'
+```
+
+**Wait before step 2**, counted from the end of the roll: at least **15
+minutes**, and **24 hours** if third parties verify your tokens themselves.
+Whoever verifies a token locally works from a cached copy of the key set, and
+must have the new key before the first token signed with it arrives. AXIAM
+allows a cache for 300 s (`AXIAM__OAUTH2__JWKS_CACHE_MAX_AGE_SECS`; add the
+difference if you raised it), and the AXIAM SDKs may hold a set for up to 600 s.
+You do not control how long other software holds it.
+
+#### Step 2: switch the signing key
+
+First save the outgoing **public** key, which the new configuration needs:
+
+```bash
+openssl pkey -in jwt_old.pem -pubout -out jwt_old.pub.pem   # or copy jwt_public_key_pem
+```
+
+Then change all of this **in one write**, and roll:
+
+- `jwt_private_key_pem` and `jwt_public_key_pem`: the new pair;
+- `jwt_previous_public_keys_pem`: the old public key;
+- `jwt_next_public_keys_pem`: empty.
+
+One write matters: a replica that restarts between two writes starts with a
+mixture. During the roll, old replicas sign with the old key and accept the new
+one (as "next"), and new replicas sign with the new key and accept the old one
+(as "previous"), so every token works everywhere. This is why step 1 cannot be
+skipped.
+
+Check that the new key signs: the `kid` in the header of a freshly issued access
+token (`$TOKEN`) is the new one, and the key set still lists both.
+
+```bash
+printf '%s' "$TOKEN" | cut -d. -f1 | tr '_-' '/+' | jq -rR '@base64d | fromjson | .kid'
+```
+
+Destroy the old **private** key now, including file copies of it. Nothing needs
+it any more.
+
+#### Step 3: retire the old key
+
+**Wait** after the end of the roll for at least the access-token lifetime
+(`AXIAM__AUTH__ACCESS_TOKEN_LIFETIME_SECS`, 900 s by default) plus 60 s of
+clock leeway, plus a margin: with the default, **20 minutes** or more. By then
+every access token and ID token the old key signed has expired (the other
+tokens it signs live 300 s at most). Then empty `jwt_previous_public_keys_pem`
+and roll. Alternatively, set `AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` to a time
+that far ahead already in step 2; every replica drops the key at that moment,
+without a restart.
+
+Two things outlive the access-token lifetime:
+
+- **Security event tokens** (Shared Signals) have no expiry. AXIAM signs each
+  one when it is delivered or polled, not when the event happens, so events
+  still waiting are signed with the new key. A receiver that stores what it
+  received and verifies it later needs the old key until it has done so: cover
+  that delay in the margin.
+- **ID token hints** (`id_token_hint` at logout, authorization and CIBA) are
+  read after the token expired. A hint signed by the old key is read as long as
+  the key is configured, even after the `UNTIL` time. Keep the key configured,
+  with `UNTIL` set, for as long as your clients send old hints.
+
+#### Where to write the values
+
+**Vault** ([`vault.md`](vault.md#6-rotation)). `vault kv patch` changes the
+named fields in one new version and keeps the others:
+
+```bash
+# Step 1
+vault kv patch -mount=secret axiam jwt_next_public_keys_pem=@jwt_new.pub.pem
+# Step 2
+vault kv patch -mount=secret axiam \
+    jwt_private_key_pem=@jwt_new.pem \
+    jwt_public_key_pem=@jwt_new.pub.pem \
+    jwt_previous_public_keys_pem=@jwt_old.pub.pem \
+    jwt_next_public_keys_pem=
+# Step 3
+vault kv patch -mount=secret axiam jwt_previous_public_keys_pem=
+```
+
+`AXIAM__AUTH__JWT_PREVIOUS_KEYS_UNTIL` is not read from Vault: set it in the
+ConfigMap or the Compose environment. On the Compose stack of `just prod-up`,
+also move the new pair to `docker/.secrets/jwt_ed25519.pem` and
+`jwt_ed25519.pub.pem` in step 2: each run writes the pair on disk into Vault, so
+a stale file would bring the old key back. Keep a copy of the old public key.
+
+**Kubernetes Secret, mounted as files** (`axiam-key-material`, the `file`
+provider). Each command writes once:
+
+```bash
+# Step 1
+kubectl patch secret axiam-key-material -n axiam --type=merge -p "$(jq -n \
+    --rawfile next jwt_new.pub.pem '{stringData: {jwt_next_public_keys_pem: $next}}')"
+# Step 2
+kubectl patch secret axiam-key-material -n axiam --type=merge -p "$(jq -n \
+    --rawfile priv jwt_new.pem --rawfile pub jwt_new.pub.pem --rawfile old jwt_old.pub.pem \
+    '{stringData: {jwt_private_key_pem: $priv, jwt_public_key_pem: $pub,
+                   jwt_previous_public_keys_pem: $old, jwt_next_public_keys_pem: ""}}')"
+# Step 3
+kubectl patch secret axiam-key-material -n axiam --type=merge \
+    -p '{"stringData": {"jwt_previous_public_keys_pem": ""}}'
+```
+
+With sealed-secrets or an external-secrets operator, make the same changes at
+the source, or the operator puts the old values back.
+
+**Environment variables** (the `env` provider). Set the variables of the table
+above where you set the current pair, change them in one edit of that file or
+object, and roll. Each takes the PEM text itself:
+
+```bash
+export AXIAM__AUTH__JWT_NEXT_PUBLIC_KEYS_PEM="$(cat jwt_new.pub.pem)"   # step 1
+```
+
+The Compose files pass the three settings through from the shell that runs
+`docker compose` (or `just prod-up`, `just minimal-up`) and do not remember
+them: export them again for every later run while the rollover lasts. In step 2
+on those stacks, also replace the pair in `docker/.secrets/`.
+
+#### If the private key leaked
+
+Do **not** roll over: a "previous" key keeps everything the thief signed valid.
+Generate a new pair and do step 2 **without** `jwt_previous_public_keys_pem`
+(empty it, and empty `jwt_next_public_keys_pem`), then roll as fast as you can.
+Every access and ID token signed by the old key dies as each replica is
+replaced; an old replica that is still running accepts it until it is gone.
+
+- Clients holding a refresh token get new tokens without signing in again:
+  refresh tokens are not signed with this key. If more than the key leaked,
+  revoke sessions too.
+- Services that verify tokens locally accept the old key until their cached key
+  set expires (see step 1). Tell them to restart or flush the cache.
+
+#### Going back to 1.8
+
+No stored data changes. 1.8 uses the active pair as before and ignores the
+three settings. After step 2 it therefore rejects the tokens the old key signed:
+clients renew their access tokens or sign in again, once.
 
 ### ⚠ Rotating `AXIAM__AUTH__PEPPER`
 

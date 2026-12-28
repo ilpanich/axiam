@@ -31,9 +31,15 @@ EXPECTED = [
     "amqp_url",
 ]
 
-# Read when present, and normally absent, so not reported as missing: the other
-# pepper of a rotation.
-OPTIONAL = frozenset({"auth_pepper_previous"})
+# Read when present, and normally absent, so not reported as missing: what only
+# a rotation of the pepper or of the JWT signing key sets.
+OPTIONAL = frozenset(
+    {
+        "auth_pepper_previous",
+        "jwt_next_public_keys_pem",
+        "jwt_previous_public_keys_pem",
+    }
+)
 
 # What AXIAM's runtime token is supposed to be able to do on a path it is not
 # otherwise known to need. The server only ever GETs its startup secret: it

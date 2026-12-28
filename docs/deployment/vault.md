@@ -38,7 +38,9 @@ else here.
 | `directory_encryption_key` | 32-byte hex | **Optional** — only needed for the LDAP / Active Directory identity source. Stored directory bind secrets become undecryptable and must be re-entered (the directory itself is untouched). Absent, the directory feature is unavailable and the server still starts. |
 | `gdpr_pseudonym_pepper` | 32-byte hex | Existing audit pseudonyms stop linking to new ones; the audit trail breaks. |
 | `amqp_signing_key` | 32-byte hex | AMQP message signing is mandatory and has no unsigned path, so a release build **refuses to start** without it. Rotating it needs producers and consumers moved together. |
-| `jwt_public_key_pem` | Ed25519 PEM | Not secret, but a mismatched pair is a confusing outage. |
+| `jwt_public_key_pem` | Ed25519 PEM | Not secret, but a mismatched pair is a confusing outage. The server refuses to start with one. |
+| `jwt_next_public_keys_pem` | Ed25519 public PEM, one or more | **Optional**, only during a [rollover](README.md#rotating-the-jwt-signing-key). Replicas reject the tokens of the next key. Never minted; `just vault-seed` keeps it. |
+| `jwt_previous_public_keys_pem` | Ed25519 public PEM, one or more | **Optional**, only during a rollover. Tokens signed by the old key stop verifying. Never minted; `just vault-seed` keeps it. |
 
 `just vault-status` prints which of these your Vault holds — presence only,
 never values.
@@ -621,7 +623,7 @@ splits them rather than using one key for everything.
 | Secret | Cost | Procedure |
 |---|---|---|
 | `opaque_session_key` | Invalidates in-flight exchanges (≤120 s). | Write the new value, restart. Do it whenever you like. |
-| `jwt_private_key_pem` | All existing access tokens become invalid. | Write, restart, accept one wave of re-authentication. Consider doing it during a maintenance window. |
+| `jwt_private_key_pem` | None with a rollover; written over in one go, all existing access and ID tokens become invalid. | [Below](#rolling-over-the-jwt-signing-key). |
 | `auth_pepper` | None, with the old value kept in `auth_pepper_previous`; without it, **every stored password hash and client secret is invalidated.** | Follow [Rotating `AXIAM__AUTH__PEPPER`](README.md#-rotating-axiam__auth__pepper). Passwords are rewritten as their owners sign in, and password checks cost twice as much until `auth_pepper_previous` is removed. |
 | `opaque_setup_key` | **Every OPAQUE record in every tenant becomes unopenable.** | Same. There is no re-encryption path, because the server cannot decrypt what it never had. |
 | `mfa`/`federation`/`email`/`pki` keys | Existing ciphertext becomes undecryptable. | Requires re-encrypting the affected rows; no tooling ships for this today. |
@@ -630,6 +632,23 @@ The asymmetry is the reason `opaque_session_key` and `opaque_setup_key` are two
 keys rather than one: sharing them would put the cheap rotation and the
 catastrophic one on the same schedule, and an operator faced with that does
 neither.
+
+### Rolling over the JWT signing key
+
+Three writes, each followed by a restart of every replica. The reasons, the
+checks, the leaked-key case and the way back to 1.8 are in
+[Rotating the JWT signing key](README.md#rotating-the-jwt-signing-key).
+
+| Step | One write (`vault kv patch -mount=secret axiam …`) | Then wait |
+|---|---|---|
+| 1. Publish the new key | `jwt_next_public_keys_pem=@jwt_new.pub.pem` | 15 minutes; 24 hours with third-party verifiers. Their cached key sets must hold the new key before it signs. |
+| 2. Switch | `jwt_private_key_pem=@jwt_new.pem jwt_public_key_pem=@jwt_new.pub.pem jwt_previous_public_keys_pem=@jwt_old.pub.pem jwt_next_public_keys_pem=` | The access-token lifetime plus 60 s and a margin (20 minutes by default): until then, tokens of the old key are live. |
+| 3. Retire the old key | `jwt_previous_public_keys_pem=` | |
+
+With the default mount and path; use `AXIAM__AUTH__VAULT_MOUNT` and
+`AXIAM__AUTH__VAULT_PATH` if you changed them. `scripts/vault-seed.sh` keeps
+the two rollover fields, but a `JWT_PRIVATE_KEY_PEM` or `JWT_PUBLIC_KEY_PEM`
+you pass to it replaces the active pair.
 
 **Back up `opaque_setup_key` and `jwt_private_key_pem` separately from your
 database backups.** A restore that brings back records without the key that

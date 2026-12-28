@@ -65,6 +65,13 @@ class SecretPresence(unittest.TestCase):
         self.assertEqual(unexpected_fields(body), [])
         self.assertNotIn("auth_pepper_previous", secret_presence(body))
 
+    def test_the_jwt_rollover_keys_are_known_but_not_expected(self):
+        names = ["jwt_next_public_keys_pem", "jwt_previous_public_keys_pem"]
+        body = {"data": {"data": {name: "x" for name in names}}}
+        self.assertEqual(unexpected_fields(body), [])
+        for name in names:
+            self.assertNotIn(name, secret_presence(body))
+
     def test_a_response_with_no_data_is_all_missing(self):
         self.assertEqual(len(secret_presence({})), len(EXPECTED))
 

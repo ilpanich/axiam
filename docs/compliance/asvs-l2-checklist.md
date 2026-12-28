@@ -183,7 +183,7 @@ V13 (API), V15 (Build).
 | V14.4.6 | X-Frame-Options: DENY/SAMEORIGIN present | Pass | `crates/axiam-api-rest/src/middleware/security_headers.rs:66` | |
 | V14.4.7 | Referrer-Policy header present | Pass | `crates/axiam-api-rest/src/middleware/security_headers.rs:70` | |
 | V14.5.1 | HTTP method allowlist enforced | Pass | Actix-Web route registration (`web::get()`, `web::post()`, etc.) restricts methods per endpoint | |
-| V14.5.2 | CORS origin allowlist configured | Pass | `crates/axiam-api-rest/src/app.rs` — CORS configured with explicit origin allowlist; no wildcard `*` in production | |
+| V14.5.2 | CORS origin allowlist configured | Pass | `crates/axiam-api-rest/src/cors.rs` — explicit origin allowlist, empty by default; `*` stops the start. A listed `https` or loopback origin gets credentialed access to its users' sessions; other `http` origins get none | |
 | V14.5.3 | CORS preflight responses validated | Pass | Actix-Web CORS middleware handles preflight automatically within allowlist | |
 
 ---

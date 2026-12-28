@@ -584,6 +584,10 @@ pub const LISTEN_NOT_DISPATCHED: &str = "listen-mode reactors are not dispatched
 /// The one rule of REST and gRPC, for create and update; `would_be_enabled`
 /// and `mode` are those of the merged result. It binds writes only, so a row
 /// stored before it is still read, and can be disabled or deleted.
+///
+/// It is checked on a read before the write, so two concurrent updates can get
+/// past it. That is harmless while nothing is sent to listeners; once the
+/// fan-out ships, the condition belongs into the `UPDATE` itself.
 pub fn require_dispatched_mode(
     mode: ReactorMode,
     would_be_enabled: bool,

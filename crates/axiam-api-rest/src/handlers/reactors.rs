@@ -334,7 +334,7 @@ pub async fn list_events<C: Connection + Clone>(
         (status = 201, description = "Reactor registered", body = ReactorResponse),
         (status = 400, description = "Unknown event, non-interceptable event, or out-of-range timeout"),
         (status = 409, description = "The registration would be enabled in the minimal profile (AXIAM__AMQP__ENABLED=false), which has no reactor transport; register it with enabled: false"),
-        (status = 503, description = "This build composes no reactor transport, so an enabled registration is refused"),
+        (status = 503, description = "An enabled registration is refused: this build composes no reactor transport, or its mode is listen, which nothing is dispatched to"),
     ),
     security(("bearer" = []))
 )]
@@ -468,7 +468,7 @@ pub async fn get<C: Connection + Clone>(
         (status = 200, description = "Reactor updated", body = ReactorResponse),
         (status = 400, description = "The merged registration is invalid"),
         (status = 409, description = "The merged registration would be enabled in the minimal profile (AXIAM__AMQP__ENABLED=false), which has no reactor transport"),
-        (status = 503, description = "This build composes no reactor transport, so an enabled registration is refused"),
+        (status = 503, description = "An enabled registration is refused: this build composes no reactor transport, or its mode is listen, which nothing is dispatched to"),
     ),
     security(("bearer" = []))
 )]

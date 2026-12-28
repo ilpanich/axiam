@@ -21344,7 +21344,7 @@
                   "severity": "High",
                   "type": "Tampering",
                   "description": "Cookie-based sessions mean a cross-origin form or fetch can drive privileged endpoints in the victim's browser.",
-                  "mitigation": "D-01: the CSRF middleware requires an X-CSRF-Token header matching the axiam_csrf cookie on every state-changing method, compared in constant time; cookies are SameSite; CORS allowed origins are explicit with strict defaults. CONTRACT \u00a73 mirrors the same behaviour in the SDKs.",
+                  "mitigation": "D-01: the CSRF middleware requires an X-CSRF-Token header matching the axiam_csrf cookie on every state-changing method, compared in constant time; cookies are SameSite; CORS allowed origins are explicit with strict defaults; a listed https or loopback origin is trusted with credentialed access to the session, including the CSRF token, so the list holds trusted origins only, and other http origins get no credentials. CONTRACT \u00a73 mirrors the same behaviour in the SDKs.",
                   "modelType": "STRIDE",
                   "number": 137
                 },

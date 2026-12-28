@@ -1,0 +1,173 @@
+# AXIAM next development round: plan of 2026-12-28
+
+Status: APPROVED on 2026-12-28, in execution. Target: **AXIAM 1.9.0**, **contract 1.76**, the eleven SDKs 1.9.0.
+Base: 1.8.0, contract 1.75, `main` at `3785ee0`; the eleven SDKs at their 1.8.0 release commits.
+Previous round: [`security-next-round-plan.md`](security-next-round-plan.md); its section 10 is the starting list,
+its section 2.1 decisions stay valid. Design of the crypto items: [`crypto-keyring-design.md`](crypto-keyring-design.md).
+
+## 1. How to read this plan
+
+- **Executor**: **S** = the standard executor, for a clear and local approach. **D** = the deep one, where the design is open or
+  a mistake is expensive. An S task that turns out larger stops, reports and goes to D.
+- **C** = contract or OpenAPI change, **M** = database migration (additive unless said otherwise), **Q** = the decision in section 3.
+- Migrations: the highest is v145. Numbers are handed out in execution order, starting with v146.
+- Every defect: regression test, seen to fail on the unfixed code, then the fix. Server tasks run one at a time.
+- Each wave ends with an independent security review of its diff by a D reviewer who wrote none of it; findings are fixed before the next wave.
+
+## 2. Triage result (2026-12-28, by reading the code; no tests were run for it)
+
+### 2.1 Already fixed: nothing to do, the maintainer can close them
+
+| Issue | Evidence |
+|---|---|
+| #1002 empty webhook secret | refused, with a test, in all eleven SDKs |
+| #1003 token without subject | refused, with a test, in all eleven |
+| #1004 requeued delivery dropped | nonce released in Python, Java, C#, PHP, Go; Rust and TypeScript never requeue. (Python: a custom nonce store without the optional `forget` still drops it) |
+| #1006 logout skew | clamped in the SDKs it names (TypeScript, Python). Found beside it: Java does not handle a negative or unset value (item K2) and C# has no test (K3) |
+| #1008 embedded NUL | refused in Python, PHP, Java, Kotlin, C#, Swift, C++. Not applicable to Go, Rust, TypeScript. C takes a `const char *` and cannot see it |
+| #1019 audience default | all eleven refuse to start without an audience or the opt-out |
+| #1020 captured SET | both `iat` bounds and the longer retention in all eleven |
+| #1028 callback tenant | tenant option in Go and Kotlin, with tests |
+
+Residuals of the old section 10 that are no longer true: `active: false` over SCIM turning a lock into `Inactive` (fixed by S2-R2);
+`prompt=login` under PAR spending the `request_uri` (fixed by S2-R3); the 409 text of a registration token; the empty AMQP key in
+C#, Go and Swift (refused, with tests); the slow path in other `FOR` loops (the only one left addresses records by id).
+
+### 2.2 Dependabot
+
+axiam-go-sdk#140 (`jwx` 3.5.1 to 3.5.2): safe to merge. Its one functional change is an error for a key with an empty value; all checks
+pass. Not mixed into this work. No other Dependabot pull request is open.
+
+### 2.3 Not development work of this round
+
+| Item | State |
+|---|---|
+| #513 certification submissions | every development task is done; the runs, the signature and the submission are the maintainer's |
+| #957 sign-csr extensions | the code is fixed; open is the measurement against a real Vault. Tried here with a Vault container (item T4) |
+| CA-10, CA-11, CA-12 | later round (old decision) |
+
+## 3. Decisions
+
+All taken by the maintainer on 2026-12-28, with the multiple-choice tool. No default was applied.
+
+| Item | Decision |
+|---|---|
+| Scope | Everything in this plan, in one round |
+| Version | 1.9.0, contract 1.76 |
+| #1109 (CA-07, server half) | **Postponed.** Reasons: every AXIAM SDK accepts EdDSA only, FAPI 2.0 allows it, and no post-quantum signature is available in the JWT library. The keyring of B1 is built for several algorithms, so nothing is lost. The issue stays open |
+| Residuals of section 5 | Accepted, **except the order of errors**: the permission is checked before the body is read (new item C16) |
+| CA-04, new format | **Off until the operator switches it on**; both formats are always read. In addition the upgrade script of `infra/axiam-tech-vm` gets an option that switches it on during an upgrade and performs every step this needs (item B3) |
+| CA-04, re-encryption | Command `axiam-server rekey` with dry run, status and a way back to the 1.8 format |
+| CA-03, configuration | Two optional settings with public keys only (next, previous) and an optional end date |
+| CA-03, internal tokens | They stay without a key name; the server tries its keys. The contract text stays. This overrules that part of #1104 |
+| JWT key halves that do not match | The server refuses to start. Upgrade note |
+| #1113 | Refuse disabled and deleted service accounts, and also users that are `Inactive`, `Locked`, deleted or anonymized. **Not** a temporary lock after wrong passwords. Upgrade note |
+| #1112 | Tokens of a deleted client end; rotating a service account's secret ends its tokens. Upgrade note |
+| #1102 | **Show only**: the report lists the changes of the last seven days, the reviewer corrects the address by hand. No new choice in the unlock request |
+| #1121 | Links are deleted 7 days after the entry vanished, configurable; deactivation stays immediate |
+| #1110 | All kinds can be replaced; saving is refused when a text lacks the link its mail needs. Organization and tenant routes, admin UI, SDK operations. The widened assertion is approved |
+| #1114 | Names of self-registered clients are shown and marked as unverified, with the address the sign-in returns to |
+| #1116 | The full list needs the same as creating an organization (direct sign-in of the operator). List only |
+| #1106 (CA-09) | Optional field in API and admin UI; existing credentials are filled once in the background at start |
+| #1126 | No change; documented behaviour. The maintainer closes the issue |
+| axiam-rust-sdk#180 | Works for origins on the CORS list too: the server allows credentials and exposes the CSRF header for listed origins only. The list stays empty by default. Upgrade note |
+| Failed role restore (K4) | Additive fields in Java, Swift and Kotlin; in C the public structure grows and the SOVERSION goes from 5 to 6 |
+
+## 4. Work list
+
+### Wave 1: medium security and functional defects
+
+| ID | Issue | What is wrong | Approach | Tests | Ex. | Flags |
+|---|---|---|---|---|---|---|
+| A1 | #1113 | A disabled service account named as the subject of a check is evaluated. Wider than the issue: deleting a service account leaves its `member_of` edges, so its group roles still count | Read the subject's status in the engine's own query (`authorization_inputs` and batch), deny if it may not act; delete the edges with the account; flush the decision cache on a status change. Covers REST, batch, gRPC, AMQP, UMA | per path; deleted account in a group; cache on | D: authorization, hot query | Q |
+| A2 | #1112 | Tokens issued through a deleted OAuth2 client live as long as the session; `rotate-secret` ends no token | Admission looks the client up through the existing 5-second cache for tokens that name one (REST, gRPC, introspection, exchange); a per-account cut-off for rotation | per path; console token pays nothing; same-second token | D: admission path | M, Q |
+| A3 | new | An outbound message is acknowledged although the broker could not route it: if the retry queue is gone the delivery is lost silently (`outbound/publisher.rs`) | `mandatory` publish; a returned message is an error | against a real broker | S: cause known | |
+| A4 | #1124 | A queue deleted at run time is not declared again | Declare the topology on every (re)connect; with A3 | delete the queue, message arrives | S | |
+| A5 | #1117, #1118 | Provider creation takes two writes; no SAML metadata for an inherited provider | One `CREATE` with the ciphertext; resolve inherited providers as sign-in does | failure between the writes; inherited, disabled, foreign | S | |
+| A6 | #1123 | gRPC accepts an enabled `listen` reactor that REST refuses | One rule in `axiam-core`, used by both, create and update | both APIs | S | |
+| A7 | #1133 | The Vault StatefulSet does not start | Call `vault` directly; start the container in CI under the manifest's restrictions | CI start | S | infra |
+| A8 | axiam-rust-sdk#180 | The browser build can neither sign in, renew nor sign out | Session mode without a readable token, renewal by session, CSRF token from the response header, a logout that is always sent, credentials on `fetch`; Chromium test in CI. Server half: credentials and the exposed CSRF header for listed origins | real browser against a real server | D: new session mode | Q |
+
+### Wave 2: postponed crypto work
+
+| ID | Issue | Approach (tasks in the design document) | Ex. | Flags |
+|---|---|---|---|---|
+| B1 | #1104 (CA-03) | JWT keyring: pending, active, retired; four tasks 3a to 3d, runbook included | D: key handling (3d: S) | Q |
+| B2 | #1105 (CA-04) | One at-rest envelope with key id and associated data, previous keys, `rekey` command; six tasks 4a to 4f | D: key handling (4f: S) | Q |
+| B3 | decision | `infra/axiam-tech-vm`: an option of the upgrade that switches the new format on: backup, upgrade, checks, switch, `rekey`, status, and the way back | S: after 4f | |
+
+### Wave 3: low severity
+
+| ID | Issue | Approach | Ex. | Flags |
+|---|---|---|---|---|
+| C1 | #1120, #1119 | A retry layer around the cache broadcast (bounded, collapses to a tenant flush); then a SCIM group `PUT` flushes only the members it changed | D: concurrency | |
+| C2 | #1102, #1111 | The report records the address changes of the last seven days and shows them (display only). A later activation of an account that was already locked sends `account_enabled` once | S: display only since the decision | C, M |
+| C3 | #1125 | On a failed row write, delete the stored CA key once the row is confirmed absent; never on an ambiguous error | S | |
+| C4 | #1114 | The consent page shows the client's name and origin; names of self-registered clients are marked as unverified | S | C, Q |
+| C5 | #1116 | `search` works; the deployment operator lists every organization | S | C (text), Q |
+| C6 | #1115 | Discovery lists `private_key_jwt` only with a usable issuer | S | |
+| C7 | #1122 | The credential-change event is sent once the factor is stored, whatever the sign-in does | S | |
+| C8 | #1121 | Links of a vanished directory entry are deleted only after a grace period; deactivation stays immediate | S | M, Q |
+| C9 | #1106 (CA-09) | COSE algorithm in a column, filled for existing credentials by a job in the server | S | M, C, Q |
+| C10 | #1110 (H-141) | Routes and admin UI for mail templates of organization and tenant; all twelve kinds | S | M (widens an assertion), C, Q |
+| C11 | #1127 | The health check runs outside the async runtime with AXIAM's TLS provider | S | |
+| C12 | #1126 | No work: decided, documented | - | |
+| C13 | new | Seven mail paths wait for the broker without a limit (the old plan named two): one limit in the publisher | S | |
+| C14 | new | An invalid entry in the two origin lists is not reported: warn at start | S | |
+| C15 | residual | Address-change notices of a directory sync are lost at shutdown: wait for them, bounded | S | |
+| C16 | residual | The permission is checked before the request body is read, on every handler that parses a body; a test keeps it so | D: touches every handler | upgrade note |
+
+### Wave 4: crypto policy
+
+| ID | Issue | Approach | Ex. | Flags |
+|---|---|---|---|---|
+| D1 | #1107 (CA-05) | Registry of algorithms, CI gate for uses outside it, CycloneDX CBOM in the release | D: defines the gate (CBOM: S) | |
+| D2 | #1109 (CA-07) | No work: postponed by decision | - | |
+| D3 | #1108 (CA-06) | Runbook for the break of an algorithm, describing what then exists | S | |
+
+### Wave 5: tests, benchmarks, documents
+
+| ID | Issue | Approach | Ex. |
+|---|---|---|---|
+| T1 | #1129 | One mock-server wrapper in `axiam-test-support`; a check against direct use (about 83 calls) | S |
+| T2 | #1128 | Seed a service account with the permission; assert the RPC's own result | S |
+| T3 | residual | Gate the SAML cases of `federation_test` and run the binary without SAML in CI | S |
+| T4 | #957 and old 10.4 | Try for real with containers: Vault (`sign-verbatim`), LDAP, SMTP, a broker account with restricted rights, Compose, two replicas on one volume | S |
+| T5 | residual | Refresh the coverage tables of `threat-modeling-and-security.md`; stale comments listed in the design document, section 6 | S |
+
+### Wave 6: contract 1.76 and the SDKs
+
+One contract version, one fan-out, after the server side is reviewed. Reference SDK first, reviewed, then the others in parallel.
+Rust is the reference: it carries A8 as well.
+
+| ID | What | SDKs | Ex. |
+|---|---|---|---|
+| K1 | Re-sync the contract files; the new fields and operations of A2, C2, C4, C5, C9, C10; README, CHANGELOG, examples, benchmarks | all | S |
+| K2 | Logout skew: negative and unset values resolved as for ID tokens | Java | S |
+| K3 | Test for the clamped logout skew | C# | S |
+| K4 | The error of a failed role restore is thrown away; CONTRACT §27.6.1 wants it reported | C, Java, Swift, Kotlin | S, Q |
+| K5 | gRPC clients do not take the CA and client certificate of the client they belong to (§6.1) | TypeScript | S |
+| K6 | Run against a real server built from the branch, Swift and the webhook verifiers included | all | S |
+
+### Wave 7: end gate
+
+Full server tier, Playwright, Vitest, fmt and clippy with the toolchain of CI, upgrade rehearsal 1.8.0 to the new state,
+`infra/axiam-tech-vm`, upgrade notes. Then one pull request per repository.
+
+## 5. Residuals accepted without work
+
+Accepted by the maintainer on 2026-12-28, each documented or without a sound fix:
+
+- **Sign-in:** `auth_time` up to 60 seconds young and the 60-second PAR limit; an honest `login_required` with a provider whose clock lags.
+- **Accounts of earlier releases:** passwordless accounts that v132 cannot recognise, and lock history: nothing in the data tells them apart.
+- **Directory and SCIM:** a second unlock of an `Inactive` directory account lasts until the next sync; addresses synced earlier stay verified;
+  `externalId` is bounded by the request size only; group answers list the first 1,000 members.
+- **Audit:** a dead letter is signed again before a replay; a failed append spends its nonce.
+- **Erasure:** records of earlier erasures are not filled in; after an administrator's delete the address stays in audit rows until their retention ends.
+- **OAuth2:** revoking a registration token twice answers 204, and 404 after the cleanup.
+- **Pi backup:** a dump cut between two batches of its last table is not noticed.
+- **Every row the old section 10 marks "documented"** and its section 10.5.
+
+## 6. Execution record
+
+One block per task: what shipped, the tests, what turned out differently.

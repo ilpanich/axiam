@@ -274,3 +274,15 @@ create 500 with a provider left behind, metadata 404, gRPC accepted the listener
 
 Every medium finding is closed. Nine new points, one medium (a test that could pass without its defect), eight low; one was fixed already, the
 others are being fixed or documented. Among them an older one: resending a verification mail could tell an outsider that an account exists.
+
+### Fixes for the second queue review, `961e952`, `c18cd84`, `9c658ed`
+
+Consumers wait for a late confirm, so retry copies no longer multiply; the limit of 10 seconds stays for publishes on behalf of a request and for
+answers to a requester's own queue, which are sent once and have channels of their own. The public resend of a verification mail answers before
+the mail is queued. 19 broker failure tests, among them five outages with all consumers and a reactor. *Residuals:* with eight requester queues
+that never confirm, no requester's queue gets answers until one does (the shared queue does); a mail being queued at a shutdown is lost.
+
+### Review of A5, A6 and the CORS half of A8
+
+No high finding, one medium, seven low. Medium: an `http://` origin on the list would get the session; only `https` and loopback will. C14 is done
+with the fixes, because the origin lists are checked at the same place.

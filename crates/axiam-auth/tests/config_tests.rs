@@ -66,10 +66,9 @@ fn resolve_keys_populates_cached_keys() {
         jwt_public_key_pem: PUB_PEM.into(),
         ..Default::default()
     };
-    assert!(c.jwt_encoding_key.is_none());
+    assert!(c.jwt_keyring.is_none());
     c.resolve_keys().expect("valid PEM must resolve");
-    assert!(c.jwt_encoding_key.is_some());
-    assert!(c.jwt_decoding_key.is_some());
+    assert!(c.jwt_keyring.is_some());
 }
 
 #[test]

@@ -53,6 +53,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `AXIAM__AUTH__JWT_PUBLIC_KEY_PEM` are not two halves of one key pair. Until now it started, signed tokens
   and refused every one of them itself. An error about a JWT key names the setting and shows nothing of its
   content ([#1104](https://github.com/ilpanich/axiam/issues/1104)).
+- A token whose header names a signing key (`kid`) is verified with that key only, and refused when the
+  server does not know the key. Until now the name was not looked at. Every access and ID token of 1.8
+  carries the right one; the short-lived internal tokens still carry none
+  ([#1104](https://github.com/ilpanich/axiam/issues/1104)).
 - **Breaking.** The `https` origins of `AXIAM__SERVER__CORS_ALLOWED_ORIGINS`, and `http` ones on the
   loopback, now get credentialed access: they may send the session cookies, name a tenant (`X-Tenant-ID`,
   `X-Axiam-Tenant`) and read `X-CSRF-Token` and `Retry-After`, so the list must hold trusted origins only.

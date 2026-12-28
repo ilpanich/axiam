@@ -272,10 +272,6 @@ impl JwtKeyring {
     }
 
     /// The active key and its private half, to sign with.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "signing moves onto the ring next")
-    )]
     pub(crate) fn signer(&self) -> Result<(&JwtKey, &EncodingKey), AuthError> {
         self.signing
             .as_ref()

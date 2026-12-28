@@ -95,8 +95,6 @@ fn test_config() -> AuthConfig {
         webauthn_rp_id: "localhost".into(),
         webauthn_rp_origin: "http://localhost:8090".into(),
         webauthn_rp_name: "AXIAM-Test".into(),
-        jwt_encoding_key: None,
-        jwt_decoding_key: None,
         hibp_breaker_threshold: 5,
         hibp_breaker_cooldown_secs: 30,
         max_concurrent_hashes: 0,

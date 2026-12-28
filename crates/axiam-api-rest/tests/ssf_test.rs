@@ -4480,7 +4480,7 @@ async fn an_unsignable_held_event_is_logged_once_per_poll_and_an_abandoned_poll_
     // The receiver's token verifies (the public key is sound); signing a SET
     // fails (the private key the state signs with is not a key).
     let mut state = w.state();
-    state.auth_config.jwt_encoding_key = None;
+    state.auth_config.jwt_keyring = None;
     state.auth_config.jwt_private_key_pem = "unusable".into();
     let waiters = state.ssf.poll_waiters.clone();
     let app = app!(state, w);

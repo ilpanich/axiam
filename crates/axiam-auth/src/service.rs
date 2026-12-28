@@ -3299,34 +3299,17 @@ impl<
     }
 
     fn decode_mfa_challenge(&self, token: &str) -> Result<MfaChallengeClaims, AuthError> {
-        use jsonwebtoken::{Algorithm, DecodingKey, Validation};
-
-        let key = DecodingKey::from_ed_pem(self.config.jwt_public_key_pem.as_bytes())
-            .map_err(|e| AuthError::Crypto(format!("bad public key: {e}")))?;
-
-        let mut validation = Validation::new(Algorithm::EdDSA);
-        validation.set_issuer(&[&self.config.jwt_issuer]);
-        validation.set_required_spec_claims(&["sub", "exp", "iat", "iss"]);
-
-        let data =
-            jsonwebtoken::decode::<MfaChallengeClaims>(token, &key, &validation).map_err(|e| {
-                match e.kind() {
-                    jsonwebtoken::errors::ErrorKind::ExpiredSignature => AuthError::TokenExpired,
-                    _ => AuthError::TokenInvalid(e.to_string()),
-                }
-            })?;
-
         // SA-03 rule 6: an access token (or any other kind) is not a challenge.
-        if !token::purpose_token_typ_accepted(
-            data.header.typ.as_deref(),
+        let claims: MfaChallengeClaims = token::verify_purpose_token(
+            token,
             token::TYP_MFA_CHALLENGE,
+            NOT_AN_MFA_CHALLENGE,
             &self.config,
-        ) || data.claims.purpose != "mfa_challenge"
-        {
+        )?;
+        if claims.purpose != "mfa_challenge" {
             return Err(AuthError::TokenInvalid(NOT_AN_MFA_CHALLENGE.into()));
         }
-
-        Ok(data.claims)
+        Ok(claims)
     }
 
     /// Issue a short-lived JWT for MFA setup (enforcement flow).
@@ -3364,47 +3347,30 @@ impl<
     /// with the same [`AuthError::MfaSetupTokenInvalid`] an expired or forged
     /// one gets (SA-06, S-6).
     async fn decode_mfa_setup_token(&self, token: &str) -> Result<SetupTokenIds, AuthError> {
-        use jsonwebtoken::{Algorithm, DecodingKey, Validation};
-
-        let key = DecodingKey::from_ed_pem(self.config.jwt_public_key_pem.as_bytes())
-            .map_err(|e| AuthError::Crypto(format!("bad public key: {e}")))?;
-
-        let mut validation = Validation::new(Algorithm::EdDSA);
-        validation.set_issuer(&[&self.config.jwt_issuer]);
-        validation.set_required_spec_claims(&["sub", "exp", "iat", "iss"]);
-
-        let data =
-            jsonwebtoken::decode::<MfaChallengeClaims>(token, &key, &validation).map_err(|e| {
-                match e.kind() {
-                    jsonwebtoken::errors::ErrorKind::ExpiredSignature => {
-                        AuthError::MfaSetupTokenInvalid
-                    }
-                    _ => AuthError::MfaSetupTokenInvalid,
-                }
-            })?;
-
         // SA-03 rule 6: an access token (or any other kind) is not a setup token.
-        if !token::purpose_token_typ_accepted(
-            data.header.typ.as_deref(),
+        let claims: MfaChallengeClaims = token::verify_purpose_token(
+            token,
             token::TYP_MFA_SETUP,
+            "not an MFA setup token",
             &self.config,
-        ) || data.claims.purpose != "mfa_setup"
-        {
+        )
+        .map_err(|e| match e {
+            AuthError::Crypto(_) => e,
+            _ => AuthError::MfaSetupTokenInvalid,
+        })?;
+        if claims.purpose != "mfa_setup" {
             return Err(AuthError::MfaSetupTokenInvalid);
         }
 
-        let user_id: Uuid = data
-            .claims
+        let user_id: Uuid = claims
             .sub
             .parse()
             .map_err(|_| AuthError::MfaSetupTokenInvalid)?;
-        let tenant_id: Uuid = data
-            .claims
+        let tenant_id: Uuid = claims
             .tenant_id
             .parse()
             .map_err(|_| AuthError::MfaSetupTokenInvalid)?;
-        let org_id: Uuid = data
-            .claims
+        let org_id: Uuid = claims
             .org_id
             .parse()
             .map_err(|_| AuthError::MfaSetupTokenInvalid)?;
@@ -3416,7 +3382,7 @@ impl<
             .get_by_id(tenant_id, user_id)
             .await
             .map_err(|_| AuthError::MfaSetupTokenInvalid)?;
-        if user.credential_superseded(data.claims.iat, data.claims.iat_ns, data.claims.cv) {
+        if user.credential_superseded(claims.iat, claims.iat_ns, claims.cv) {
             return Err(AuthError::MfaSetupTokenInvalid);
         }
 
@@ -3425,8 +3391,8 @@ impl<
             tenant_id,
             org_id,
             credential_version: user.credential_version,
-            jti: data.claims.jti,
-            exp: data.claims.exp,
+            jti: claims.jti,
+            exp: claims.exp,
         })
     }
 

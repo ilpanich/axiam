@@ -54,14 +54,13 @@ use axiam_core::models::ssf::{
 };
 use axiam_core::models::user::{User, UserStatus};
 use chrono::{DateTime, Utc};
-use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 /// The JOSE `typ` of every SET (RFC 8417 §2.3, SSF §4.1.1).
-pub const SET_TYP: &str = "secevent+jwt";
+pub const SET_TYP: &str = axiam_auth::token::TYP_SECURITY_EVENT;
 
 /// The `namespace` of AXIAM's `assurance-level-change` levels (CAEP 1.0 §3.4
 /// allows a transmitter-defined alias). The levels are the two `acr` values
@@ -730,19 +729,8 @@ pub fn sign_set(
         sub_id: pending.sub_id.clone(),
         events,
     };
-    let owned;
-    let key: &EncodingKey = if let Some(ref cached) = config.jwt_encoding_key {
-        cached.as_ref()
-    } else {
-        owned = EncodingKey::from_ed_pem(config.jwt_private_key_pem.as_bytes())
-            .map_err(|_| SsfError::Signing("the deployment signing key is unusable".into()))?;
-        &owned
-    };
-    let mut header = Header::new(Algorithm::EdDSA);
-    header.typ = Some(SET_TYP.to_owned());
-    header.kid = axiam_auth::token::ed25519_jwk_kid(&config.jwt_public_key_pem);
-    jsonwebtoken::encode(&header, &claims, key)
-        .map_err(|_| SsfError::Signing("the SET could not be encoded".into()))
+    axiam_auth::token::sign_security_event_token(&claims, config)
+        .map_err(|_| SsfError::Signing("the deployment signing key is unusable".into()))
 }
 
 /// Issue a SET about `subject` for `stream` now: [`prepare_event`] then
@@ -1432,7 +1420,7 @@ mod tests {
         SharedIssuerCheck::evaluate(false, 1)
     }
     use axiam_core::models::ssf::SsfStatusActor;
-    use jsonwebtoken::{DecodingKey, Validation};
+    use jsonwebtoken::{Algorithm, DecodingKey, Validation};
     use std::sync::OnceLock;
 
     /// An Ed25519 deployment key generated once per test binary.

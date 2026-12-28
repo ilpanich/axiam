@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use jsonwebtoken::{DecodingKey, EncodingKey};
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 
@@ -440,16 +439,6 @@ pub struct AuthConfig {
     pub webauthn_rp_origin: String,
     /// WebAuthn Relying Party display name.
     pub webauthn_rp_name: String,
-    /// CQ-B14: Pre-parsed Ed25519 signing key. Populated once at startup via
-    /// `resolve_keys()`. When `Some`, token-issue functions skip PEM re-parsing.
-    /// When `None`, they fall back to parsing from `jwt_private_key_pem`.
-    #[serde(skip)]
-    pub jwt_encoding_key: Option<Arc<EncodingKey>>,
-    /// CQ-B14: Pre-parsed Ed25519 verification key. Populated once at startup via
-    /// `resolve_keys()`. When `Some`, token-verify functions skip PEM re-parsing.
-    /// When `None`, they fall back to parsing from `jwt_public_key_pem`.
-    #[serde(skip)]
-    pub jwt_decoding_key: Option<Arc<DecodingKey>>,
     /// The JWT keys, parsed and checked once at startup by
     /// [`Self::resolve_keys`]. Read through [`Self::keyring`], which builds the
     /// ring on demand when this is `None`.
@@ -783,12 +772,6 @@ impl AuthConfig {
             tracing::warn!("{warning}");
         }
         self.jwt_keyring = Some(Arc::new(ring));
-        let enc = EncodingKey::from_ed_pem(self.jwt_private_key_pem.as_bytes())
-            .map_err(|_| "invalid JWT private key PEM".to_owned())?;
-        let dec = DecodingKey::from_ed_pem(self.jwt_public_key_pem.as_bytes())
-            .map_err(|_| "invalid JWT public key PEM".to_owned())?;
-        self.jwt_encoding_key = Some(Arc::new(enc));
-        self.jwt_decoding_key = Some(Arc::new(dec));
         Ok(())
     }
 
@@ -874,8 +857,6 @@ impl Default for AuthConfig {
             webauthn_rp_id: "localhost".into(),
             webauthn_rp_origin: "http://localhost:8090".into(),
             webauthn_rp_name: "AXIAM".into(),
-            jwt_encoding_key: None,
-            jwt_decoding_key: None,
             jwt_keyring: None,
             hibp_breaker_threshold: 5,
             hibp_breaker_cooldown_secs: 30,

@@ -86,8 +86,6 @@ fn test_config() -> AuthConfig {
         webauthn_rp_id: "localhost".into(),
         webauthn_rp_origin: "http://localhost:8090".into(),
         webauthn_rp_name: "AXIAM-Test".into(),
-        jwt_encoding_key: None,
-        jwt_decoding_key: None,
         // T21.5: the spread. T21.6 added `tenant_issuer_paths` and
         // `request_issuer` to `AuthConfig` without updating this initializer,
         // so this test has not compiled since; both take their `Default`

@@ -743,17 +743,19 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
         crate::token::sign_purpose_token(&claims, crate::token::TYP_WEBAUTHN_STATE, &self.config)
     }
 
-    /// SA-03 rule 6: a state reader accepts only a state token's `typ`.
-    fn require_state_typ(&self, header: &jsonwebtoken::Header) -> Result<(), AuthError> {
-        if crate::token::purpose_token_typ_accepted(
-            header.typ.as_deref(),
+    /// The claims of a genuine, unexpired state token (SA-03 rule 6: of that
+    /// `typ` only). Every refusal is [`AuthError::WebauthnStateInvalid`].
+    fn verified_state(&self, token: &str) -> Result<WebauthnStateClaims, AuthError> {
+        crate::token::verify_purpose_token(
+            token,
             crate::token::TYP_WEBAUTHN_STATE,
+            "not a WebAuthn state token",
             &self.config,
-        ) {
-            Ok(())
-        } else {
-            Err(AuthError::WebauthnStateInvalid)
-        }
+        )
+        .map_err(|e| match e {
+            AuthError::Crypto(_) => e,
+            _ => AuthError::WebauthnStateInvalid,
+        })
     }
 
     fn encode_state_token<T: Serialize>(
@@ -781,41 +783,27 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
         token: &str,
         expected_purpose: &str,
     ) -> Result<(Uuid, Uuid, Uuid, JsonValue), AuthError> {
-        use jsonwebtoken::{Algorithm, DecodingKey, Validation};
+        let claims = self.verified_state(token)?;
 
-        let key = DecodingKey::from_ed_pem(self.config.jwt_public_key_pem.as_bytes())
-            .map_err(|e| AuthError::Crypto(format!("bad public key: {e}")))?;
-
-        let mut validation = Validation::new(Algorithm::EdDSA);
-        validation.set_issuer(&[&self.config.jwt_issuer]);
-        validation.set_required_spec_claims(&["sub", "exp", "iat", "iss"]);
-
-        let data = jsonwebtoken::decode::<WebauthnStateClaims>(token, &key, &validation)
-            .map_err(|_| AuthError::WebauthnStateInvalid)?;
-        self.require_state_typ(&data.header)?;
-
-        if data.claims.purpose != expected_purpose {
+        if claims.purpose != expected_purpose {
             return Err(AuthError::WebauthnStateInvalid);
         }
 
-        let user_id: Uuid = data
-            .claims
+        let user_id: Uuid = claims
             .sub
             .parse()
             .map_err(|_| AuthError::WebauthnStateInvalid)?;
-        let tenant_id: Uuid = data
-            .claims
+        let tenant_id: Uuid = claims
             .tenant_id
             .parse()
             .map_err(|_| AuthError::WebauthnStateInvalid)?;
-        let org_id: Uuid = data
-            .claims
+        let org_id: Uuid = claims
             .org_id
             .parse()
             .map_err(|_| AuthError::WebauthnStateInvalid)?;
 
         let encryption_key = self.require_encryption_key()?;
-        let state_bytes = totp::decrypt_secret(&encryption_key, &data.claims.state)?;
+        let state_bytes = totp::decrypt_secret(&encryption_key, &claims.state)?;
         let state_json = String::from_utf8(state_bytes)
             .map_err(|e| AuthError::Crypto(format!("state UTF-8: {e}")))?;
         let state_value: JsonValue = serde_json::from_str(&state_json)
@@ -845,24 +833,13 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
         token: &str,
         expected_purpose: &str,
     ) -> Result<(String, chrono::DateTime<chrono::Utc>), AuthError> {
-        use jsonwebtoken::{Algorithm, DecodingKey, Validation};
-
-        let key = DecodingKey::from_ed_pem(self.config.jwt_public_key_pem.as_bytes())
-            .map_err(|e| AuthError::Crypto(format!("bad public key: {e}")))?;
-
-        let mut validation = Validation::new(Algorithm::EdDSA);
-        validation.set_issuer(&[&self.config.jwt_issuer]);
-        validation.set_required_spec_claims(&["sub", "exp", "iat", "iss"]);
-
-        let data = jsonwebtoken::decode::<WebauthnStateClaims>(token, &key, &validation)
-            .map_err(|_| AuthError::WebauthnStateInvalid)?;
-        self.require_state_typ(&data.header)?;
-        if data.claims.purpose != expected_purpose || data.claims.jti.is_empty() {
+        let claims = self.verified_state(token)?;
+        if claims.purpose != expected_purpose || claims.jti.is_empty() {
             return Err(AuthError::WebauthnStateInvalid);
         }
-        let expires_at = chrono::DateTime::from_timestamp(data.claims.exp, 0)
+        let expires_at = chrono::DateTime::from_timestamp(claims.exp, 0)
             .ok_or(AuthError::WebauthnStateInvalid)?;
-        Ok((data.claims.jti, expires_at))
+        Ok((claims.jti, expires_at))
     }
 
     /// The `(user_id, tenant_id, issue time)` of a second-factor authentication
@@ -875,28 +852,15 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
         &self,
         token: &str,
     ) -> Result<(Uuid, Uuid, StateIssue), AuthError> {
-        use jsonwebtoken::{Algorithm, DecodingKey, Validation};
-
-        let key = DecodingKey::from_ed_pem(self.config.jwt_public_key_pem.as_bytes())
-            .map_err(|e| AuthError::Crypto(format!("bad public key: {e}")))?;
-
-        let mut validation = Validation::new(Algorithm::EdDSA);
-        validation.set_issuer(&[&self.config.jwt_issuer]);
-        validation.set_required_spec_claims(&["sub", "exp", "iat", "iss"]);
-
-        let data = jsonwebtoken::decode::<WebauthnStateClaims>(token, &key, &validation)
-            .map_err(|_| AuthError::WebauthnStateInvalid)?;
-        self.require_state_typ(&data.header)?;
-        if data.claims.purpose != "webauthn_authenticate" {
+        let claims = self.verified_state(token)?;
+        if claims.purpose != "webauthn_authenticate" {
             return Err(AuthError::WebauthnStateInvalid);
         }
-        let user_id: Uuid = data
-            .claims
+        let user_id: Uuid = claims
             .sub
             .parse()
             .map_err(|_| AuthError::WebauthnStateInvalid)?;
-        let tenant_id: Uuid = data
-            .claims
+        let tenant_id: Uuid = claims
             .tenant_id
             .parse()
             .map_err(|_| AuthError::WebauthnStateInvalid)?;
@@ -904,9 +868,9 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
             user_id,
             tenant_id,
             StateIssue {
-                iat: data.claims.iat,
-                iat_ns: data.claims.iat_ns,
-                credential_version: data.claims.cv,
+                iat: claims.iat,
+                iat_ns: claims.iat_ns,
+                credential_version: claims.cv,
             },
         ))
     }
@@ -920,19 +884,8 @@ impl<W: WebauthnCredentialRepository> WebauthnService<W> {
     /// classified — so this never turns the `purpose` claim into an
     /// attacker-chosen routing input.
     fn state_token_purpose(&self, token: &str) -> Result<String, AuthError> {
-        use jsonwebtoken::{Algorithm, DecodingKey, Validation};
-
-        let key = DecodingKey::from_ed_pem(self.config.jwt_public_key_pem.as_bytes())
-            .map_err(|e| AuthError::Crypto(format!("bad public key: {e}")))?;
-
-        let mut validation = Validation::new(Algorithm::EdDSA);
-        validation.set_issuer(&[&self.config.jwt_issuer]);
-        validation.set_required_spec_claims(&["sub", "exp", "iat", "iss"]);
-
-        let data = jsonwebtoken::decode::<WebauthnStateClaims>(token, &key, &validation)
-            .map_err(|_| AuthError::WebauthnStateInvalid)?;
-        self.require_state_typ(&data.header)?;
-        Ok(data.claims.purpose)
+        let claims = self.verified_state(token)?;
+        Ok(claims.purpose)
     }
 
     // ---- Attested registration ceremony (X3 wave 2, D7 + W2-D1/W2-D2/W2-D3) ----
@@ -1894,6 +1847,42 @@ mod tests {
             .decode_state_token_json(&token, "webauthn_register")
             .unwrap_err();
         assert!(matches!(err, AuthError::WebauthnStateInvalid));
+    }
+
+    /// A ceremony started before a change of the signing key (#1104) finishes
+    /// after it, on a replica that lists the old key as the previous one, and
+    /// not once that key is gone.
+    #[test]
+    fn a_ceremony_survives_a_key_change_while_the_old_key_is_listed() {
+        let (u, t, o) = ids();
+        let token = service()
+            .encode_state_token_json(u, t, o, "webauthn_authenticate", json!({}))
+            .unwrap();
+        let new = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+        for (previous, accepted) in [(PUB_PEM, true), ("", false)] {
+            let svc = WebauthnService::new(
+                UnusedRepo,
+                AuthConfig {
+                    jwt_private_key_pem: new.serialize_pem(),
+                    jwt_public_key_pem: new.public_key_pem(),
+                    jwt_previous_public_keys_pem: previous.into(),
+                    ..config()
+                },
+            )
+            .unwrap();
+            assert_eq!(svc.authentication_state_issue(&token).is_ok(), accepted);
+            assert_eq!(svc.state_token_purpose(&token).is_ok(), accepted);
+            assert_eq!(
+                svc.decode_state_token_json(&token, "webauthn_authenticate")
+                    .is_ok(),
+                accepted
+            );
+            assert_eq!(
+                svc.state_token_replay_key(&token, "webauthn_authenticate")
+                    .is_ok(),
+                accepted
+            );
+        }
     }
 
     #[test]

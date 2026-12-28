@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["ExternalSubjectError"],"struct":["ExternalSubject"]};
+window.SIDEBAR_ITEMS = {"enum":["ExternalSubjectError"],"struct":["ExternalSubject","ProvisionedSubject"]};

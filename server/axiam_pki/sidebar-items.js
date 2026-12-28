@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"mod":["address","ca","ca_key_store","cert","config","crl","mds","mtls","pgp","saml_signing","serial","ssrf","subject","vault_forward","vault_pki"]};
+window.SIDEBAR_ITEMS = {"fn":["check_trust_anchor","recorded_certificate"],"mod":["address","ca","ca_key_store","cert","config","crl","mds","mtls","pgp","saml_signing","serial","ssrf","subject","vault_forward","vault_pki"],"struct":["RecordedCertificate"]};

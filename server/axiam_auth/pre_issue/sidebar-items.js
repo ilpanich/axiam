@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["FIRST_PARTY_CLIENT_ID","MAX_CONSOLE_EXT_BYTES"],"enum":["FirstPartyDoor"],"fn":["pre_issue_verdict"],"struct":["PreIssueExtra"],"type":["ExtClaims"]};

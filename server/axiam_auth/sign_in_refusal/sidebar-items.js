@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"constant":["PENDING_MAIL_COOLDOWN"],"struct":["RepositorySignInRefusalSink","VerificationMailer"],"trait":["PendingVerificationMailer"]};
+window.SIDEBAR_ITEMS = {"constant":["PENDING_MAIL_COOLDOWN"],"fn":["refusal_of"],"struct":["RepositorySignInRefusalSink","VerificationMailer"],"trait":["PendingVerificationMailer"]};

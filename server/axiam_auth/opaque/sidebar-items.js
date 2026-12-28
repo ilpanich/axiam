@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["OpaqueRejection"],"struct":["OpaqueEnrolled","OpaqueServer","OpaqueServerKeys","OpaqueVerified"]};
+window.SIDEBAR_ITEMS = {"enum":["OpaqueRejection"],"struct":["LoginStartCharge","OpaqueEnrolled","OpaqueServer","OpaqueServerKeys","OpaqueVerified"]};

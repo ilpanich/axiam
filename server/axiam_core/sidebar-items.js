@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"mod":["audit_minimisation","ca_keys","error","forwarded_for","id","ip_class","limiter_sweep","models","outbound","permission_scope","personal_data","provisioning","repository","revocation_feed","secrets","subject_credentials","tls"]};
+window.SIDEBAR_ITEMS = {"mod":["audit_minimisation","ca_keys","error","forwarded_for","id","ip_class","limiter_sweep","models","outbound","permission_scope","personal_data","provisioning","repository","revocation_feed","secrets","string_list","subject_credentials","tls"]};

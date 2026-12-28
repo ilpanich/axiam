@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["BINDING_COOKIE_PREFIX"]};

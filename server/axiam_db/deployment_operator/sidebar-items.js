@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["BootstrapAccount"],"fn":["bootstrap_account","operator_obstacle"]};

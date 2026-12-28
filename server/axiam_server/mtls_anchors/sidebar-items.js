@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["AnchorPlan"],"fn":["apply","bundle_path","operator_owns_bundle_path","plan"],"struct":["TrustAnchorReload"]};
+window.SIDEBAR_ITEMS = {"constant":["BUNDLE_MARKER"],"enum":["AnchorPlan","BundleOwner"],"fn":["apply","bundle_path","grpc_reads_old_default","operator_owns_bundle_path","plan","spawn_trust_anchor_sync","write_bundle"],"struct":["AnchorSet","Disk","SkippedCa","TrustAnchorReload"],"trait":["TrustAnchorAnnouncer"]};

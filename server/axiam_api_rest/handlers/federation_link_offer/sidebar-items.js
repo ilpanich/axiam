@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["AUDIT_LINK_OFFERED","AUDIT_LINK_OFFER_COMPLETED","AUDIT_LINK_OFFER_DECLINED","AUDIT_LINK_OFFER_REFUSED"],"fn":["complete_offer","decline_offer","describe_offer"],"struct":["CompleteLinkOfferRequest","LinkOfferConflictResponse","LinkOfferRequest","LinkOfferResponse"]};

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["machine_may_act"],"struct":["MachinePrincipals"],"trait":["MachineAdmission"]};

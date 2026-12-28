@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["PreCreateRefusal"],"fn":["apply_user_patch","user_pre_create"],"struct":["NewAccountGate"]};

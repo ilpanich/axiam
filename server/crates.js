@@ -1,2 +1,2 @@
-window.ALL_CRATES = ["axiam_amqp","axiam_api_grpc","axiam_api_rest","axiam_audit","axiam_auth","axiam_authz","axiam_core","axiam_db","axiam_directory","axiam_email","axiam_federation","axiam_oauth2","axiam_opaque","axiam_opaque_ffi","axiam_pki","axiam_scim","axiam_server","axiam_test_support"];
-//{"start":21,"fragment_lengths":[12,17,17,14,13,14,13,11,18,14,19,15,15,19,12,13,15,21]}
+window.ALL_CRATES = [{"c":"axiam_amqp"},{"c":"axiam_api_grpc"},{"c":"axiam_api_rest"},{"c":"axiam_audit"},{"c":"axiam_auth"},{"c":"axiam_authz"},{"c":"axiam_core"},{"c":"axiam_db"},{"c":"axiam_directory"},{"c":"axiam_email"},{"c":"axiam_federation"},{"c":"axiam_oauth2"},{"c":"axiam_opaque"},{"c":"axiam_opaque_ffi"},{"c":"axiam_pki"},{"c":"axiam_scim"},{"c":"axiam_server"},{"c":"axiam_test_support"}];
+//{"start":21,"fragment_lengths":[18,23,23,20,19,20,19,17,24,20,25,21,21,25,18,19,21,27]}

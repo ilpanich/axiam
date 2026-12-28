@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"constant":["DEFAULT_TLS_RELOAD_INTERVAL_SECS"],"enum":["ClientAuth"],"mod":["rate_limit"],"struct":["ServerConfig","TlsConfig"]};
+window.SIDEBAR_ITEMS = {"constant":["DEFAULT_TLS_RELOAD_INTERVAL_SECS","DEFAULT_TRUST_ANCHOR_RELOAD_INTERVAL_SECS","TRUST_ANCHOR_RELOAD_INTERVAL_RANGE_SECS"],"enum":["ClientAuth"],"mod":["rate_limit"],"struct":["ServerConfig","TlsConfig"]};

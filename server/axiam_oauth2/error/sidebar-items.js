@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["OAuth2Error"],"fn":["nqschar"]};
+window.SIDEBAR_ITEMS = {"constant":["SERVER_ERROR_DESCRIPTION"],"enum":["OAuth2Error"],"fn":["nqschar"]};

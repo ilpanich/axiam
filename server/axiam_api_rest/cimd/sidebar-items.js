@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["materialise_if_cimd"]};
+window.SIDEBAR_ITEMS = {"fn":["materialise_if_cimd","plain_http_not_permitted"]};

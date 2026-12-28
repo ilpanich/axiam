@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["equalising_dummy_verify","hash_password","verify_password","warm_up_equalisation"]};
+window.SIDEBAR_ITEMS = {"enum":["PasswordVerdict"],"fn":["equalising_dummy_verify","hash_password","upgrade_after_sign_in","verify_password","warm_up_equalisation"],"struct":["Peppers"]};

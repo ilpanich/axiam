@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["ReplyRoute"],"fn":["refused_total"],"struct":["RefusalWarnings","ReplyQueues"]};

@@ -1,9 +1,9 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `crates/axiam-auth/src/config.rs`."><title>config.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../" data-static-root-path="../../static.files/" data-current-crate="axiam_auth" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../static.files/storage-41dd4d93.js"></script><script defer src="../../static.files/src-script-813739b1.js"></script><script defer src="../../src-files.js"></script><script defer src="../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">axiam_auth/</div>config.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-4"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! Authentication configuration.
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `crates/axiam-auth/src/config.rs`."><title>config.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../static.files/rustdoc-020b02a2.css"><meta name="rustdoc-vars" data-root-path="../../" data-static-root-path="../../static.files/" data-current-crate="axiam_auth" data-themes="" data-resource-suffix="" data-rustdoc-version="1.101.0 (4fe83d837 2026-12-22)" data-channel="1.101.0" data-search-js="search-835b9732.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-9b351432.js" ><script src="../../static.files/storage-41dd4d93.js"></script><script defer src="../../static.files/src-script-813739b1.js"></script><script defer src="../../src-files.js"></script><script defer src="../../static.files/main-b2682d9c.js"></script><noscript><link rel="stylesheet" href="../../static.files/noscript-101b5a15.css"></noscript><link rel="alternate icon" type="image/png" href="../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">axiam_auth/</div>config.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-4"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! Authentication configuration.
 <a href=#2 id=2 data-nosnippet>2</a>
 <a href=#3 id=3 data-nosnippet>3</a></span><span class="kw">use </span>std::sync::Arc;
 <a href=#4 id=4 data-nosnippet>4</a>
 <a href=#5 id=5 data-nosnippet>5</a><span class="kw">use </span>jsonwebtoken::{DecodingKey, EncodingKey};
-<a href=#6 id=6 data-nosnippet>6</a><span class="kw">use </span>secrecy::SecretString;
+<a href=#6 id=6 data-nosnippet>6</a><span class="kw">use </span>secrecy::{ExposeSecret, SecretString};
 <a href=#7 id=7 data-nosnippet>7</a><span class="kw">use </span>serde::Deserialize;
 <a href=#8 id=8 data-nosnippet>8</a>
 <a href=#9 id=9 data-nosnippet>9</a><span class="kw">fn </span>default_true() -&gt; bool {
@@ -235,8 +235,8 @@
 <a href=#235 id=235 data-nosnippet>235</a>    </span><span class="attr">#[serde(default)]
 <a href=#236 id=236 data-nosnippet>236</a>    </span><span class="kw">pub </span>revocation_feed_enabled: bool,
 <a href=#237 id=237 data-nosnippet>237</a>    <span class="doccomment">/// Extra browser origins this deployment will hand a **federation SSO
-<a href=#238 id=238 data-nosnippet>238</a>    /// handoff code** to (`AXIAM__AUTH__SSO_SPA_ORIGINS`; a list, set the same
-<a href=#239 id=239 data-nosnippet>239</a>    /// way as `AXIAM__SERVER__CORS_ALLOWED_ORIGINS`).
+<a href=#238 id=238 data-nosnippet>238</a>    /// handoff code** to (`AXIAM__AUTH__SSO_SPA_ORIGINS`: origins separated by
+<a href=#239 id=239 data-nosnippet>239</a>    /// commas, or a TOML array).
 <a href=#240 id=240 data-nosnippet>240</a>    ///
 <a href=#241 id=241 data-nosnippet>241</a>    /// # Why this exists
 <a href=#242 id=242 data-nosnippet>242</a>    ///
@@ -279,781 +279,822 @@
 <a href=#279 id=279 data-nosnippet>279</a>    /// requirement the SAML and Apple flows have imposed since beta08. The
 <a href=#280 id=280 data-nosnippet>280</a>    /// shipped same-origin topology needs nothing. The `400` names this
 <a href=#281 id=281 data-nosnippet>281</a>    /// variable, so the failure says what to set.
-<a href=#282 id=282 data-nosnippet>282</a>    </span><span class="kw">pub </span>sso_spa_origins: Vec&lt;String&gt;,
-<a href=#283 id=283 data-nosnippet>283</a>    <span class="doccomment">/// Optional pepper prepended to passwords before Argon2id verification.
-<a href=#284 id=284 data-nosnippet>284</a>    /// Wrapped in `SecretString` so `Debug`/logging never leaks it by
-<a href=#285 id=285 data-nosnippet>285</a>    /// accident (SECHRD-12) — exposed only via `.expose_secret()` at the
-<a href=#286 id=286 data-nosnippet>286</a>    /// `&amp;str` boundary where a pepper value is consumed.
-<a href=#287 id=287 data-nosnippet>287</a>    </span><span class="kw">pub </span>pepper: <span class="prelude-ty">Option</span>&lt;SecretString&gt;,
-<a href=#288 id=288 data-nosnippet>288</a>    <span class="doccomment">/// Previous pepper, kept **verify-only** while a pepper rotation drains
-<a href=#289 id=289 data-nosnippet>289</a>    /// (`AXIAM__AUTH__PEPPER_PREVIOUS`, §13.4 observation 3).
-<a href=#290 id=290 data-nosnippet>290</a>    ///
-<a href=#291 id=291 data-nosnippet>291</a>    /// Client-secret hashes are keyed by the pepper, and the `v2.hs256$` tag
-<a href=#292 id=292 data-nosnippet>292</a>    /// versions the *algorithm*, not the *key* — so without this, rotating
-<a href=#293 id=293 data-nosnippet>293</a>    /// `AXIAM__AUTH__PEPPER` permanently invalidates **every** client secret and
-<a href=#294 id=294 data-nosnippet>294</a>    /// every service account and OAuth2 client has to be re-issued in lockstep
-<a href=#295 id=295 data-nosnippet>295</a>    /// with the restart.
-<a href=#296 id=296 data-nosnippet>296</a>    ///
-<a href=#297 id=297 data-nosnippet>297</a>    /// Set this to the outgoing value for the duration of a rotation. Secrets
-<a href=#298 id=298 data-nosnippet>298</a>    /// hashed under it still verify, and each one is transparently rewritten
-<a href=#299 id=299 data-nosnippet>299</a>    /// under the new pepper the first time its owner authenticates, so the
-<a href=#300 id=300 data-nosnippet>300</a>    /// rotation drains itself. Unset it once the fleet has drained; nothing is
-<a href=#301 id=301 data-nosnippet>301</a>    /// ever *written* under this key.
-<a href=#302 id=302 data-nosnippet>302</a>    ///
-<a href=#303 id=303 data-nosnippet>303</a>    /// It does **not** apply to Argon2id password peppering, which has its own
-<a href=#304 id=304 data-nosnippet>304</a>    /// migration story — only to client-secret hashing.
-<a href=#305 id=305 data-nosnippet>305</a>    </span><span class="kw">pub </span>pepper_previous: <span class="prelude-ty">Option</span>&lt;SecretString&gt;,
-<a href=#306 id=306 data-nosnippet>306</a>    <span class="doccomment">/// Minimum password length for policy enforcement.
-<a href=#307 id=307 data-nosnippet>307</a>    </span><span class="kw">pub </span>min_password_length: usize,
-<a href=#308 id=308 data-nosnippet>308</a>    <span class="doccomment">/// 256-bit AES-GCM key for encrypting TOTP secrets at rest.
-<a href=#309 id=309 data-nosnippet>309</a>    /// `None` disables MFA enrollment. Set programmatically (not from config files).
-<a href=#310 id=310 data-nosnippet>310</a>    </span><span class="attr">#[serde(skip)]
-<a href=#311 id=311 data-nosnippet>311</a>    </span><span class="kw">pub </span>mfa_encryption_key: <span class="prelude-ty">Option</span>&lt;[u8; <span class="number">32</span>]&gt;,
-<a href=#312 id=312 data-nosnippet>312</a>    <span class="doccomment">/// 256-bit AES-GCM key for encrypting federation client secrets at rest.
-<a href=#313 id=313 data-nosnippet>313</a>    /// `None` means federation config create/update will fail at runtime.
-<a href=#314 id=314 data-nosnippet>314</a>    /// Set programmatically from `AXIAM__AUTH__FEDERATION_ENCRYPTION_KEY` (not from
-<a href=#315 id=315 data-nosnippet>315</a>    /// config files). Federation is optional — absence is warned, not fatal.
-<a href=#316 id=316 data-nosnippet>316</a>    </span><span class="attr">#[serde(skip)]
-<a href=#317 id=317 data-nosnippet>317</a>    </span><span class="kw">pub </span>federation_encryption_key: <span class="prelude-ty">Option</span>&lt;[u8; <span class="number">32</span>]&gt;,
-<a href=#318 id=318 data-nosnippet>318</a>    <span class="doccomment">/// 256-bit AES-GCM key that seals an OPAQUE exchange's server state
-<a href=#319 id=319 data-nosnippet>319</a>    /// between its two messages, on both the login and the registration path.
-<a href=#320 id=320 data-nosnippet>320</a>    ///
-<a href=#321 id=321 data-nosnippet>321</a>    /// `None` means the OPAQUE endpoints answer `503`, whatever the org or
-<a href=#322 id=322 data-nosnippet>322</a>    /// tenant policy says. That is deliberate: silently falling back to
-<a href=#323 id=323 data-nosnippet>323</a>    /// password login when the key is missing would turn a misconfiguration
-<a href=#324 id=324 data-nosnippet>324</a>    /// into an undetectable downgrade of a security control an operator
-<a href=#325 id=325 data-nosnippet>325</a>    /// believes is on.
-<a href=#326 id=326 data-nosnippet>326</a>    ///
-<a href=#327 id=327 data-nosnippet>327</a>    /// Deliberately its own key rather than a reuse of
-<a href=#328 id=328 data-nosnippet>328</a>    /// [`Self::mfa_encryption_key`]: the two rotate on different schedules, and
-<a href=#329 id=329 data-nosnippet>329</a>    /// sharing one would couple an OPAQUE outage to an unrelated TOTP
-<a href=#330 id=330 data-nosnippet>330</a>    /// rotation. Set from `AXIAM__AUTH__OPAQUE_SESSION_KEY` (not from config
-<a href=#331 id=331 data-nosnippet>331</a>    /// files).
-<a href=#332 id=332 data-nosnippet>332</a>    ///
-<a href=#333 id=333 data-nosnippet>333</a>    /// Rotating this is cheap — it invalidates exchanges in flight and nothing
-<a href=#334 id=334 data-nosnippet>334</a>    /// else. Contrast [`Self::opaque_setup_key`], which is the expensive one.
-<a href=#335 id=335 data-nosnippet>335</a>    </span><span class="attr">#[serde(skip)]
-<a href=#336 id=336 data-nosnippet>336</a>    </span><span class="kw">pub </span>opaque_session_key: <span class="prelude-ty">Option</span>&lt;[u8; <span class="number">32</span>]&gt;,
-<a href=#337 id=337 data-nosnippet>337</a>    <span class="doccomment">/// 256-bit AES-GCM key that encrypts each tenant's OPAQUE server key
-<a href=#338 id=338 data-nosnippet>338</a>    /// material — the OPRF seed and the long-term AKE key pair — at rest.
+<a href=#282 id=282 data-nosnippet>282</a>    </span><span class="attr">#[serde(deserialize_with = <span class="string">"axiam_core::string_list::comma_separated"</span>)]
+<a href=#283 id=283 data-nosnippet>283</a>    </span><span class="kw">pub </span>sso_spa_origins: Vec&lt;String&gt;,
+<a href=#284 id=284 data-nosnippet>284</a>    <span class="doccomment">/// Optional password pepper: the `secret` input of Argon2id
+<a href=#285 id=285 data-nosnippet>285</a>    /// ([`crate::password`]), and the key of client-secret hashes.
+<a href=#286 id=286 data-nosnippet>286</a>    /// Wrapped in `SecretString` so `Debug`/logging never leaks it by
+<a href=#287 id=287 data-nosnippet>287</a>    /// accident (SECHRD-12) — exposed only via `.expose_secret()` at the
+<a href=#288 id=288 data-nosnippet>288</a>    /// `&amp;str` boundary where a pepper value is consumed.
+<a href=#289 id=289 data-nosnippet>289</a>    </span><span class="kw">pub </span>pepper: <span class="prelude-ty">Option</span>&lt;SecretString&gt;,
+<a href=#290 id=290 data-nosnippet>290</a>    <span class="doccomment">/// Previous pepper, kept **verify-only** while a pepper rotation drains
+<a href=#291 id=291 data-nosnippet>291</a>    /// (`AXIAM__AUTH__PEPPER_PREVIOUS`, §13.4 observation 3).
+<a href=#292 id=292 data-nosnippet>292</a>    ///
+<a href=#293 id=293 data-nosnippet>293</a>    /// Client-secret hashes are keyed by the pepper, and the `v2.hs256$` tag
+<a href=#294 id=294 data-nosnippet>294</a>    /// versions the *algorithm*, not the *key* — so without this, rotating
+<a href=#295 id=295 data-nosnippet>295</a>    /// `AXIAM__AUTH__PEPPER` permanently invalidates **every** client secret and
+<a href=#296 id=296 data-nosnippet>296</a>    /// every service account and OAuth2 client has to be re-issued in lockstep
+<a href=#297 id=297 data-nosnippet>297</a>    /// with the restart.
+<a href=#298 id=298 data-nosnippet>298</a>    ///
+<a href=#299 id=299 data-nosnippet>299</a>    /// Set this to the outgoing value for the duration of a rotation. Secrets
+<a href=#300 id=300 data-nosnippet>300</a>    /// hashed under it still verify, and each one is transparently rewritten
+<a href=#301 id=301 data-nosnippet>301</a>    /// under the new pepper the first time its owner authenticates, so the
+<a href=#302 id=302 data-nosnippet>302</a>    /// rotation drains itself. Unset it once the fleet has drained; nothing is
+<a href=#303 id=303 data-nosnippet>303</a>    /// ever *written* under this key.
+<a href=#304 id=304 data-nosnippet>304</a>    ///
+<a href=#305 id=305 data-nosnippet>305</a>    /// Passwords (CA-02) are verified under both in the same way
+<a href=#306 id=306 data-nosnippet>306</a>    /// ([`Self::peppers`]) and rewritten when their owner signs in. While it is
+<a href=#307 id=307 data-nosnippet>307</a>    /// set, every password check costs a second Argon2id run.
+<a href=#308 id=308 data-nosnippet>308</a>    </span><span class="kw">pub </span>pepper_previous: <span class="prelude-ty">Option</span>&lt;SecretString&gt;,
+<a href=#309 id=309 data-nosnippet>309</a>    <span class="doccomment">/// Keep storing password hashes in the form that 1.7 and earlier read
+<a href=#310 id=310 data-nosnippet>310</a>    /// (`AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT`, CA-02), until every replica
+<a href=#311 id=311 data-nosnippet>311</a>    /// runs 1.8 or later and going back is ruled out. Off by default.
+<a href=#312 id=312 data-nosnippet>312</a>    ///
+<a href=#313 id=313 data-nosnippet>313</a>    /// 1.7 answers a hash in the newer form with an internal error, at sign-in
+<a href=#314 id=314 data-nosnippet>314</a>    /// and at a password reset alike. Hashes already in the newer form verify
+<a href=#315 id=315 data-nosnippet>315</a>    /// while this is on, and go back to the older one when their owner next
+<a href=#316 id=316 data-nosnippet>316</a>    /// enters the password. Not together with [`Self::pepper_previous`]
+<a href=#317 id=317 data-nosnippet>317</a>    /// ([`Self::check_password_hash_form`]).
+<a href=#318 id=318 data-nosnippet>318</a>    </span><span class="kw">pub </span>password_hash_1_7_compat: bool,
+<a href=#319 id=319 data-nosnippet>319</a>    <span class="doccomment">/// Minimum password length for policy enforcement.
+<a href=#320 id=320 data-nosnippet>320</a>    </span><span class="kw">pub </span>min_password_length: usize,
+<a href=#321 id=321 data-nosnippet>321</a>    <span class="doccomment">/// 256-bit AES-GCM key for encrypting TOTP secrets at rest.
+<a href=#322 id=322 data-nosnippet>322</a>    /// `None` disables MFA enrollment. Set programmatically (not from config files).
+<a href=#323 id=323 data-nosnippet>323</a>    </span><span class="attr">#[serde(skip)]
+<a href=#324 id=324 data-nosnippet>324</a>    </span><span class="kw">pub </span>mfa_encryption_key: <span class="prelude-ty">Option</span>&lt;[u8; <span class="number">32</span>]&gt;,
+<a href=#325 id=325 data-nosnippet>325</a>    <span class="doccomment">/// 256-bit AES-GCM key for encrypting federation client secrets at rest.
+<a href=#326 id=326 data-nosnippet>326</a>    /// `None` means federation config create/update will fail at runtime.
+<a href=#327 id=327 data-nosnippet>327</a>    /// Set programmatically from `AXIAM__AUTH__FEDERATION_ENCRYPTION_KEY` (not from
+<a href=#328 id=328 data-nosnippet>328</a>    /// config files). Federation is optional — absence is warned, not fatal.
+<a href=#329 id=329 data-nosnippet>329</a>    </span><span class="attr">#[serde(skip)]
+<a href=#330 id=330 data-nosnippet>330</a>    </span><span class="kw">pub </span>federation_encryption_key: <span class="prelude-ty">Option</span>&lt;[u8; <span class="number">32</span>]&gt;,
+<a href=#331 id=331 data-nosnippet>331</a>    <span class="doccomment">/// 256-bit AES-GCM key that seals an OPAQUE exchange's server state
+<a href=#332 id=332 data-nosnippet>332</a>    /// between its two messages, on both the login and the registration path.
+<a href=#333 id=333 data-nosnippet>333</a>    ///
+<a href=#334 id=334 data-nosnippet>334</a>    /// `None` means the OPAQUE endpoints answer `503`, whatever the org or
+<a href=#335 id=335 data-nosnippet>335</a>    /// tenant policy says. That is deliberate: silently falling back to
+<a href=#336 id=336 data-nosnippet>336</a>    /// password login when the key is missing would turn a misconfiguration
+<a href=#337 id=337 data-nosnippet>337</a>    /// into an undetectable downgrade of a security control an operator
+<a href=#338 id=338 data-nosnippet>338</a>    /// believes is on.
 <a href=#339 id=339 data-nosnippet>339</a>    ///
-<a href=#340 id=340 data-nosnippet>340</a>    /// `None` means the OPAQUE endpoints answer `503`, for the same reason as
-<a href=#341 id=341 data-nosnippet>341</a>    /// above.
-<a href=#342 id=342 data-nosnippet>342</a>    ///
-<a href=#343 id=343 data-nosnippet>343</a>    /// This is a **separate key from [`Self::opaque_session_key`] on purpose**,
-<a href=#344 id=344 data-nosnippet>344</a>    /// and the reason is what rotating each one costs. The session key seals
-<a href=#345 id=345 data-nosnippet>345</a>    /// 120 seconds of in-flight state and can be rotated on any schedule.
-<a href=#346 id=346 data-nosnippet>346</a>    /// This key protects data at rest: rotating it means re-encrypting every
-<a href=#347 id=347 data-nosnippet>347</a>    /// `opaque_server_setup` row, and **losing** it means every registration
-<a href=#348 id=348 data-nosnippet>348</a>    /// record in every tenant becomes unopenable and the whole estate needs a
-<a href=#349 id=349 data-nosnippet>349</a>    /// password reset. Sharing one key would put the cheap rotation and the
-<a href=#350 id=350 data-nosnippet>350</a>    /// catastrophic one on the same schedule, which is how an operator ends up
-<a href=#351 id=351 data-nosnippet>351</a>    /// doing neither. Set from `AXIAM__AUTH__OPAQUE_SETUP_KEY`.
-<a href=#352 id=352 data-nosnippet>352</a>    </span><span class="attr">#[serde(skip)]
-<a href=#353 id=353 data-nosnippet>353</a>    </span><span class="kw">pub </span>opaque_setup_key: <span class="prelude-ty">Option</span>&lt;[u8; <span class="number">32</span>]&gt;,
-<a href=#354 id=354 data-nosnippet>354</a>    <span class="doccomment">/// When `true`, access tokens decoded without an `aud` claim are treated as
-<a href=#355 id=355 data-nosnippet>355</a>    /// `axiam:user`. Was a back-compat window for the Phase 4 rollout, while
-<a href=#356 id=356 data-nosnippet>356</a>    /// pre-Phase-4 tokens were still circulating.
-<a href=#357 id=357 data-nosnippet>357</a>    ///
-<a href=#358 id=358 data-nosnippet>358</a>    /// Default: **`false`** since SA-03 (N10): every token AXIAM has minted
-<a href=#359 id=359 data-nosnippet>359</a>    /// since Phase 4 carries `aud`, and an absent one is what a token that was
-<a href=#360 id=360 data-nosnippet>360</a>    /// never an access token looks like. Set from
-<a href=#361 id=361 data-nosnippet>361</a>    /// `AXIAM__AUTH__ALLOW_MISSING_AUD_AS_USER`.
-<a href=#362 id=362 data-nosnippet>362</a>    </span><span class="attr">#[serde(default)]
-<a href=#363 id=363 data-nosnippet>363</a>    </span><span class="kw">pub </span>allow_missing_aud_as_user: bool,
-<a href=#364 id=364 data-nosnippet>364</a>    <span class="doccomment">/// SA-03 (N10, D-7): require the JOSE header `typ: at+jwt` (RFC 9068) on
-<a href=#365 id=365 data-nosnippet>365</a>    /// every access token. Default: **`true`**.
-<a href=#366 id=366 data-nosnippet>366</a>    ///
-<a href=#367 id=367 data-nosnippet>367</a>    /// With it on, an access token without that `typ` — every token minted
-<a href=#368 id=368 data-nosnippet>368</a>    /// by a release before SA-03, which wrote the generic `JWT` — is refused,
-<a href=#369 id=369 data-nosnippet>369</a>    /// so upgrading signs every user out within one access-token lifetime
-<a href=#370 id=370 data-nosnippet>370</a>    /// (15 minutes by default): each must sign in again, or refresh, which
-<a href=#371 id=371 data-nosnippet>371</a>    /// mints a typed token.
-<a href=#372 id=372 data-nosnippet>372</a>    ///
-<a href=#373 id=373 data-nosnippet>373</a>    /// An operator may set it to `false` for **one rolling upgrade**, while
-<a href=#374 id=374 data-nosnippet>374</a>    /// old and new replicas serve together. An untyped token is then accepted
-<a href=#375 id=375 data-nosnippet>375</a>    /// only if its claims carry no `purpose` (which is what distinguishes the
-<a href=#376 id=376 data-nosnippet>376</a>    /// previous release's WebAuthn state and MFA tokens), and each acceptance
-<a href=#377 id=377 data-nosnippet>377</a>    /// is logged at `warn`. Purpose-token verifiers likewise accept the
-<a href=#378 id=378 data-nosnippet>378</a>    /// previous release's untyped MFA and WebAuthn tokens. Set it back to
-<a href=#379 id=379 data-nosnippet>379</a>    /// `true` once the upgrade completes. A token with any other `typ` is
-<a href=#380 id=380 data-nosnippet>380</a>    /// refused either way. Set from `AXIAM__AUTH__REQUIRE_ACCESS_TOKEN_TYP`.
-<a href=#381 id=381 data-nosnippet>381</a>    </span><span class="attr">#[serde(default = <span class="string">"default_true"</span>)]
-<a href=#382 id=382 data-nosnippet>382</a>    </span><span class="kw">pub </span>require_access_token_typ: bool,
-<a href=#383 id=383 data-nosnippet>383</a>    <span class="doccomment">/// When `true` (default), all auth cookies are marked `Secure` and are
-<a href=#384 id=384 data-nosnippet>384</a>    /// therefore sent only over HTTPS. Set `AXIAM__AUTH__COOKIE_SECURE=false`
-<a href=#385 id=385 data-nosnippet>385</a>    /// **only** in local HTTP development (e.g. http://localhost) — **never**
-<a href=#386 id=386 data-nosnippet>386</a>    /// in production or staging (D-18).
-<a href=#387 id=387 data-nosnippet>387</a>    </span><span class="attr">#[serde(default = <span class="string">"default_true"</span>)]
-<a href=#388 id=388 data-nosnippet>388</a>    </span><span class="kw">pub </span>cookie_secure: bool,
-<a href=#389 id=389 data-nosnippet>389</a>    <span class="doccomment">/// MFA challenge token lifetime in seconds (default: 300 = 5 minutes).
-<a href=#390 id=390 data-nosnippet>390</a>    </span><span class="kw">pub </span>mfa_challenge_lifetime_secs: u64,
-<a href=#391 id=391 data-nosnippet>391</a>    <span class="doccomment">/// Issuer name shown in authenticator apps.
-<a href=#392 id=392 data-nosnippet>392</a>    </span><span class="kw">pub </span>totp_issuer: String,
-<a href=#393 id=393 data-nosnippet>393</a>    <span class="doccomment">/// Max consecutive failed login attempts before lockout (default: 5).
-<a href=#394 id=394 data-nosnippet>394</a>    </span><span class="kw">pub </span>max_failed_login_attempts: u32,
-<a href=#395 id=395 data-nosnippet>395</a>    <span class="doccomment">/// Initial lockout duration in seconds (default: 900 = 15 min).
-<a href=#396 id=396 data-nosnippet>396</a>    </span><span class="kw">pub </span>lockout_duration_secs: u64,
-<a href=#397 id=397 data-nosnippet>397</a>    <span class="doccomment">/// Exponential backoff multiplier for repeated lockouts (default: 2.0).
-<a href=#398 id=398 data-nosnippet>398</a>    </span><span class="kw">pub </span>lockout_backoff_multiplier: f64,
-<a href=#399 id=399 data-nosnippet>399</a>    <span class="doccomment">/// Maximum lockout duration in seconds (default: 3600 = 1 hour).
-<a href=#400 id=400 data-nosnippet>400</a>    </span><span class="kw">pub </span>max_lockout_duration_secs: u64,
-<a href=#401 id=401 data-nosnippet>401</a>    <span class="doccomment">/// Grace period in hours during which PendingVerification users
-<a href=#402 id=402 data-nosnippet>402</a>    /// can still log in (default: 24). Set to 0 to disable.
-<a href=#403 id=403 data-nosnippet>403</a>    </span><span class="kw">pub </span>email_verification_grace_period_hours: u32,
-<a href=#404 id=404 data-nosnippet>404</a>    <span class="doccomment">/// Password reset token expiry in hours (default: 1).
-<a href=#405 id=405 data-nosnippet>405</a>    </span><span class="kw">pub </span>password_reset_token_expiry_hours: u32,
-<a href=#406 id=406 data-nosnippet>406</a>    <span class="doccomment">/// WebAuthn Relying Party ID (typically the domain name,
-<a href=#407 id=407 data-nosnippet>407</a>    /// e.g. "auth.example.com").
-<a href=#408 id=408 data-nosnippet>408</a>    </span><span class="kw">pub </span>webauthn_rp_id: String,
-<a href=#409 id=409 data-nosnippet>409</a>    <span class="doccomment">/// WebAuthn Relying Party origin
-<a href=#410 id=410 data-nosnippet>410</a>    /// (e.g. "https://auth.example.com").
-<a href=#411 id=411 data-nosnippet>411</a>    </span><span class="kw">pub </span>webauthn_rp_origin: String,
-<a href=#412 id=412 data-nosnippet>412</a>    <span class="doccomment">/// WebAuthn Relying Party display name.
-<a href=#413 id=413 data-nosnippet>413</a>    </span><span class="kw">pub </span>webauthn_rp_name: String,
-<a href=#414 id=414 data-nosnippet>414</a>    <span class="doccomment">/// CQ-B14: Pre-parsed Ed25519 signing key. Populated once at startup via
-<a href=#415 id=415 data-nosnippet>415</a>    /// `resolve_keys()`. When `Some`, token-issue functions skip PEM re-parsing.
-<a href=#416 id=416 data-nosnippet>416</a>    /// When `None`, they fall back to parsing from `jwt_private_key_pem`.
-<a href=#417 id=417 data-nosnippet>417</a>    </span><span class="attr">#[serde(skip)]
-<a href=#418 id=418 data-nosnippet>418</a>    </span><span class="kw">pub </span>jwt_encoding_key: <span class="prelude-ty">Option</span>&lt;Arc&lt;EncodingKey&gt;&gt;,
-<a href=#419 id=419 data-nosnippet>419</a>    <span class="doccomment">/// CQ-B14: Pre-parsed Ed25519 verification key. Populated once at startup via
-<a href=#420 id=420 data-nosnippet>420</a>    /// `resolve_keys()`. When `Some`, token-verify functions skip PEM re-parsing.
-<a href=#421 id=421 data-nosnippet>421</a>    /// When `None`, they fall back to parsing from `jwt_public_key_pem`.
-<a href=#422 id=422 data-nosnippet>422</a>    </span><span class="attr">#[serde(skip)]
-<a href=#423 id=423 data-nosnippet>423</a>    </span><span class="kw">pub </span>jwt_decoding_key: <span class="prelude-ty">Option</span>&lt;Arc&lt;DecodingKey&gt;&gt;,
-<a href=#424 id=424 data-nosnippet>424</a>    <span class="doccomment">/// PERF-01: Consecutive HIBP failures/timeouts before the process-wide
-<a href=#425 id=425 data-nosnippet>425</a>    /// `HibpBreaker` trips open (default: 5). Overridable via
-<a href=#426 id=426 data-nosnippet>426</a>    /// `AXIAM__AUTH__HIBP_BREAKER_THRESHOLD`.
-<a href=#427 id=427 data-nosnippet>427</a>    </span><span class="kw">pub </span>hibp_breaker_threshold: u32,
-<a href=#428 id=428 data-nosnippet>428</a>    <span class="doccomment">/// PERF-01: Cooldown in seconds the `HibpBreaker` stays open before
-<a href=#429 id=429 data-nosnippet>429</a>    /// allowing a half-open probe request (default: 30). Overridable via
-<a href=#430 id=430 data-nosnippet>430</a>    /// `AXIAM__AUTH__HIBP_BREAKER_COOLDOWN_SECS`.
-<a href=#431 id=431 data-nosnippet>431</a>    </span><span class="kw">pub </span>hibp_breaker_cooldown_secs: u64,
-<a href=#432 id=432 data-nosnippet>432</a>    <span class="doccomment">/// B1: Maximum number of Argon2id hash/verify operations allowed to run
-<a href=#433 id=433 data-nosnippet>433</a>    /// concurrently, enforced by the process-wide `crypto_semaphore` shared
-<a href=#434 id=434 data-nosnippet>434</a>    /// across the login, password-change, password-reset and PKI crypto paths.
-<a href=#435 id=435 data-nosnippet>435</a>    ///
-<a href=#436 id=436 data-nosnippet>436</a>    /// Each in-flight Argon2id operation allocates a ~19 MiB memory arena
-<a href=#437 id=437 data-nosnippet>437</a>    /// (OWASP params m=19456), so unbounded concurrency is an unauthenticated
-<a href=#438 id=438 data-nosnippet>438</a>    /// memory-DoS vector: the login benchmark pegged 2 cores and reached
-<a href=#439 id=439 data-nosnippet>439</a>    /// ~970 MiB RSS ≈ 50 concurrent × 19 MiB arenas, against a 1024 MiB
-<a href=#440 id=440 data-nosnippet>440</a>    /// container cap. This permit count bounds peak concurrent arenas.
-<a href=#441 id=441 data-nosnippet>441</a>    ///
-<a href=#442 id=442 data-nosnippet>442</a>    /// `0` means "auto" and resolves to `min(available_parallelism, 4)` at
-<a href=#443 id=443 data-nosnippet>443</a>    /// semaphore-construction time (see [`AuthConfig::resolved_max_concurrent_hashes`]).
-<a href=#444 id=444 data-nosnippet>444</a>    /// Override via `AXIAM__AUTH__MAX_CONCURRENT_HASHES`.
-<a href=#445 id=445 data-nosnippet>445</a>    </span><span class="kw">pub </span>max_concurrent_hashes: usize,
-<a href=#446 id=446 data-nosnippet>446</a>    <span class="doccomment">/// B1: How long (in seconds) a request waits to acquire a crypto-hash
-<a href=#447 id=447 data-nosnippet>447</a>    /// permit before giving up and returning a `ServiceUnavailable` (HTTP 503)
-<a href=#448 id=448 data-nosnippet>448</a>    /// backpressure error, instead of queueing unboundedly and adding to
-<a href=#449 id=449 data-nosnippet>449</a>    /// tail latency. Default: 5. Override via
-<a href=#450 id=450 data-nosnippet>450</a>    /// `AXIAM__AUTH__HASH_ACQUIRE_TIMEOUT_SECS`.
-<a href=#451 id=451 data-nosnippet>451</a>    </span><span class="kw">pub </span>hash_acquire_timeout_secs: u64,
-<a href=#452 id=452 data-nosnippet>452</a>    <span class="doccomment">/// I6: TTL, in seconds, of the process-local **session-validation cache**.
-<a href=#453 id=453 data-nosnippet>453</a>    ///
-<a href=#454 id=454 data-nosnippet>454</a>    /// Default **`5`** (on since the database-cost review,
-<a href=#455 id=455 data-nosnippet>455</a>    /// `claude_dev/db-query-optimization.md` §8.5): repeated requests inside the
-<a href=#456 id=456 data-nosnippet>456</a>    /// window reuse the last positive answer. `0` disables the cache entirely —
-<a href=#457 id=457 data-nosnippet>457</a>    /// every authenticated request then performs its own SurrealDB read to
-<a href=#458 id=458 data-nosnippet>458</a>    /// confirm the session behind the access token's `jti` still exists
-<a href=#459 id=459 data-nosnippet>459</a>    /// (D-15 / REQ-7); set it for a deployment that wants revocation to reach
-<a href=#460 id=460 data-nosnippet>460</a>    /// every replica on the next request.
-<a href=#461 id=461 data-nosnippet>461</a>    ///
-<a href=#462 id=462 data-nosnippet>462</a>    /// Override via `AXIAM__AUTH__SESSION_VALIDATION_CACHE_TTL_SECS`.
-<a href=#463 id=463 data-nosnippet>463</a>    ///
-<a href=#464 id=464 data-nosnippet>464</a>    /// # What it buys and what it costs
-<a href=#465 id=465 data-nosnippet>465</a>    ///
-<a href=#466 id=466 data-nosnippet>466</a>    /// The read it removes is the reason the D7 decision cache helped gRPC
-<a href=#467 id=467 data-nosnippet>467</a>    /// authorization checks 13.1× but REST checks only 5% in benchmark run 4:
-<a href=#468 id=468 data-nosnippet>468</a>    /// the decision cache elides the *authorization* round-trips, this one
-<a href=#469 id=469 data-nosnippet>469</a>    /// elides the *authentication* round-trip, and the gRPC surface never had
-<a href=#470 id=470 data-nosnippet>470</a>    /// the latter.
-<a href=#471 id=471 data-nosnippet>471</a>    ///
-<a href=#472 id=472 data-nosnippet>472</a>    /// The cost is a bounded revocation window. Every session-deleting path in
-<a href=#473 id=473 data-nosnippet>473</a>    /// `SurrealSessionRepository` invalidates the cache in the same call, so on
-<a href=#474 id=474 data-nosnippet>474</a>    /// a **single replica** a logout takes effect immediately. Across **two or
-<a href=#475 id=475 data-nosnippet>475</a>    /// more replicas** there is no invalidation channel, so a session revoked on
-<a href=#476 id=476 data-nosnippet>476</a>    /// replica A stays acceptable on replicas B…N for at most this many
-<a href=#477 id=477 data-nosnippet>477</a>    /// seconds — the same trade-off, and the same reasoning, as
-<a href=#478 id=478 data-nosnippet>478</a>    /// `AXIAM__AUTHZ__DECISION_CACHE_TTL_SECS`. Session *expiry* is not
-<a href=#479 id=479 data-nosnippet>479</a>    /// affected: cached entries carry the row's own `expires_at` and are
-<a href=#480 id=480 data-nosnippet>480</a>    /// rejected exactly on time regardless of the TTL.
-<a href=#481 id=481 data-nosnippet>481</a>    ///
-<a href=#482 id=482 data-nosnippet>482</a>    /// The default matches the decision cache's TTL, so the two caches bound
-<a href=#483 id=483 data-nosnippet>483</a>    /// the same window.
-<a href=#484 id=484 data-nosnippet>484</a>    </span><span class="kw">pub </span>session_validation_cache_ttl_secs: u64,
-<a href=#485 id=485 data-nosnippet>485</a>}
-<a href=#486 id=486 data-nosnippet>486</a>
-<a href=#487 id=487 data-nosnippet>487</a><span class="kw">impl </span>AuthConfig {
-<a href=#488 id=488 data-nosnippet>488</a>    <span class="doccomment">/// Effective issuer for JWT `iss` claims and OIDC discovery.
-<a href=#489 id=489 data-nosnippet>489</a>    ///
-<a href=#490 id=490 data-nosnippet>490</a>    /// Returns `oauth2_issuer_url` when set, falling back to
-<a href=#491 id=491 data-nosnippet>491</a>    /// `jwt_issuer`. Trailing slashes are stripped so that the
-<a href=#492 id=492 data-nosnippet>492</a>    /// OIDC discovery `issuer` exactly matches token `iss` claims
-<a href=#493 id=493 data-nosnippet>493</a>    /// (OIDC Core §2 requires an exact string match).
-<a href=#494 id=494 data-nosnippet>494</a>    </span><span class="kw">pub fn </span>effective_issuer(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>str {
-<a href=#495 id=495 data-nosnippet>495</a>        <span class="comment">// T21.6 — the per-request tenant issuer wins when there is one, and
-<a href=#496 id=496 data-nosnippet>496</a>        // there is one only on a `/t/{tenant_id}` request. Every caller that
-<a href=#497 id=497 data-nosnippet>497</a>        // *stamps* an `iss` reads this and is therefore correct on both path
-<a href=#498 id=498 data-nosnippet>498</a>        // forms without knowing either exists; every caller that *checks* one
-<a href=#499 id=499 data-nosnippet>499</a>        // reads `root_issuer` instead.
-<a href=#500 id=500 data-nosnippet>500</a>        </span><span class="kw">if let </span><span class="prelude-val">Some</span>(<span class="kw-2">ref </span>issuer) = <span class="self">self</span>.request_issuer {
-<a href=#501 id=501 data-nosnippet>501</a>            <span class="kw">return </span>issuer.trim_end_matches(<span class="string">'/'</span>);
-<a href=#502 id=502 data-nosnippet>502</a>        }
-<a href=#503 id=503 data-nosnippet>503</a>        <span class="self">self</span>.root_issuer()
-<a href=#504 id=504 data-nosnippet>504</a>    }
-<a href=#505 id=505 data-nosnippet>505</a>
-<a href=#506 id=506 data-nosnippet>506</a>    <span class="doccomment">/// An absolute link to `path_and_query` on the deployment's public origin,
-<a href=#507 id=507 data-nosnippet>507</a>    /// for a mail or any other message read outside the browser.
-<a href=#508 id=508 data-nosnippet>508</a>    ///
-<a href=#509 id=509 data-nosnippet>509</a>    /// The origin is `AXIAM__AUTH__OAUTH2_ISSUER_URL` — the device
-<a href=#510 id=510 data-nosnippet>510</a>    /// `verification_uri` and the CIBA approval link are derived from it for
-<a href=#511 id=511 data-nosnippet>511</a>    /// the same reason: a link on a different origin from the issuer is a
-<a href=#512 id=512 data-nosnippet>512</a>    /// phishing shape, and deriving it means the two cannot drift. See
-<a href=#513 id=513 data-nosnippet>513</a>    /// [`absolute_link`].
-<a href=#514 id=514 data-nosnippet>514</a>    </span><span class="attr">#[must_use]
-<a href=#515 id=515 data-nosnippet>515</a>    </span><span class="kw">pub fn </span>public_link(<span class="kw-2">&amp;</span><span class="self">self</span>, path_and_query: <span class="kw-2">&amp;</span>str) -&gt; String {
-<a href=#516 id=516 data-nosnippet>516</a>        absolute_link(<span class="kw-2">&amp;</span><span class="self">self</span>.oauth2_issuer_url, path_and_query)
-<a href=#517 id=517 data-nosnippet>517</a>    }
-<a href=#518 id=518 data-nosnippet>518</a>
-<a href=#519 id=519 data-nosnippet>519</a>    <span class="doccomment">/// The deployment's own issuer, ignoring any per-request tenant issuer
-<a href=#520 id=520 data-nosnippet>520</a>    /// (T21.6).
-<a href=#521 id=521 data-nosnippet>521</a>    ///
-<a href=#522 id=522 data-nosnippet>522</a>    /// Identical to [`Self::effective_issuer`] on every request that is not on
-<a href=#523 id=523 data-nosnippet>523</a>    /// a `/t/{tenant_id}` path, which is every request on a deployment with
-<a href=#524 id=524 data-nosnippet>524</a>    /// [`Self::tenant_issuer_paths`] off.
-<a href=#525 id=525 data-nosnippet>525</a>    ///
-<a href=#526 id=526 data-nosnippet>526</a>    /// This is the value every **validation** decision is derived from. The
-<a href=#527 id=527 data-nosnippet>527</a>    /// distinction matters exactly once and it is load-bearing: the set of
-<a href=#528 id=528 data-nosnippet>528</a>    /// issuers AXIAM accepts must be a property of the deployment, so a
-<a href=#529 id=529 data-nosnippet>529</a>    /// request that arrived under tenant `A` cannot narrow — or widen — what
-<a href=#530 id=530 data-nosnippet>530</a>    /// counts as a valid `iss`.
-<a href=#531 id=531 data-nosnippet>531</a>    </span><span class="attr">#[must_use]
-<a href=#532 id=532 data-nosnippet>532</a>    </span><span class="kw">pub fn </span>root_issuer(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>str {
-<a href=#533 id=533 data-nosnippet>533</a>        <span class="kw">if </span><span class="self">self</span>.oauth2_issuer_url.is_empty() {
-<a href=#534 id=534 data-nosnippet>534</a>            <span class="self">self</span>.jwt_issuer.trim_end_matches(<span class="string">'/'</span>)
-<a href=#535 id=535 data-nosnippet>535</a>        } <span class="kw">else </span>{
-<a href=#536 id=536 data-nosnippet>536</a>            <span class="self">self</span>.oauth2_issuer_url.trim_end_matches(<span class="string">'/'</span>)
-<a href=#537 id=537 data-nosnippet>537</a>        }
-<a href=#538 id=538 data-nosnippet>538</a>    }
-<a href=#539 id=539 data-nosnippet>539</a>
-<a href=#540 id=540 data-nosnippet>540</a>    <span class="doccomment">/// The issuer identifier of one tenant under the T21.6 path form, or
-<a href=#541 id=541 data-nosnippet>541</a>    /// `None` when this deployment does not serve it.
-<a href=#542 id=542 data-nosnippet>542</a>    ///
-<a href=#543 id=543 data-nosnippet>543</a>    /// `{root}/t/{tenant_id}`, with no query and no fragment — which is what
-<a href=#544 id=544 data-nosnippet>544</a>    /// RFC 8414 §2 requires of an issuer and what the `?tenant_id=` form could
-<a href=#545 id=545 data-nosnippet>545</a>    /// never be.
-<a href=#546 id=546 data-nosnippet>546</a>    </span><span class="attr">#[must_use]
-<a href=#547 id=547 data-nosnippet>547</a>    </span><span class="kw">pub fn </span>tenant_issuer(<span class="kw-2">&amp;</span><span class="self">self</span>, tenant_id: uuid::Uuid) -&gt; <span class="prelude-ty">Option</span>&lt;String&gt; {
-<a href=#548 id=548 data-nosnippet>548</a>        <span class="kw">if </span>!<span class="self">self</span>.tenant_issuer_paths {
-<a href=#549 id=549 data-nosnippet>549</a>            <span class="kw">return </span><span class="prelude-val">None</span>;
-<a href=#550 id=550 data-nosnippet>550</a>        }
-<a href=#551 id=551 data-nosnippet>551</a>        <span class="prelude-val">Some</span>(<span class="macro">format!</span>(
-<a href=#552 id=552 data-nosnippet>552</a>            <span class="string">"{}{}{}"</span>,
-<a href=#553 id=553 data-nosnippet>553</a>            <span class="self">self</span>.root_issuer(),
-<a href=#554 id=554 data-nosnippet>554</a>            TENANT_PATH_PREFIX,
-<a href=#555 id=555 data-nosnippet>555</a>            tenant_id
-<a href=#556 id=556 data-nosnippet>556</a>        ))
+<a href=#340 id=340 data-nosnippet>340</a>    /// Deliberately its own key rather than a reuse of
+<a href=#341 id=341 data-nosnippet>341</a>    /// [`Self::mfa_encryption_key`]: the two rotate on different schedules, and
+<a href=#342 id=342 data-nosnippet>342</a>    /// sharing one would couple an OPAQUE outage to an unrelated TOTP
+<a href=#343 id=343 data-nosnippet>343</a>    /// rotation. Set from `AXIAM__AUTH__OPAQUE_SESSION_KEY` (not from config
+<a href=#344 id=344 data-nosnippet>344</a>    /// files).
+<a href=#345 id=345 data-nosnippet>345</a>    ///
+<a href=#346 id=346 data-nosnippet>346</a>    /// Rotating this is cheap — it invalidates exchanges in flight and nothing
+<a href=#347 id=347 data-nosnippet>347</a>    /// else. Contrast [`Self::opaque_setup_key`], which is the expensive one.
+<a href=#348 id=348 data-nosnippet>348</a>    </span><span class="attr">#[serde(skip)]
+<a href=#349 id=349 data-nosnippet>349</a>    </span><span class="kw">pub </span>opaque_session_key: <span class="prelude-ty">Option</span>&lt;[u8; <span class="number">32</span>]&gt;,
+<a href=#350 id=350 data-nosnippet>350</a>    <span class="doccomment">/// 256-bit AES-GCM key that encrypts each tenant's OPAQUE server key
+<a href=#351 id=351 data-nosnippet>351</a>    /// material — the OPRF seed and the long-term AKE key pair — at rest.
+<a href=#352 id=352 data-nosnippet>352</a>    ///
+<a href=#353 id=353 data-nosnippet>353</a>    /// `None` means the OPAQUE endpoints answer `503`, for the same reason as
+<a href=#354 id=354 data-nosnippet>354</a>    /// above.
+<a href=#355 id=355 data-nosnippet>355</a>    ///
+<a href=#356 id=356 data-nosnippet>356</a>    /// This is a **separate key from [`Self::opaque_session_key`] on purpose**,
+<a href=#357 id=357 data-nosnippet>357</a>    /// and the reason is what rotating each one costs. The session key seals
+<a href=#358 id=358 data-nosnippet>358</a>    /// 120 seconds of in-flight state and can be rotated on any schedule.
+<a href=#359 id=359 data-nosnippet>359</a>    /// This key protects data at rest: rotating it means re-encrypting every
+<a href=#360 id=360 data-nosnippet>360</a>    /// `opaque_server_setup` row, and **losing** it means every registration
+<a href=#361 id=361 data-nosnippet>361</a>    /// record in every tenant becomes unopenable and the whole estate needs a
+<a href=#362 id=362 data-nosnippet>362</a>    /// password reset. Sharing one key would put the cheap rotation and the
+<a href=#363 id=363 data-nosnippet>363</a>    /// catastrophic one on the same schedule, which is how an operator ends up
+<a href=#364 id=364 data-nosnippet>364</a>    /// doing neither. Set from `AXIAM__AUTH__OPAQUE_SETUP_KEY`.
+<a href=#365 id=365 data-nosnippet>365</a>    </span><span class="attr">#[serde(skip)]
+<a href=#366 id=366 data-nosnippet>366</a>    </span><span class="kw">pub </span>opaque_setup_key: <span class="prelude-ty">Option</span>&lt;[u8; <span class="number">32</span>]&gt;,
+<a href=#367 id=367 data-nosnippet>367</a>    <span class="doccomment">/// When `true`, access tokens decoded without an `aud` claim are treated as
+<a href=#368 id=368 data-nosnippet>368</a>    /// `axiam:user`. Was a back-compat window for the Phase 4 rollout, while
+<a href=#369 id=369 data-nosnippet>369</a>    /// pre-Phase-4 tokens were still circulating.
+<a href=#370 id=370 data-nosnippet>370</a>    ///
+<a href=#371 id=371 data-nosnippet>371</a>    /// Default: **`false`** since SA-03 (N10): every token AXIAM has minted
+<a href=#372 id=372 data-nosnippet>372</a>    /// since Phase 4 carries `aud`, and an absent one is what a token that was
+<a href=#373 id=373 data-nosnippet>373</a>    /// never an access token looks like. Set from
+<a href=#374 id=374 data-nosnippet>374</a>    /// `AXIAM__AUTH__ALLOW_MISSING_AUD_AS_USER`.
+<a href=#375 id=375 data-nosnippet>375</a>    </span><span class="attr">#[serde(default)]
+<a href=#376 id=376 data-nosnippet>376</a>    </span><span class="kw">pub </span>allow_missing_aud_as_user: bool,
+<a href=#377 id=377 data-nosnippet>377</a>    <span class="doccomment">/// SA-03 (N10, D-7): require the JOSE header `typ: at+jwt` (RFC 9068) on
+<a href=#378 id=378 data-nosnippet>378</a>    /// every access token. Default: **`true`**.
+<a href=#379 id=379 data-nosnippet>379</a>    ///
+<a href=#380 id=380 data-nosnippet>380</a>    /// With it on, an access token without that `typ` — every token minted
+<a href=#381 id=381 data-nosnippet>381</a>    /// by a release before SA-03, which wrote the generic `JWT` — is refused,
+<a href=#382 id=382 data-nosnippet>382</a>    /// so upgrading signs every user out within one access-token lifetime
+<a href=#383 id=383 data-nosnippet>383</a>    /// (15 minutes by default): each must sign in again, or refresh, which
+<a href=#384 id=384 data-nosnippet>384</a>    /// mints a typed token.
+<a href=#385 id=385 data-nosnippet>385</a>    ///
+<a href=#386 id=386 data-nosnippet>386</a>    /// An operator may set it to `false` for **one rolling upgrade**, while
+<a href=#387 id=387 data-nosnippet>387</a>    /// old and new replicas serve together. An untyped token is then accepted
+<a href=#388 id=388 data-nosnippet>388</a>    /// only if its claims carry no `purpose` (which is what distinguishes the
+<a href=#389 id=389 data-nosnippet>389</a>    /// previous release's WebAuthn state and MFA tokens), and each acceptance
+<a href=#390 id=390 data-nosnippet>390</a>    /// is logged at `warn`. Purpose-token verifiers likewise accept the
+<a href=#391 id=391 data-nosnippet>391</a>    /// previous release's untyped MFA and WebAuthn tokens. Set it back to
+<a href=#392 id=392 data-nosnippet>392</a>    /// `true` once the upgrade completes. A token with any other `typ` is
+<a href=#393 id=393 data-nosnippet>393</a>    /// refused either way. Set from `AXIAM__AUTH__REQUIRE_ACCESS_TOKEN_TYP`.
+<a href=#394 id=394 data-nosnippet>394</a>    </span><span class="attr">#[serde(default = <span class="string">"default_true"</span>)]
+<a href=#395 id=395 data-nosnippet>395</a>    </span><span class="kw">pub </span>require_access_token_typ: bool,
+<a href=#396 id=396 data-nosnippet>396</a>    <span class="doccomment">/// When `true` (default), all auth cookies are marked `Secure` and are
+<a href=#397 id=397 data-nosnippet>397</a>    /// therefore sent only over HTTPS. Set `AXIAM__AUTH__COOKIE_SECURE=false`
+<a href=#398 id=398 data-nosnippet>398</a>    /// **only** in local HTTP development (e.g. http://localhost) — **never**
+<a href=#399 id=399 data-nosnippet>399</a>    /// in production or staging (D-18).
+<a href=#400 id=400 data-nosnippet>400</a>    </span><span class="attr">#[serde(default = <span class="string">"default_true"</span>)]
+<a href=#401 id=401 data-nosnippet>401</a>    </span><span class="kw">pub </span>cookie_secure: bool,
+<a href=#402 id=402 data-nosnippet>402</a>    <span class="doccomment">/// MFA challenge token lifetime in seconds (default: 300 = 5 minutes).
+<a href=#403 id=403 data-nosnippet>403</a>    </span><span class="kw">pub </span>mfa_challenge_lifetime_secs: u64,
+<a href=#404 id=404 data-nosnippet>404</a>    <span class="doccomment">/// Issuer name shown in authenticator apps.
+<a href=#405 id=405 data-nosnippet>405</a>    </span><span class="kw">pub </span>totp_issuer: String,
+<a href=#406 id=406 data-nosnippet>406</a>    <span class="doccomment">/// Max consecutive failed login attempts before lockout (default: 5).
+<a href=#407 id=407 data-nosnippet>407</a>    </span><span class="kw">pub </span>max_failed_login_attempts: u32,
+<a href=#408 id=408 data-nosnippet>408</a>    <span class="doccomment">/// Initial lockout duration in seconds (default: 900 = 15 min).
+<a href=#409 id=409 data-nosnippet>409</a>    </span><span class="kw">pub </span>lockout_duration_secs: u64,
+<a href=#410 id=410 data-nosnippet>410</a>    <span class="doccomment">/// Exponential backoff multiplier for repeated lockouts (default: 2.0).
+<a href=#411 id=411 data-nosnippet>411</a>    </span><span class="kw">pub </span>lockout_backoff_multiplier: f64,
+<a href=#412 id=412 data-nosnippet>412</a>    <span class="doccomment">/// Maximum lockout duration in seconds (default: 3600 = 1 hour).
+<a href=#413 id=413 data-nosnippet>413</a>    </span><span class="kw">pub </span>max_lockout_duration_secs: u64,
+<a href=#414 id=414 data-nosnippet>414</a>    <span class="doccomment">/// Grace period in hours during which PendingVerification users
+<a href=#415 id=415 data-nosnippet>415</a>    /// can still log in (default: 24). Set to 0 to disable.
+<a href=#416 id=416 data-nosnippet>416</a>    </span><span class="kw">pub </span>email_verification_grace_period_hours: u32,
+<a href=#417 id=417 data-nosnippet>417</a>    <span class="doccomment">/// Password reset token expiry in hours (default: 1).
+<a href=#418 id=418 data-nosnippet>418</a>    </span><span class="kw">pub </span>password_reset_token_expiry_hours: u32,
+<a href=#419 id=419 data-nosnippet>419</a>    <span class="doccomment">/// WebAuthn Relying Party ID (typically the domain name,
+<a href=#420 id=420 data-nosnippet>420</a>    /// e.g. "auth.example.com").
+<a href=#421 id=421 data-nosnippet>421</a>    </span><span class="kw">pub </span>webauthn_rp_id: String,
+<a href=#422 id=422 data-nosnippet>422</a>    <span class="doccomment">/// WebAuthn Relying Party origin
+<a href=#423 id=423 data-nosnippet>423</a>    /// (e.g. "https://auth.example.com").
+<a href=#424 id=424 data-nosnippet>424</a>    </span><span class="kw">pub </span>webauthn_rp_origin: String,
+<a href=#425 id=425 data-nosnippet>425</a>    <span class="doccomment">/// WebAuthn Relying Party display name.
+<a href=#426 id=426 data-nosnippet>426</a>    </span><span class="kw">pub </span>webauthn_rp_name: String,
+<a href=#427 id=427 data-nosnippet>427</a>    <span class="doccomment">/// CQ-B14: Pre-parsed Ed25519 signing key. Populated once at startup via
+<a href=#428 id=428 data-nosnippet>428</a>    /// `resolve_keys()`. When `Some`, token-issue functions skip PEM re-parsing.
+<a href=#429 id=429 data-nosnippet>429</a>    /// When `None`, they fall back to parsing from `jwt_private_key_pem`.
+<a href=#430 id=430 data-nosnippet>430</a>    </span><span class="attr">#[serde(skip)]
+<a href=#431 id=431 data-nosnippet>431</a>    </span><span class="kw">pub </span>jwt_encoding_key: <span class="prelude-ty">Option</span>&lt;Arc&lt;EncodingKey&gt;&gt;,
+<a href=#432 id=432 data-nosnippet>432</a>    <span class="doccomment">/// CQ-B14: Pre-parsed Ed25519 verification key. Populated once at startup via
+<a href=#433 id=433 data-nosnippet>433</a>    /// `resolve_keys()`. When `Some`, token-verify functions skip PEM re-parsing.
+<a href=#434 id=434 data-nosnippet>434</a>    /// When `None`, they fall back to parsing from `jwt_public_key_pem`.
+<a href=#435 id=435 data-nosnippet>435</a>    </span><span class="attr">#[serde(skip)]
+<a href=#436 id=436 data-nosnippet>436</a>    </span><span class="kw">pub </span>jwt_decoding_key: <span class="prelude-ty">Option</span>&lt;Arc&lt;DecodingKey&gt;&gt;,
+<a href=#437 id=437 data-nosnippet>437</a>    <span class="doccomment">/// PERF-01: Consecutive HIBP failures/timeouts before the process-wide
+<a href=#438 id=438 data-nosnippet>438</a>    /// `HibpBreaker` trips open (default: 5). Overridable via
+<a href=#439 id=439 data-nosnippet>439</a>    /// `AXIAM__AUTH__HIBP_BREAKER_THRESHOLD`.
+<a href=#440 id=440 data-nosnippet>440</a>    </span><span class="kw">pub </span>hibp_breaker_threshold: u32,
+<a href=#441 id=441 data-nosnippet>441</a>    <span class="doccomment">/// PERF-01: Cooldown in seconds the `HibpBreaker` stays open before
+<a href=#442 id=442 data-nosnippet>442</a>    /// allowing a half-open probe request (default: 30). Overridable via
+<a href=#443 id=443 data-nosnippet>443</a>    /// `AXIAM__AUTH__HIBP_BREAKER_COOLDOWN_SECS`.
+<a href=#444 id=444 data-nosnippet>444</a>    </span><span class="kw">pub </span>hibp_breaker_cooldown_secs: u64,
+<a href=#445 id=445 data-nosnippet>445</a>    <span class="doccomment">/// B1: Maximum number of Argon2id hash/verify operations allowed to run
+<a href=#446 id=446 data-nosnippet>446</a>    /// concurrently, enforced by the process-wide `crypto_semaphore` shared
+<a href=#447 id=447 data-nosnippet>447</a>    /// across the login, password-change, password-reset and PKI crypto paths.
+<a href=#448 id=448 data-nosnippet>448</a>    ///
+<a href=#449 id=449 data-nosnippet>449</a>    /// Each in-flight Argon2id operation allocates a ~19 MiB memory arena
+<a href=#450 id=450 data-nosnippet>450</a>    /// (OWASP params m=19456), so unbounded concurrency is an unauthenticated
+<a href=#451 id=451 data-nosnippet>451</a>    /// memory-DoS vector: the login benchmark pegged 2 cores and reached
+<a href=#452 id=452 data-nosnippet>452</a>    /// ~970 MiB RSS ≈ 50 concurrent × 19 MiB arenas, against a 1024 MiB
+<a href=#453 id=453 data-nosnippet>453</a>    /// container cap. This permit count bounds peak concurrent arenas.
+<a href=#454 id=454 data-nosnippet>454</a>    ///
+<a href=#455 id=455 data-nosnippet>455</a>    /// `0` means "auto" and resolves to `min(available_parallelism, 4)` at
+<a href=#456 id=456 data-nosnippet>456</a>    /// semaphore-construction time (see [`AuthConfig::resolved_max_concurrent_hashes`]).
+<a href=#457 id=457 data-nosnippet>457</a>    /// Override via `AXIAM__AUTH__MAX_CONCURRENT_HASHES`.
+<a href=#458 id=458 data-nosnippet>458</a>    </span><span class="kw">pub </span>max_concurrent_hashes: usize,
+<a href=#459 id=459 data-nosnippet>459</a>    <span class="doccomment">/// B1: How long (in seconds) a request waits to acquire a crypto-hash
+<a href=#460 id=460 data-nosnippet>460</a>    /// permit before giving up and returning a `ServiceUnavailable` (HTTP 503)
+<a href=#461 id=461 data-nosnippet>461</a>    /// backpressure error, instead of queueing unboundedly and adding to
+<a href=#462 id=462 data-nosnippet>462</a>    /// tail latency. Default: 5. Override via
+<a href=#463 id=463 data-nosnippet>463</a>    /// `AXIAM__AUTH__HASH_ACQUIRE_TIMEOUT_SECS`.
+<a href=#464 id=464 data-nosnippet>464</a>    </span><span class="kw">pub </span>hash_acquire_timeout_secs: u64,
+<a href=#465 id=465 data-nosnippet>465</a>    <span class="doccomment">/// I6: TTL, in seconds, of the process-local **session-validation cache**.
+<a href=#466 id=466 data-nosnippet>466</a>    ///
+<a href=#467 id=467 data-nosnippet>467</a>    /// Default **`5`** (on since the database-cost review,
+<a href=#468 id=468 data-nosnippet>468</a>    /// `claude_dev/db-query-optimization.md` §8.5): repeated requests inside the
+<a href=#469 id=469 data-nosnippet>469</a>    /// window reuse the last positive answer. `0` disables the cache entirely —
+<a href=#470 id=470 data-nosnippet>470</a>    /// every authenticated request then performs its own SurrealDB read to
+<a href=#471 id=471 data-nosnippet>471</a>    /// confirm the session behind the access token's `jti` still exists
+<a href=#472 id=472 data-nosnippet>472</a>    /// (D-15 / REQ-7); set it for a deployment that wants revocation to reach
+<a href=#473 id=473 data-nosnippet>473</a>    /// every replica on the next request.
+<a href=#474 id=474 data-nosnippet>474</a>    ///
+<a href=#475 id=475 data-nosnippet>475</a>    /// Override via `AXIAM__AUTH__SESSION_VALIDATION_CACHE_TTL_SECS`.
+<a href=#476 id=476 data-nosnippet>476</a>    ///
+<a href=#477 id=477 data-nosnippet>477</a>    /// # What it buys and what it costs
+<a href=#478 id=478 data-nosnippet>478</a>    ///
+<a href=#479 id=479 data-nosnippet>479</a>    /// The read it removes is the reason the D7 decision cache helped gRPC
+<a href=#480 id=480 data-nosnippet>480</a>    /// authorization checks 13.1× but REST checks only 5% in benchmark run 4:
+<a href=#481 id=481 data-nosnippet>481</a>    /// the decision cache elides the *authorization* round-trips, this one
+<a href=#482 id=482 data-nosnippet>482</a>    /// elides the *authentication* round-trip, and the gRPC surface never had
+<a href=#483 id=483 data-nosnippet>483</a>    /// the latter.
+<a href=#484 id=484 data-nosnippet>484</a>    ///
+<a href=#485 id=485 data-nosnippet>485</a>    /// The cost is a bounded revocation window. Every session-deleting path in
+<a href=#486 id=486 data-nosnippet>486</a>    /// `SurrealSessionRepository` invalidates the cache in the same call, so on
+<a href=#487 id=487 data-nosnippet>487</a>    /// a **single replica** a logout takes effect immediately. Across **two or
+<a href=#488 id=488 data-nosnippet>488</a>    /// more replicas** there is no invalidation channel, so a session revoked on
+<a href=#489 id=489 data-nosnippet>489</a>    /// replica A stays acceptable on replicas B…N for at most this many
+<a href=#490 id=490 data-nosnippet>490</a>    /// seconds — the same trade-off, and the same reasoning, as
+<a href=#491 id=491 data-nosnippet>491</a>    /// `AXIAM__AUTHZ__DECISION_CACHE_TTL_SECS`. Session *expiry* is not
+<a href=#492 id=492 data-nosnippet>492</a>    /// affected: cached entries carry the row's own `expires_at` and are
+<a href=#493 id=493 data-nosnippet>493</a>    /// rejected exactly on time regardless of the TTL.
+<a href=#494 id=494 data-nosnippet>494</a>    ///
+<a href=#495 id=495 data-nosnippet>495</a>    /// The default matches the decision cache's TTL, so the two caches bound
+<a href=#496 id=496 data-nosnippet>496</a>    /// the same window.
+<a href=#497 id=497 data-nosnippet>497</a>    </span><span class="kw">pub </span>session_validation_cache_ttl_secs: u64,
+<a href=#498 id=498 data-nosnippet>498</a>}
+<a href=#499 id=499 data-nosnippet>499</a>
+<a href=#500 id=500 data-nosnippet>500</a><span class="kw">impl </span>AuthConfig {
+<a href=#501 id=501 data-nosnippet>501</a>    <span class="doccomment">/// The peppers a password is hashed and verified with.
+<a href=#502 id=502 data-nosnippet>502</a>    </span><span class="attr">#[must_use]
+<a href=#503 id=503 data-nosnippet>503</a>    </span><span class="kw">pub fn </span>peppers(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw">crate</span>::password::Peppers {
+<a href=#504 id=504 data-nosnippet>504</a>        <span class="kw">crate</span>::password::Peppers::new(<span class="self">self</span>.pepper.clone(), <span class="self">self</span>.pepper_previous.clone())
+<a href=#505 id=505 data-nosnippet>505</a>            .in_the_form_of_1_7(<span class="self">self</span>.password_hash_1_7_compat)
+<a href=#506 id=506 data-nosnippet>506</a>    }
+<a href=#507 id=507 data-nosnippet>507</a>
+<a href=#508 id=508 data-nosnippet>508</a>    <span class="doccomment">/// Refuses [`Self::password_hash_1_7_compat`] together with a previous
+<a href=#509 id=509 data-nosnippet>509</a>    /// pepper. Call at start, once both peppers are resolved.
+<a href=#510 id=510 data-nosnippet>510</a>    </span><span class="kw">pub fn </span>check_password_hash_form(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;(), <span class="kw-2">&amp;</span><span class="lifetime">'static </span>str&gt; {
+<a href=#511 id=511 data-nosnippet>511</a>        <span class="kw">let </span>rotating = <span class="self">self
+<a href=#512 id=512 data-nosnippet>512</a>            </span>.pepper_previous
+<a href=#513 id=513 data-nosnippet>513</a>            .as_ref()
+<a href=#514 id=514 data-nosnippet>514</a>            .is_some_and(|p| !p.expose_secret().is_empty());
+<a href=#515 id=515 data-nosnippet>515</a>        <span class="kw">if </span><span class="self">self</span>.password_hash_1_7_compat &amp;&amp; rotating {
+<a href=#516 id=516 data-nosnippet>516</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(
+<a href=#517 id=517 data-nosnippet>517</a>                <span class="string">"AXIAM__AUTH__PASSWORD_HASH_1_7_COMPAT=true cannot be combined with a previous \
+<a href=#518 id=518 data-nosnippet>518</a>                 pepper (AXIAM__AUTH__PEPPER_PREVIOUS, or auth_pepper_previous from the secret \
+<a href=#519 id=519 data-nosnippet>519</a>                 provider): the 1.7 form of a password hash does not name its pepper, so the \
+<a href=#520 id=520 data-nosnippet>520</a>                 progress of a rotation cannot be seen, and 1.7 checks passwords under the \
+<a href=#521 id=521 data-nosnippet>521</a>                 current pepper only. Unset one of the two; finish the upgrade from 1.7 before \
+<a href=#522 id=522 data-nosnippet>522</a>                 rotating the pepper."</span>,
+<a href=#523 id=523 data-nosnippet>523</a>            );
+<a href=#524 id=524 data-nosnippet>524</a>        }
+<a href=#525 id=525 data-nosnippet>525</a>        <span class="prelude-val">Ok</span>(())
+<a href=#526 id=526 data-nosnippet>526</a>    }
+<a href=#527 id=527 data-nosnippet>527</a>
+<a href=#528 id=528 data-nosnippet>528</a>    <span class="doccomment">/// Effective issuer for JWT `iss` claims and OIDC discovery.
+<a href=#529 id=529 data-nosnippet>529</a>    ///
+<a href=#530 id=530 data-nosnippet>530</a>    /// Returns `oauth2_issuer_url` when set, falling back to
+<a href=#531 id=531 data-nosnippet>531</a>    /// `jwt_issuer`. Trailing slashes are stripped so that the
+<a href=#532 id=532 data-nosnippet>532</a>    /// OIDC discovery `issuer` exactly matches token `iss` claims
+<a href=#533 id=533 data-nosnippet>533</a>    /// (OIDC Core §2 requires an exact string match).
+<a href=#534 id=534 data-nosnippet>534</a>    </span><span class="kw">pub fn </span>effective_issuer(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>str {
+<a href=#535 id=535 data-nosnippet>535</a>        <span class="comment">// T21.6 — the per-request tenant issuer wins when there is one, and
+<a href=#536 id=536 data-nosnippet>536</a>        // there is one only on a `/t/{tenant_id}` request. Every caller that
+<a href=#537 id=537 data-nosnippet>537</a>        // *stamps* an `iss` reads this and is therefore correct on both path
+<a href=#538 id=538 data-nosnippet>538</a>        // forms without knowing either exists; every caller that *checks* one
+<a href=#539 id=539 data-nosnippet>539</a>        // reads `root_issuer` instead.
+<a href=#540 id=540 data-nosnippet>540</a>        </span><span class="kw">if let </span><span class="prelude-val">Some</span>(<span class="kw-2">ref </span>issuer) = <span class="self">self</span>.request_issuer {
+<a href=#541 id=541 data-nosnippet>541</a>            <span class="kw">return </span>issuer.trim_end_matches(<span class="string">'/'</span>);
+<a href=#542 id=542 data-nosnippet>542</a>        }
+<a href=#543 id=543 data-nosnippet>543</a>        <span class="self">self</span>.root_issuer()
+<a href=#544 id=544 data-nosnippet>544</a>    }
+<a href=#545 id=545 data-nosnippet>545</a>
+<a href=#546 id=546 data-nosnippet>546</a>    <span class="doccomment">/// An absolute link to `path_and_query` on the deployment's public origin,
+<a href=#547 id=547 data-nosnippet>547</a>    /// for a mail or any other message read outside the browser.
+<a href=#548 id=548 data-nosnippet>548</a>    ///
+<a href=#549 id=549 data-nosnippet>549</a>    /// The origin is `AXIAM__AUTH__OAUTH2_ISSUER_URL` — the device
+<a href=#550 id=550 data-nosnippet>550</a>    /// `verification_uri` and the CIBA approval link are derived from it for
+<a href=#551 id=551 data-nosnippet>551</a>    /// the same reason: a link on a different origin from the issuer is a
+<a href=#552 id=552 data-nosnippet>552</a>    /// phishing shape, and deriving it means the two cannot drift. See
+<a href=#553 id=553 data-nosnippet>553</a>    /// [`absolute_link`].
+<a href=#554 id=554 data-nosnippet>554</a>    </span><span class="attr">#[must_use]
+<a href=#555 id=555 data-nosnippet>555</a>    </span><span class="kw">pub fn </span>public_link(<span class="kw-2">&amp;</span><span class="self">self</span>, path_and_query: <span class="kw-2">&amp;</span>str) -&gt; String {
+<a href=#556 id=556 data-nosnippet>556</a>        absolute_link(<span class="kw-2">&amp;</span><span class="self">self</span>.oauth2_issuer_url, path_and_query)
 <a href=#557 id=557 data-nosnippet>557</a>    }
 <a href=#558 id=558 data-nosnippet>558</a>
-<a href=#559 id=559 data-nosnippet>559</a>    <span class="doccomment">/// This config, as seen by a request that arrived under tenant
-<a href=#560 id=560 data-nosnippet>560</a>    /// `tenant_id`'s path (T21.6).
+<a href=#559 id=559 data-nosnippet>559</a>    <span class="doccomment">/// The deployment's own issuer, ignoring any per-request tenant issuer
+<a href=#560 id=560 data-nosnippet>560</a>    /// (T21.6).
 <a href=#561 id=561 data-nosnippet>561</a>    ///
-<a href=#562 id=562 data-nosnippet>562</a>    /// A clone rather than a mutation, and a clone rather than a borrow of a
-<a href=#563 id=563 data-nosnippet>563</a>    /// shared cell: the deployment config is shared by every concurrent
-<a href=#564 id=564 data-nosnippet>564</a>    /// request, and the one thing that must never happen is a request on the
-<a href=#565 id=565 data-nosnippet>565</a>    /// root path minting an `iss` a neighbouring tenant-path request put
-<a href=#566 id=566 data-nosnippet>566</a>    /// there. The cost is a handful of small allocations on a path that is
-<a href=#567 id=567 data-nosnippet>567</a>    /// about to sign a token.
-<a href=#568 id=568 data-nosnippet>568</a>    ///
-<a href=#569 id=569 data-nosnippet>569</a>    /// `None` when this deployment does not serve tenant paths, so a caller
-<a href=#570 id=570 data-nosnippet>570</a>    /// cannot manufacture a tenant issuer on a deployment that has not opted
-<a href=#571 id=571 data-nosnippet>571</a>    /// in.
-<a href=#572 id=572 data-nosnippet>572</a>    </span><span class="attr">#[must_use]
-<a href=#573 id=573 data-nosnippet>573</a>    </span><span class="kw">pub fn </span>for_tenant_path(<span class="kw-2">&amp;</span><span class="self">self</span>, tenant_id: uuid::Uuid) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="self">Self</span>&gt; {
-<a href=#574 id=574 data-nosnippet>574</a>        <span class="kw">let </span>issuer = <span class="self">self</span>.tenant_issuer(tenant_id)<span class="question-mark">?</span>;
-<a href=#575 id=575 data-nosnippet>575</a>        <span class="prelude-val">Some</span>(<span class="self">Self </span>{
-<a href=#576 id=576 data-nosnippet>576</a>            request_issuer: <span class="prelude-val">Some</span>(issuer),
-<a href=#577 id=577 data-nosnippet>577</a>            ..<span class="self">self</span>.clone()
-<a href=#578 id=578 data-nosnippet>578</a>        })
-<a href=#579 id=579 data-nosnippet>579</a>    }
-<a href=#580 id=580 data-nosnippet>580</a>
-<a href=#581 id=581 data-nosnippet>581</a>    <span class="doccomment">/// Is `iss` an issuer identifier this deployment mints under?
+<a href=#562 id=562 data-nosnippet>562</a>    /// Identical to [`Self::effective_issuer`] on every request that is not on
+<a href=#563 id=563 data-nosnippet>563</a>    /// a `/t/{tenant_id}` path, which is every request on a deployment with
+<a href=#564 id=564 data-nosnippet>564</a>    /// [`Self::tenant_issuer_paths`] off.
+<a href=#565 id=565 data-nosnippet>565</a>    ///
+<a href=#566 id=566 data-nosnippet>566</a>    /// This is the value every **validation** decision is derived from. The
+<a href=#567 id=567 data-nosnippet>567</a>    /// distinction matters exactly once and it is load-bearing: the set of
+<a href=#568 id=568 data-nosnippet>568</a>    /// issuers AXIAM accepts must be a property of the deployment, so a
+<a href=#569 id=569 data-nosnippet>569</a>    /// request that arrived under tenant `A` cannot narrow — or widen — what
+<a href=#570 id=570 data-nosnippet>570</a>    /// counts as a valid `iss`.
+<a href=#571 id=571 data-nosnippet>571</a>    </span><span class="attr">#[must_use]
+<a href=#572 id=572 data-nosnippet>572</a>    </span><span class="kw">pub fn </span>root_issuer(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>str {
+<a href=#573 id=573 data-nosnippet>573</a>        <span class="kw">if </span><span class="self">self</span>.oauth2_issuer_url.is_empty() {
+<a href=#574 id=574 data-nosnippet>574</a>            <span class="self">self</span>.jwt_issuer.trim_end_matches(<span class="string">'/'</span>)
+<a href=#575 id=575 data-nosnippet>575</a>        } <span class="kw">else </span>{
+<a href=#576 id=576 data-nosnippet>576</a>            <span class="self">self</span>.oauth2_issuer_url.trim_end_matches(<span class="string">'/'</span>)
+<a href=#577 id=577 data-nosnippet>577</a>        }
+<a href=#578 id=578 data-nosnippet>578</a>    }
+<a href=#579 id=579 data-nosnippet>579</a>
+<a href=#580 id=580 data-nosnippet>580</a>    <span class="doccomment">/// The issuer identifier of one tenant under the T21.6 path form, or
+<a href=#581 id=581 data-nosnippet>581</a>    /// `None` when this deployment does not serve it.
 <a href=#582 id=582 data-nosnippet>582</a>    ///
-<a href=#583 id=583 data-nosnippet>583</a>    /// With [`Self::tenant_issuer_paths`] off this is `iss == root_issuer()`,
-<a href=#584 id=584 data-nosnippet>584</a>    /// which is exactly the set `jsonwebtoken`'s pinned-issuer check accepted
-<a href=#585 id=585 data-nosnippet>585</a>    /// before T21.6 — so the default deployment's answer is unchanged.
-<a href=#586 id=586 data-nosnippet>586</a>    ///
-<a href=#587 id=587 data-nosnippet>587</a>    /// With it on the set is the root issuer **and** every `{root}/t/{uuid}`.
-<a href=#588 id=588 data-nosnippet>588</a>    /// Three properties of that widening are worth stating, because each one
-<a href=#589 id=589 data-nosnippet>589</a>    /// is a way it could have gone wrong:
-<a href=#590 id=590 data-nosnippet>590</a>    ///
-<a href=#591 id=591 data-nosnippet>591</a>    /// * the tenant segment must parse as a UUID, so `{root}/t/../admin`,
-<a href=#592 id=592 data-nosnippet>592</a>    ///   `{root}/t/` and `{root}/t/a%2Fb` are all refused rather than
-<a href=#593 id=593 data-nosnippet>593</a>    ///   normalised;
-<a href=#594 id=594 data-nosnippet>594</a>    /// * nothing is accepted **after** the tenant segment, so
-<a href=#595 id=595 data-nosnippet>595</a>    ///   `{root}/t/{uuid}/anything` is not an issuer;
-<a href=#596 id=596 data-nosnippet>596</a>    /// * the comparison is on the exact string, with no trailing-slash or
-<a href=#597 id=597 data-nosnippet>597</a>    ///   case folding — OIDC Core §2 requires `iss` to match the discovery
-<a href=#598 id=598 data-nosnippet>598</a>    ///   document's `issuer` exactly, and a comparison that is more forgiving
-<a href=#599 id=599 data-nosnippet>599</a>    ///   than the specification is one an attacker gets to choose the input to.
-<a href=#600 id=600 data-nosnippet>600</a>    ///
-<a href=#601 id=601 data-nosnippet>601</a>    /// Widening the accepted `iss` set does **not** widen the accepted `aud`
-<a href=#602 id=602 data-nosnippet>602</a>    /// set (I3): the audience check is a separate decision in
-<a href=#603 id=603 data-nosnippet>603</a>    /// [`crate::token::decode_access_token`] and stays pinned to the two
-<a href=#604 id=604 data-nosnippet>604</a>    /// built-in audiences.
-<a href=#605 id=605 data-nosnippet>605</a>    </span><span class="attr">#[must_use]
-<a href=#606 id=606 data-nosnippet>606</a>    </span><span class="kw">pub fn </span>accepts_issuer(<span class="kw-2">&amp;</span><span class="self">self</span>, iss: <span class="kw-2">&amp;</span>str) -&gt; bool {
-<a href=#607 id=607 data-nosnippet>607</a>        <span class="kw">let </span>root = <span class="self">self</span>.root_issuer();
-<a href=#608 id=608 data-nosnippet>608</a>        <span class="kw">if </span>iss == root {
-<a href=#609 id=609 data-nosnippet>609</a>            <span class="kw">return </span><span class="bool-val">true</span>;
-<a href=#610 id=610 data-nosnippet>610</a>        }
-<a href=#611 id=611 data-nosnippet>611</a>        <span class="kw">if </span>!<span class="self">self</span>.tenant_issuer_paths {
-<a href=#612 id=612 data-nosnippet>612</a>            <span class="kw">return </span><span class="bool-val">false</span>;
-<a href=#613 id=613 data-nosnippet>613</a>        }
-<a href=#614 id=614 data-nosnippet>614</a>        <span class="self">self</span>.tenant_of_issuer(iss).is_some()
-<a href=#615 id=615 data-nosnippet>615</a>    }
-<a href=#616 id=616 data-nosnippet>616</a>
-<a href=#617 id=617 data-nosnippet>617</a>    <span class="doccomment">/// The tenant a `{root}/t/{uuid}` issuer names, or `None` when `iss` is
-<a href=#618 id=618 data-nosnippet>618</a>    /// not one (T21.6).
-<a href=#619 id=619 data-nosnippet>619</a>    ///
-<a href=#620 id=620 data-nosnippet>620</a>    /// `None` for the root issuer too: the root issuer names no tenant, which
-<a href=#621 id=621 data-nosnippet>621</a>    /// is the whole reason the path form exists.
-<a href=#622 id=622 data-nosnippet>622</a>    </span><span class="attr">#[must_use]
-<a href=#623 id=623 data-nosnippet>623</a>    </span><span class="kw">pub fn </span>tenant_of_issuer(<span class="kw-2">&amp;</span><span class="self">self</span>, iss: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Option</span>&lt;uuid::Uuid&gt; {
-<a href=#624 id=624 data-nosnippet>624</a>        <span class="kw">if </span>!<span class="self">self</span>.tenant_issuer_paths {
-<a href=#625 id=625 data-nosnippet>625</a>            <span class="kw">return </span><span class="prelude-val">None</span>;
-<a href=#626 id=626 data-nosnippet>626</a>        }
-<a href=#627 id=627 data-nosnippet>627</a>        <span class="kw">let </span>rest = iss.strip_prefix(<span class="self">self</span>.root_issuer())<span class="question-mark">?</span>;
-<a href=#628 id=628 data-nosnippet>628</a>        <span class="kw">let </span>tenant = rest.strip_prefix(TENANT_PATH_PREFIX)<span class="question-mark">?</span>;
-<a href=#629 id=629 data-nosnippet>629</a>        uuid::Uuid::parse_str(tenant).ok()
-<a href=#630 id=630 data-nosnippet>630</a>    }
-<a href=#631 id=631 data-nosnippet>631</a>
-<a href=#632 id=632 data-nosnippet>632</a>    <span class="doccomment">/// The mTLS listener's base URL, or `None` when this deployment has no
-<a href=#633 id=633 data-nosnippet>633</a>    /// separate one (RFC 8705 §5).
-<a href=#634 id=634 data-nosnippet>634</a>    ///
-<a href=#635 id=635 data-nosnippet>635</a>    /// Trailing slashes are stripped for the same reason
-<a href=#636 id=636 data-nosnippet>636</a>    /// [`effective_issuer`](Self::effective_issuer) strips them: the value is
-<a href=#637 id=637 data-nosnippet>637</a>    /// concatenated with endpoint paths, and `https://host//oauth2/token` is a
-<a href=#638 id=638 data-nosnippet>638</a>    /// different URL from the one the operator meant.
-<a href=#639 id=639 data-nosnippet>639</a>    ///
-<a href=#640 id=640 data-nosnippet>640</a>    /// A value that is entirely whitespace answers `None` rather than `Some("")`
-<a href=#641 id=641 data-nosnippet>641</a>    /// — an empty alias base would produce relative alias URLs, which RFC 8705
-<a href=#642 id=642 data-nosnippet>642</a>    /// §5 does not permit and no client would resolve the way the operator
-<a href=#643 id=643 data-nosnippet>643</a>    /// intended.
-<a href=#644 id=644 data-nosnippet>644</a>    /// The configured default tenant, when one is set and parses as a UUID.
-<a href=#645 id=645 data-nosnippet>645</a>    ///
-<a href=#646 id=646 data-nosnippet>646</a>    /// An unparseable value is treated as unset rather than as an error: this
-<a href=#647 id=647 data-nosnippet>647</a>    /// is consulted while building a *public, unauthenticated* document, and a
-<a href=#648 id=648 data-nosnippet>648</a>    /// deployment whose operator fat-fingered the UUID should serve the
-<a href=#649 id=649 data-nosnippet>649</a>    /// document it served before the setting existed rather than 500 for every
-<a href=#650 id=650 data-nosnippet>650</a>    /// relying party. The mis-set value is visible in the document by its
-<a href=#651 id=651 data-nosnippet>651</a>    /// absence, and `mtls_base_url` takes the opposite view for the opposite
-<a href=#652 id=652 data-nosnippet>652</a>    /// reason — a bad alias actively misdirects a client, a missing tenant only
-<a href=#653 id=653 data-nosnippet>653</a>    /// fails to help one.
-<a href=#654 id=654 data-nosnippet>654</a>    </span><span class="attr">#[must_use]
-<a href=#655 id=655 data-nosnippet>655</a>    </span><span class="kw">pub fn </span>default_tenant_id(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;uuid::Uuid&gt; {
-<a href=#656 id=656 data-nosnippet>656</a>        <span class="kw">let </span>trimmed = <span class="self">self</span>.oauth2_default_tenant_id.trim();
-<a href=#657 id=657 data-nosnippet>657</a>        <span class="kw">if </span>trimmed.is_empty() {
-<a href=#658 id=658 data-nosnippet>658</a>            <span class="kw">return </span><span class="prelude-val">None</span>;
-<a href=#659 id=659 data-nosnippet>659</a>        }
-<a href=#660 id=660 data-nosnippet>660</a>        uuid::Uuid::parse_str(trimmed).ok()
-<a href=#661 id=661 data-nosnippet>661</a>    }
-<a href=#662 id=662 data-nosnippet>662</a>
-<a href=#663 id=663 data-nosnippet>663</a>    <span class="doccomment">/// Whether [`Self::default_tenant_id`] is silently discarding a value the
-<a href=#664 id=664 data-nosnippet>664</a>    /// operator set (T-244, R-1…R-8).
-<a href=#665 id=665 data-nosnippet>665</a>    ///
-<a href=#666 id=666 data-nosnippet>666</a>    /// Treating an unparseable value as unset is right and stays — a public,
-<a href=#667 id=667 data-nosnippet>667</a>    /// unauthenticated document should not `500` for every relying party
-<a href=#668 id=668 data-nosnippet>668</a>    /// because somebody fat-fingered a UUID — but the operator was never told,
-<a href=#669 id=669 data-nosnippet>669</a>    /// so the deployment concluded the setting does not work. This answers
-<a href=#670 id=670 data-nosnippet>670</a>    /// `Some` exactly when a non-empty value failed to parse, and the caller
-<a href=#671 id=671 data-nosnippet>671</a>    /// logs it **once at boot**.
-<a href=#672 id=672 data-nosnippet>672</a>    ///
-<a href=#673 id=673 data-nosnippet>673</a>    /// # Why not on the request path
+<a href=#583 id=583 data-nosnippet>583</a>    /// `{root}/t/{tenant_id}`, with no query and no fragment — which is what
+<a href=#584 id=584 data-nosnippet>584</a>    /// RFC 8414 §2 requires of an issuer and what the `?tenant_id=` form could
+<a href=#585 id=585 data-nosnippet>585</a>    /// never be.
+<a href=#586 id=586 data-nosnippet>586</a>    </span><span class="attr">#[must_use]
+<a href=#587 id=587 data-nosnippet>587</a>    </span><span class="kw">pub fn </span>tenant_issuer(<span class="kw-2">&amp;</span><span class="self">self</span>, tenant_id: uuid::Uuid) -&gt; <span class="prelude-ty">Option</span>&lt;String&gt; {
+<a href=#588 id=588 data-nosnippet>588</a>        <span class="kw">if </span>!<span class="self">self</span>.tenant_issuer_paths {
+<a href=#589 id=589 data-nosnippet>589</a>            <span class="kw">return </span><span class="prelude-val">None</span>;
+<a href=#590 id=590 data-nosnippet>590</a>        }
+<a href=#591 id=591 data-nosnippet>591</a>        <span class="prelude-val">Some</span>(<span class="macro">format!</span>(
+<a href=#592 id=592 data-nosnippet>592</a>            <span class="string">"{}{}{}"</span>,
+<a href=#593 id=593 data-nosnippet>593</a>            <span class="self">self</span>.root_issuer(),
+<a href=#594 id=594 data-nosnippet>594</a>            TENANT_PATH_PREFIX,
+<a href=#595 id=595 data-nosnippet>595</a>            tenant_id
+<a href=#596 id=596 data-nosnippet>596</a>        ))
+<a href=#597 id=597 data-nosnippet>597</a>    }
+<a href=#598 id=598 data-nosnippet>598</a>
+<a href=#599 id=599 data-nosnippet>599</a>    <span class="doccomment">/// This config, as seen by a request that arrived under tenant
+<a href=#600 id=600 data-nosnippet>600</a>    /// `tenant_id`'s path (T21.6).
+<a href=#601 id=601 data-nosnippet>601</a>    ///
+<a href=#602 id=602 data-nosnippet>602</a>    /// A clone rather than a mutation, and a clone rather than a borrow of a
+<a href=#603 id=603 data-nosnippet>603</a>    /// shared cell: the deployment config is shared by every concurrent
+<a href=#604 id=604 data-nosnippet>604</a>    /// request, and the one thing that must never happen is a request on the
+<a href=#605 id=605 data-nosnippet>605</a>    /// root path minting an `iss` a neighbouring tenant-path request put
+<a href=#606 id=606 data-nosnippet>606</a>    /// there. The cost is a handful of small allocations on a path that is
+<a href=#607 id=607 data-nosnippet>607</a>    /// about to sign a token.
+<a href=#608 id=608 data-nosnippet>608</a>    ///
+<a href=#609 id=609 data-nosnippet>609</a>    /// `None` when this deployment does not serve tenant paths, so a caller
+<a href=#610 id=610 data-nosnippet>610</a>    /// cannot manufacture a tenant issuer on a deployment that has not opted
+<a href=#611 id=611 data-nosnippet>611</a>    /// in.
+<a href=#612 id=612 data-nosnippet>612</a>    </span><span class="attr">#[must_use]
+<a href=#613 id=613 data-nosnippet>613</a>    </span><span class="kw">pub fn </span>for_tenant_path(<span class="kw-2">&amp;</span><span class="self">self</span>, tenant_id: uuid::Uuid) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="self">Self</span>&gt; {
+<a href=#614 id=614 data-nosnippet>614</a>        <span class="kw">let </span>issuer = <span class="self">self</span>.tenant_issuer(tenant_id)<span class="question-mark">?</span>;
+<a href=#615 id=615 data-nosnippet>615</a>        <span class="prelude-val">Some</span>(<span class="self">Self </span>{
+<a href=#616 id=616 data-nosnippet>616</a>            request_issuer: <span class="prelude-val">Some</span>(issuer),
+<a href=#617 id=617 data-nosnippet>617</a>            ..<span class="self">self</span>.clone()
+<a href=#618 id=618 data-nosnippet>618</a>        })
+<a href=#619 id=619 data-nosnippet>619</a>    }
+<a href=#620 id=620 data-nosnippet>620</a>
+<a href=#621 id=621 data-nosnippet>621</a>    <span class="doccomment">/// Is `iss` an issuer identifier this deployment mints under?
+<a href=#622 id=622 data-nosnippet>622</a>    ///
+<a href=#623 id=623 data-nosnippet>623</a>    /// With [`Self::tenant_issuer_paths`] off this is `iss == root_issuer()`,
+<a href=#624 id=624 data-nosnippet>624</a>    /// which is exactly the set `jsonwebtoken`'s pinned-issuer check accepted
+<a href=#625 id=625 data-nosnippet>625</a>    /// before T21.6 — so the default deployment's answer is unchanged.
+<a href=#626 id=626 data-nosnippet>626</a>    ///
+<a href=#627 id=627 data-nosnippet>627</a>    /// With it on the set is the root issuer **and** every `{root}/t/{uuid}`.
+<a href=#628 id=628 data-nosnippet>628</a>    /// Three properties of that widening are worth stating, because each one
+<a href=#629 id=629 data-nosnippet>629</a>    /// is a way it could have gone wrong:
+<a href=#630 id=630 data-nosnippet>630</a>    ///
+<a href=#631 id=631 data-nosnippet>631</a>    /// * the tenant segment must parse as a UUID, so `{root}/t/../admin`,
+<a href=#632 id=632 data-nosnippet>632</a>    ///   `{root}/t/` and `{root}/t/a%2Fb` are all refused rather than
+<a href=#633 id=633 data-nosnippet>633</a>    ///   normalised;
+<a href=#634 id=634 data-nosnippet>634</a>    /// * nothing is accepted **after** the tenant segment, so
+<a href=#635 id=635 data-nosnippet>635</a>    ///   `{root}/t/{uuid}/anything` is not an issuer;
+<a href=#636 id=636 data-nosnippet>636</a>    /// * the comparison is on the exact string, with no trailing-slash or
+<a href=#637 id=637 data-nosnippet>637</a>    ///   case folding — OIDC Core §2 requires `iss` to match the discovery
+<a href=#638 id=638 data-nosnippet>638</a>    ///   document's `issuer` exactly, and a comparison that is more forgiving
+<a href=#639 id=639 data-nosnippet>639</a>    ///   than the specification is one an attacker gets to choose the input to.
+<a href=#640 id=640 data-nosnippet>640</a>    ///
+<a href=#641 id=641 data-nosnippet>641</a>    /// Widening the accepted `iss` set does **not** widen the accepted `aud`
+<a href=#642 id=642 data-nosnippet>642</a>    /// set (I3): the audience check is a separate decision in
+<a href=#643 id=643 data-nosnippet>643</a>    /// [`crate::token::decode_access_token`] and stays pinned to the two
+<a href=#644 id=644 data-nosnippet>644</a>    /// built-in audiences.
+<a href=#645 id=645 data-nosnippet>645</a>    </span><span class="attr">#[must_use]
+<a href=#646 id=646 data-nosnippet>646</a>    </span><span class="kw">pub fn </span>accepts_issuer(<span class="kw-2">&amp;</span><span class="self">self</span>, iss: <span class="kw-2">&amp;</span>str) -&gt; bool {
+<a href=#647 id=647 data-nosnippet>647</a>        <span class="kw">let </span>root = <span class="self">self</span>.root_issuer();
+<a href=#648 id=648 data-nosnippet>648</a>        <span class="kw">if </span>iss == root {
+<a href=#649 id=649 data-nosnippet>649</a>            <span class="kw">return </span><span class="bool-val">true</span>;
+<a href=#650 id=650 data-nosnippet>650</a>        }
+<a href=#651 id=651 data-nosnippet>651</a>        <span class="kw">if </span>!<span class="self">self</span>.tenant_issuer_paths {
+<a href=#652 id=652 data-nosnippet>652</a>            <span class="kw">return </span><span class="bool-val">false</span>;
+<a href=#653 id=653 data-nosnippet>653</a>        }
+<a href=#654 id=654 data-nosnippet>654</a>        <span class="self">self</span>.tenant_of_issuer(iss).is_some()
+<a href=#655 id=655 data-nosnippet>655</a>    }
+<a href=#656 id=656 data-nosnippet>656</a>
+<a href=#657 id=657 data-nosnippet>657</a>    <span class="doccomment">/// The tenant a `{root}/t/{uuid}` issuer names, or `None` when `iss` is
+<a href=#658 id=658 data-nosnippet>658</a>    /// not one (T21.6).
+<a href=#659 id=659 data-nosnippet>659</a>    ///
+<a href=#660 id=660 data-nosnippet>660</a>    /// `None` for the root issuer too: the root issuer names no tenant, which
+<a href=#661 id=661 data-nosnippet>661</a>    /// is the whole reason the path form exists.
+<a href=#662 id=662 data-nosnippet>662</a>    </span><span class="attr">#[must_use]
+<a href=#663 id=663 data-nosnippet>663</a>    </span><span class="kw">pub fn </span>tenant_of_issuer(<span class="kw-2">&amp;</span><span class="self">self</span>, iss: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Option</span>&lt;uuid::Uuid&gt; {
+<a href=#664 id=664 data-nosnippet>664</a>        <span class="kw">if </span>!<span class="self">self</span>.tenant_issuer_paths {
+<a href=#665 id=665 data-nosnippet>665</a>            <span class="kw">return </span><span class="prelude-val">None</span>;
+<a href=#666 id=666 data-nosnippet>666</a>        }
+<a href=#667 id=667 data-nosnippet>667</a>        <span class="kw">let </span>rest = iss.strip_prefix(<span class="self">self</span>.root_issuer())<span class="question-mark">?</span>;
+<a href=#668 id=668 data-nosnippet>668</a>        <span class="kw">let </span>tenant = rest.strip_prefix(TENANT_PATH_PREFIX)<span class="question-mark">?</span>;
+<a href=#669 id=669 data-nosnippet>669</a>        uuid::Uuid::parse_str(tenant).ok()
+<a href=#670 id=670 data-nosnippet>670</a>    }
+<a href=#671 id=671 data-nosnippet>671</a>
+<a href=#672 id=672 data-nosnippet>672</a>    <span class="doccomment">/// The mTLS listener's base URL, or `None` when this deployment has no
+<a href=#673 id=673 data-nosnippet>673</a>    /// separate one (RFC 8705 §5).
 <a href=#674 id=674 data-nosnippet>674</a>    ///
-<a href=#675 id=675 data-nosnippet>675</a>    /// [`Self::default_tenant_id`] is called per discovery request. A warning
-<a href=#676 id=676 data-nosnippet>676</a>    /// there is a log flood any anonymous caller can drive by requesting the
-<a href=#677 id=677 data-nosnippet>677</a>    /// document in a loop.
-<a href=#678 id=678 data-nosnippet>678</a>    ///
-<a href=#679 id=679 data-nosnippet>679</a>    /// # Why the shape and never the value
-<a href=#680 id=680 data-nosnippet>680</a>    ///
-<a href=#681 id=681 data-nosnippet>681</a>    /// A tenant id is not a secret, but a variable this code cannot prove *is*
-<a href=#682 id=682 data-nosnippet>682</a>    /// a tenant id may hold anything an operator pasted — including the
-<a href=#683 id=683 data-nosnippet>683</a>    /// contents of the wrong clipboard. The diagnostic therefore carries the
-<a href=#684 id=684 data-nosnippet>684</a>    /// length and a character class and nothing else.
-<a href=#685 id=685 data-nosnippet>685</a>    </span><span class="attr">#[must_use]
-<a href=#686 id=686 data-nosnippet>686</a>    </span><span class="kw">pub fn </span>default_tenant_id_diagnostic(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;DefaultTenantProblem&gt; {
-<a href=#687 id=687 data-nosnippet>687</a>        <span class="kw">let </span>trimmed = <span class="self">self</span>.oauth2_default_tenant_id.trim();
-<a href=#688 id=688 data-nosnippet>688</a>        <span class="comment">// Empty and whitespace-only are "unset", which is the default and
-<a href=#689 id=689 data-nosnippet>689</a>        // needs no warning.
-<a href=#690 id=690 data-nosnippet>690</a>        </span><span class="kw">if </span>trimmed.is_empty() || uuid::Uuid::parse_str(trimmed).is_ok() {
-<a href=#691 id=691 data-nosnippet>691</a>            <span class="kw">return </span><span class="prelude-val">None</span>;
-<a href=#692 id=692 data-nosnippet>692</a>        }
-<a href=#693 id=693 data-nosnippet>693</a>        <span class="prelude-val">Some</span>(DefaultTenantProblem {
-<a href=#694 id=694 data-nosnippet>694</a>            length: trimmed.chars().count(),
-<a href=#695 id=695 data-nosnippet>695</a>            shape: <span class="kw">if </span>trimmed.chars().all(|c| c.is_ascii_hexdigit() || c == <span class="string">'-'</span>) {
-<a href=#696 id=696 data-nosnippet>696</a>                <span class="string">"hexadecimal, but not a 36-character UUID"
-<a href=#697 id=697 data-nosnippet>697</a>            </span>} <span class="kw">else </span>{
-<a href=#698 id=698 data-nosnippet>698</a>                <span class="string">"contains characters a UUID cannot"
-<a href=#699 id=699 data-nosnippet>699</a>            </span>},
-<a href=#700 id=700 data-nosnippet>700</a>        })
+<a href=#675 id=675 data-nosnippet>675</a>    /// Trailing slashes are stripped for the same reason
+<a href=#676 id=676 data-nosnippet>676</a>    /// [`effective_issuer`](Self::effective_issuer) strips them: the value is
+<a href=#677 id=677 data-nosnippet>677</a>    /// concatenated with endpoint paths, and `https://host//oauth2/token` is a
+<a href=#678 id=678 data-nosnippet>678</a>    /// different URL from the one the operator meant.
+<a href=#679 id=679 data-nosnippet>679</a>    ///
+<a href=#680 id=680 data-nosnippet>680</a>    /// A value that is entirely whitespace answers `None` rather than `Some("")`
+<a href=#681 id=681 data-nosnippet>681</a>    /// — an empty alias base would produce relative alias URLs, which RFC 8705
+<a href=#682 id=682 data-nosnippet>682</a>    /// §5 does not permit and no client would resolve the way the operator
+<a href=#683 id=683 data-nosnippet>683</a>    /// intended.
+<a href=#684 id=684 data-nosnippet>684</a>    /// The configured default tenant, when one is set and parses as a UUID.
+<a href=#685 id=685 data-nosnippet>685</a>    ///
+<a href=#686 id=686 data-nosnippet>686</a>    /// An unparseable value is treated as unset rather than as an error: this
+<a href=#687 id=687 data-nosnippet>687</a>    /// is consulted while building a *public, unauthenticated* document, and a
+<a href=#688 id=688 data-nosnippet>688</a>    /// deployment whose operator fat-fingered the UUID should serve the
+<a href=#689 id=689 data-nosnippet>689</a>    /// document it served before the setting existed rather than 500 for every
+<a href=#690 id=690 data-nosnippet>690</a>    /// relying party. The mis-set value is visible in the document by its
+<a href=#691 id=691 data-nosnippet>691</a>    /// absence, and `mtls_base_url` takes the opposite view for the opposite
+<a href=#692 id=692 data-nosnippet>692</a>    /// reason — a bad alias actively misdirects a client, a missing tenant only
+<a href=#693 id=693 data-nosnippet>693</a>    /// fails to help one.
+<a href=#694 id=694 data-nosnippet>694</a>    </span><span class="attr">#[must_use]
+<a href=#695 id=695 data-nosnippet>695</a>    </span><span class="kw">pub fn </span>default_tenant_id(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;uuid::Uuid&gt; {
+<a href=#696 id=696 data-nosnippet>696</a>        <span class="kw">let </span>trimmed = <span class="self">self</span>.oauth2_default_tenant_id.trim();
+<a href=#697 id=697 data-nosnippet>697</a>        <span class="kw">if </span>trimmed.is_empty() {
+<a href=#698 id=698 data-nosnippet>698</a>            <span class="kw">return </span><span class="prelude-val">None</span>;
+<a href=#699 id=699 data-nosnippet>699</a>        }
+<a href=#700 id=700 data-nosnippet>700</a>        uuid::Uuid::parse_str(trimmed).ok()
 <a href=#701 id=701 data-nosnippet>701</a>    }
 <a href=#702 id=702 data-nosnippet>702</a>
-<a href=#703 id=703 data-nosnippet>703</a>    <span class="kw">pub fn </span>mtls_base_url(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt; {
-<a href=#704 id=704 data-nosnippet>704</a>        <span class="kw">let </span>trimmed = <span class="self">self</span>.oauth2_mtls_base_url.trim().trim_end_matches(<span class="string">'/'</span>);
-<a href=#705 id=705 data-nosnippet>705</a>        (!trimmed.is_empty()).then_some(trimmed)
-<a href=#706 id=706 data-nosnippet>706</a>    }
-<a href=#707 id=707 data-nosnippet>707</a>
-<a href=#708 id=708 data-nosnippet>708</a>    <span class="doccomment">/// CQ-B14: Parse Ed25519 keys from PEM once and cache in `Arc`.
-<a href=#709 id=709 data-nosnippet>709</a>    ///
-<a href=#710 id=710 data-nosnippet>710</a>    /// Call this once at startup after loading config from environment.
-<a href=#711 id=711 data-nosnippet>711</a>    /// After this returns `Ok(())`, all token functions skip per-call PEM
-<a href=#712 id=712 data-nosnippet>712</a>    /// parsing and use the cached keys instead.
-<a href=#713 id=713 data-nosnippet>713</a>    </span><span class="kw">pub fn </span>resolve_keys(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;(), String&gt; {
-<a href=#714 id=714 data-nosnippet>714</a>        <span class="kw">let </span>enc = EncodingKey::from_ed_pem(<span class="self">self</span>.jwt_private_key_pem.as_bytes())
-<a href=#715 id=715 data-nosnippet>715</a>            .map_err(|e| <span class="macro">format!</span>(<span class="string">"invalid JWT private key PEM: {e}"</span>))<span class="question-mark">?</span>;
-<a href=#716 id=716 data-nosnippet>716</a>        <span class="kw">let </span>dec = DecodingKey::from_ed_pem(<span class="self">self</span>.jwt_public_key_pem.as_bytes())
-<a href=#717 id=717 data-nosnippet>717</a>            .map_err(|e| <span class="macro">format!</span>(<span class="string">"invalid JWT public key PEM: {e}"</span>))<span class="question-mark">?</span>;
-<a href=#718 id=718 data-nosnippet>718</a>        <span class="self">self</span>.jwt_encoding_key = <span class="prelude-val">Some</span>(Arc::new(enc));
-<a href=#719 id=719 data-nosnippet>719</a>        <span class="self">self</span>.jwt_decoding_key = <span class="prelude-val">Some</span>(Arc::new(dec));
-<a href=#720 id=720 data-nosnippet>720</a>        <span class="prelude-val">Ok</span>(())
-<a href=#721 id=721 data-nosnippet>721</a>    }
-<a href=#722 id=722 data-nosnippet>722</a>
-<a href=#723 id=723 data-nosnippet>723</a>    <span class="doccomment">/// B1: Resolve `max_concurrent_hashes` (0 = auto) to a concrete permit
-<a href=#724 id=724 data-nosnippet>724</a>    /// count for the crypto semaphore.
-<a href=#725 id=725 data-nosnippet>725</a>    ///
-<a href=#726 id=726 data-nosnippet>726</a>    /// Auto (`0`) resolves to `min(available_parallelism, 4)`: bound by the
-<a href=#727 id=727 data-nosnippet>727</a>    /// core count so Argon2id (a CPU-bound operation) does not oversubscribe
-<a href=#728 id=728 data-nosnippet>728</a>    /// cores, and capped at 4 so peak concurrent ~19 MiB arenas stay well
-<a href=#729 id=729 data-nosnippet>729</a>    /// under typical container memory caps. A non-zero value is used verbatim
-<a href=#730 id=730 data-nosnippet>730</a>    /// (a `0` after resolution is impossible — it would be a zero-permit
-<a href=#731 id=731 data-nosnippet>731</a>    /// semaphore that deadlocks all hashing, so it is clamped to 1).
-<a href=#732 id=732 data-nosnippet>732</a>    </span><span class="kw">pub fn </span>resolved_max_concurrent_hashes(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; usize {
-<a href=#733 id=733 data-nosnippet>733</a>        <span class="kw">match </span><span class="self">self</span>.max_concurrent_hashes {
-<a href=#734 id=734 data-nosnippet>734</a>            <span class="number">0 </span>=&gt; std::thread::available_parallelism()
-<a href=#735 id=735 data-nosnippet>735</a>                .map(|n| n.get().min(<span class="number">4</span>))
-<a href=#736 id=736 data-nosnippet>736</a>                .unwrap_or(<span class="number">4</span>),
-<a href=#737 id=737 data-nosnippet>737</a>            n =&gt; n.max(<span class="number">1</span>),
-<a href=#738 id=738 data-nosnippet>738</a>        }
-<a href=#739 id=739 data-nosnippet>739</a>    }
-<a href=#740 id=740 data-nosnippet>740</a>}
-<a href=#741 id=741 data-nosnippet>741</a>
-<a href=#742 id=742 data-nosnippet>742</a><span class="doccomment">/// Default of [`AuthConfig::session_validation_cache_ttl_secs`]: 5 s, the
-<a href=#743 id=743 data-nosnippet>743</a>/// decision cache's default TTL. The revocation bound it adds is per replica —
-<a href=#744 id=744 data-nosnippet>744</a>/// see the field's documentation.
-<a href=#745 id=745 data-nosnippet>745</a></span><span class="kw">pub const </span>DEFAULT_SESSION_VALIDATION_CACHE_TTL_SECS: u64 = <span class="number">5</span>;
-<a href=#746 id=746 data-nosnippet>746</a>
-<a href=#747 id=747 data-nosnippet>747</a><span class="kw">impl </span>Default <span class="kw">for </span>AuthConfig {
-<a href=#748 id=748 data-nosnippet>748</a>    <span class="kw">fn </span>default() -&gt; <span class="self">Self </span>{
-<a href=#749 id=749 data-nosnippet>749</a>        <span class="self">Self </span>{
-<a href=#750 id=750 data-nosnippet>750</a>            jwt_private_key_pem: String::new(),
-<a href=#751 id=751 data-nosnippet>751</a>            jwt_public_key_pem: String::new(),
-<a href=#752 id=752 data-nosnippet>752</a>            <span class="comment">// Fail closed: a forwarded certificate is trusted only where an
-<a href=#753 id=753 data-nosnippet>753</a>            // operator has asserted a proxy terminates mTLS and overwrites the
-<a href=#754 id=754 data-nosnippet>754</a>            // header. See the field docs for what that assertion costs if wrong.
-<a href=#755 id=755 data-nosnippet>755</a>            </span>trust_forwarded_client_cert: <span class="bool-val">false</span>,
-<a href=#756 id=756 data-nosnippet>756</a>            access_token_lifetime_secs: <span class="number">900</span>,
-<a href=#757 id=757 data-nosnippet>757</a>            refresh_token_lifetime_secs: <span class="number">2_592_000</span>,
-<a href=#758 id=758 data-nosnippet>758</a>            auth_code_lifetime_secs: <span class="number">600</span>,
-<a href=#759 id=759 data-nosnippet>759</a>            jwt_issuer: <span class="string">"axiam"</span>.into(),
-<a href=#760 id=760 data-nosnippet>760</a>            oauth2_issuer_url: String::new(),
-<a href=#761 id=761 data-nosnippet>761</a>            <span class="comment">// Empty means "no separate mTLS host", which omits
-<a href=#762 id=762 data-nosnippet>762</a>            // `mtls_endpoint_aliases` from discovery. The correct default:
-<a href=#763 id=763 data-nosnippet>763</a>            // most deployments run one listener.
-<a href=#764 id=764 data-nosnippet>764</a>            </span>oauth2_mtls_base_url: String::new(),
-<a href=#765 id=765 data-nosnippet>765</a>            <span class="comment">// Empty means "the bare document names no tenant", which is
-<a href=#766 id=766 data-nosnippet>766</a>            // today's behaviour and the right default for a multi-tenant
-<a href=#767 id=767 data-nosnippet>767</a>            // deployment. A single-tenant issuer sets it.
-<a href=#768 id=768 data-nosnippet>768</a>            </span>oauth2_default_tenant_id: String::new(),
-<a href=#769 id=769 data-nosnippet>769</a>            <span class="comment">// T21.6 — off. The whole feature is opt-in (I1): with this false
-<a href=#770 id=770 data-nosnippet>770</a>            // no route, no claim and no accepted issuer differs from a build
-<a href=#771 id=771 data-nosnippet>771</a>            // that predates it.
-<a href=#772 id=772 data-nosnippet>772</a>            </span>tenant_issuer_paths: <span class="bool-val">false</span>,
-<a href=#773 id=773 data-nosnippet>773</a>            <span class="comment">// Never a configured value; see the field docs.
-<a href=#774 id=774 data-nosnippet>774</a>            </span>request_issuer: <span class="prelude-val">None</span>,
-<a href=#775 id=775 data-nosnippet>775</a>            revocation_feed_enabled: <span class="bool-val">false</span>,
-<a href=#776 id=776 data-nosnippet>776</a>            sso_spa_origins: Vec::new(),
-<a href=#777 id=777 data-nosnippet>777</a>            pepper: <span class="prelude-val">None</span>,
-<a href=#778 id=778 data-nosnippet>778</a>            pepper_previous: <span class="prelude-val">None</span>,
-<a href=#779 id=779 data-nosnippet>779</a>            min_password_length: <span class="number">12</span>,
-<a href=#780 id=780 data-nosnippet>780</a>            mfa_encryption_key: <span class="prelude-val">None</span>,
-<a href=#781 id=781 data-nosnippet>781</a>            opaque_session_key: <span class="prelude-val">None</span>,
-<a href=#782 id=782 data-nosnippet>782</a>            opaque_setup_key: <span class="prelude-val">None</span>,
-<a href=#783 id=783 data-nosnippet>783</a>            federation_encryption_key: <span class="prelude-val">None</span>,
-<a href=#784 id=784 data-nosnippet>784</a>            <span class="comment">// SA-03 (N10): off. See the field docs.
-<a href=#785 id=785 data-nosnippet>785</a>            </span>allow_missing_aud_as_user: <span class="bool-val">false</span>,
-<a href=#786 id=786 data-nosnippet>786</a>            <span class="comment">// SA-03 (N10, D-7): strict from the first release that ships it.
-<a href=#787 id=787 data-nosnippet>787</a>            </span>require_access_token_typ: <span class="bool-val">true</span>,
-<a href=#788 id=788 data-nosnippet>788</a>            cookie_secure: <span class="bool-val">true</span>,
-<a href=#789 id=789 data-nosnippet>789</a>            mfa_challenge_lifetime_secs: <span class="number">300</span>,
-<a href=#790 id=790 data-nosnippet>790</a>            totp_issuer: <span class="string">"AXIAM"</span>.into(),
-<a href=#791 id=791 data-nosnippet>791</a>            max_failed_login_attempts: <span class="number">5</span>,
-<a href=#792 id=792 data-nosnippet>792</a>            lockout_duration_secs: <span class="number">900</span>,
-<a href=#793 id=793 data-nosnippet>793</a>            lockout_backoff_multiplier: <span class="number">2.0</span>,
-<a href=#794 id=794 data-nosnippet>794</a>            max_lockout_duration_secs: <span class="number">3600</span>,
-<a href=#795 id=795 data-nosnippet>795</a>            email_verification_grace_period_hours: <span class="number">24</span>,
-<a href=#796 id=796 data-nosnippet>796</a>            password_reset_token_expiry_hours: <span class="number">1</span>,
-<a href=#797 id=797 data-nosnippet>797</a>            webauthn_rp_id: <span class="string">"localhost"</span>.into(),
-<a href=#798 id=798 data-nosnippet>798</a>            webauthn_rp_origin: <span class="string">"http://localhost:8090"</span>.into(),
-<a href=#799 id=799 data-nosnippet>799</a>            webauthn_rp_name: <span class="string">"AXIAM"</span>.into(),
-<a href=#800 id=800 data-nosnippet>800</a>            jwt_encoding_key: <span class="prelude-val">None</span>,
-<a href=#801 id=801 data-nosnippet>801</a>            jwt_decoding_key: <span class="prelude-val">None</span>,
-<a href=#802 id=802 data-nosnippet>802</a>            hibp_breaker_threshold: <span class="number">5</span>,
-<a href=#803 id=803 data-nosnippet>803</a>            hibp_breaker_cooldown_secs: <span class="number">30</span>,
-<a href=#804 id=804 data-nosnippet>804</a>            <span class="comment">// B1: 0 = auto → min(available_parallelism, 4) at construction.
-<a href=#805 id=805 data-nosnippet>805</a>            </span>max_concurrent_hashes: <span class="number">0</span>,
-<a href=#806 id=806 data-nosnippet>806</a>            hash_acquire_timeout_secs: <span class="number">5</span>,
-<a href=#807 id=807 data-nosnippet>807</a>            <span class="comment">// I6: on by default since the database-cost review (5 s, the
-<a href=#808 id=808 data-nosnippet>808</a>            // decision cache's TTL). 0 = no session-validation cache.
-<a href=#809 id=809 data-nosnippet>809</a>            </span>session_validation_cache_ttl_secs: DEFAULT_SESSION_VALIDATION_CACHE_TTL_SECS,
-<a href=#810 id=810 data-nosnippet>810</a>        }
-<a href=#811 id=811 data-nosnippet>811</a>    }
-<a href=#812 id=812 data-nosnippet>812</a>}
-<a href=#813 id=813 data-nosnippet>813</a>
-<a href=#814 id=814 data-nosnippet>814</a><span class="attr">#[cfg(test)]
-<a href=#815 id=815 data-nosnippet>815</a></span><span class="kw">mod </span>default_tenant_tests {
-<a href=#816 id=816 data-nosnippet>816</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
-<a href=#817 id=817 data-nosnippet>817</a>
-<a href=#818 id=818 data-nosnippet>818</a>    <span class="kw">fn </span>config_with(value: <span class="kw-2">&amp;</span>str) -&gt; AuthConfig {
-<a href=#819 id=819 data-nosnippet>819</a>        AuthConfig {
-<a href=#820 id=820 data-nosnippet>820</a>            oauth2_default_tenant_id: value.to_owned(),
-<a href=#821 id=821 data-nosnippet>821</a>            ..AuthConfig::default()
-<a href=#822 id=822 data-nosnippet>822</a>        }
-<a href=#823 id=823 data-nosnippet>823</a>    }
-<a href=#824 id=824 data-nosnippet>824</a>
-<a href=#825 id=825 data-nosnippet>825</a>    <span class="doccomment">/// Unset, whitespace-only and valid all mean "nothing to say". A warning
-<a href=#826 id=826 data-nosnippet>826</a>    /// in any of these is a warning an operator learns to scroll past.
-<a href=#827 id=827 data-nosnippet>827</a>    </span><span class="attr">#[test]
-<a href=#828 id=828 data-nosnippet>828</a>    </span><span class="kw">fn </span>a_valid_or_absent_default_tenant_says_nothing() {
-<a href=#829 id=829 data-nosnippet>829</a>        <span class="kw">for </span>quiet <span class="kw">in </span>[
-<a href=#830 id=830 data-nosnippet>830</a>            <span class="string">""</span>,
-<a href=#831 id=831 data-nosnippet>831</a>            <span class="string">"   "</span>,
-<a href=#832 id=832 data-nosnippet>832</a>            <span class="string">"\n"</span>,
-<a href=#833 id=833 data-nosnippet>833</a>            <span class="string">"6f3e0a5c-1b2d-4e8f-9a7b-0c1d2e3f4a5b"</span>,
-<a href=#834 id=834 data-nosnippet>834</a>            <span class="string">"  6f3e0a5c-1b2d-4e8f-9a7b-0c1d2e3f4a5b  "</span>,
-<a href=#835 id=835 data-nosnippet>835</a>        ] {
-<a href=#836 id=836 data-nosnippet>836</a>            <span class="macro">assert_eq!</span>(
-<a href=#837 id=837 data-nosnippet>837</a>                config_with(quiet).default_tenant_id_diagnostic(),
-<a href=#838 id=838 data-nosnippet>838</a>                <span class="prelude-val">None</span>,
-<a href=#839 id=839 data-nosnippet>839</a>                <span class="string">"{quiet:?} must produce no diagnostic"
-<a href=#840 id=840 data-nosnippet>840</a>            </span>);
-<a href=#841 id=841 data-nosnippet>841</a>        }
-<a href=#842 id=842 data-nosnippet>842</a>    }
-<a href=#843 id=843 data-nosnippet>843</a>
-<a href=#844 id=844 data-nosnippet>844</a>    <span class="doccomment">/// A value that is set and unusable is exactly the case the operator
-<a href=#845 id=845 data-nosnippet>845</a>    /// never heard about.
-<a href=#846 id=846 data-nosnippet>846</a>    </span><span class="attr">#[test]
-<a href=#847 id=847 data-nosnippet>847</a>    </span><span class="kw">fn </span>an_unparseable_default_tenant_is_reported() {
-<a href=#848 id=848 data-nosnippet>848</a>        <span class="kw">let </span>problem = config_with(<span class="string">"not-a-uuid"</span>)
-<a href=#849 id=849 data-nosnippet>849</a>            .default_tenant_id_diagnostic()
-<a href=#850 id=850 data-nosnippet>850</a>            .expect(<span class="string">"an unparseable value must be reported"</span>);
-<a href=#851 id=851 data-nosnippet>851</a>        <span class="macro">assert_eq!</span>(problem.length, <span class="number">10</span>);
-<a href=#852 id=852 data-nosnippet>852</a>        <span class="macro">assert_eq!</span>(problem.shape, <span class="string">"contains characters a UUID cannot"</span>);
-<a href=#853 id=853 data-nosnippet>853</a>    }
+<a href=#703 id=703 data-nosnippet>703</a>    <span class="doccomment">/// Whether [`Self::default_tenant_id`] is silently discarding a value the
+<a href=#704 id=704 data-nosnippet>704</a>    /// operator set (T-244, R-1…R-8).
+<a href=#705 id=705 data-nosnippet>705</a>    ///
+<a href=#706 id=706 data-nosnippet>706</a>    /// Treating an unparseable value as unset is right and stays — a public,
+<a href=#707 id=707 data-nosnippet>707</a>    /// unauthenticated document should not `500` for every relying party
+<a href=#708 id=708 data-nosnippet>708</a>    /// because somebody fat-fingered a UUID — but the operator was never told,
+<a href=#709 id=709 data-nosnippet>709</a>    /// so the deployment concluded the setting does not work. This answers
+<a href=#710 id=710 data-nosnippet>710</a>    /// `Some` exactly when a non-empty value failed to parse, and the caller
+<a href=#711 id=711 data-nosnippet>711</a>    /// logs it **once at boot**.
+<a href=#712 id=712 data-nosnippet>712</a>    ///
+<a href=#713 id=713 data-nosnippet>713</a>    /// # Why not on the request path
+<a href=#714 id=714 data-nosnippet>714</a>    ///
+<a href=#715 id=715 data-nosnippet>715</a>    /// [`Self::default_tenant_id`] is called per discovery request. A warning
+<a href=#716 id=716 data-nosnippet>716</a>    /// there is a log flood any anonymous caller can drive by requesting the
+<a href=#717 id=717 data-nosnippet>717</a>    /// document in a loop.
+<a href=#718 id=718 data-nosnippet>718</a>    ///
+<a href=#719 id=719 data-nosnippet>719</a>    /// # Why the shape and never the value
+<a href=#720 id=720 data-nosnippet>720</a>    ///
+<a href=#721 id=721 data-nosnippet>721</a>    /// A tenant id is not a secret, but a variable this code cannot prove *is*
+<a href=#722 id=722 data-nosnippet>722</a>    /// a tenant id may hold anything an operator pasted — including the
+<a href=#723 id=723 data-nosnippet>723</a>    /// contents of the wrong clipboard. The diagnostic therefore carries the
+<a href=#724 id=724 data-nosnippet>724</a>    /// length and a character class and nothing else.
+<a href=#725 id=725 data-nosnippet>725</a>    </span><span class="attr">#[must_use]
+<a href=#726 id=726 data-nosnippet>726</a>    </span><span class="kw">pub fn </span>default_tenant_id_diagnostic(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;DefaultTenantProblem&gt; {
+<a href=#727 id=727 data-nosnippet>727</a>        <span class="kw">let </span>trimmed = <span class="self">self</span>.oauth2_default_tenant_id.trim();
+<a href=#728 id=728 data-nosnippet>728</a>        <span class="comment">// Empty and whitespace-only are "unset", which is the default and
+<a href=#729 id=729 data-nosnippet>729</a>        // needs no warning.
+<a href=#730 id=730 data-nosnippet>730</a>        </span><span class="kw">if </span>trimmed.is_empty() || uuid::Uuid::parse_str(trimmed).is_ok() {
+<a href=#731 id=731 data-nosnippet>731</a>            <span class="kw">return </span><span class="prelude-val">None</span>;
+<a href=#732 id=732 data-nosnippet>732</a>        }
+<a href=#733 id=733 data-nosnippet>733</a>        <span class="prelude-val">Some</span>(DefaultTenantProblem {
+<a href=#734 id=734 data-nosnippet>734</a>            length: trimmed.chars().count(),
+<a href=#735 id=735 data-nosnippet>735</a>            shape: <span class="kw">if </span>trimmed.chars().all(|c| c.is_ascii_hexdigit() || c == <span class="string">'-'</span>) {
+<a href=#736 id=736 data-nosnippet>736</a>                <span class="string">"hexadecimal, but not a 36-character UUID"
+<a href=#737 id=737 data-nosnippet>737</a>            </span>} <span class="kw">else </span>{
+<a href=#738 id=738 data-nosnippet>738</a>                <span class="string">"contains characters a UUID cannot"
+<a href=#739 id=739 data-nosnippet>739</a>            </span>},
+<a href=#740 id=740 data-nosnippet>740</a>        })
+<a href=#741 id=741 data-nosnippet>741</a>    }
+<a href=#742 id=742 data-nosnippet>742</a>
+<a href=#743 id=743 data-nosnippet>743</a>    <span class="kw">pub fn </span>mtls_base_url(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt; {
+<a href=#744 id=744 data-nosnippet>744</a>        <span class="kw">let </span>trimmed = <span class="self">self</span>.oauth2_mtls_base_url.trim().trim_end_matches(<span class="string">'/'</span>);
+<a href=#745 id=745 data-nosnippet>745</a>        (!trimmed.is_empty()).then_some(trimmed)
+<a href=#746 id=746 data-nosnippet>746</a>    }
+<a href=#747 id=747 data-nosnippet>747</a>
+<a href=#748 id=748 data-nosnippet>748</a>    <span class="doccomment">/// CQ-B14: Parse Ed25519 keys from PEM once and cache in `Arc`.
+<a href=#749 id=749 data-nosnippet>749</a>    ///
+<a href=#750 id=750 data-nosnippet>750</a>    /// Call this once at startup after loading config from environment.
+<a href=#751 id=751 data-nosnippet>751</a>    /// After this returns `Ok(())`, all token functions skip per-call PEM
+<a href=#752 id=752 data-nosnippet>752</a>    /// parsing and use the cached keys instead.
+<a href=#753 id=753 data-nosnippet>753</a>    </span><span class="kw">pub fn </span>resolve_keys(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;(), String&gt; {
+<a href=#754 id=754 data-nosnippet>754</a>        <span class="kw">let </span>enc = EncodingKey::from_ed_pem(<span class="self">self</span>.jwt_private_key_pem.as_bytes())
+<a href=#755 id=755 data-nosnippet>755</a>            .map_err(|e| <span class="macro">format!</span>(<span class="string">"invalid JWT private key PEM: {e}"</span>))<span class="question-mark">?</span>;
+<a href=#756 id=756 data-nosnippet>756</a>        <span class="kw">let </span>dec = DecodingKey::from_ed_pem(<span class="self">self</span>.jwt_public_key_pem.as_bytes())
+<a href=#757 id=757 data-nosnippet>757</a>            .map_err(|e| <span class="macro">format!</span>(<span class="string">"invalid JWT public key PEM: {e}"</span>))<span class="question-mark">?</span>;
+<a href=#758 id=758 data-nosnippet>758</a>        <span class="self">self</span>.jwt_encoding_key = <span class="prelude-val">Some</span>(Arc::new(enc));
+<a href=#759 id=759 data-nosnippet>759</a>        <span class="self">self</span>.jwt_decoding_key = <span class="prelude-val">Some</span>(Arc::new(dec));
+<a href=#760 id=760 data-nosnippet>760</a>        <span class="prelude-val">Ok</span>(())
+<a href=#761 id=761 data-nosnippet>761</a>    }
+<a href=#762 id=762 data-nosnippet>762</a>
+<a href=#763 id=763 data-nosnippet>763</a>    <span class="doccomment">/// B1: Resolve `max_concurrent_hashes` (0 = auto) to a concrete permit
+<a href=#764 id=764 data-nosnippet>764</a>    /// count for the crypto semaphore.
+<a href=#765 id=765 data-nosnippet>765</a>    ///
+<a href=#766 id=766 data-nosnippet>766</a>    /// Auto (`0`) resolves to `min(available_parallelism, 4)`: bound by the
+<a href=#767 id=767 data-nosnippet>767</a>    /// core count so Argon2id (a CPU-bound operation) does not oversubscribe
+<a href=#768 id=768 data-nosnippet>768</a>    /// cores, and capped at 4 so peak concurrent ~19 MiB arenas stay well
+<a href=#769 id=769 data-nosnippet>769</a>    /// under typical container memory caps. A non-zero value is used verbatim
+<a href=#770 id=770 data-nosnippet>770</a>    /// (a `0` after resolution is impossible — it would be a zero-permit
+<a href=#771 id=771 data-nosnippet>771</a>    /// semaphore that deadlocks all hashing, so it is clamped to 1).
+<a href=#772 id=772 data-nosnippet>772</a>    </span><span class="kw">pub fn </span>resolved_max_concurrent_hashes(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; usize {
+<a href=#773 id=773 data-nosnippet>773</a>        <span class="kw">match </span><span class="self">self</span>.max_concurrent_hashes {
+<a href=#774 id=774 data-nosnippet>774</a>            <span class="number">0 </span>=&gt; std::thread::available_parallelism()
+<a href=#775 id=775 data-nosnippet>775</a>                .map(|n| n.get().min(<span class="number">4</span>))
+<a href=#776 id=776 data-nosnippet>776</a>                .unwrap_or(<span class="number">4</span>),
+<a href=#777 id=777 data-nosnippet>777</a>            n =&gt; n.max(<span class="number">1</span>),
+<a href=#778 id=778 data-nosnippet>778</a>        }
+<a href=#779 id=779 data-nosnippet>779</a>    }
+<a href=#780 id=780 data-nosnippet>780</a>}
+<a href=#781 id=781 data-nosnippet>781</a>
+<a href=#782 id=782 data-nosnippet>782</a><span class="doccomment">/// Default of [`AuthConfig::session_validation_cache_ttl_secs`]: 5 s, the
+<a href=#783 id=783 data-nosnippet>783</a>/// decision cache's default TTL. The revocation bound it adds is per replica —
+<a href=#784 id=784 data-nosnippet>784</a>/// see the field's documentation.
+<a href=#785 id=785 data-nosnippet>785</a></span><span class="kw">pub const </span>DEFAULT_SESSION_VALIDATION_CACHE_TTL_SECS: u64 = <span class="number">5</span>;
+<a href=#786 id=786 data-nosnippet>786</a>
+<a href=#787 id=787 data-nosnippet>787</a><span class="kw">impl </span>Default <span class="kw">for </span>AuthConfig {
+<a href=#788 id=788 data-nosnippet>788</a>    <span class="kw">fn </span>default() -&gt; <span class="self">Self </span>{
+<a href=#789 id=789 data-nosnippet>789</a>        <span class="self">Self </span>{
+<a href=#790 id=790 data-nosnippet>790</a>            jwt_private_key_pem: String::new(),
+<a href=#791 id=791 data-nosnippet>791</a>            jwt_public_key_pem: String::new(),
+<a href=#792 id=792 data-nosnippet>792</a>            <span class="comment">// Fail closed: a forwarded certificate is trusted only where an
+<a href=#793 id=793 data-nosnippet>793</a>            // operator has asserted a proxy terminates mTLS and overwrites the
+<a href=#794 id=794 data-nosnippet>794</a>            // header. See the field docs for what that assertion costs if wrong.
+<a href=#795 id=795 data-nosnippet>795</a>            </span>trust_forwarded_client_cert: <span class="bool-val">false</span>,
+<a href=#796 id=796 data-nosnippet>796</a>            access_token_lifetime_secs: <span class="number">900</span>,
+<a href=#797 id=797 data-nosnippet>797</a>            refresh_token_lifetime_secs: <span class="number">2_592_000</span>,
+<a href=#798 id=798 data-nosnippet>798</a>            auth_code_lifetime_secs: <span class="number">600</span>,
+<a href=#799 id=799 data-nosnippet>799</a>            jwt_issuer: <span class="string">"axiam"</span>.into(),
+<a href=#800 id=800 data-nosnippet>800</a>            oauth2_issuer_url: String::new(),
+<a href=#801 id=801 data-nosnippet>801</a>            <span class="comment">// Empty means "no separate mTLS host", which omits
+<a href=#802 id=802 data-nosnippet>802</a>            // `mtls_endpoint_aliases` from discovery. The correct default:
+<a href=#803 id=803 data-nosnippet>803</a>            // most deployments run one listener.
+<a href=#804 id=804 data-nosnippet>804</a>            </span>oauth2_mtls_base_url: String::new(),
+<a href=#805 id=805 data-nosnippet>805</a>            <span class="comment">// Empty means "the bare document names no tenant", which is
+<a href=#806 id=806 data-nosnippet>806</a>            // today's behaviour and the right default for a multi-tenant
+<a href=#807 id=807 data-nosnippet>807</a>            // deployment. A single-tenant issuer sets it.
+<a href=#808 id=808 data-nosnippet>808</a>            </span>oauth2_default_tenant_id: String::new(),
+<a href=#809 id=809 data-nosnippet>809</a>            <span class="comment">// T21.6 — off. The whole feature is opt-in (I1): with this false
+<a href=#810 id=810 data-nosnippet>810</a>            // no route, no claim and no accepted issuer differs from a build
+<a href=#811 id=811 data-nosnippet>811</a>            // that predates it.
+<a href=#812 id=812 data-nosnippet>812</a>            </span>tenant_issuer_paths: <span class="bool-val">false</span>,
+<a href=#813 id=813 data-nosnippet>813</a>            <span class="comment">// Never a configured value; see the field docs.
+<a href=#814 id=814 data-nosnippet>814</a>            </span>request_issuer: <span class="prelude-val">None</span>,
+<a href=#815 id=815 data-nosnippet>815</a>            revocation_feed_enabled: <span class="bool-val">false</span>,
+<a href=#816 id=816 data-nosnippet>816</a>            sso_spa_origins: Vec::new(),
+<a href=#817 id=817 data-nosnippet>817</a>            pepper: <span class="prelude-val">None</span>,
+<a href=#818 id=818 data-nosnippet>818</a>            pepper_previous: <span class="prelude-val">None</span>,
+<a href=#819 id=819 data-nosnippet>819</a>            password_hash_1_7_compat: <span class="bool-val">false</span>,
+<a href=#820 id=820 data-nosnippet>820</a>            min_password_length: <span class="number">12</span>,
+<a href=#821 id=821 data-nosnippet>821</a>            mfa_encryption_key: <span class="prelude-val">None</span>,
+<a href=#822 id=822 data-nosnippet>822</a>            opaque_session_key: <span class="prelude-val">None</span>,
+<a href=#823 id=823 data-nosnippet>823</a>            opaque_setup_key: <span class="prelude-val">None</span>,
+<a href=#824 id=824 data-nosnippet>824</a>            federation_encryption_key: <span class="prelude-val">None</span>,
+<a href=#825 id=825 data-nosnippet>825</a>            <span class="comment">// SA-03 (N10): off. See the field docs.
+<a href=#826 id=826 data-nosnippet>826</a>            </span>allow_missing_aud_as_user: <span class="bool-val">false</span>,
+<a href=#827 id=827 data-nosnippet>827</a>            <span class="comment">// SA-03 (N10, D-7): strict from the first release that ships it.
+<a href=#828 id=828 data-nosnippet>828</a>            </span>require_access_token_typ: <span class="bool-val">true</span>,
+<a href=#829 id=829 data-nosnippet>829</a>            cookie_secure: <span class="bool-val">true</span>,
+<a href=#830 id=830 data-nosnippet>830</a>            mfa_challenge_lifetime_secs: <span class="number">300</span>,
+<a href=#831 id=831 data-nosnippet>831</a>            totp_issuer: <span class="string">"AXIAM"</span>.into(),
+<a href=#832 id=832 data-nosnippet>832</a>            max_failed_login_attempts: <span class="number">5</span>,
+<a href=#833 id=833 data-nosnippet>833</a>            lockout_duration_secs: <span class="number">900</span>,
+<a href=#834 id=834 data-nosnippet>834</a>            lockout_backoff_multiplier: <span class="number">2.0</span>,
+<a href=#835 id=835 data-nosnippet>835</a>            max_lockout_duration_secs: <span class="number">3600</span>,
+<a href=#836 id=836 data-nosnippet>836</a>            email_verification_grace_period_hours: <span class="number">24</span>,
+<a href=#837 id=837 data-nosnippet>837</a>            password_reset_token_expiry_hours: <span class="number">1</span>,
+<a href=#838 id=838 data-nosnippet>838</a>            webauthn_rp_id: <span class="string">"localhost"</span>.into(),
+<a href=#839 id=839 data-nosnippet>839</a>            webauthn_rp_origin: <span class="string">"http://localhost:8090"</span>.into(),
+<a href=#840 id=840 data-nosnippet>840</a>            webauthn_rp_name: <span class="string">"AXIAM"</span>.into(),
+<a href=#841 id=841 data-nosnippet>841</a>            jwt_encoding_key: <span class="prelude-val">None</span>,
+<a href=#842 id=842 data-nosnippet>842</a>            jwt_decoding_key: <span class="prelude-val">None</span>,
+<a href=#843 id=843 data-nosnippet>843</a>            hibp_breaker_threshold: <span class="number">5</span>,
+<a href=#844 id=844 data-nosnippet>844</a>            hibp_breaker_cooldown_secs: <span class="number">30</span>,
+<a href=#845 id=845 data-nosnippet>845</a>            <span class="comment">// B1: 0 = auto → min(available_parallelism, 4) at construction.
+<a href=#846 id=846 data-nosnippet>846</a>            </span>max_concurrent_hashes: <span class="number">0</span>,
+<a href=#847 id=847 data-nosnippet>847</a>            hash_acquire_timeout_secs: <span class="number">5</span>,
+<a href=#848 id=848 data-nosnippet>848</a>            <span class="comment">// I6: on by default since the database-cost review (5 s, the
+<a href=#849 id=849 data-nosnippet>849</a>            // decision cache's TTL). 0 = no session-validation cache.
+<a href=#850 id=850 data-nosnippet>850</a>            </span>session_validation_cache_ttl_secs: DEFAULT_SESSION_VALIDATION_CACHE_TTL_SECS,
+<a href=#851 id=851 data-nosnippet>851</a>        }
+<a href=#852 id=852 data-nosnippet>852</a>    }
+<a href=#853 id=853 data-nosnippet>853</a>}
 <a href=#854 id=854 data-nosnippet>854</a>
-<a href=#855 id=855 data-nosnippet>855</a>    <span class="doccomment">/// A truncated paste is the commonest way to get here, and it is worth
-<a href=#856 id=856 data-nosnippet>856</a>    /// distinguishing from a value that was never a UUID at all: the first is
-<a href=#857 id=857 data-nosnippet>857</a>    /// "you lost some characters", the second is "that is a different thing".
-<a href=#858 id=858 data-nosnippet>858</a>    </span><span class="attr">#[test]
-<a href=#859 id=859 data-nosnippet>859</a>    </span><span class="kw">fn </span>a_truncated_uuid_is_reported_as_the_right_shape() {
-<a href=#860 id=860 data-nosnippet>860</a>        <span class="kw">let </span>problem = config_with(<span class="string">"6f3e0a5c-1b2d-4e8f"</span>)
-<a href=#861 id=861 data-nosnippet>861</a>            .default_tenant_id_diagnostic()
-<a href=#862 id=862 data-nosnippet>862</a>            .expect(<span class="string">"a truncated UUID must be reported"</span>);
-<a href=#863 id=863 data-nosnippet>863</a>        <span class="macro">assert_eq!</span>(problem.length, <span class="number">18</span>);
-<a href=#864 id=864 data-nosnippet>864</a>        <span class="macro">assert_eq!</span>(problem.shape, <span class="string">"hexadecimal, but not a 36-character UUID"</span>);
-<a href=#865 id=865 data-nosnippet>865</a>    }
-<a href=#866 id=866 data-nosnippet>866</a>
-<a href=#867 id=867 data-nosnippet>867</a>    <span class="doccomment">/// The rendered line carries the length and the class, and **no substring
-<a href=#868 id=868 data-nosnippet>868</a>    /// of the value**. The check is deliberately crude — every three-character
-<a href=#869 id=869 data-nosnippet>869</a>    /// window of the value — because the failure mode is somebody adding the
-<a href=#870 id=870 data-nosnippet>870</a>    /// value to the message to make it easier to debug.
-<a href=#871 id=871 data-nosnippet>871</a>    </span><span class="attr">#[test]
-<a href=#872 id=872 data-nosnippet>872</a>    </span><span class="kw">fn </span>the_rendered_diagnostic_never_echoes_the_value() {
-<a href=#873 id=873 data-nosnippet>873</a>        <span class="kw">let </span>value = <span class="string">"tenant-acme-production"</span>;
-<a href=#874 id=874 data-nosnippet>874</a>        <span class="kw">let </span>rendered = config_with(value)
-<a href=#875 id=875 data-nosnippet>875</a>            .default_tenant_id_diagnostic()
-<a href=#876 id=876 data-nosnippet>876</a>            .unwrap()
-<a href=#877 id=877 data-nosnippet>877</a>            .to_string();
-<a href=#878 id=878 data-nosnippet>878</a>        <span class="kw">for </span>window <span class="kw">in </span>value
-<a href=#879 id=879 data-nosnippet>879</a>            .as_bytes()
-<a href=#880 id=880 data-nosnippet>880</a>            .windows(<span class="number">3</span>)
-<a href=#881 id=881 data-nosnippet>881</a>            .map(|w| std::str::from_utf8(w).unwrap())
-<a href=#882 id=882 data-nosnippet>882</a>        {
-<a href=#883 id=883 data-nosnippet>883</a>            <span class="macro">assert!</span>(
-<a href=#884 id=884 data-nosnippet>884</a>                !rendered.contains(window),
-<a href=#885 id=885 data-nosnippet>885</a>                <span class="string">"the diagnostic must not echo any part of the value; \
-<a href=#886 id=886 data-nosnippet>886</a>                 found {window:?} in {rendered:?}"
-<a href=#887 id=887 data-nosnippet>887</a>            </span>);
-<a href=#888 id=888 data-nosnippet>888</a>        }
-<a href=#889 id=889 data-nosnippet>889</a>        <span class="macro">assert!</span>(rendered.contains(<span class="string">"22 characters"</span>));
-<a href=#890 id=890 data-nosnippet>890</a>    }
-<a href=#891 id=891 data-nosnippet>891</a>
-<a href=#892 id=892 data-nosnippet>892</a>    <span class="doccomment">/// **I4 twin, and the proof this item changed nothing.** The accessor the
-<a href=#893 id=893 data-nosnippet>893</a>    /// discovery builder actually reads answers `None` for an unparseable
-<a href=#894 id=894 data-nosnippet>894</a>    /// value exactly as it did before the diagnostic existed — so the document
-<a href=#895 id=895 data-nosnippet>895</a>    /// a misconfigured deployment serves is the document an unconfigured one
-<a href=#896 id=896 data-nosnippet>896</a>    /// serves, which is what `oidc.rs::a_document_that_names_no_tenant_carries_no_query_string`
-<a href=#897 id=897 data-nosnippet>897</a>    /// pins on the other side.
-<a href=#898 id=898 data-nosnippet>898</a>    </span><span class="attr">#[test]
-<a href=#899 id=899 data-nosnippet>899</a>    </span><span class="kw">fn </span>an_unparseable_default_tenant_is_still_treated_as_unset() {
-<a href=#900 id=900 data-nosnippet>900</a>        <span class="macro">assert_eq!</span>(config_with(<span class="string">"not-a-uuid"</span>).default_tenant_id(), <span class="prelude-val">None</span>);
-<a href=#901 id=901 data-nosnippet>901</a>        <span class="macro">assert_eq!</span>(config_with(<span class="string">""</span>).default_tenant_id(), <span class="prelude-val">None</span>);
-<a href=#902 id=902 data-nosnippet>902</a>        <span class="macro">assert_eq!</span>(
-<a href=#903 id=903 data-nosnippet>903</a>            config_with(<span class="string">"not-a-uuid"</span>).default_tenant_id(),
-<a href=#904 id=904 data-nosnippet>904</a>            config_with(<span class="string">""</span>).default_tenant_id(),
-<a href=#905 id=905 data-nosnippet>905</a>            <span class="string">"a bad value and no value must be indistinguishable to the builder"
-<a href=#906 id=906 data-nosnippet>906</a>        </span>);
-<a href=#907 id=907 data-nosnippet>907</a>    }
-<a href=#908 id=908 data-nosnippet>908</a>
-<a href=#909 id=909 data-nosnippet>909</a>    <span class="comment">// -----------------------------------------------------------------------
-<a href=#910 id=910 data-nosnippet>910</a>    // T21.6 — per-tenant path issuers
-<a href=#911 id=911 data-nosnippet>911</a>    // -----------------------------------------------------------------------
-<a href=#912 id=912 data-nosnippet>912</a>
-<a href=#913 id=913 data-nosnippet>913</a>    </span><span class="kw">fn </span>issuer_config(tenant_issuer_paths: bool) -&gt; AuthConfig {
-<a href=#914 id=914 data-nosnippet>914</a>        AuthConfig {
-<a href=#915 id=915 data-nosnippet>915</a>            oauth2_issuer_url: <span class="string">"https://id.example.com"</span>.into(),
-<a href=#916 id=916 data-nosnippet>916</a>            jwt_issuer: <span class="string">"axiam"</span>.into(),
-<a href=#917 id=917 data-nosnippet>917</a>            tenant_issuer_paths,
-<a href=#918 id=918 data-nosnippet>918</a>            ..AuthConfig::default()
-<a href=#919 id=919 data-nosnippet>919</a>        }
-<a href=#920 id=920 data-nosnippet>920</a>    }
-<a href=#921 id=921 data-nosnippet>921</a>
-<a href=#922 id=922 data-nosnippet>922</a>    <span class="kw">const </span>TENANT: <span class="kw-2">&amp;</span>str = <span class="string">"11111111-2222-3333-4444-555555555555"</span>;
-<a href=#923 id=923 data-nosnippet>923</a>
-<a href=#924 id=924 data-nosnippet>924</a>    <span class="doccomment">/// The flag's off-state is the whole of I1 for this feature: no tenant
-<a href=#925 id=925 data-nosnippet>925</a>    /// issuer can be built, none is accepted, and the accepted set is exactly
-<a href=#926 id=926 data-nosnippet>926</a>    /// the one string `jsonwebtoken`'s pinned check accepted before T21.6.
-<a href=#927 id=927 data-nosnippet>927</a>    </span><span class="attr">#[test]
-<a href=#928 id=928 data-nosnippet>928</a>    </span><span class="kw">fn </span>with_the_flag_off_no_tenant_issuer_exists_and_none_is_accepted() {
-<a href=#929 id=929 data-nosnippet>929</a>        <span class="kw">let </span>c = issuer_config(<span class="bool-val">false</span>);
-<a href=#930 id=930 data-nosnippet>930</a>        <span class="kw">let </span>tenant = uuid::Uuid::parse_str(TENANT).unwrap();
-<a href=#931 id=931 data-nosnippet>931</a>        <span class="macro">assert_eq!</span>(c.tenant_issuer(tenant), <span class="prelude-val">None</span>);
-<a href=#932 id=932 data-nosnippet>932</a>        <span class="macro">assert_eq!</span>(c.for_tenant_path(tenant).map(|<span class="kw">_</span>| ()), <span class="prelude-val">None</span>);
-<a href=#933 id=933 data-nosnippet>933</a>        <span class="macro">assert_eq!</span>(
-<a href=#934 id=934 data-nosnippet>934</a>            c.tenant_of_issuer(<span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"https://id.example.com/t/{TENANT}"</span>)),
-<a href=#935 id=935 data-nosnippet>935</a>            <span class="prelude-val">None
-<a href=#936 id=936 data-nosnippet>936</a>        </span>);
-<a href=#937 id=937 data-nosnippet>937</a>        <span class="macro">assert!</span>(c.accepts_issuer(<span class="string">"https://id.example.com"</span>));
-<a href=#938 id=938 data-nosnippet>938</a>        <span class="macro">assert!</span>(!c.accepts_issuer(<span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"https://id.example.com/t/{TENANT}"</span>)));
-<a href=#939 id=939 data-nosnippet>939</a>        <span class="macro">assert_eq!</span>(c.effective_issuer(), c.root_issuer());
-<a href=#940 id=940 data-nosnippet>940</a>    }
-<a href=#941 id=941 data-nosnippet>941</a>
-<a href=#942 id=942 data-nosnippet>942</a>    <span class="attr">#[test]
-<a href=#943 id=943 data-nosnippet>943</a>    </span><span class="kw">fn </span>a_tenant_issuer_is_the_root_plus_the_derived_path() {
-<a href=#944 id=944 data-nosnippet>944</a>        <span class="kw">let </span>c = issuer_config(<span class="bool-val">true</span>);
-<a href=#945 id=945 data-nosnippet>945</a>        <span class="kw">let </span>tenant = uuid::Uuid::parse_str(TENANT).unwrap();
-<a href=#946 id=946 data-nosnippet>946</a>        <span class="macro">assert_eq!</span>(
-<a href=#947 id=947 data-nosnippet>947</a>            c.tenant_issuer(tenant).unwrap(),
-<a href=#948 id=948 data-nosnippet>948</a>            <span class="macro">format!</span>(<span class="string">"https://id.example.com/t/{TENANT}"</span>)
-<a href=#949 id=949 data-nosnippet>949</a>        );
-<a href=#950 id=950 data-nosnippet>950</a>        <span class="kw">let </span>scoped = c.for_tenant_path(tenant).unwrap();
-<a href=#951 id=951 data-nosnippet>951</a>        <span class="macro">assert_eq!</span>(
-<a href=#952 id=952 data-nosnippet>952</a>            scoped.effective_issuer(),
-<a href=#953 id=953 data-nosnippet>953</a>            <span class="macro">format!</span>(<span class="string">"https://id.example.com/t/{TENANT}"</span>)
-<a href=#954 id=954 data-nosnippet>954</a>        );
-<a href=#955 id=955 data-nosnippet>955</a>        <span class="comment">// The deployment's own issuer is unmoved, and every VALIDATION decision
-<a href=#956 id=956 data-nosnippet>956</a>        // reads it — a request cannot narrow or widen what counts as valid by
-<a href=#957 id=957 data-nosnippet>957</a>        // choosing a path.
-<a href=#958 id=958 data-nosnippet>958</a>        </span><span class="macro">assert_eq!</span>(scoped.root_issuer(), <span class="string">"https://id.example.com"</span>);
-<a href=#959 id=959 data-nosnippet>959</a>    }
-<a href=#960 id=960 data-nosnippet>960</a>
-<a href=#961 id=961 data-nosnippet>961</a>    <span class="doccomment">/// The widening is a set of two shapes and no more. Each of these is a way
-<a href=#962 id=962 data-nosnippet>962</a>    /// a looser comparison — a prefix match, a trailing-slash tolerance, a
-<a href=#963 id=963 data-nosnippet>963</a>    /// normalising parse — would have admitted something it must not.
-<a href=#964 id=964 data-nosnippet>964</a>    </span><span class="attr">#[test]
-<a href=#965 id=965 data-nosnippet>965</a>    </span><span class="kw">fn </span>only_the_root_and_a_well_formed_tenant_issuer_are_accepted() {
-<a href=#966 id=966 data-nosnippet>966</a>        <span class="kw">let </span>c = issuer_config(<span class="bool-val">true</span>);
-<a href=#967 id=967 data-nosnippet>967</a>        <span class="macro">assert!</span>(c.accepts_issuer(<span class="string">"https://id.example.com"</span>));
-<a href=#968 id=968 data-nosnippet>968</a>        <span class="macro">assert!</span>(c.accepts_issuer(<span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"https://id.example.com/t/{TENANT}"</span>)));
-<a href=#969 id=969 data-nosnippet>969</a>
-<a href=#970 id=970 data-nosnippet>970</a>        <span class="kw">for </span>rejected <span class="kw">in </span>[
-<a href=#971 id=971 data-nosnippet>971</a>            <span class="comment">// A tenant segment that is not a UUID.
-<a href=#972 id=972 data-nosnippet>972</a>            </span><span class="string">"https://id.example.com/t/admin"</span>,
-<a href=#973 id=973 data-nosnippet>973</a>            <span class="string">"https://id.example.com/t/.."</span>,
-<a href=#974 id=974 data-nosnippet>974</a>            <span class="string">"https://id.example.com/t/"</span>,
-<a href=#975 id=975 data-nosnippet>975</a>            <span class="string">"https://id.example.com/t"</span>,
-<a href=#976 id=976 data-nosnippet>976</a>            <span class="comment">// Anything AFTER the tenant segment.
-<a href=#977 id=977 data-nosnippet>977</a>            </span><span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"https://id.example.com/t/{TENANT}/extra"</span>),
-<a href=#978 id=978 data-nosnippet>978</a>            <span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"https://id.example.com/t/{TENANT}/"</span>),
-<a href=#979 id=979 data-nosnippet>979</a>            <span class="comment">// A trailing slash on the root, which OIDC Core §2 makes a
-<a href=#980 id=980 data-nosnippet>980</a>            // different identifier.
-<a href=#981 id=981 data-nosnippet>981</a>            </span><span class="string">"https://id.example.com/"</span>,
-<a href=#982 id=982 data-nosnippet>982</a>            <span class="comment">// Another host that merely starts the same way.
-<a href=#983 id=983 data-nosnippet>983</a>            </span><span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"https://id.example.com.evil.test/t/{TENANT}"</span>),
-<a href=#984 id=984 data-nosnippet>984</a>            <span class="string">"https://evil.test"</span>,
-<a href=#985 id=985 data-nosnippet>985</a>            <span class="comment">// The right shape at the wrong scheme.
-<a href=#986 id=986 data-nosnippet>986</a>            </span><span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"http://id.example.com/t/{TENANT}"</span>),
-<a href=#987 id=987 data-nosnippet>987</a>        ] {
-<a href=#988 id=988 data-nosnippet>988</a>            <span class="macro">assert!</span>(
-<a href=#989 id=989 data-nosnippet>989</a>                !c.accepts_issuer(rejected),
-<a href=#990 id=990 data-nosnippet>990</a>                <span class="string">"{rejected} must not be accepted as an issuer"
-<a href=#991 id=991 data-nosnippet>991</a>            </span>);
-<a href=#992 id=992 data-nosnippet>992</a>        }
-<a href=#993 id=993 data-nosnippet>993</a>    }
-<a href=#994 id=994 data-nosnippet>994</a>
-<a href=#995 id=995 data-nosnippet>995</a>    <span class="attr">#[test]
-<a href=#996 id=996 data-nosnippet>996</a>    </span><span class="kw">fn </span>the_tenant_of_an_issuer_is_only_read_from_the_tenant_form() {
-<a href=#997 id=997 data-nosnippet>997</a>        <span class="kw">let </span>c = issuer_config(<span class="bool-val">true</span>);
-<a href=#998 id=998 data-nosnippet>998</a>        <span class="macro">assert_eq!</span>(
-<a href=#999 id=999 data-nosnippet>999</a>            c.tenant_of_issuer(<span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"https://id.example.com/t/{TENANT}"</span>)),
-<a href=#1000 id=1000 data-nosnippet>1000</a>            <span class="prelude-val">Some</span>(uuid::Uuid::parse_str(TENANT).unwrap())
-<a href=#1001 id=1001 data-nosnippet>1001</a>        );
-<a href=#1002 id=1002 data-nosnippet>1002</a>        <span class="comment">// The root issuer names no tenant — which is the reason the path form
-<a href=#1003 id=1003 data-nosnippet>1003</a>        // exists, so answering `Some` here would be answering the wrong
-<a href=#1004 id=1004 data-nosnippet>1004</a>        // question.
-<a href=#1005 id=1005 data-nosnippet>1005</a>        </span><span class="macro">assert_eq!</span>(c.tenant_of_issuer(<span class="string">"https://id.example.com"</span>), <span class="prelude-val">None</span>);
-<a href=#1006 id=1006 data-nosnippet>1006</a>        <span class="macro">assert_eq!</span>(c.tenant_of_issuer(<span class="string">"https://id.example.com/t/nope"</span>), <span class="prelude-val">None</span>);
-<a href=#1007 id=1007 data-nosnippet>1007</a>    }
-<a href=#1008 id=1008 data-nosnippet>1008</a>}
-<a href=#1009 id=1009 data-nosnippet>1009</a>
-<a href=#1010 id=1010 data-nosnippet>1010</a><span class="doccomment">/// `path_and_query` made absolute against `public_base_url`.
-<a href=#1011 id=1011 data-nosnippet>1011</a>///
-<a href=#1012 id=1012 data-nosnippet>1012</a>/// A mail client has no origin to resolve a relative `href` against: an
-<a href=#1013 id=1013 data-nosnippet>1013</a>/// activation link written as `/auth/verify-email?…` reached the reader as
-<a href=#1014 id=1014 data-nosnippet>1014</a>/// `http:///auth/verify-email?…`, which no browser opens. Every link AXIAM puts
-<a href=#1015 id=1015 data-nosnippet>1015</a>/// in a message is therefore built here.
-<a href=#1016 id=1016 data-nosnippet>1016</a>///
-<a href=#1017 id=1017 data-nosnippet>1017</a>/// `public_base_url` is the issuer URL (a bare origin, validated at boot). When
-<a href=#1018 id=1018 data-nosnippet>1018</a>/// it is unset the path is returned unchanged — there is no origin to invent,
-<a href=#1019 id=1019 data-nosnippet>1019</a>/// and `jwt_issuer`, the issuer's fallback, is an identifier rather than a URL.
-<a href=#1020 id=1020 data-nosnippet>1020</a></span><span class="attr">#[must_use]
-<a href=#1021 id=1021 data-nosnippet>1021</a></span><span class="kw">pub fn </span>absolute_link(public_base_url: <span class="kw-2">&amp;</span>str, path_and_query: <span class="kw-2">&amp;</span>str) -&gt; String {
-<a href=#1022 id=1022 data-nosnippet>1022</a>    <span class="kw">let </span>base = public_base_url.trim().trim_end_matches(<span class="string">'/'</span>);
-<a href=#1023 id=1023 data-nosnippet>1023</a>    <span class="kw">if </span>base.is_empty() {
-<a href=#1024 id=1024 data-nosnippet>1024</a>        <span class="kw">return </span>path_and_query.to_owned();
-<a href=#1025 id=1025 data-nosnippet>1025</a>    }
-<a href=#1026 id=1026 data-nosnippet>1026</a>    <span class="kw">if </span>path_and_query.starts_with(<span class="string">'/'</span>) {
-<a href=#1027 id=1027 data-nosnippet>1027</a>        <span class="macro">format!</span>(<span class="string">"{base}{path_and_query}"</span>)
-<a href=#1028 id=1028 data-nosnippet>1028</a>    } <span class="kw">else </span>{
-<a href=#1029 id=1029 data-nosnippet>1029</a>        <span class="macro">format!</span>(<span class="string">"{base}/{path_and_query}"</span>)
-<a href=#1030 id=1030 data-nosnippet>1030</a>    }
-<a href=#1031 id=1031 data-nosnippet>1031</a>}
-<a href=#1032 id=1032 data-nosnippet>1032</a>
-<a href=#1033 id=1033 data-nosnippet>1033</a><span class="attr">#[cfg(test)]
-<a href=#1034 id=1034 data-nosnippet>1034</a></span><span class="kw">mod </span>absolute_link_tests {
-<a href=#1035 id=1035 data-nosnippet>1035</a>    <span class="kw">use </span><span class="kw">super</span>::absolute_link;
-<a href=#1036 id=1036 data-nosnippet>1036</a>
-<a href=#1037 id=1037 data-nosnippet>1037</a>    <span class="attr">#[test]
-<a href=#1038 id=1038 data-nosnippet>1038</a>    </span><span class="kw">fn </span>joins_origin_and_path_with_exactly_one_slash() {
+<a href=#855 id=855 data-nosnippet>855</a><span class="attr">#[cfg(test)]
+<a href=#856 id=856 data-nosnippet>856</a></span><span class="kw">mod </span>default_tenant_tests {
+<a href=#857 id=857 data-nosnippet>857</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#858 id=858 data-nosnippet>858</a>
+<a href=#859 id=859 data-nosnippet>859</a>    <span class="kw">fn </span>config_with(value: <span class="kw-2">&amp;</span>str) -&gt; AuthConfig {
+<a href=#860 id=860 data-nosnippet>860</a>        AuthConfig {
+<a href=#861 id=861 data-nosnippet>861</a>            oauth2_default_tenant_id: value.to_owned(),
+<a href=#862 id=862 data-nosnippet>862</a>            ..AuthConfig::default()
+<a href=#863 id=863 data-nosnippet>863</a>        }
+<a href=#864 id=864 data-nosnippet>864</a>    }
+<a href=#865 id=865 data-nosnippet>865</a>
+<a href=#866 id=866 data-nosnippet>866</a>    <span class="doccomment">/// Unset, whitespace-only and valid all mean "nothing to say". A warning
+<a href=#867 id=867 data-nosnippet>867</a>    /// in any of these is a warning an operator learns to scroll past.
+<a href=#868 id=868 data-nosnippet>868</a>    </span><span class="attr">#[test]
+<a href=#869 id=869 data-nosnippet>869</a>    </span><span class="kw">fn </span>a_valid_or_absent_default_tenant_says_nothing() {
+<a href=#870 id=870 data-nosnippet>870</a>        <span class="kw">for </span>quiet <span class="kw">in </span>[
+<a href=#871 id=871 data-nosnippet>871</a>            <span class="string">""</span>,
+<a href=#872 id=872 data-nosnippet>872</a>            <span class="string">"   "</span>,
+<a href=#873 id=873 data-nosnippet>873</a>            <span class="string">"\n"</span>,
+<a href=#874 id=874 data-nosnippet>874</a>            <span class="string">"6f3e0a5c-1b2d-4e8f-9a7b-0c1d2e3f4a5b"</span>,
+<a href=#875 id=875 data-nosnippet>875</a>            <span class="string">"  6f3e0a5c-1b2d-4e8f-9a7b-0c1d2e3f4a5b  "</span>,
+<a href=#876 id=876 data-nosnippet>876</a>        ] {
+<a href=#877 id=877 data-nosnippet>877</a>            <span class="macro">assert_eq!</span>(
+<a href=#878 id=878 data-nosnippet>878</a>                config_with(quiet).default_tenant_id_diagnostic(),
+<a href=#879 id=879 data-nosnippet>879</a>                <span class="prelude-val">None</span>,
+<a href=#880 id=880 data-nosnippet>880</a>                <span class="string">"{quiet:?} must produce no diagnostic"
+<a href=#881 id=881 data-nosnippet>881</a>            </span>);
+<a href=#882 id=882 data-nosnippet>882</a>        }
+<a href=#883 id=883 data-nosnippet>883</a>    }
+<a href=#884 id=884 data-nosnippet>884</a>
+<a href=#885 id=885 data-nosnippet>885</a>    <span class="doccomment">/// A value that is set and unusable is exactly the case the operator
+<a href=#886 id=886 data-nosnippet>886</a>    /// never heard about.
+<a href=#887 id=887 data-nosnippet>887</a>    </span><span class="attr">#[test]
+<a href=#888 id=888 data-nosnippet>888</a>    </span><span class="kw">fn </span>an_unparseable_default_tenant_is_reported() {
+<a href=#889 id=889 data-nosnippet>889</a>        <span class="kw">let </span>problem = config_with(<span class="string">"not-a-uuid"</span>)
+<a href=#890 id=890 data-nosnippet>890</a>            .default_tenant_id_diagnostic()
+<a href=#891 id=891 data-nosnippet>891</a>            .expect(<span class="string">"an unparseable value must be reported"</span>);
+<a href=#892 id=892 data-nosnippet>892</a>        <span class="macro">assert_eq!</span>(problem.length, <span class="number">10</span>);
+<a href=#893 id=893 data-nosnippet>893</a>        <span class="macro">assert_eq!</span>(problem.shape, <span class="string">"contains characters a UUID cannot"</span>);
+<a href=#894 id=894 data-nosnippet>894</a>    }
+<a href=#895 id=895 data-nosnippet>895</a>
+<a href=#896 id=896 data-nosnippet>896</a>    <span class="doccomment">/// A truncated paste is the commonest way to get here, and it is worth
+<a href=#897 id=897 data-nosnippet>897</a>    /// distinguishing from a value that was never a UUID at all: the first is
+<a href=#898 id=898 data-nosnippet>898</a>    /// "you lost some characters", the second is "that is a different thing".
+<a href=#899 id=899 data-nosnippet>899</a>    </span><span class="attr">#[test]
+<a href=#900 id=900 data-nosnippet>900</a>    </span><span class="kw">fn </span>a_truncated_uuid_is_reported_as_the_right_shape() {
+<a href=#901 id=901 data-nosnippet>901</a>        <span class="kw">let </span>problem = config_with(<span class="string">"6f3e0a5c-1b2d-4e8f"</span>)
+<a href=#902 id=902 data-nosnippet>902</a>            .default_tenant_id_diagnostic()
+<a href=#903 id=903 data-nosnippet>903</a>            .expect(<span class="string">"a truncated UUID must be reported"</span>);
+<a href=#904 id=904 data-nosnippet>904</a>        <span class="macro">assert_eq!</span>(problem.length, <span class="number">18</span>);
+<a href=#905 id=905 data-nosnippet>905</a>        <span class="macro">assert_eq!</span>(problem.shape, <span class="string">"hexadecimal, but not a 36-character UUID"</span>);
+<a href=#906 id=906 data-nosnippet>906</a>    }
+<a href=#907 id=907 data-nosnippet>907</a>
+<a href=#908 id=908 data-nosnippet>908</a>    <span class="doccomment">/// The rendered line carries the length and the class, and **no substring
+<a href=#909 id=909 data-nosnippet>909</a>    /// of the value**. The check is deliberately crude — every three-character
+<a href=#910 id=910 data-nosnippet>910</a>    /// window of the value — because the failure mode is somebody adding the
+<a href=#911 id=911 data-nosnippet>911</a>    /// value to the message to make it easier to debug.
+<a href=#912 id=912 data-nosnippet>912</a>    </span><span class="attr">#[test]
+<a href=#913 id=913 data-nosnippet>913</a>    </span><span class="kw">fn </span>the_rendered_diagnostic_never_echoes_the_value() {
+<a href=#914 id=914 data-nosnippet>914</a>        <span class="kw">let </span>value = <span class="string">"tenant-acme-production"</span>;
+<a href=#915 id=915 data-nosnippet>915</a>        <span class="kw">let </span>rendered = config_with(value)
+<a href=#916 id=916 data-nosnippet>916</a>            .default_tenant_id_diagnostic()
+<a href=#917 id=917 data-nosnippet>917</a>            .unwrap()
+<a href=#918 id=918 data-nosnippet>918</a>            .to_string();
+<a href=#919 id=919 data-nosnippet>919</a>        <span class="kw">for </span>window <span class="kw">in </span>value
+<a href=#920 id=920 data-nosnippet>920</a>            .as_bytes()
+<a href=#921 id=921 data-nosnippet>921</a>            .windows(<span class="number">3</span>)
+<a href=#922 id=922 data-nosnippet>922</a>            .map(|w| std::str::from_utf8(w).unwrap())
+<a href=#923 id=923 data-nosnippet>923</a>        {
+<a href=#924 id=924 data-nosnippet>924</a>            <span class="macro">assert!</span>(
+<a href=#925 id=925 data-nosnippet>925</a>                !rendered.contains(window),
+<a href=#926 id=926 data-nosnippet>926</a>                <span class="string">"the diagnostic must not echo any part of the value; \
+<a href=#927 id=927 data-nosnippet>927</a>                 found {window:?} in {rendered:?}"
+<a href=#928 id=928 data-nosnippet>928</a>            </span>);
+<a href=#929 id=929 data-nosnippet>929</a>        }
+<a href=#930 id=930 data-nosnippet>930</a>        <span class="macro">assert!</span>(rendered.contains(<span class="string">"22 characters"</span>));
+<a href=#931 id=931 data-nosnippet>931</a>    }
+<a href=#932 id=932 data-nosnippet>932</a>
+<a href=#933 id=933 data-nosnippet>933</a>    <span class="doccomment">/// **I4 twin, and the proof this item changed nothing.** The accessor the
+<a href=#934 id=934 data-nosnippet>934</a>    /// discovery builder actually reads answers `None` for an unparseable
+<a href=#935 id=935 data-nosnippet>935</a>    /// value exactly as it did before the diagnostic existed — so the document
+<a href=#936 id=936 data-nosnippet>936</a>    /// a misconfigured deployment serves is the document an unconfigured one
+<a href=#937 id=937 data-nosnippet>937</a>    /// serves, which is what `oidc.rs::a_document_that_names_no_tenant_carries_no_query_string`
+<a href=#938 id=938 data-nosnippet>938</a>    /// pins on the other side.
+<a href=#939 id=939 data-nosnippet>939</a>    </span><span class="attr">#[test]
+<a href=#940 id=940 data-nosnippet>940</a>    </span><span class="kw">fn </span>an_unparseable_default_tenant_is_still_treated_as_unset() {
+<a href=#941 id=941 data-nosnippet>941</a>        <span class="macro">assert_eq!</span>(config_with(<span class="string">"not-a-uuid"</span>).default_tenant_id(), <span class="prelude-val">None</span>);
+<a href=#942 id=942 data-nosnippet>942</a>        <span class="macro">assert_eq!</span>(config_with(<span class="string">""</span>).default_tenant_id(), <span class="prelude-val">None</span>);
+<a href=#943 id=943 data-nosnippet>943</a>        <span class="macro">assert_eq!</span>(
+<a href=#944 id=944 data-nosnippet>944</a>            config_with(<span class="string">"not-a-uuid"</span>).default_tenant_id(),
+<a href=#945 id=945 data-nosnippet>945</a>            config_with(<span class="string">""</span>).default_tenant_id(),
+<a href=#946 id=946 data-nosnippet>946</a>            <span class="string">"a bad value and no value must be indistinguishable to the builder"
+<a href=#947 id=947 data-nosnippet>947</a>        </span>);
+<a href=#948 id=948 data-nosnippet>948</a>    }
+<a href=#949 id=949 data-nosnippet>949</a>
+<a href=#950 id=950 data-nosnippet>950</a>    <span class="comment">// -----------------------------------------------------------------------
+<a href=#951 id=951 data-nosnippet>951</a>    // T21.6 — per-tenant path issuers
+<a href=#952 id=952 data-nosnippet>952</a>    // -----------------------------------------------------------------------
+<a href=#953 id=953 data-nosnippet>953</a>
+<a href=#954 id=954 data-nosnippet>954</a>    </span><span class="kw">fn </span>issuer_config(tenant_issuer_paths: bool) -&gt; AuthConfig {
+<a href=#955 id=955 data-nosnippet>955</a>        AuthConfig {
+<a href=#956 id=956 data-nosnippet>956</a>            oauth2_issuer_url: <span class="string">"https://id.example.com"</span>.into(),
+<a href=#957 id=957 data-nosnippet>957</a>            jwt_issuer: <span class="string">"axiam"</span>.into(),
+<a href=#958 id=958 data-nosnippet>958</a>            tenant_issuer_paths,
+<a href=#959 id=959 data-nosnippet>959</a>            ..AuthConfig::default()
+<a href=#960 id=960 data-nosnippet>960</a>        }
+<a href=#961 id=961 data-nosnippet>961</a>    }
+<a href=#962 id=962 data-nosnippet>962</a>
+<a href=#963 id=963 data-nosnippet>963</a>    <span class="kw">const </span>TENANT: <span class="kw-2">&amp;</span>str = <span class="string">"11111111-2222-3333-4444-555555555555"</span>;
+<a href=#964 id=964 data-nosnippet>964</a>
+<a href=#965 id=965 data-nosnippet>965</a>    <span class="doccomment">/// The flag's off-state is the whole of I1 for this feature: no tenant
+<a href=#966 id=966 data-nosnippet>966</a>    /// issuer can be built, none is accepted, and the accepted set is exactly
+<a href=#967 id=967 data-nosnippet>967</a>    /// the one string `jsonwebtoken`'s pinned check accepted before T21.6.
+<a href=#968 id=968 data-nosnippet>968</a>    </span><span class="attr">#[test]
+<a href=#969 id=969 data-nosnippet>969</a>    </span><span class="kw">fn </span>with_the_flag_off_no_tenant_issuer_exists_and_none_is_accepted() {
+<a href=#970 id=970 data-nosnippet>970</a>        <span class="kw">let </span>c = issuer_config(<span class="bool-val">false</span>);
+<a href=#971 id=971 data-nosnippet>971</a>        <span class="kw">let </span>tenant = uuid::Uuid::parse_str(TENANT).unwrap();
+<a href=#972 id=972 data-nosnippet>972</a>        <span class="macro">assert_eq!</span>(c.tenant_issuer(tenant), <span class="prelude-val">None</span>);
+<a href=#973 id=973 data-nosnippet>973</a>        <span class="macro">assert_eq!</span>(c.for_tenant_path(tenant).map(|<span class="kw">_</span>| ()), <span class="prelude-val">None</span>);
+<a href=#974 id=974 data-nosnippet>974</a>        <span class="macro">assert_eq!</span>(
+<a href=#975 id=975 data-nosnippet>975</a>            c.tenant_of_issuer(<span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"https://id.example.com/t/{TENANT}"</span>)),
+<a href=#976 id=976 data-nosnippet>976</a>            <span class="prelude-val">None
+<a href=#977 id=977 data-nosnippet>977</a>        </span>);
+<a href=#978 id=978 data-nosnippet>978</a>        <span class="macro">assert!</span>(c.accepts_issuer(<span class="string">"https://id.example.com"</span>));
+<a href=#979 id=979 data-nosnippet>979</a>        <span class="macro">assert!</span>(!c.accepts_issuer(<span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"https://id.example.com/t/{TENANT}"</span>)));
+<a href=#980 id=980 data-nosnippet>980</a>        <span class="macro">assert_eq!</span>(c.effective_issuer(), c.root_issuer());
+<a href=#981 id=981 data-nosnippet>981</a>    }
+<a href=#982 id=982 data-nosnippet>982</a>
+<a href=#983 id=983 data-nosnippet>983</a>    <span class="attr">#[test]
+<a href=#984 id=984 data-nosnippet>984</a>    </span><span class="kw">fn </span>a_tenant_issuer_is_the_root_plus_the_derived_path() {
+<a href=#985 id=985 data-nosnippet>985</a>        <span class="kw">let </span>c = issuer_config(<span class="bool-val">true</span>);
+<a href=#986 id=986 data-nosnippet>986</a>        <span class="kw">let </span>tenant = uuid::Uuid::parse_str(TENANT).unwrap();
+<a href=#987 id=987 data-nosnippet>987</a>        <span class="macro">assert_eq!</span>(
+<a href=#988 id=988 data-nosnippet>988</a>            c.tenant_issuer(tenant).unwrap(),
+<a href=#989 id=989 data-nosnippet>989</a>            <span class="macro">format!</span>(<span class="string">"https://id.example.com/t/{TENANT}"</span>)
+<a href=#990 id=990 data-nosnippet>990</a>        );
+<a href=#991 id=991 data-nosnippet>991</a>        <span class="kw">let </span>scoped = c.for_tenant_path(tenant).unwrap();
+<a href=#992 id=992 data-nosnippet>992</a>        <span class="macro">assert_eq!</span>(
+<a href=#993 id=993 data-nosnippet>993</a>            scoped.effective_issuer(),
+<a href=#994 id=994 data-nosnippet>994</a>            <span class="macro">format!</span>(<span class="string">"https://id.example.com/t/{TENANT}"</span>)
+<a href=#995 id=995 data-nosnippet>995</a>        );
+<a href=#996 id=996 data-nosnippet>996</a>        <span class="comment">// The deployment's own issuer is unmoved, and every VALIDATION decision
+<a href=#997 id=997 data-nosnippet>997</a>        // reads it — a request cannot narrow or widen what counts as valid by
+<a href=#998 id=998 data-nosnippet>998</a>        // choosing a path.
+<a href=#999 id=999 data-nosnippet>999</a>        </span><span class="macro">assert_eq!</span>(scoped.root_issuer(), <span class="string">"https://id.example.com"</span>);
+<a href=#1000 id=1000 data-nosnippet>1000</a>    }
+<a href=#1001 id=1001 data-nosnippet>1001</a>
+<a href=#1002 id=1002 data-nosnippet>1002</a>    <span class="doccomment">/// The widening is a set of two shapes and no more. Each of these is a way
+<a href=#1003 id=1003 data-nosnippet>1003</a>    /// a looser comparison — a prefix match, a trailing-slash tolerance, a
+<a href=#1004 id=1004 data-nosnippet>1004</a>    /// normalising parse — would have admitted something it must not.
+<a href=#1005 id=1005 data-nosnippet>1005</a>    </span><span class="attr">#[test]
+<a href=#1006 id=1006 data-nosnippet>1006</a>    </span><span class="kw">fn </span>only_the_root_and_a_well_formed_tenant_issuer_are_accepted() {
+<a href=#1007 id=1007 data-nosnippet>1007</a>        <span class="kw">let </span>c = issuer_config(<span class="bool-val">true</span>);
+<a href=#1008 id=1008 data-nosnippet>1008</a>        <span class="macro">assert!</span>(c.accepts_issuer(<span class="string">"https://id.example.com"</span>));
+<a href=#1009 id=1009 data-nosnippet>1009</a>        <span class="macro">assert!</span>(c.accepts_issuer(<span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"https://id.example.com/t/{TENANT}"</span>)));
+<a href=#1010 id=1010 data-nosnippet>1010</a>
+<a href=#1011 id=1011 data-nosnippet>1011</a>        <span class="kw">for </span>rejected <span class="kw">in </span>[
+<a href=#1012 id=1012 data-nosnippet>1012</a>            <span class="comment">// A tenant segment that is not a UUID.
+<a href=#1013 id=1013 data-nosnippet>1013</a>            </span><span class="string">"https://id.example.com/t/admin"</span>,
+<a href=#1014 id=1014 data-nosnippet>1014</a>            <span class="string">"https://id.example.com/t/.."</span>,
+<a href=#1015 id=1015 data-nosnippet>1015</a>            <span class="string">"https://id.example.com/t/"</span>,
+<a href=#1016 id=1016 data-nosnippet>1016</a>            <span class="string">"https://id.example.com/t"</span>,
+<a href=#1017 id=1017 data-nosnippet>1017</a>            <span class="comment">// Anything AFTER the tenant segment.
+<a href=#1018 id=1018 data-nosnippet>1018</a>            </span><span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"https://id.example.com/t/{TENANT}/extra"</span>),
+<a href=#1019 id=1019 data-nosnippet>1019</a>            <span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"https://id.example.com/t/{TENANT}/"</span>),
+<a href=#1020 id=1020 data-nosnippet>1020</a>            <span class="comment">// A trailing slash on the root, which OIDC Core §2 makes a
+<a href=#1021 id=1021 data-nosnippet>1021</a>            // different identifier.
+<a href=#1022 id=1022 data-nosnippet>1022</a>            </span><span class="string">"https://id.example.com/"</span>,
+<a href=#1023 id=1023 data-nosnippet>1023</a>            <span class="comment">// Another host that merely starts the same way.
+<a href=#1024 id=1024 data-nosnippet>1024</a>            </span><span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"https://id.example.com.evil.test/t/{TENANT}"</span>),
+<a href=#1025 id=1025 data-nosnippet>1025</a>            <span class="string">"https://evil.test"</span>,
+<a href=#1026 id=1026 data-nosnippet>1026</a>            <span class="comment">// The right shape at the wrong scheme.
+<a href=#1027 id=1027 data-nosnippet>1027</a>            </span><span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"http://id.example.com/t/{TENANT}"</span>),
+<a href=#1028 id=1028 data-nosnippet>1028</a>        ] {
+<a href=#1029 id=1029 data-nosnippet>1029</a>            <span class="macro">assert!</span>(
+<a href=#1030 id=1030 data-nosnippet>1030</a>                !c.accepts_issuer(rejected),
+<a href=#1031 id=1031 data-nosnippet>1031</a>                <span class="string">"{rejected} must not be accepted as an issuer"
+<a href=#1032 id=1032 data-nosnippet>1032</a>            </span>);
+<a href=#1033 id=1033 data-nosnippet>1033</a>        }
+<a href=#1034 id=1034 data-nosnippet>1034</a>    }
+<a href=#1035 id=1035 data-nosnippet>1035</a>
+<a href=#1036 id=1036 data-nosnippet>1036</a>    <span class="attr">#[test]
+<a href=#1037 id=1037 data-nosnippet>1037</a>    </span><span class="kw">fn </span>the_tenant_of_an_issuer_is_only_read_from_the_tenant_form() {
+<a href=#1038 id=1038 data-nosnippet>1038</a>        <span class="kw">let </span>c = issuer_config(<span class="bool-val">true</span>);
 <a href=#1039 id=1039 data-nosnippet>1039</a>        <span class="macro">assert_eq!</span>(
-<a href=#1040 id=1040 data-nosnippet>1040</a>            absolute_link(<span class="string">"https://id.example.com"</span>, <span class="string">"/auth/verify-email?token=t"</span>),
-<a href=#1041 id=1041 data-nosnippet>1041</a>            <span class="string">"https://id.example.com/auth/verify-email?token=t"
-<a href=#1042 id=1042 data-nosnippet>1042</a>        </span>);
-<a href=#1043 id=1043 data-nosnippet>1043</a>        <span class="macro">assert_eq!</span>(
-<a href=#1044 id=1044 data-nosnippet>1044</a>            absolute_link(<span class="string">"https://id.example.com/"</span>, <span class="string">"/auth/x"</span>),
-<a href=#1045 id=1045 data-nosnippet>1045</a>            <span class="string">"https://id.example.com/auth/x"
-<a href=#1046 id=1046 data-nosnippet>1046</a>        </span>);
-<a href=#1047 id=1047 data-nosnippet>1047</a>        <span class="macro">assert_eq!</span>(
-<a href=#1048 id=1048 data-nosnippet>1048</a>            absolute_link(<span class="string">"https://id.example.com"</span>, <span class="string">"auth/x"</span>),
-<a href=#1049 id=1049 data-nosnippet>1049</a>            <span class="string">"https://id.example.com/auth/x"
-<a href=#1050 id=1050 data-nosnippet>1050</a>        </span>);
-<a href=#1051 id=1051 data-nosnippet>1051</a>    }
-<a href=#1052 id=1052 data-nosnippet>1052</a>
-<a href=#1053 id=1053 data-nosnippet>1053</a>    <span class="attr">#[test]
-<a href=#1054 id=1054 data-nosnippet>1054</a>    </span><span class="kw">fn </span>an_unset_origin_leaves_the_path_as_it_is() {
-<a href=#1055 id=1055 data-nosnippet>1055</a>        <span class="macro">assert_eq!</span>(absolute_link(<span class="string">""</span>, <span class="string">"/auth/x"</span>), <span class="string">"/auth/x"</span>);
-<a href=#1056 id=1056 data-nosnippet>1056</a>        <span class="macro">assert_eq!</span>(absolute_link(<span class="string">"  "</span>, <span class="string">"/auth/x"</span>), <span class="string">"/auth/x"</span>);
-<a href=#1057 id=1057 data-nosnippet>1057</a>    }
-<a href=#1058 id=1058 data-nosnippet>1058</a>}
+<a href=#1040 id=1040 data-nosnippet>1040</a>            c.tenant_of_issuer(<span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"https://id.example.com/t/{TENANT}"</span>)),
+<a href=#1041 id=1041 data-nosnippet>1041</a>            <span class="prelude-val">Some</span>(uuid::Uuid::parse_str(TENANT).unwrap())
+<a href=#1042 id=1042 data-nosnippet>1042</a>        );
+<a href=#1043 id=1043 data-nosnippet>1043</a>        <span class="comment">// The root issuer names no tenant — which is the reason the path form
+<a href=#1044 id=1044 data-nosnippet>1044</a>        // exists, so answering `Some` here would be answering the wrong
+<a href=#1045 id=1045 data-nosnippet>1045</a>        // question.
+<a href=#1046 id=1046 data-nosnippet>1046</a>        </span><span class="macro">assert_eq!</span>(c.tenant_of_issuer(<span class="string">"https://id.example.com"</span>), <span class="prelude-val">None</span>);
+<a href=#1047 id=1047 data-nosnippet>1047</a>        <span class="macro">assert_eq!</span>(c.tenant_of_issuer(<span class="string">"https://id.example.com/t/nope"</span>), <span class="prelude-val">None</span>);
+<a href=#1048 id=1048 data-nosnippet>1048</a>    }
+<a href=#1049 id=1049 data-nosnippet>1049</a>}
+<a href=#1050 id=1050 data-nosnippet>1050</a>
+<a href=#1051 id=1051 data-nosnippet>1051</a><span class="doccomment">/// `path_and_query` made absolute against `public_base_url`.
+<a href=#1052 id=1052 data-nosnippet>1052</a>///
+<a href=#1053 id=1053 data-nosnippet>1053</a>/// A mail client has no origin to resolve a relative `href` against: an
+<a href=#1054 id=1054 data-nosnippet>1054</a>/// activation link written as `/auth/verify-email?…` reached the reader as
+<a href=#1055 id=1055 data-nosnippet>1055</a>/// `http:///auth/verify-email?…`, which no browser opens. Every link AXIAM puts
+<a href=#1056 id=1056 data-nosnippet>1056</a>/// in a message is therefore built here.
+<a href=#1057 id=1057 data-nosnippet>1057</a>///
+<a href=#1058 id=1058 data-nosnippet>1058</a>/// `public_base_url` is the issuer URL (a bare origin, validated at boot). When
+<a href=#1059 id=1059 data-nosnippet>1059</a>/// it is unset the path is returned unchanged — there is no origin to invent,
+<a href=#1060 id=1060 data-nosnippet>1060</a>/// and `jwt_issuer`, the issuer's fallback, is an identifier rather than a URL.
+<a href=#1061 id=1061 data-nosnippet>1061</a></span><span class="attr">#[must_use]
+<a href=#1062 id=1062 data-nosnippet>1062</a></span><span class="kw">pub fn </span>absolute_link(public_base_url: <span class="kw-2">&amp;</span>str, path_and_query: <span class="kw-2">&amp;</span>str) -&gt; String {
+<a href=#1063 id=1063 data-nosnippet>1063</a>    <span class="kw">let </span>base = public_base_url.trim().trim_end_matches(<span class="string">'/'</span>);
+<a href=#1064 id=1064 data-nosnippet>1064</a>    <span class="kw">if </span>base.is_empty() {
+<a href=#1065 id=1065 data-nosnippet>1065</a>        <span class="kw">return </span>path_and_query.to_owned();
+<a href=#1066 id=1066 data-nosnippet>1066</a>    }
+<a href=#1067 id=1067 data-nosnippet>1067</a>    <span class="kw">if </span>path_and_query.starts_with(<span class="string">'/'</span>) {
+<a href=#1068 id=1068 data-nosnippet>1068</a>        <span class="macro">format!</span>(<span class="string">"{base}{path_and_query}"</span>)
+<a href=#1069 id=1069 data-nosnippet>1069</a>    } <span class="kw">else </span>{
+<a href=#1070 id=1070 data-nosnippet>1070</a>        <span class="macro">format!</span>(<span class="string">"{base}/{path_and_query}"</span>)
+<a href=#1071 id=1071 data-nosnippet>1071</a>    }
+<a href=#1072 id=1072 data-nosnippet>1072</a>}
+<a href=#1073 id=1073 data-nosnippet>1073</a>
+<a href=#1074 id=1074 data-nosnippet>1074</a><span class="attr">#[cfg(test)]
+<a href=#1075 id=1075 data-nosnippet>1075</a></span><span class="kw">mod </span>absolute_link_tests {
+<a href=#1076 id=1076 data-nosnippet>1076</a>    <span class="kw">use </span><span class="kw">super</span>::absolute_link;
+<a href=#1077 id=1077 data-nosnippet>1077</a>
+<a href=#1078 id=1078 data-nosnippet>1078</a>    <span class="attr">#[test]
+<a href=#1079 id=1079 data-nosnippet>1079</a>    </span><span class="kw">fn </span>joins_origin_and_path_with_exactly_one_slash() {
+<a href=#1080 id=1080 data-nosnippet>1080</a>        <span class="macro">assert_eq!</span>(
+<a href=#1081 id=1081 data-nosnippet>1081</a>            absolute_link(<span class="string">"https://id.example.com"</span>, <span class="string">"/auth/verify-email?token=t"</span>),
+<a href=#1082 id=1082 data-nosnippet>1082</a>            <span class="string">"https://id.example.com/auth/verify-email?token=t"
+<a href=#1083 id=1083 data-nosnippet>1083</a>        </span>);
+<a href=#1084 id=1084 data-nosnippet>1084</a>        <span class="macro">assert_eq!</span>(
+<a href=#1085 id=1085 data-nosnippet>1085</a>            absolute_link(<span class="string">"https://id.example.com/"</span>, <span class="string">"/auth/x"</span>),
+<a href=#1086 id=1086 data-nosnippet>1086</a>            <span class="string">"https://id.example.com/auth/x"
+<a href=#1087 id=1087 data-nosnippet>1087</a>        </span>);
+<a href=#1088 id=1088 data-nosnippet>1088</a>        <span class="macro">assert_eq!</span>(
+<a href=#1089 id=1089 data-nosnippet>1089</a>            absolute_link(<span class="string">"https://id.example.com"</span>, <span class="string">"auth/x"</span>),
+<a href=#1090 id=1090 data-nosnippet>1090</a>            <span class="string">"https://id.example.com/auth/x"
+<a href=#1091 id=1091 data-nosnippet>1091</a>        </span>);
+<a href=#1092 id=1092 data-nosnippet>1092</a>    }
+<a href=#1093 id=1093 data-nosnippet>1093</a>
+<a href=#1094 id=1094 data-nosnippet>1094</a>    <span class="attr">#[test]
+<a href=#1095 id=1095 data-nosnippet>1095</a>    </span><span class="kw">fn </span>an_unset_origin_leaves_the_path_as_it_is() {
+<a href=#1096 id=1096 data-nosnippet>1096</a>        <span class="macro">assert_eq!</span>(absolute_link(<span class="string">""</span>, <span class="string">"/auth/x"</span>), <span class="string">"/auth/x"</span>);
+<a href=#1097 id=1097 data-nosnippet>1097</a>        <span class="macro">assert_eq!</span>(absolute_link(<span class="string">"  "</span>, <span class="string">"/auth/x"</span>), <span class="string">"/auth/x"</span>);
+<a href=#1098 id=1098 data-nosnippet>1098</a>    }
+<a href=#1099 id=1099 data-nosnippet>1099</a>}
 </code></pre></div></section></main></body></html>

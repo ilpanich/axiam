@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["check_fresh","oauth2_params","oidc_params"],"struct":["StaleUpstreamAuthentication"]};
+window.SIDEBAR_ITEMS = {"enum":["SignInProof"],"fn":["check_fresh","dated","judge","oauth2_params","oidc_params"],"struct":["StaleUpstreamAuthentication"]};

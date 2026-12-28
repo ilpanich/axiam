@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"struct":["ConfirmedReset","PasswordResetService"]};
+window.SIDEBAR_ITEMS = {"fn":["may_reset"],"struct":["ConfirmedReset","PasswordResetService"]};

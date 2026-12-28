@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["AUDIT_STEP_UP_COMPLETED","AUDIT_STEP_UP_REFUSED","AUDIT_STEP_UP_STARTED"],"enum":["FirstPassword","LinkStepUpKind"],"fn":["complete_step_up","start_step_up"],"struct":["CompleteLinkStepUpRequest","LinkStepUpResponse","StartLinkStepUpRequest"]};

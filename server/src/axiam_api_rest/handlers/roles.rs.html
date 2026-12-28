@@ -1,4 +1,4 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `crates/axiam-api-rest/src/handlers/roles.rs`."><title>roles.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../../" data-static-root-path="../../../static.files/" data-current-crate="axiam_api_rest" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../static.files/src-script-813739b1.js"></script><script defer src="../../../src-files.js"></script><script defer src="../../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">axiam_api_rest/handlers/</div>roles.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-4"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! Role management and role-assignment endpoints (tenant-scoped via JWT).
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `crates/axiam-api-rest/src/handlers/roles.rs`."><title>roles.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../static.files/rustdoc-020b02a2.css"><meta name="rustdoc-vars" data-root-path="../../../" data-static-root-path="../../../static.files/" data-current-crate="axiam_api_rest" data-themes="" data-resource-suffix="" data-rustdoc-version="1.101.0 (4fe83d837 2026-12-22)" data-channel="1.101.0" data-search-js="search-835b9732.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-9b351432.js" ><script src="../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../static.files/src-script-813739b1.js"></script><script defer src="../../../src-files.js"></script><script defer src="../../../static.files/main-b2682d9c.js"></script><noscript><link rel="stylesheet" href="../../../static.files/noscript-101b5a15.css"></noscript><link rel="alternate icon" type="image/png" href="../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">axiam_api_rest/handlers/</div>roles.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-4"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! Role management and role-assignment endpoints (tenant-scoped via JWT).
 <a href=#2 id=2 data-nosnippet>2</a>
 <a href=#3 id=3 data-nosnippet>3</a></span><span class="kw">use </span>actix_web::{HttpResponse, web};
 <a href=#4 id=4 data-nosnippet>4</a><span class="kw">use </span>axiam_core::error::AxiamError;
@@ -696,769 +696,791 @@
 <a href=#696 id=696 data-nosnippet>696</a>    <span class="prelude-val">Ok</span>(HttpResponse::NoContent().finish())
 <a href=#697 id=697 data-nosnippet>697</a>}
 <a href=#698 id=698 data-nosnippet>698</a>
-<a href=#699 id=699 data-nosnippet>699</a><span class="comment">// -----------------------------------------------------------------------
-<a href=#700 id=700 data-nosnippet>700</a>// Handlers — Role ↔ User assignment
-<a href=#701 id=701 data-nosnippet>701</a>// -----------------------------------------------------------------------
-<a href=#702 id=702 data-nosnippet>702</a>
-<a href=#703 id=703 data-nosnippet>703</a></span><span class="doccomment">/// `POST /api/v1/roles/{role_id}/users`
-<a href=#704 id=704 data-nosnippet>704</a></span><span class="attr">#[utoipa::path(
-<a href=#705 id=705 data-nosnippet>705</a>    post,
-<a href=#706 id=706 data-nosnippet>706</a>    path = <span class="string">"/api/v1/roles/{role_id}/users"</span>,
-<a href=#707 id=707 data-nosnippet>707</a>    tag = <span class="string">"roles"</span>,
-<a href=#708 id=708 data-nosnippet>708</a>    params((<span class="string">"role_id" </span>= Uuid, Path, description = <span class="string">"Role ID"</span>)),
-<a href=#709 id=709 data-nosnippet>709</a>    request_body = AssignRoleToUserRequest,
-<a href=#710 id=710 data-nosnippet>710</a>    responses(
-<a href=#711 id=711 data-nosnippet>711</a>        (status = <span class="number">409</span>, description = <span class="string">"`conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale"</span>, body = <span class="kw">crate</span>::handlers::network::NetworkConflictResponse),
-<a href=#712 id=712 data-nosnippet>712</a>        (status = <span class="number">204</span>, description = <span class="string">"Role assigned to user"</span>),
-<a href=#713 id=713 data-nosnippet>713</a>    ),
-<a href=#714 id=714 data-nosnippet>714</a>    security((<span class="string">"bearer" </span>= []</span>), (<span class="string">"service_account" </span>= []))
-<a href=#715 id=715 data-nosnippet>715</a>)]
-<a href=#716 id=716 data-nosnippet>716</a><span class="kw">pub async fn </span>assign_to_user&lt;C: Connection + Clone&gt;(
-<a href=#717 id=717 data-nosnippet>717</a>    principal: AuthenticatedPrincipal,
-<a href=#718 id=718 data-nosnippet>718</a>    authz: AuthzData,
-<a href=#719 id=719 data-nosnippet>719</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
-<a href=#720 id=720 data-nosnippet>720</a>    path: web::Path&lt;Uuid&gt;,
-<a href=#721 id=721 data-nosnippet>721</a>    body: web::Json&lt;AssignRoleToUserRequest&gt;,
-<a href=#722 id=722 data-nosnippet>722</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
-<a href=#723 id=723 data-nosnippet>723</a>    RequirePermission::new(<span class="string">"roles:assign"</span>, Uuid::nil())
-<a href=#724 id=724 data-nosnippet>724</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
-<a href=#725 id=725 data-nosnippet>725</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#726 id=726 data-nosnippet>726</a>    <span class="kw">let </span>req = body.into_inner();
-<a href=#727 id=727 data-nosnippet>727</a>    <span class="kw">let </span>target_user = req.user_id;
-<a href=#728 id=728 data-nosnippet>728</a>    <span class="kw">let </span>role_id = path.into_inner();
-<a href=#729 id=729 data-nosnippet>729</a>
-<a href=#730 id=730 data-nosnippet>730</a>    <span class="comment">// X1 `grant.pre_assign` — the four-eyes hook, veto-only. Before the write:
-<a href=#731 id=731 data-nosnippet>731</a>    // an approval workflow that ran after the grant existed would be reviewing
-<a href=#732 id=732 data-nosnippet>732</a>    // access the subject already has.
-<a href=#733 id=733 data-nosnippet>733</a>    </span><span class="kw">let </span>scope = pre_assign_and_scope(
-<a href=#734 id=734 data-nosnippet>734</a>        state.get_ref(),
-<a href=#735 id=735 data-nosnippet>735</a>        <span class="kw-2">&amp;</span>principal,
-<a href=#736 id=736 data-nosnippet>736</a>        AssignmentGrantee {
-<a href=#737 id=737 data-nosnippet>737</a>            kind: <span class="string">"user"</span>,
-<a href=#738 id=738 data-nosnippet>738</a>            id_key: <span class="string">"user_id"</span>,
-<a href=#739 id=739 data-nosnippet>739</a>            id: target_user,
-<a href=#740 id=740 data-nosnippet>740</a>        },
-<a href=#741 id=741 data-nosnippet>741</a>        role_id,
-<a href=#742 id=742 data-nosnippet>742</a>        req.resource_id,
-<a href=#743 id=743 data-nosnippet>743</a>        req.tenant_scope,
-<a href=#744 id=744 data-nosnippet>744</a>        req.inherit,
-<a href=#745 id=745 data-nosnippet>745</a>    )
-<a href=#746 id=746 data-nosnippet>746</a>    .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#747 id=747 data-nosnippet>747</a>    <span class="comment">// §5.3 / §4.2: a network-sensitive role is assigned only by someone who
-<a href=#748 id=748 data-nosnippet>748</a>    // holds what it confers at the node it is assigned at.
-<a href=#749 id=749 data-nosnippet>749</a>    </span><span class="kw">let </span>write = NetworkWrite::RoleAssign {
-<a href=#750 id=750 data-nosnippet>750</a>        role_id,
-<a href=#751 id=751 data-nosnippet>751</a>        grantee: Grantee::User(req.user_id),
-<a href=#752 id=752 data-nosnippet>752</a>        resource_id: req.resource_id,
-<a href=#753 id=753 data-nosnippet>753</a>        inherit: scope.inherit,
-<a href=#754 id=754 data-nosnippet>754</a>    };
-<a href=#755 id=755 data-nosnippet>755</a>    <span class="kw">let </span>cleared =
-<a href=#756 id=756 data-nosnippet>756</a>        network_gate::authorize(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref(), <span class="kw-2">&amp;</span>state, write).<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#757 id=757 data-nosnippet>757</a>    <span class="kw">let </span>repo = state.role_repo.clone();
-<a href=#758 id=758 data-nosnippet>758</a>    <span class="kw">let </span>tenant_id = principal.tenant_id;
-<a href=#759 id=759 data-nosnippet>759</a>    <span class="kw">let </span>user_id = req.user_id;
-<a href=#760 id=760 data-nosnippet>760</a>    <span class="kw">let </span>claim = cleared.role_claim();
-<a href=#761 id=761 data-nosnippet>761</a>    <span class="comment">// R111W4-02 / R112W4-01: the write, its row and the D7 flush run as one
-<a href=#762 id=762 data-nosnippet>762</a>    // task, which a client that goes away does not cancel.
-<a href=#763 id=763 data-nosnippet>763</a>    // D7: only this subject's effective permissions change — targeted flush.
-<a href=#764 id=764 data-nosnippet>764</a>    // (Assignment widens access, the safe direction, but we invalidate anyway
-<a href=#765 id=765 data-nosnippet>765</a>    // so the new grant is visible immediately rather than after the TTL.)
-<a href=#766 id=766 data-nosnippet>766</a>    </span>record_role_write(
-<a href=#767 id=767 data-nosnippet>767</a>        <span class="kw-2">&amp;</span>principal,
-<a href=#768 id=768 data-nosnippet>768</a>        authz.get_ref(),
-<a href=#769 id=769 data-nosnippet>769</a>        state.get_ref(),
-<a href=#770 id=770 data-nosnippet>770</a>        write,
-<a href=#771 id=771 data-nosnippet>771</a>        <span class="kw-2">&amp;</span>cleared,
-<a href=#772 id=772 data-nosnippet>772</a>        network_gate::CacheFlush::Subject(target_user),
-<a href=#773 id=773 data-nosnippet>773</a>        <span class="kw">async move </span>{
-<a href=#774 id=774 data-nosnippet>774</a>            repo.assign_to_user_claimed(tenant_id, user_id, role_id, scope, claim)
-<a href=#775 id=775 data-nosnippet>775</a>                .<span class="kw">await
-<a href=#776 id=776 data-nosnippet>776</a>        </span>},
-<a href=#777 id=777 data-nosnippet>777</a>    )
-<a href=#778 id=778 data-nosnippet>778</a>    .<span class="kw">await
-<a href=#779 id=779 data-nosnippet>779</a></span>}
-<a href=#780 id=780 data-nosnippet>780</a>
-<a href=#781 id=781 data-nosnippet>781</a><span class="doccomment">/// `DELETE /api/v1/roles/{role_id}/users/{user_id}`
-<a href=#782 id=782 data-nosnippet>782</a></span><span class="attr">#[utoipa::path(
-<a href=#783 id=783 data-nosnippet>783</a>    delete,
-<a href=#784 id=784 data-nosnippet>784</a>    path = <span class="string">"/api/v1/roles/{role_id}/users/{user_id}"</span>,
-<a href=#785 id=785 data-nosnippet>785</a>    tag = <span class="string">"roles"</span>,
-<a href=#786 id=786 data-nosnippet>786</a>    params(
-<a href=#787 id=787 data-nosnippet>787</a>        (<span class="string">"role_id" </span>= Uuid, Path, description = <span class="string">"Role ID"</span>),
-<a href=#788 id=788 data-nosnippet>788</a>        (<span class="string">"user_id" </span>= Uuid, Path, description = <span class="string">"User ID"</span>),
-<a href=#789 id=789 data-nosnippet>789</a>        UnassignQuery,
-<a href=#790 id=790 data-nosnippet>790</a>    ),
-<a href=#791 id=791 data-nosnippet>791</a>    responses(
-<a href=#792 id=792 data-nosnippet>792</a>        (status = <span class="number">409</span>, description = <span class="string">"`conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale"</span>, body = <span class="kw">crate</span>::handlers::network::NetworkConflictResponse),
-<a href=#793 id=793 data-nosnippet>793</a>        (status = <span class="number">204</span>, description = <span class="string">"Role unassigned from user"</span>),
-<a href=#794 id=794 data-nosnippet>794</a>    ),
-<a href=#795 id=795 data-nosnippet>795</a>    security((<span class="string">"bearer" </span>= []</span>), (<span class="string">"service_account" </span>= []))
-<a href=#796 id=796 data-nosnippet>796</a>)]
-<a href=#797 id=797 data-nosnippet>797</a><span class="kw">pub async fn </span>unassign_from_user&lt;C: Connection + Clone&gt;(
-<a href=#798 id=798 data-nosnippet>798</a>    principal: AuthenticatedPrincipal,
-<a href=#799 id=799 data-nosnippet>799</a>    authz: AuthzData,
-<a href=#800 id=800 data-nosnippet>800</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
-<a href=#801 id=801 data-nosnippet>801</a>    path: web::Path&lt;RoleUserPath&gt;,
-<a href=#802 id=802 data-nosnippet>802</a>    query: web::Query&lt;UnassignQuery&gt;,
-<a href=#803 id=803 data-nosnippet>803</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
-<a href=#804 id=804 data-nosnippet>804</a>    RequirePermission::new(<span class="string">"roles:unassign"</span>, Uuid::nil())
-<a href=#805 id=805 data-nosnippet>805</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
-<a href=#806 id=806 data-nosnippet>806</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#807 id=807 data-nosnippet>807</a>    <span class="kw">let </span>p = path.into_inner();
-<a href=#808 id=808 data-nosnippet>808</a>    <span class="comment">// §5.3: removing a network: deny widens access.
-<a href=#809 id=809 data-nosnippet>809</a>    </span><span class="kw">let </span>write = NetworkWrite::RoleUnassign {
-<a href=#810 id=810 data-nosnippet>810</a>        role_id: p.role_id,
-<a href=#811 id=811 data-nosnippet>811</a>        grantee: Grantee::User(p.user_id),
-<a href=#812 id=812 data-nosnippet>812</a>        resource_id: query.resource_id,
-<a href=#813 id=813 data-nosnippet>813</a>    };
-<a href=#814 id=814 data-nosnippet>814</a>    <span class="kw">let </span>cleared =
-<a href=#815 id=815 data-nosnippet>815</a>        network_gate::authorize(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref(), <span class="kw-2">&amp;</span>state, write).<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#816 id=816 data-nosnippet>816</a>    <span class="kw">let </span>repo = state.role_repo.clone();
-<a href=#817 id=817 data-nosnippet>817</a>    <span class="kw">let </span>tenant_id = principal.tenant_id;
-<a href=#818 id=818 data-nosnippet>818</a>    <span class="kw">let </span>user_id = p.user_id;
-<a href=#819 id=819 data-nosnippet>819</a>    <span class="kw">let </span>role_id = p.role_id;
-<a href=#820 id=820 data-nosnippet>820</a>    <span class="kw">let </span>resource_id = query.resource_id;
-<a href=#821 id=821 data-nosnippet>821</a>    <span class="kw">let </span>claim = cleared.role_claim();
-<a href=#822 id=822 data-nosnippet>822</a>    <span class="comment">// R111W4-02 / R112W4-01: the write, its row and the D7 flush run as one
-<a href=#823 id=823 data-nosnippet>823</a>    // task, which a client that goes away does not cancel.
-<a href=#824 id=824 data-nosnippet>824</a>    // D7 (REVOCATION — security critical): unassigning a role removes access
-<a href=#825 id=825 data-nosnippet>825</a>    // for exactly this subject. Invalidate immediately so a cached allow cannot
-<a href=#826 id=826 data-nosnippet>826</a>    // survive — a stale allow is the dangerous staleness direction, because a
-<a href=#827 id=827 data-nosnippet>827</a>    // deny is the restrictive outcome and costs only a redundant re-check.
-<a href=#828 id=828 data-nosnippet>828</a>    //
-<a href=#829 id=829 data-nosnippet>829</a>    // (Pre-B1 this was justified by the engine being allow-wins. Under
-<a href=#830 id=830 data-nosnippet>830</a>    // deny-override that premise no longer holds, but the conclusion does:
-<a href=#831 id=831 data-nosnippet>831</a>    // see the decision_cache module docs for why, and for the addition that
-<a href=#832 id=832 data-nosnippet>832</a>    // *can* narrow.)
-<a href=#833 id=833 data-nosnippet>833</a>    </span>record_role_write(
-<a href=#834 id=834 data-nosnippet>834</a>        <span class="kw-2">&amp;</span>principal,
-<a href=#835 id=835 data-nosnippet>835</a>        authz.get_ref(),
-<a href=#836 id=836 data-nosnippet>836</a>        state.get_ref(),
-<a href=#837 id=837 data-nosnippet>837</a>        write,
-<a href=#838 id=838 data-nosnippet>838</a>        <span class="kw-2">&amp;</span>cleared,
-<a href=#839 id=839 data-nosnippet>839</a>        network_gate::CacheFlush::Subject(p.user_id),
-<a href=#840 id=840 data-nosnippet>840</a>        <span class="kw">async move </span>{
-<a href=#841 id=841 data-nosnippet>841</a>            repo.unassign_from_user_claimed(tenant_id, user_id, role_id, resource_id, claim)
-<a href=#842 id=842 data-nosnippet>842</a>                .<span class="kw">await
-<a href=#843 id=843 data-nosnippet>843</a>        </span>},
-<a href=#844 id=844 data-nosnippet>844</a>    )
-<a href=#845 id=845 data-nosnippet>845</a>    .<span class="kw">await
-<a href=#846 id=846 data-nosnippet>846</a></span>}
-<a href=#847 id=847 data-nosnippet>847</a>
-<a href=#848 id=848 data-nosnippet>848</a><span class="comment">// -----------------------------------------------------------------------
-<a href=#849 id=849 data-nosnippet>849</a>// Handlers — Role ↔ Service account assignment
-<a href=#850 id=850 data-nosnippet>850</a>//
-<a href=#851 id=851 data-nosnippet>851</a>// A service account is a principal like any other, and the authorization engine
-<a href=#852 id=852 data-nosnippet>852</a>// has always treated it as one: `RequirePermission::check_subject` applies RBAC
-<a href=#853 id=853 data-nosnippet>853</a>// identically to a machine and a person, and `has_role` is declared
-<a href=#854 id=854 data-nosnippet>854</a>// `User/ServiceAccount/Group -&gt; Role`. What did not exist was any way to create
-<a href=#855 id=855 data-nosnippet>855</a>// the edge — so a service account could authenticate and then do nothing, and
-<a href=#856 id=856 data-nosnippet>856</a>// the only workaround was to give a machine a human's account.
-<a href=#857 id=857 data-nosnippet>857</a>// -----------------------------------------------------------------------
-<a href=#858 id=858 data-nosnippet>858</a>
-<a href=#859 id=859 data-nosnippet>859</a></span><span class="doccomment">/// `POST /api/v1/roles/{role_id}/service-accounts`
-<a href=#860 id=860 data-nosnippet>860</a></span><span class="attr">#[utoipa::path(
-<a href=#861 id=861 data-nosnippet>861</a>    post,
-<a href=#862 id=862 data-nosnippet>862</a>    path = <span class="string">"/api/v1/roles/{role_id}/service-accounts"</span>,
-<a href=#863 id=863 data-nosnippet>863</a>    tag = <span class="string">"roles"</span>,
-<a href=#864 id=864 data-nosnippet>864</a>    params((<span class="string">"role_id" </span>= Uuid, Path, description = <span class="string">"Role ID"</span>)),
-<a href=#865 id=865 data-nosnippet>865</a>    request_body = AssignRoleToServiceAccountRequest,
-<a href=#866 id=866 data-nosnippet>866</a>    responses(
-<a href=#867 id=867 data-nosnippet>867</a>        (status = <span class="number">409</span>, description = <span class="string">"`conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale"</span>, body = <span class="kw">crate</span>::handlers::network::NetworkConflictResponse),
-<a href=#868 id=868 data-nosnippet>868</a>        (status = <span class="number">204</span>, description = <span class="string">"Role assigned to service account"</span>),
-<a href=#869 id=869 data-nosnippet>869</a>        (status = <span class="number">404</span>, description = <span class="string">"Role or service account not found in this tenant"</span>),
-<a href=#870 id=870 data-nosnippet>870</a>    ),
-<a href=#871 id=871 data-nosnippet>871</a>    security((<span class="string">"bearer" </span>= []</span>), (<span class="string">"service_account" </span>= []))
-<a href=#872 id=872 data-nosnippet>872</a>)]
-<a href=#873 id=873 data-nosnippet>873</a><span class="kw">pub async fn </span>assign_to_service_account&lt;C: Connection + Clone&gt;(
-<a href=#874 id=874 data-nosnippet>874</a>    principal: AuthenticatedPrincipal,
-<a href=#875 id=875 data-nosnippet>875</a>    authz: AuthzData,
-<a href=#876 id=876 data-nosnippet>876</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
-<a href=#877 id=877 data-nosnippet>877</a>    path: web::Path&lt;Uuid&gt;,
-<a href=#878 id=878 data-nosnippet>878</a>    body: web::Json&lt;AssignRoleToServiceAccountRequest&gt;,
-<a href=#879 id=879 data-nosnippet>879</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
-<a href=#880 id=880 data-nosnippet>880</a>    RequirePermission::new(<span class="string">"roles:assign"</span>, Uuid::nil())
-<a href=#881 id=881 data-nosnippet>881</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
-<a href=#882 id=882 data-nosnippet>882</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#883 id=883 data-nosnippet>883</a>    <span class="kw">let </span>req = body.into_inner();
-<a href=#884 id=884 data-nosnippet>884</a>    <span class="kw">let </span>role_id = path.into_inner();
-<a href=#885 id=885 data-nosnippet>885</a>
-<a href=#886 id=886 data-nosnippet>886</a>    <span class="comment">// X1 `grant.pre_assign` — the same veto-only four-eyes hook the user and
-<a href=#887 id=887 data-nosnippet>887</a>    // group paths fire, with `grantee_kind` naming which. A rule that reviews
-<a href=#888 id=888 data-nosnippet>888</a>    // human grants and silently ignores machine ones reviews the easier half.
-<a href=#889 id=889 data-nosnippet>889</a>    </span><span class="kw">let </span>scope = pre_assign_and_scope(
-<a href=#890 id=890 data-nosnippet>890</a>        state.get_ref(),
-<a href=#891 id=891 data-nosnippet>891</a>        <span class="kw-2">&amp;</span>principal,
-<a href=#892 id=892 data-nosnippet>892</a>        AssignmentGrantee {
-<a href=#893 id=893 data-nosnippet>893</a>            kind: <span class="string">"service_account"</span>,
-<a href=#894 id=894 data-nosnippet>894</a>            id_key: <span class="string">"service_account_id"</span>,
-<a href=#895 id=895 data-nosnippet>895</a>            id: req.service_account_id,
-<a href=#896 id=896 data-nosnippet>896</a>        },
-<a href=#897 id=897 data-nosnippet>897</a>        role_id,
-<a href=#898 id=898 data-nosnippet>898</a>        req.resource_id,
-<a href=#899 id=899 data-nosnippet>899</a>        req.tenant_scope,
-<a href=#900 id=900 data-nosnippet>900</a>        req.inherit,
-<a href=#901 id=901 data-nosnippet>901</a>    )
-<a href=#902 id=902 data-nosnippet>902</a>    .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#903 id=903 data-nosnippet>903</a>    <span class="comment">// §5.3 / §4.2: this is how a device is given `network:join`.
-<a href=#904 id=904 data-nosnippet>904</a>    </span><span class="kw">let </span>write = NetworkWrite::RoleAssign {
-<a href=#905 id=905 data-nosnippet>905</a>        role_id,
-<a href=#906 id=906 data-nosnippet>906</a>        grantee: Grantee::ServiceAccount(req.service_account_id),
-<a href=#907 id=907 data-nosnippet>907</a>        resource_id: req.resource_id,
-<a href=#908 id=908 data-nosnippet>908</a>        inherit: scope.inherit,
-<a href=#909 id=909 data-nosnippet>909</a>    };
-<a href=#910 id=910 data-nosnippet>910</a>    <span class="kw">let </span>cleared =
-<a href=#911 id=911 data-nosnippet>911</a>        network_gate::authorize(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref(), <span class="kw-2">&amp;</span>state, write).<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#912 id=912 data-nosnippet>912</a>    <span class="kw">let </span>repo = state.role_repo.clone();
-<a href=#913 id=913 data-nosnippet>913</a>    <span class="kw">let </span>tenant_id = principal.tenant_id;
-<a href=#914 id=914 data-nosnippet>914</a>    <span class="kw">let </span>service_account_id = req.service_account_id;
-<a href=#915 id=915 data-nosnippet>915</a>    <span class="kw">let </span>claim = cleared.role_claim();
-<a href=#916 id=916 data-nosnippet>916</a>    <span class="comment">// R111W4-02 / R112W4-01: the write, its row and the D7 flush run as one
-<a href=#917 id=917 data-nosnippet>917</a>    // task, which a client that goes away does not cancel.
-<a href=#918 id=918 data-nosnippet>918</a>    // D7: the machine's own effective permissions changed — targeted flush, on
-<a href=#919 id=919 data-nosnippet>919</a>    // the same terms as the user path. The engine caches by `(tenant, subject)`
-<a href=#920 id=920 data-nosnippet>920</a>    // and does not care which table the subject came from.
-<a href=#921 id=921 data-nosnippet>921</a>    </span>record_role_write(
-<a href=#922 id=922 data-nosnippet>922</a>        <span class="kw-2">&amp;</span>principal,
-<a href=#923 id=923 data-nosnippet>923</a>        authz.get_ref(),
-<a href=#924 id=924 data-nosnippet>924</a>        state.get_ref(),
-<a href=#925 id=925 data-nosnippet>925</a>        write,
-<a href=#926 id=926 data-nosnippet>926</a>        <span class="kw-2">&amp;</span>cleared,
-<a href=#927 id=927 data-nosnippet>927</a>        network_gate::CacheFlush::Subject(req.service_account_id),
-<a href=#928 id=928 data-nosnippet>928</a>        <span class="kw">async move </span>{
-<a href=#929 id=929 data-nosnippet>929</a>            repo.assign_to_service_account_claimed(
-<a href=#930 id=930 data-nosnippet>930</a>                tenant_id,
-<a href=#931 id=931 data-nosnippet>931</a>                service_account_id,
-<a href=#932 id=932 data-nosnippet>932</a>                role_id,
-<a href=#933 id=933 data-nosnippet>933</a>                scope,
-<a href=#934 id=934 data-nosnippet>934</a>                claim,
-<a href=#935 id=935 data-nosnippet>935</a>            )
-<a href=#936 id=936 data-nosnippet>936</a>            .<span class="kw">await
-<a href=#937 id=937 data-nosnippet>937</a>        </span>},
-<a href=#938 id=938 data-nosnippet>938</a>    )
-<a href=#939 id=939 data-nosnippet>939</a>    .<span class="kw">await
-<a href=#940 id=940 data-nosnippet>940</a></span>}
-<a href=#941 id=941 data-nosnippet>941</a>
-<a href=#942 id=942 data-nosnippet>942</a><span class="doccomment">/// `DELETE /api/v1/roles/{role_id}/service-accounts/{service_account_id}`
-<a href=#943 id=943 data-nosnippet>943</a></span><span class="attr">#[utoipa::path(
-<a href=#944 id=944 data-nosnippet>944</a>    delete,
-<a href=#945 id=945 data-nosnippet>945</a>    path = <span class="string">"/api/v1/roles/{role_id}/service-accounts/{service_account_id}"</span>,
-<a href=#946 id=946 data-nosnippet>946</a>    tag = <span class="string">"roles"</span>,
-<a href=#947 id=947 data-nosnippet>947</a>    params(
-<a href=#948 id=948 data-nosnippet>948</a>        (<span class="string">"role_id" </span>= Uuid, Path, description = <span class="string">"Role ID"</span>),
-<a href=#949 id=949 data-nosnippet>949</a>        (<span class="string">"service_account_id" </span>= Uuid, Path, description = <span class="string">"Service account ID"</span>),
-<a href=#950 id=950 data-nosnippet>950</a>        UnassignQuery,
-<a href=#951 id=951 data-nosnippet>951</a>    ),
-<a href=#952 id=952 data-nosnippet>952</a>    responses(
-<a href=#953 id=953 data-nosnippet>953</a>        (status = <span class="number">409</span>, description = <span class="string">"`conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale"</span>, body = <span class="kw">crate</span>::handlers::network::NetworkConflictResponse),
-<a href=#954 id=954 data-nosnippet>954</a>        (status = <span class="number">204</span>, description = <span class="string">"Role unassigned from service account"</span>),
-<a href=#955 id=955 data-nosnippet>955</a>    ),
-<a href=#956 id=956 data-nosnippet>956</a>    security((<span class="string">"bearer" </span>= []</span>), (<span class="string">"service_account" </span>= []))
-<a href=#957 id=957 data-nosnippet>957</a>)]
-<a href=#958 id=958 data-nosnippet>958</a><span class="kw">pub async fn </span>unassign_from_service_account&lt;C: Connection + Clone&gt;(
-<a href=#959 id=959 data-nosnippet>959</a>    principal: AuthenticatedPrincipal,
-<a href=#960 id=960 data-nosnippet>960</a>    authz: AuthzData,
-<a href=#961 id=961 data-nosnippet>961</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
-<a href=#962 id=962 data-nosnippet>962</a>    path: web::Path&lt;RoleServiceAccountPath&gt;,
-<a href=#963 id=963 data-nosnippet>963</a>    query: web::Query&lt;UnassignQuery&gt;,
-<a href=#964 id=964 data-nosnippet>964</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
-<a href=#965 id=965 data-nosnippet>965</a>    RequirePermission::new(<span class="string">"roles:unassign"</span>, Uuid::nil())
-<a href=#966 id=966 data-nosnippet>966</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
-<a href=#967 id=967 data-nosnippet>967</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#968 id=968 data-nosnippet>968</a>    <span class="kw">let </span>p = path.into_inner();
-<a href=#969 id=969 data-nosnippet>969</a>    <span class="comment">// §5.3: releasing a device from a quarantine deny widens access.
-<a href=#970 id=970 data-nosnippet>970</a>    </span><span class="kw">let </span>write = NetworkWrite::RoleUnassign {
-<a href=#971 id=971 data-nosnippet>971</a>        role_id: p.role_id,
-<a href=#972 id=972 data-nosnippet>972</a>        grantee: Grantee::ServiceAccount(p.service_account_id),
-<a href=#973 id=973 data-nosnippet>973</a>        resource_id: query.resource_id,
-<a href=#974 id=974 data-nosnippet>974</a>    };
-<a href=#975 id=975 data-nosnippet>975</a>    <span class="kw">let </span>cleared =
-<a href=#976 id=976 data-nosnippet>976</a>        network_gate::authorize(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref(), <span class="kw-2">&amp;</span>state, write).<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#977 id=977 data-nosnippet>977</a>    <span class="kw">let </span>repo = state.role_repo.clone();
-<a href=#978 id=978 data-nosnippet>978</a>    <span class="kw">let </span>tenant_id = principal.tenant_id;
-<a href=#979 id=979 data-nosnippet>979</a>    <span class="kw">let </span>service_account_id = p.service_account_id;
-<a href=#980 id=980 data-nosnippet>980</a>    <span class="kw">let </span>role_id = p.role_id;
-<a href=#981 id=981 data-nosnippet>981</a>    <span class="kw">let </span>resource_id = query.resource_id;
-<a href=#982 id=982 data-nosnippet>982</a>    <span class="kw">let </span>claim = cleared.role_claim();
-<a href=#983 id=983 data-nosnippet>983</a>    <span class="comment">// R111W4-02 / R112W4-01: the write, its row and the D7 flush run as one
-<a href=#984 id=984 data-nosnippet>984</a>    // task, which a client that goes away does not cancel.
-<a href=#985 id=985 data-nosnippet>985</a>    // D7 (REVOCATION — security critical): a cached allow must not outlive the
-<a href=#986 id=986 data-nosnippet>986</a>    // grant. See `unassign_from_user` for why this direction of staleness is the
-<a href=#987 id=987 data-nosnippet>987</a>    // dangerous one.
-<a href=#988 id=988 data-nosnippet>988</a>    </span>record_role_write(
-<a href=#989 id=989 data-nosnippet>989</a>        <span class="kw-2">&amp;</span>principal,
-<a href=#990 id=990 data-nosnippet>990</a>        authz.get_ref(),
-<a href=#991 id=991 data-nosnippet>991</a>        state.get_ref(),
-<a href=#992 id=992 data-nosnippet>992</a>        write,
-<a href=#993 id=993 data-nosnippet>993</a>        <span class="kw-2">&amp;</span>cleared,
-<a href=#994 id=994 data-nosnippet>994</a>        network_gate::CacheFlush::Subject(p.service_account_id),
-<a href=#995 id=995 data-nosnippet>995</a>        <span class="kw">async move </span>{
-<a href=#996 id=996 data-nosnippet>996</a>            repo.unassign_from_service_account_claimed(
-<a href=#997 id=997 data-nosnippet>997</a>                tenant_id,
-<a href=#998 id=998 data-nosnippet>998</a>                service_account_id,
-<a href=#999 id=999 data-nosnippet>999</a>                role_id,
-<a href=#1000 id=1000 data-nosnippet>1000</a>                resource_id,
-<a href=#1001 id=1001 data-nosnippet>1001</a>                claim,
-<a href=#1002 id=1002 data-nosnippet>1002</a>            )
-<a href=#1003 id=1003 data-nosnippet>1003</a>            .<span class="kw">await
-<a href=#1004 id=1004 data-nosnippet>1004</a>        </span>},
-<a href=#1005 id=1005 data-nosnippet>1005</a>    )
-<a href=#1006 id=1006 data-nosnippet>1006</a>    .<span class="kw">await
-<a href=#1007 id=1007 data-nosnippet>1007</a></span>}
-<a href=#1008 id=1008 data-nosnippet>1008</a>
-<a href=#1009 id=1009 data-nosnippet>1009</a><span class="doccomment">/// `GET /api/v1/roles/{role_id}/service-accounts`
-<a href=#1010 id=1010 data-nosnippet>1010</a></span><span class="attr">#[utoipa::path(
-<a href=#1011 id=1011 data-nosnippet>1011</a>    get,
-<a href=#1012 id=1012 data-nosnippet>1012</a>    path = <span class="string">"/api/v1/roles/{role_id}/service-accounts"</span>,
-<a href=#1013 id=1013 data-nosnippet>1013</a>    tag = <span class="string">"roles"</span>,
-<a href=#1014 id=1014 data-nosnippet>1014</a>    params((<span class="string">"role_id" </span>= Uuid, Path, description = <span class="string">"Role ID"</span>)),
-<a href=#1015 id=1015 data-nosnippet>1015</a>    responses(
-<a href=#1016 id=1016 data-nosnippet>1016</a>        (status = <span class="number">200</span>, description = <span class="string">"Service-account assignments of this role"</span>,
-<a href=#1017 id=1017 data-nosnippet>1017</a>         body = [RoleServiceAccountAssignment]</span>),
-<a href=#1018 id=1018 data-nosnippet>1018</a>    ),
-<a href=#1019 id=1019 data-nosnippet>1019</a>    security((<span class="string">"bearer" </span>= []), (<span class="string">"service_account" </span>= []))
-<a href=#1020 id=1020 data-nosnippet>1020</a>)]
-<a href=#1021 id=1021 data-nosnippet>1021</a><span class="kw">pub async fn </span>list_service_accounts&lt;C: Connection + Clone&gt;(
-<a href=#1022 id=1022 data-nosnippet>1022</a>    principal: AuthenticatedPrincipal,
-<a href=#1023 id=1023 data-nosnippet>1023</a>    authz: AuthzData,
-<a href=#1024 id=1024 data-nosnippet>1024</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
-<a href=#1025 id=1025 data-nosnippet>1025</a>    path: web::Path&lt;Uuid&gt;,
-<a href=#1026 id=1026 data-nosnippet>1026</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
-<a href=#1027 id=1027 data-nosnippet>1027</a>    RequirePermission::new(<span class="string">"roles:get"</span>, Uuid::nil())
-<a href=#1028 id=1028 data-nosnippet>1028</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
-<a href=#1029 id=1029 data-nosnippet>1029</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#1030 id=1030 data-nosnippet>1030</a>    <span class="kw">let </span>role_id = path.into_inner();
-<a href=#1031 id=1031 data-nosnippet>1031</a>    <span class="kw">let </span>assignments = state
-<a href=#1032 id=1032 data-nosnippet>1032</a>        .role_repo
-<a href=#1033 id=1033 data-nosnippet>1033</a>        .get_role_service_account_assignments(principal.tenant_id, role_id)
-<a href=#1034 id=1034 data-nosnippet>1034</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#1035 id=1035 data-nosnippet>1035</a>    <span class="kw">let </span><span class="kw-2">mut </span>rows = Vec::with_capacity(assignments.len());
-<a href=#1036 id=1036 data-nosnippet>1036</a>    <span class="kw">for </span>a <span class="kw">in </span>assignments {
-<a href=#1037 id=1037 data-nosnippet>1037</a>        rows.push(RoleServiceAccountAssignment {
-<a href=#1038 id=1038 data-nosnippet>1038</a>            service_account: ServiceAccountResponse::from(
-<a href=#1039 id=1039 data-nosnippet>1039</a>                state
-<a href=#1040 id=1040 data-nosnippet>1040</a>                    .service_account_repo
-<a href=#1041 id=1041 data-nosnippet>1041</a>                    .get_by_id(principal.tenant_id, a.subject_id)
-<a href=#1042 id=1042 data-nosnippet>1042</a>                    .<span class="kw">await</span><span class="question-mark">?</span>,
-<a href=#1043 id=1043 data-nosnippet>1043</a>            ),
-<a href=#1044 id=1044 data-nosnippet>1044</a>            resource_id: a.resource_id,
-<a href=#1045 id=1045 data-nosnippet>1045</a>            tenant_scope: a.tenant_scope.clone(),
-<a href=#1046 id=1046 data-nosnippet>1046</a>            inherit: a.inherit,
-<a href=#1047 id=1047 data-nosnippet>1047</a>        });
-<a href=#1048 id=1048 data-nosnippet>1048</a>    }
-<a href=#1049 id=1049 data-nosnippet>1049</a>    <span class="prelude-val">Ok</span>(HttpResponse::Ok().json(rows))
-<a href=#1050 id=1050 data-nosnippet>1050</a>}
-<a href=#1051 id=1051 data-nosnippet>1051</a>
-<a href=#1052 id=1052 data-nosnippet>1052</a><span class="doccomment">/// `GET /api/v1/service-accounts/{service_account_id}/roles`
-<a href=#1053 id=1053 data-nosnippet>1053</a></span><span class="attr">#[utoipa::path(
-<a href=#1054 id=1054 data-nosnippet>1054</a>    get,
-<a href=#1055 id=1055 data-nosnippet>1055</a>    path = <span class="string">"/api/v1/service-accounts/{service_account_id}/roles"</span>,
-<a href=#1056 id=1056 data-nosnippet>1056</a>    tag = <span class="string">"roles"</span>,
-<a href=#1057 id=1057 data-nosnippet>1057</a>    params((<span class="string">"service_account_id" </span>= Uuid, Path, description = <span class="string">"Service account ID"</span>)),
-<a href=#1058 id=1058 data-nosnippet>1058</a>    responses(
-<a href=#1059 id=1059 data-nosnippet>1059</a>        (status = <span class="number">200</span>, description = <span class="string">"Role assignments of this service account, \
-<a href=#1060 id=1060 data-nosnippet>1060</a>                                      direct and inherited through groups"</span>,
-<a href=#1061 id=1061 data-nosnippet>1061</a>         body = [RoleAssignment]</span>),
-<a href=#1062 id=1062 data-nosnippet>1062</a>        (status = <span class="number">404</span>, description = <span class="string">"Service account not found in this tenant"</span>),
-<a href=#1063 id=1063 data-nosnippet>1063</a>    ),
-<a href=#1064 id=1064 data-nosnippet>1064</a>    security((<span class="string">"bearer" </span>= []), (<span class="string">"service_account" </span>= []))
-<a href=#1065 id=1065 data-nosnippet>1065</a>)]
-<a href=#1066 id=1066 data-nosnippet>1066</a><span class="kw">pub async fn </span>list_service_account_roles&lt;C: Connection + Clone&gt;(
-<a href=#1067 id=1067 data-nosnippet>1067</a>    principal: AuthenticatedPrincipal,
-<a href=#1068 id=1068 data-nosnippet>1068</a>    authz: AuthzData,
-<a href=#1069 id=1069 data-nosnippet>1069</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
-<a href=#1070 id=1070 data-nosnippet>1070</a>    path: web::Path&lt;Uuid&gt;,
-<a href=#1071 id=1071 data-nosnippet>1071</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
-<a href=#1072 id=1072 data-nosnippet>1072</a>    RequirePermission::new(<span class="string">"roles:get"</span>, Uuid::nil())
-<a href=#1073 id=1073 data-nosnippet>1073</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
-<a href=#1074 id=1074 data-nosnippet>1074</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#1075 id=1075 data-nosnippet>1075</a>    <span class="kw">let </span>target = path.into_inner();
-<a href=#1076 id=1076 data-nosnippet>1076</a>    <span class="comment">// Confine the lookup to the caller's tenant first, for the same reason
-<a href=#1077 id=1077 data-nosnippet>1077</a>    // `list_user_roles` does: a missing account must read as 404 rather than as
-<a href=#1078 id=1078 data-nosnippet>1078</a>    // an empty role list, which would say "this account has no roles" about an
-<a href=#1079 id=1079 data-nosnippet>1079</a>    // account belonging to some other tenant.
-<a href=#1080 id=1080 data-nosnippet>1080</a>    </span>state
-<a href=#1081 id=1081 data-nosnippet>1081</a>        .service_account_repo
-<a href=#1082 id=1082 data-nosnippet>1082</a>        .get_by_id(principal.tenant_id, target)
-<a href=#1083 id=1083 data-nosnippet>1083</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#1084 id=1084 data-nosnippet>1084</a>    <span class="kw">let </span>assignments = state
-<a href=#1085 id=1085 data-nosnippet>1085</a>        .role_repo
-<a href=#1086 id=1086 data-nosnippet>1086</a>        .get_user_role_assignments(principal.tenant_id, target)
-<a href=#1087 id=1087 data-nosnippet>1087</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#1088 id=1088 data-nosnippet>1088</a>    <span class="prelude-val">Ok</span>(HttpResponse::Ok().json(assignments))
-<a href=#1089 id=1089 data-nosnippet>1089</a>}
-<a href=#1090 id=1090 data-nosnippet>1090</a>
-<a href=#1091 id=1091 data-nosnippet>1091</a><span class="comment">// -----------------------------------------------------------------------
-<a href=#1092 id=1092 data-nosnippet>1092</a>// Handlers — Role ↔ Group assignment
-<a href=#1093 id=1093 data-nosnippet>1093</a>// -----------------------------------------------------------------------
-<a href=#1094 id=1094 data-nosnippet>1094</a>
-<a href=#1095 id=1095 data-nosnippet>1095</a></span><span class="doccomment">/// `POST /api/v1/roles/{role_id}/groups`
-<a href=#1096 id=1096 data-nosnippet>1096</a></span><span class="attr">#[utoipa::path(
-<a href=#1097 id=1097 data-nosnippet>1097</a>    post,
-<a href=#1098 id=1098 data-nosnippet>1098</a>    path = <span class="string">"/api/v1/roles/{role_id}/groups"</span>,
-<a href=#1099 id=1099 data-nosnippet>1099</a>    tag = <span class="string">"roles"</span>,
-<a href=#1100 id=1100 data-nosnippet>1100</a>    params((<span class="string">"role_id" </span>= Uuid, Path, description = <span class="string">"Role ID"</span>)),
-<a href=#1101 id=1101 data-nosnippet>1101</a>    request_body = AssignRoleToGroupRequest,
-<a href=#1102 id=1102 data-nosnippet>1102</a>    responses(
-<a href=#1103 id=1103 data-nosnippet>1103</a>        (status = <span class="number">409</span>, description = <span class="string">"`conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale"</span>, body = <span class="kw">crate</span>::handlers::network::NetworkConflictResponse),
-<a href=#1104 id=1104 data-nosnippet>1104</a>        (status = <span class="number">204</span>, description = <span class="string">"Role assigned to group"</span>),
-<a href=#1105 id=1105 data-nosnippet>1105</a>    ),
-<a href=#1106 id=1106 data-nosnippet>1106</a>    security((<span class="string">"bearer" </span>= []</span>), (<span class="string">"service_account" </span>= []))
-<a href=#1107 id=1107 data-nosnippet>1107</a>)]
-<a href=#1108 id=1108 data-nosnippet>1108</a><span class="kw">pub async fn </span>assign_to_group&lt;C: Connection + Clone&gt;(
-<a href=#1109 id=1109 data-nosnippet>1109</a>    principal: AuthenticatedPrincipal,
-<a href=#1110 id=1110 data-nosnippet>1110</a>    authz: AuthzData,
-<a href=#1111 id=1111 data-nosnippet>1111</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
-<a href=#1112 id=1112 data-nosnippet>1112</a>    path: web::Path&lt;Uuid&gt;,
-<a href=#1113 id=1113 data-nosnippet>1113</a>    body: web::Json&lt;AssignRoleToGroupRequest&gt;,
-<a href=#1114 id=1114 data-nosnippet>1114</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
-<a href=#1115 id=1115 data-nosnippet>1115</a>    RequirePermission::new(<span class="string">"roles:assign"</span>, Uuid::nil())
-<a href=#1116 id=1116 data-nosnippet>1116</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
-<a href=#1117 id=1117 data-nosnippet>1117</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#1118 id=1118 data-nosnippet>1118</a>    <span class="kw">let </span>req = body.into_inner();
-<a href=#1119 id=1119 data-nosnippet>1119</a>    <span class="kw">let </span>role_id = path.into_inner();
-<a href=#1120 id=1120 data-nosnippet>1120</a>
-<a href=#1121 id=1121 data-nosnippet>1121</a>    <span class="comment">// X1 `grant.pre_assign` — the group half. A role assigned to a group is
-<a href=#1122 id=1122 data-nosnippet>1122</a>    // inherited by every member, so it is the *wider* of the two assignment
-<a href=#1123 id=1123 data-nosnippet>1123</a>    // paths and the one a four-eyes rule most needs to see.
-<a href=#1124 id=1124 data-nosnippet>1124</a>    </span><span class="kw">let </span>scope = pre_assign_and_scope(
-<a href=#1125 id=1125 data-nosnippet>1125</a>        state.get_ref(),
-<a href=#1126 id=1126 data-nosnippet>1126</a>        <span class="kw-2">&amp;</span>principal,
-<a href=#1127 id=1127 data-nosnippet>1127</a>        AssignmentGrantee {
-<a href=#1128 id=1128 data-nosnippet>1128</a>            kind: <span class="string">"group"</span>,
-<a href=#1129 id=1129 data-nosnippet>1129</a>            id_key: <span class="string">"group_id"</span>,
-<a href=#1130 id=1130 data-nosnippet>1130</a>            id: req.group_id,
-<a href=#1131 id=1131 data-nosnippet>1131</a>        },
-<a href=#1132 id=1132 data-nosnippet>1132</a>        role_id,
-<a href=#1133 id=1133 data-nosnippet>1133</a>        req.resource_id,
-<a href=#1134 id=1134 data-nosnippet>1134</a>        req.tenant_scope,
-<a href=#1135 id=1135 data-nosnippet>1135</a>        req.inherit,
-<a href=#1136 id=1136 data-nosnippet>1136</a>    )
-<a href=#1137 id=1137 data-nosnippet>1137</a>    .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#1138 id=1138 data-nosnippet>1138</a>    <span class="comment">// §4.2 rule 2: a network-sensitive role is never assigned to a group.
-<a href=#1139 id=1139 data-nosnippet>1139</a>    </span><span class="kw">let </span>write = NetworkWrite::RoleAssign {
-<a href=#1140 id=1140 data-nosnippet>1140</a>        role_id,
-<a href=#1141 id=1141 data-nosnippet>1141</a>        grantee: Grantee::Group(req.group_id),
-<a href=#1142 id=1142 data-nosnippet>1142</a>        resource_id: req.resource_id,
-<a href=#1143 id=1143 data-nosnippet>1143</a>        inherit: scope.inherit,
-<a href=#1144 id=1144 data-nosnippet>1144</a>    };
-<a href=#1145 id=1145 data-nosnippet>1145</a>    <span class="kw">let </span>cleared =
-<a href=#1146 id=1146 data-nosnippet>1146</a>        network_gate::authorize(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref(), <span class="kw-2">&amp;</span>state, write).<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#1147 id=1147 data-nosnippet>1147</a>    <span class="kw">let </span>repo = state.role_repo.clone();
-<a href=#1148 id=1148 data-nosnippet>1148</a>    <span class="kw">let </span>tenant_id = principal.tenant_id;
-<a href=#1149 id=1149 data-nosnippet>1149</a>    <span class="kw">let </span>group_id = req.group_id;
-<a href=#1150 id=1150 data-nosnippet>1150</a>    <span class="kw">let </span>claim = cleared.role_claim();
-<a href=#1151 id=1151 data-nosnippet>1151</a>    <span class="comment">// R111W4-02 / R112W4-01: the write, its row and the D7 flush run as one
-<a href=#1152 id=1152 data-nosnippet>1152</a>    // task, which a client that goes away does not cancel.
-<a href=#1153 id=1153 data-nosnippet>1153</a>    // D7: the affected subjects are every member of the group (set unknown
-<a href=#1154 id=1154 data-nosnippet>1154</a>    // without a query) — conservative per-tenant flush.
-<a href=#1155 id=1155 data-nosnippet>1155</a>    </span>record_role_write(
-<a href=#1156 id=1156 data-nosnippet>1156</a>        <span class="kw-2">&amp;</span>principal,
-<a href=#1157 id=1157 data-nosnippet>1157</a>        authz.get_ref(),
-<a href=#1158 id=1158 data-nosnippet>1158</a>        state.get_ref(),
-<a href=#1159 id=1159 data-nosnippet>1159</a>        write,
-<a href=#1160 id=1160 data-nosnippet>1160</a>        <span class="kw-2">&amp;</span>cleared,
-<a href=#1161 id=1161 data-nosnippet>1161</a>        network_gate::CacheFlush::Tenant,
-<a href=#1162 id=1162 data-nosnippet>1162</a>        <span class="kw">async move </span>{
-<a href=#1163 id=1163 data-nosnippet>1163</a>            repo.assign_to_group_claimed(tenant_id, group_id, role_id, scope, claim)
-<a href=#1164 id=1164 data-nosnippet>1164</a>                .<span class="kw">await
-<a href=#1165 id=1165 data-nosnippet>1165</a>        </span>},
-<a href=#1166 id=1166 data-nosnippet>1166</a>    )
-<a href=#1167 id=1167 data-nosnippet>1167</a>    .<span class="kw">await
-<a href=#1168 id=1168 data-nosnippet>1168</a></span>}
-<a href=#1169 id=1169 data-nosnippet>1169</a>
-<a href=#1170 id=1170 data-nosnippet>1170</a><span class="doccomment">/// `DELETE /api/v1/roles/{role_id}/groups/{group_id}`
-<a href=#1171 id=1171 data-nosnippet>1171</a></span><span class="attr">#[utoipa::path(
-<a href=#1172 id=1172 data-nosnippet>1172</a>    delete,
-<a href=#1173 id=1173 data-nosnippet>1173</a>    path = <span class="string">"/api/v1/roles/{role_id}/groups/{group_id}"</span>,
-<a href=#1174 id=1174 data-nosnippet>1174</a>    tag = <span class="string">"roles"</span>,
-<a href=#1175 id=1175 data-nosnippet>1175</a>    params(
-<a href=#1176 id=1176 data-nosnippet>1176</a>        (<span class="string">"role_id" </span>= Uuid, Path, description = <span class="string">"Role ID"</span>),
-<a href=#1177 id=1177 data-nosnippet>1177</a>        (<span class="string">"group_id" </span>= Uuid, Path, description = <span class="string">"Group ID"</span>),
-<a href=#1178 id=1178 data-nosnippet>1178</a>        UnassignQuery,
-<a href=#1179 id=1179 data-nosnippet>1179</a>    ),
-<a href=#1180 id=1180 data-nosnippet>1180</a>    responses(
-<a href=#1181 id=1181 data-nosnippet>1181</a>        (status = <span class="number">409</span>, description = <span class="string">"`conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale"</span>, body = <span class="kw">crate</span>::handlers::network::NetworkConflictResponse),
-<a href=#1182 id=1182 data-nosnippet>1182</a>        (status = <span class="number">204</span>, description = <span class="string">"Role unassigned from group"</span>),
-<a href=#1183 id=1183 data-nosnippet>1183</a>    ),
-<a href=#1184 id=1184 data-nosnippet>1184</a>    security((<span class="string">"bearer" </span>= []</span>), (<span class="string">"service_account" </span>= []))
-<a href=#1185 id=1185 data-nosnippet>1185</a>)]
-<a href=#1186 id=1186 data-nosnippet>1186</a><span class="kw">pub async fn </span>unassign_from_group&lt;C: Connection + Clone&gt;(
-<a href=#1187 id=1187 data-nosnippet>1187</a>    principal: AuthenticatedPrincipal,
-<a href=#1188 id=1188 data-nosnippet>1188</a>    authz: AuthzData,
-<a href=#1189 id=1189 data-nosnippet>1189</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
-<a href=#1190 id=1190 data-nosnippet>1190</a>    path: web::Path&lt;RoleGroupPath&gt;,
-<a href=#1191 id=1191 data-nosnippet>1191</a>    query: web::Query&lt;UnassignQuery&gt;,
-<a href=#1192 id=1192 data-nosnippet>1192</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
-<a href=#1193 id=1193 data-nosnippet>1193</a>    RequirePermission::new(<span class="string">"roles:unassign"</span>, Uuid::nil())
-<a href=#1194 id=1194 data-nosnippet>1194</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
-<a href=#1195 id=1195 data-nosnippet>1195</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#1196 id=1196 data-nosnippet>1196</a>    <span class="kw">let </span>p = path.into_inner();
-<a href=#1197 id=1197 data-nosnippet>1197</a>    <span class="comment">// Rule 2 keeps network roles off groups; checked anyway, so that a group
-<a href=#1198 id=1198 data-nosnippet>1198</a>    // edge that predates the rule cannot be released around §5.3.
-<a href=#1199 id=1199 data-nosnippet>1199</a>    </span><span class="kw">let </span>write = NetworkWrite::RoleUnassign {
-<a href=#1200 id=1200 data-nosnippet>1200</a>        role_id: p.role_id,
-<a href=#1201 id=1201 data-nosnippet>1201</a>        grantee: Grantee::Group(p.group_id),
-<a href=#1202 id=1202 data-nosnippet>1202</a>        resource_id: query.resource_id,
-<a href=#1203 id=1203 data-nosnippet>1203</a>    };
-<a href=#1204 id=1204 data-nosnippet>1204</a>    <span class="kw">let </span>cleared =
-<a href=#1205 id=1205 data-nosnippet>1205</a>        network_gate::authorize(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref(), <span class="kw-2">&amp;</span>state, write).<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#1206 id=1206 data-nosnippet>1206</a>    <span class="kw">let </span>repo = state.role_repo.clone();
-<a href=#1207 id=1207 data-nosnippet>1207</a>    <span class="kw">let </span>tenant_id = principal.tenant_id;
-<a href=#1208 id=1208 data-nosnippet>1208</a>    <span class="kw">let </span>group_id = p.group_id;
-<a href=#1209 id=1209 data-nosnippet>1209</a>    <span class="kw">let </span>role_id = p.role_id;
-<a href=#1210 id=1210 data-nosnippet>1210</a>    <span class="kw">let </span>resource_id = query.resource_id;
-<a href=#1211 id=1211 data-nosnippet>1211</a>    <span class="kw">let </span>claim = cleared.role_claim();
-<a href=#1212 id=1212 data-nosnippet>1212</a>    <span class="comment">// R111W4-02 / R112W4-01: the write, its row and the D7 flush run as one
-<a href=#1213 id=1213 data-nosnippet>1213</a>    // task, which a client that goes away does not cancel.
-<a href=#1214 id=1214 data-nosnippet>1214</a>    // D7 (REVOCATION — security critical): unassigning a role from a group
-<a href=#1215 id=1215 data-nosnippet>1215</a>    // revokes it from every member. The member set isn't known here without a
-<a href=#1216 id=1216 data-nosnippet>1216</a>    // query, so flush the whole tenant — this must never leave a stale allow.
-<a href=#1217 id=1217 data-nosnippet>1217</a>    </span>record_role_write(
-<a href=#1218 id=1218 data-nosnippet>1218</a>        <span class="kw-2">&amp;</span>principal,
-<a href=#1219 id=1219 data-nosnippet>1219</a>        authz.get_ref(),
-<a href=#1220 id=1220 data-nosnippet>1220</a>        state.get_ref(),
-<a href=#1221 id=1221 data-nosnippet>1221</a>        write,
-<a href=#1222 id=1222 data-nosnippet>1222</a>        <span class="kw-2">&amp;</span>cleared,
-<a href=#1223 id=1223 data-nosnippet>1223</a>        network_gate::CacheFlush::Tenant,
-<a href=#1224 id=1224 data-nosnippet>1224</a>        <span class="kw">async move </span>{
-<a href=#1225 id=1225 data-nosnippet>1225</a>            repo.unassign_from_group_claimed(tenant_id, group_id, role_id, resource_id, claim)
-<a href=#1226 id=1226 data-nosnippet>1226</a>                .<span class="kw">await
-<a href=#1227 id=1227 data-nosnippet>1227</a>        </span>},
-<a href=#1228 id=1228 data-nosnippet>1228</a>    )
-<a href=#1229 id=1229 data-nosnippet>1229</a>    .<span class="kw">await
-<a href=#1230 id=1230 data-nosnippet>1230</a></span>}
-<a href=#1231 id=1231 data-nosnippet>1231</a>
-<a href=#1232 id=1232 data-nosnippet>1232</a><span class="doccomment">/// `GET /api/v1/roles/{role_id}/users`
-<a href=#1233 id=1233 data-nosnippet>1233</a>///
-<a href=#1234 id=1234 data-nosnippet>1234</a>/// Lists this role's user assignments (the inverse of
-<a href=#1235 id=1235 data-nosnippet>1235</a>/// `GET /users/{user_id}/roles`). Used by the role detail page's members panel.
-<a href=#1236 id=1236 data-nosnippet>1236</a>///
-<a href=#1237 id=1237 data-nosnippet>1237</a>/// Directly-assigned users only — a user who reaches this role through a group
-<a href=#1238 id=1238 data-nosnippet>1238</a>/// is not a member of it and has no grant here to revoke. `resource_id` says
-<a href=#1239 id=1239 data-nosnippet>1239</a>/// whether the grant is global or applies only under one resource; `has_role`
-<a href=#1240 id=1240 data-nosnippet>1240</a>/// is `UNIQUE(in, out)`, so each user appears at most once.
-<a href=#1241 id=1241 data-nosnippet>1241</a></span><span class="attr">#[utoipa::path(
-<a href=#1242 id=1242 data-nosnippet>1242</a>    get,
-<a href=#1243 id=1243 data-nosnippet>1243</a>    path = <span class="string">"/api/v1/roles/{role_id}/users"</span>,
-<a href=#1244 id=1244 data-nosnippet>1244</a>    tag = <span class="string">"roles"</span>,
-<a href=#1245 id=1245 data-nosnippet>1245</a>    params((<span class="string">"role_id" </span>= Uuid, Path, description = <span class="string">"Role ID"</span>)),
-<a href=#1246 id=1246 data-nosnippet>1246</a>    responses(
-<a href=#1247 id=1247 data-nosnippet>1247</a>        (status = <span class="number">200</span>, description = <span class="string">"User assignments of this role"</span>,
-<a href=#1248 id=1248 data-nosnippet>1248</a>         body = [RoleUserAssignment]</span>),
-<a href=#1249 id=1249 data-nosnippet>1249</a>    ),
-<a href=#1250 id=1250 data-nosnippet>1250</a>    security((<span class="string">"bearer" </span>= []), (<span class="string">"service_account" </span>= []))
-<a href=#1251 id=1251 data-nosnippet>1251</a>)]
-<a href=#1252 id=1252 data-nosnippet>1252</a><span class="kw">pub async fn </span>list_users&lt;C: Connection + Clone&gt;(
-<a href=#1253 id=1253 data-nosnippet>1253</a>    principal: AuthenticatedPrincipal,
-<a href=#1254 id=1254 data-nosnippet>1254</a>    authz: AuthzData,
-<a href=#1255 id=1255 data-nosnippet>1255</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
-<a href=#1256 id=1256 data-nosnippet>1256</a>    path: web::Path&lt;Uuid&gt;,
-<a href=#1257 id=1257 data-nosnippet>1257</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
-<a href=#1258 id=1258 data-nosnippet>1258</a>    RequirePermission::new(<span class="string">"roles:get"</span>, Uuid::nil())
-<a href=#1259 id=1259 data-nosnippet>1259</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
-<a href=#1260 id=1260 data-nosnippet>1260</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#1261 id=1261 data-nosnippet>1261</a>    <span class="kw">let </span>role_id = path.into_inner();
-<a href=#1262 id=1262 data-nosnippet>1262</a>    <span class="kw">let </span>assignments = state
-<a href=#1263 id=1263 data-nosnippet>1263</a>        .role_repo
-<a href=#1264 id=1264 data-nosnippet>1264</a>        .get_role_user_assignments(principal.tenant_id, role_id)
-<a href=#1265 id=1265 data-nosnippet>1265</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#1266 id=1266 data-nosnippet>1266</a>    <span class="kw">let </span><span class="kw-2">mut </span>rows = Vec::with_capacity(assignments.len());
-<a href=#1267 id=1267 data-nosnippet>1267</a>    <span class="kw">for </span>a <span class="kw">in </span>assignments {
-<a href=#1268 id=1268 data-nosnippet>1268</a>        rows.push(RoleUserAssignment {
-<a href=#1269 id=1269 data-nosnippet>1269</a>            user: UserResponse::from(
-<a href=#1270 id=1270 data-nosnippet>1270</a>                state
-<a href=#1271 id=1271 data-nosnippet>1271</a>                    .user_repo
-<a href=#1272 id=1272 data-nosnippet>1272</a>                    .get_by_id(principal.tenant_id, a.subject_id)
-<a href=#1273 id=1273 data-nosnippet>1273</a>                    .<span class="kw">await</span><span class="question-mark">?</span>,
-<a href=#1274 id=1274 data-nosnippet>1274</a>            ),
-<a href=#1275 id=1275 data-nosnippet>1275</a>            resource_id: a.resource_id,
-<a href=#1276 id=1276 data-nosnippet>1276</a>            tenant_scope: a.tenant_scope.clone(),
-<a href=#1277 id=1277 data-nosnippet>1277</a>            inherit: a.inherit,
-<a href=#1278 id=1278 data-nosnippet>1278</a>        });
-<a href=#1279 id=1279 data-nosnippet>1279</a>    }
-<a href=#1280 id=1280 data-nosnippet>1280</a>    <span class="prelude-val">Ok</span>(HttpResponse::Ok().json(rows))
-<a href=#1281 id=1281 data-nosnippet>1281</a>}
-<a href=#1282 id=1282 data-nosnippet>1282</a>
-<a href=#1283 id=1283 data-nosnippet>1283</a><span class="doccomment">/// `GET /api/v1/roles/{role_id}/groups`
-<a href=#1284 id=1284 data-nosnippet>1284</a>///
-<a href=#1285 id=1285 data-nosnippet>1285</a>/// Lists this role's group assignments (the inverse of
-<a href=#1286 id=1286 data-nosnippet>1286</a>/// `GET /groups/{group_id}/roles`), each with the resource it is scoped to —
-<a href=#1287 id=1287 data-nosnippet>1287</a>/// see [`list_users`] for why that field is here.
-<a href=#1288 id=1288 data-nosnippet>1288</a></span><span class="attr">#[utoipa::path(
-<a href=#1289 id=1289 data-nosnippet>1289</a>    get,
-<a href=#1290 id=1290 data-nosnippet>1290</a>    path = <span class="string">"/api/v1/roles/{role_id}/groups"</span>,
-<a href=#1291 id=1291 data-nosnippet>1291</a>    tag = <span class="string">"roles"</span>,
-<a href=#1292 id=1292 data-nosnippet>1292</a>    params((<span class="string">"role_id" </span>= Uuid, Path, description = <span class="string">"Role ID"</span>)),
-<a href=#1293 id=1293 data-nosnippet>1293</a>    responses(
-<a href=#1294 id=1294 data-nosnippet>1294</a>        (status = <span class="number">200</span>, description = <span class="string">"Group assignments of this role"</span>,
-<a href=#1295 id=1295 data-nosnippet>1295</a>         body = [RoleGroupAssignment]</span>),
-<a href=#1296 id=1296 data-nosnippet>1296</a>    ),
-<a href=#1297 id=1297 data-nosnippet>1297</a>    security((<span class="string">"bearer" </span>= []), (<span class="string">"service_account" </span>= []))
-<a href=#1298 id=1298 data-nosnippet>1298</a>)]
-<a href=#1299 id=1299 data-nosnippet>1299</a><span class="kw">pub async fn </span>list_groups&lt;C: Connection + Clone&gt;(
-<a href=#1300 id=1300 data-nosnippet>1300</a>    principal: AuthenticatedPrincipal,
-<a href=#1301 id=1301 data-nosnippet>1301</a>    authz: AuthzData,
-<a href=#1302 id=1302 data-nosnippet>1302</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
-<a href=#1303 id=1303 data-nosnippet>1303</a>    path: web::Path&lt;Uuid&gt;,
-<a href=#1304 id=1304 data-nosnippet>1304</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
-<a href=#1305 id=1305 data-nosnippet>1305</a>    RequirePermission::new(<span class="string">"roles:get"</span>, Uuid::nil())
-<a href=#1306 id=1306 data-nosnippet>1306</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
-<a href=#1307 id=1307 data-nosnippet>1307</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#1308 id=1308 data-nosnippet>1308</a>    <span class="kw">let </span>role_id = path.into_inner();
-<a href=#1309 id=1309 data-nosnippet>1309</a>    <span class="kw">let </span>assignments = state
-<a href=#1310 id=1310 data-nosnippet>1310</a>        .role_repo
-<a href=#1311 id=1311 data-nosnippet>1311</a>        .get_role_group_assignments(principal.tenant_id, role_id)
-<a href=#1312 id=1312 data-nosnippet>1312</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#1313 id=1313 data-nosnippet>1313</a>    <span class="kw">let </span><span class="kw-2">mut </span>rows = Vec::with_capacity(assignments.len());
-<a href=#1314 id=1314 data-nosnippet>1314</a>    <span class="kw">for </span>a <span class="kw">in </span>assignments {
-<a href=#1315 id=1315 data-nosnippet>1315</a>        rows.push(RoleGroupAssignment {
-<a href=#1316 id=1316 data-nosnippet>1316</a>            group: state
-<a href=#1317 id=1317 data-nosnippet>1317</a>                .group_repo
-<a href=#1318 id=1318 data-nosnippet>1318</a>                .get_by_id(principal.tenant_id, a.subject_id)
-<a href=#1319 id=1319 data-nosnippet>1319</a>                .<span class="kw">await</span><span class="question-mark">?</span>,
-<a href=#1320 id=1320 data-nosnippet>1320</a>            resource_id: a.resource_id,
-<a href=#1321 id=1321 data-nosnippet>1321</a>            tenant_scope: a.tenant_scope.clone(),
-<a href=#1322 id=1322 data-nosnippet>1322</a>            inherit: a.inherit,
-<a href=#1323 id=1323 data-nosnippet>1323</a>        });
-<a href=#1324 id=1324 data-nosnippet>1324</a>    }
-<a href=#1325 id=1325 data-nosnippet>1325</a>    <span class="prelude-val">Ok</span>(HttpResponse::Ok().json(rows))
-<a href=#1326 id=1326 data-nosnippet>1326</a>}
-<a href=#1327 id=1327 data-nosnippet>1327</a>
-<a href=#1328 id=1328 data-nosnippet>1328</a><span class="doccomment">/// `GET /api/v1/users/{user_id}/roles`
-<a href=#1329 id=1329 data-nosnippet>1329</a>///
-<a href=#1330 id=1330 data-nosnippet>1330</a>/// Lists a user's role assignments with the resource each is scoped to.
-<a href=#1331 id=1331 data-nosnippet>1331</a>///
-<a href=#1332 id=1332 data-nosnippet>1332</a>/// Includes roles reaching the user **through group membership**, not only the
-<a href=#1333 id=1333 data-nosnippet>1333</a>/// ones assigned to them directly — that is what a user's effective role list
-<a href=#1334 id=1334 data-nosnippet>1334</a>/// is, and splitting the two would give a caller a list that disagrees with the
-<a href=#1335 id=1335 data-nosnippet>1335</a>/// authorization decision. Anything the role detail page's members panel shows
-<a href=#1336 id=1336 data-nosnippet>1336</a>/// as a group assignment therefore also appears here for each member.
-<a href=#1337 id=1337 data-nosnippet>1337</a>///
-<a href=#1338 id=1338 data-nosnippet>1338</a>/// Each row carries `source` (`direct` or `group`) and, for group rows,
-<a href=#1339 id=1339 data-nosnippet>1339</a>/// `group_id` and `group_name`, so a caller can tell what it may unassign from
-<a href=#1340 id=1340 data-nosnippet>1340</a>/// the user and what has to be changed on the group. The group's id and name
-<a href=#1341 id=1341 data-nosnippet>1341</a>/// are included only when the caller also holds `groups:get` (U-bundle review
-<a href=#1342 id=1342 data-nosnippet>1342</a>/// L2); without it a group row says `source: group` and nothing more.
-<a href=#1343 id=1343 data-nosnippet>1343</a></span><span class="attr">#[utoipa::path(
-<a href=#1344 id=1344 data-nosnippet>1344</a>    get,
-<a href=#1345 id=1345 data-nosnippet>1345</a>    path = <span class="string">"/api/v1/users/{user_id}/roles"</span>,
-<a href=#1346 id=1346 data-nosnippet>1346</a>    tag = <span class="string">"roles"</span>,
-<a href=#1347 id=1347 data-nosnippet>1347</a>    params((<span class="string">"user_id" </span>= Uuid, Path, description = <span class="string">"User ID"</span>)),
-<a href=#1348 id=1348 data-nosnippet>1348</a>    responses(
-<a href=#1349 id=1349 data-nosnippet>1349</a>        (status = <span class="number">200</span>, description = <span class="string">"Role assignments of this user, each with its source"</span>,
-<a href=#1350 id=1350 data-nosnippet>1350</a>         body = [UserRoleAssignment]</span>),
-<a href=#1351 id=1351 data-nosnippet>1351</a>    ),
-<a href=#1352 id=1352 data-nosnippet>1352</a>    security((<span class="string">"bearer" </span>= []), (<span class="string">"service_account" </span>= []))
-<a href=#1353 id=1353 data-nosnippet>1353</a>)]
-<a href=#1354 id=1354 data-nosnippet>1354</a><span class="kw">pub async fn </span>list_user_roles&lt;C: Connection + Clone&gt;(
-<a href=#1355 id=1355 data-nosnippet>1355</a>    principal: AuthenticatedPrincipal,
-<a href=#1356 id=1356 data-nosnippet>1356</a>    authz: AuthzData,
-<a href=#1357 id=1357 data-nosnippet>1357</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
-<a href=#1358 id=1358 data-nosnippet>1358</a>    path: web::Path&lt;Uuid&gt;,
-<a href=#1359 id=1359 data-nosnippet>1359</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
-<a href=#1360 id=1360 data-nosnippet>1360</a>    RequirePermission::new(<span class="string">"roles:get"</span>, Uuid::nil())
-<a href=#1361 id=1361 data-nosnippet>1361</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
-<a href=#1362 id=1362 data-nosnippet>1362</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#1363 id=1363 data-nosnippet>1363</a>    <span class="kw">let </span>target = path.into_inner();
-<a href=#1364 id=1364 data-nosnippet>1364</a>    <span class="comment">// Confine the lookup to the caller's tenant before touching the edges: the
-<a href=#1365 id=1365 data-nosnippet>1365</a>    // repository predicate does the same, but a missing user must read as 404
-<a href=#1366 id=1366 data-nosnippet>1366</a>    // rather than as an empty role list, which would say "this user has no
-<a href=#1367 id=1367 data-nosnippet>1367</a>    // roles" about a user of some other tenant.
-<a href=#1368 id=1368 data-nosnippet>1368</a>    </span>state
-<a href=#1369 id=1369 data-nosnippet>1369</a>        .user_repo
-<a href=#1370 id=1370 data-nosnippet>1370</a>        .get_by_id(principal.tenant_id, target)
-<a href=#1371 id=1371 data-nosnippet>1371</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#1372 id=1372 data-nosnippet>1372</a>    <span class="comment">// U-bundle review L1: the repository answers the two halves apart, each
-<a href=#1373 id=1373 data-nosnippet>1373</a>    // inherited row with the group it comes through — no matching of one list
-<a href=#1374 id=1374 data-nosnippet>1374</a>    // against another, which mixed up a direct and a group assignment of the
-<a href=#1375 id=1375 data-nosnippet>1375</a>    // same role on the same resource.
-<a href=#1376 id=1376 data-nosnippet>1376</a>    </span><span class="kw">let </span>(direct, inherited) = state
-<a href=#1377 id=1377 data-nosnippet>1377</a>        .role_repo
-<a href=#1378 id=1378 data-nosnippet>1378</a>        .get_user_role_assignments_by_source(principal.tenant_id, target)
-<a href=#1379 id=1379 data-nosnippet>1379</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#1380 id=1380 data-nosnippet>1380</a>
-<a href=#1381 id=1381 data-nosnippet>1381</a>    <span class="comment">// U-bundle review L2: which groups a user belongs to is the groups
-<a href=#1382 id=1382 data-nosnippet>1382</a>    // resource's to disclose. A caller without `groups:get` still sees that a
-<a href=#1383 id=1383 data-nosnippet>1383</a>    // row comes from a group, never which one.
-<a href=#1384 id=1384 data-nosnippet>1384</a>    </span><span class="kw">let </span>group_names: <span class="prelude-ty">Option</span>&lt;std::collections::HashMap&lt;Uuid, String&gt;&gt; =
-<a href=#1385 id=1385 data-nosnippet>1385</a>        <span class="kw">if </span>RequirePermission::new(<span class="string">"groups:get"</span>, Uuid::nil())
-<a href=#1386 id=1386 data-nosnippet>1386</a>            .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
-<a href=#1387 id=1387 data-nosnippet>1387</a>            .<span class="kw">await
-<a href=#1388 id=1388 data-nosnippet>1388</a>            </span>.is_ok()
-<a href=#1389 id=1389 data-nosnippet>1389</a>        {
-<a href=#1390 id=1390 data-nosnippet>1390</a>            <span class="prelude-val">Some</span>(
-<a href=#1391 id=1391 data-nosnippet>1391</a>                state
-<a href=#1392 id=1392 data-nosnippet>1392</a>                    .group_repo
-<a href=#1393 id=1393 data-nosnippet>1393</a>                    .get_user_groups(principal.tenant_id, target)
-<a href=#1394 id=1394 data-nosnippet>1394</a>                    .<span class="kw">await</span><span class="question-mark">?
-<a href=#1395 id=1395 data-nosnippet>1395</a>                    </span>.into_iter()
-<a href=#1396 id=1396 data-nosnippet>1396</a>                    .map(|g| (g.id, g.name))
-<a href=#1397 id=1397 data-nosnippet>1397</a>                    .collect(),
-<a href=#1398 id=1398 data-nosnippet>1398</a>            )
-<a href=#1399 id=1399 data-nosnippet>1399</a>        } <span class="kw">else </span>{
-<a href=#1400 id=1400 data-nosnippet>1400</a>            <span class="prelude-val">None
-<a href=#1401 id=1401 data-nosnippet>1401</a>        </span>};
+<a href=#699 id=699 data-nosnippet>699</a><span class="doccomment">/// `404` for an unassign that matched nothing: the caller would otherwise take
+<a href=#700 id=700 data-nosnippet>700</a>/// access for removed that is still there on another scope. An error here also
+<a href=#701 id=701 data-nosnippet>701</a>/// keeps the network audit row, which states a removal, from being written.
+<a href=#702 id=702 data-nosnippet>702</a></span><span class="kw">fn </span>require_removed(removed: bool, role_id: Uuid) -&gt; <span class="prelude-ty">Result</span>&lt;(), AxiamError&gt; {
+<a href=#703 id=703 data-nosnippet>703</a>    <span class="kw">if </span>removed {
+<a href=#704 id=704 data-nosnippet>704</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#705 id=705 data-nosnippet>705</a>    }
+<a href=#706 id=706 data-nosnippet>706</a>    <span class="prelude-val">Err</span>(AxiamError::NotFound {
+<a href=#707 id=707 data-nosnippet>707</a>        entity: <span class="string">"role_assignment"</span>.into(),
+<a href=#708 id=708 data-nosnippet>708</a>        id: role_id.to_string(),
+<a href=#709 id=709 data-nosnippet>709</a>    })
+<a href=#710 id=710 data-nosnippet>710</a>}
+<a href=#711 id=711 data-nosnippet>711</a>
+<a href=#712 id=712 data-nosnippet>712</a><span class="comment">// -----------------------------------------------------------------------
+<a href=#713 id=713 data-nosnippet>713</a>// Handlers — Role ↔ User assignment
+<a href=#714 id=714 data-nosnippet>714</a>// -----------------------------------------------------------------------
+<a href=#715 id=715 data-nosnippet>715</a>
+<a href=#716 id=716 data-nosnippet>716</a></span><span class="doccomment">/// `POST /api/v1/roles/{role_id}/users`
+<a href=#717 id=717 data-nosnippet>717</a></span><span class="attr">#[utoipa::path(
+<a href=#718 id=718 data-nosnippet>718</a>    post,
+<a href=#719 id=719 data-nosnippet>719</a>    path = <span class="string">"/api/v1/roles/{role_id}/users"</span>,
+<a href=#720 id=720 data-nosnippet>720</a>    tag = <span class="string">"roles"</span>,
+<a href=#721 id=721 data-nosnippet>721</a>    params((<span class="string">"role_id" </span>= Uuid, Path, description = <span class="string">"Role ID"</span>)),
+<a href=#722 id=722 data-nosnippet>722</a>    request_body = AssignRoleToUserRequest,
+<a href=#723 id=723 data-nosnippet>723</a>    responses(
+<a href=#724 id=724 data-nosnippet>724</a>        (status = <span class="number">409</span>, description = <span class="string">"`already_exists`: the subject already holds this role on this resource, or tenant-wide when the request names none, whatever `inherit` and `tenant_scope` say; the same role on another resource is another assignment. Or `conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale"</span>, body = <span class="kw">crate</span>::handlers::network::NetworkConflictResponse),
+<a href=#725 id=725 data-nosnippet>725</a>        (status = <span class="number">204</span>, description = <span class="string">"Role assigned to user"</span>),
+<a href=#726 id=726 data-nosnippet>726</a>    ),
+<a href=#727 id=727 data-nosnippet>727</a>    security((<span class="string">"bearer" </span>= []</span>), (<span class="string">"service_account" </span>= []))
+<a href=#728 id=728 data-nosnippet>728</a>)]
+<a href=#729 id=729 data-nosnippet>729</a><span class="kw">pub async fn </span>assign_to_user&lt;C: Connection + Clone&gt;(
+<a href=#730 id=730 data-nosnippet>730</a>    principal: AuthenticatedPrincipal,
+<a href=#731 id=731 data-nosnippet>731</a>    authz: AuthzData,
+<a href=#732 id=732 data-nosnippet>732</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
+<a href=#733 id=733 data-nosnippet>733</a>    path: web::Path&lt;Uuid&gt;,
+<a href=#734 id=734 data-nosnippet>734</a>    body: web::Json&lt;AssignRoleToUserRequest&gt;,
+<a href=#735 id=735 data-nosnippet>735</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
+<a href=#736 id=736 data-nosnippet>736</a>    RequirePermission::new(<span class="string">"roles:assign"</span>, Uuid::nil())
+<a href=#737 id=737 data-nosnippet>737</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
+<a href=#738 id=738 data-nosnippet>738</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#739 id=739 data-nosnippet>739</a>    <span class="kw">let </span>req = body.into_inner();
+<a href=#740 id=740 data-nosnippet>740</a>    <span class="kw">let </span>target_user = req.user_id;
+<a href=#741 id=741 data-nosnippet>741</a>    <span class="kw">let </span>role_id = path.into_inner();
+<a href=#742 id=742 data-nosnippet>742</a>
+<a href=#743 id=743 data-nosnippet>743</a>    <span class="comment">// X1 `grant.pre_assign` — the four-eyes hook, veto-only. Before the write:
+<a href=#744 id=744 data-nosnippet>744</a>    // an approval workflow that ran after the grant existed would be reviewing
+<a href=#745 id=745 data-nosnippet>745</a>    // access the subject already has.
+<a href=#746 id=746 data-nosnippet>746</a>    </span><span class="kw">let </span>scope = pre_assign_and_scope(
+<a href=#747 id=747 data-nosnippet>747</a>        state.get_ref(),
+<a href=#748 id=748 data-nosnippet>748</a>        <span class="kw-2">&amp;</span>principal,
+<a href=#749 id=749 data-nosnippet>749</a>        AssignmentGrantee {
+<a href=#750 id=750 data-nosnippet>750</a>            kind: <span class="string">"user"</span>,
+<a href=#751 id=751 data-nosnippet>751</a>            id_key: <span class="string">"user_id"</span>,
+<a href=#752 id=752 data-nosnippet>752</a>            id: target_user,
+<a href=#753 id=753 data-nosnippet>753</a>        },
+<a href=#754 id=754 data-nosnippet>754</a>        role_id,
+<a href=#755 id=755 data-nosnippet>755</a>        req.resource_id,
+<a href=#756 id=756 data-nosnippet>756</a>        req.tenant_scope,
+<a href=#757 id=757 data-nosnippet>757</a>        req.inherit,
+<a href=#758 id=758 data-nosnippet>758</a>    )
+<a href=#759 id=759 data-nosnippet>759</a>    .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#760 id=760 data-nosnippet>760</a>    <span class="comment">// §5.3 / §4.2: a network-sensitive role is assigned only by someone who
+<a href=#761 id=761 data-nosnippet>761</a>    // holds what it confers at the node it is assigned at.
+<a href=#762 id=762 data-nosnippet>762</a>    </span><span class="kw">let </span>write = NetworkWrite::RoleAssign {
+<a href=#763 id=763 data-nosnippet>763</a>        role_id,
+<a href=#764 id=764 data-nosnippet>764</a>        grantee: Grantee::User(req.user_id),
+<a href=#765 id=765 data-nosnippet>765</a>        resource_id: req.resource_id,
+<a href=#766 id=766 data-nosnippet>766</a>        inherit: scope.inherit,
+<a href=#767 id=767 data-nosnippet>767</a>    };
+<a href=#768 id=768 data-nosnippet>768</a>    <span class="kw">let </span>cleared =
+<a href=#769 id=769 data-nosnippet>769</a>        network_gate::authorize(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref(), <span class="kw-2">&amp;</span>state, write).<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#770 id=770 data-nosnippet>770</a>    <span class="kw">let </span>repo = state.role_repo.clone();
+<a href=#771 id=771 data-nosnippet>771</a>    <span class="kw">let </span>tenant_id = principal.tenant_id;
+<a href=#772 id=772 data-nosnippet>772</a>    <span class="kw">let </span>user_id = req.user_id;
+<a href=#773 id=773 data-nosnippet>773</a>    <span class="kw">let </span>claim = cleared.role_claim();
+<a href=#774 id=774 data-nosnippet>774</a>    <span class="comment">// R111W4-02 / R112W4-01: the write, its row and the D7 flush run as one
+<a href=#775 id=775 data-nosnippet>775</a>    // task, which a client that goes away does not cancel.
+<a href=#776 id=776 data-nosnippet>776</a>    // D7: only this subject's effective permissions change — targeted flush.
+<a href=#777 id=777 data-nosnippet>777</a>    // (Assignment widens access, the safe direction, but we invalidate anyway
+<a href=#778 id=778 data-nosnippet>778</a>    // so the new grant is visible immediately rather than after the TTL.)
+<a href=#779 id=779 data-nosnippet>779</a>    </span>record_role_write(
+<a href=#780 id=780 data-nosnippet>780</a>        <span class="kw-2">&amp;</span>principal,
+<a href=#781 id=781 data-nosnippet>781</a>        authz.get_ref(),
+<a href=#782 id=782 data-nosnippet>782</a>        state.get_ref(),
+<a href=#783 id=783 data-nosnippet>783</a>        write,
+<a href=#784 id=784 data-nosnippet>784</a>        <span class="kw-2">&amp;</span>cleared,
+<a href=#785 id=785 data-nosnippet>785</a>        network_gate::CacheFlush::Subject(target_user),
+<a href=#786 id=786 data-nosnippet>786</a>        <span class="kw">async move </span>{
+<a href=#787 id=787 data-nosnippet>787</a>            repo.assign_to_user_claimed(tenant_id, user_id, role_id, scope, claim)
+<a href=#788 id=788 data-nosnippet>788</a>                .<span class="kw">await
+<a href=#789 id=789 data-nosnippet>789</a>        </span>},
+<a href=#790 id=790 data-nosnippet>790</a>    )
+<a href=#791 id=791 data-nosnippet>791</a>    .<span class="kw">await
+<a href=#792 id=792 data-nosnippet>792</a></span>}
+<a href=#793 id=793 data-nosnippet>793</a>
+<a href=#794 id=794 data-nosnippet>794</a><span class="doccomment">/// `DELETE /api/v1/roles/{role_id}/users/{user_id}`
+<a href=#795 id=795 data-nosnippet>795</a></span><span class="attr">#[utoipa::path(
+<a href=#796 id=796 data-nosnippet>796</a>    delete,
+<a href=#797 id=797 data-nosnippet>797</a>    path = <span class="string">"/api/v1/roles/{role_id}/users/{user_id}"</span>,
+<a href=#798 id=798 data-nosnippet>798</a>    tag = <span class="string">"roles"</span>,
+<a href=#799 id=799 data-nosnippet>799</a>    params(
+<a href=#800 id=800 data-nosnippet>800</a>        (<span class="string">"role_id" </span>= Uuid, Path, description = <span class="string">"Role ID"</span>),
+<a href=#801 id=801 data-nosnippet>801</a>        (<span class="string">"user_id" </span>= Uuid, Path, description = <span class="string">"User ID"</span>),
+<a href=#802 id=802 data-nosnippet>802</a>        UnassignQuery,
+<a href=#803 id=803 data-nosnippet>803</a>    ),
+<a href=#804 id=804 data-nosnippet>804</a>    responses(
+<a href=#805 id=805 data-nosnippet>805</a>        (status = <span class="number">409</span>, description = <span class="string">"`conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale"</span>, body = <span class="kw">crate</span>::handlers::network::NetworkConflictResponse),
+<a href=#806 id=806 data-nosnippet>806</a>        (status = <span class="number">204</span>, description = <span class="string">"Role unassigned from user"</span>),
+<a href=#807 id=807 data-nosnippet>807</a>        (status = <span class="number">404</span>, description = <span class="string">"`not_found`: the user does not hold this role on this resource, or tenant-wide when the request names none; nothing was removed"</span>),
+<a href=#808 id=808 data-nosnippet>808</a>    ),
+<a href=#809 id=809 data-nosnippet>809</a>    security((<span class="string">"bearer" </span>= []</span>), (<span class="string">"service_account" </span>= []))
+<a href=#810 id=810 data-nosnippet>810</a>)]
+<a href=#811 id=811 data-nosnippet>811</a><span class="kw">pub async fn </span>unassign_from_user&lt;C: Connection + Clone&gt;(
+<a href=#812 id=812 data-nosnippet>812</a>    principal: AuthenticatedPrincipal,
+<a href=#813 id=813 data-nosnippet>813</a>    authz: AuthzData,
+<a href=#814 id=814 data-nosnippet>814</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
+<a href=#815 id=815 data-nosnippet>815</a>    path: web::Path&lt;RoleUserPath&gt;,
+<a href=#816 id=816 data-nosnippet>816</a>    query: web::Query&lt;UnassignQuery&gt;,
+<a href=#817 id=817 data-nosnippet>817</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
+<a href=#818 id=818 data-nosnippet>818</a>    RequirePermission::new(<span class="string">"roles:unassign"</span>, Uuid::nil())
+<a href=#819 id=819 data-nosnippet>819</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
+<a href=#820 id=820 data-nosnippet>820</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#821 id=821 data-nosnippet>821</a>    <span class="kw">let </span>p = path.into_inner();
+<a href=#822 id=822 data-nosnippet>822</a>    <span class="comment">// §5.3: removing a network: deny widens access.
+<a href=#823 id=823 data-nosnippet>823</a>    </span><span class="kw">let </span>write = NetworkWrite::RoleUnassign {
+<a href=#824 id=824 data-nosnippet>824</a>        role_id: p.role_id,
+<a href=#825 id=825 data-nosnippet>825</a>        grantee: Grantee::User(p.user_id),
+<a href=#826 id=826 data-nosnippet>826</a>        resource_id: query.resource_id,
+<a href=#827 id=827 data-nosnippet>827</a>    };
+<a href=#828 id=828 data-nosnippet>828</a>    <span class="kw">let </span>cleared =
+<a href=#829 id=829 data-nosnippet>829</a>        network_gate::authorize(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref(), <span class="kw-2">&amp;</span>state, write).<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#830 id=830 data-nosnippet>830</a>    <span class="kw">let </span>repo = state.role_repo.clone();
+<a href=#831 id=831 data-nosnippet>831</a>    <span class="kw">let </span>tenant_id = principal.tenant_id;
+<a href=#832 id=832 data-nosnippet>832</a>    <span class="kw">let </span>user_id = p.user_id;
+<a href=#833 id=833 data-nosnippet>833</a>    <span class="kw">let </span>role_id = p.role_id;
+<a href=#834 id=834 data-nosnippet>834</a>    <span class="kw">let </span>resource_id = query.resource_id;
+<a href=#835 id=835 data-nosnippet>835</a>    <span class="kw">let </span>claim = cleared.role_claim();
+<a href=#836 id=836 data-nosnippet>836</a>    <span class="comment">// R111W4-02 / R112W4-01: the write, its row and the D7 flush run as one
+<a href=#837 id=837 data-nosnippet>837</a>    // task, which a client that goes away does not cancel.
+<a href=#838 id=838 data-nosnippet>838</a>    // D7 (REVOCATION — security critical): unassigning a role removes access
+<a href=#839 id=839 data-nosnippet>839</a>    // for exactly this subject. Invalidate immediately so a cached allow cannot
+<a href=#840 id=840 data-nosnippet>840</a>    // survive — a stale allow is the dangerous staleness direction, because a
+<a href=#841 id=841 data-nosnippet>841</a>    // deny is the restrictive outcome and costs only a redundant re-check.
+<a href=#842 id=842 data-nosnippet>842</a>    //
+<a href=#843 id=843 data-nosnippet>843</a>    // (Pre-B1 this was justified by the engine being allow-wins. Under
+<a href=#844 id=844 data-nosnippet>844</a>    // deny-override that premise no longer holds, but the conclusion does:
+<a href=#845 id=845 data-nosnippet>845</a>    // see the decision_cache module docs for why, and for the addition that
+<a href=#846 id=846 data-nosnippet>846</a>    // *can* narrow.)
+<a href=#847 id=847 data-nosnippet>847</a>    </span>record_role_write(
+<a href=#848 id=848 data-nosnippet>848</a>        <span class="kw-2">&amp;</span>principal,
+<a href=#849 id=849 data-nosnippet>849</a>        authz.get_ref(),
+<a href=#850 id=850 data-nosnippet>850</a>        state.get_ref(),
+<a href=#851 id=851 data-nosnippet>851</a>        write,
+<a href=#852 id=852 data-nosnippet>852</a>        <span class="kw-2">&amp;</span>cleared,
+<a href=#853 id=853 data-nosnippet>853</a>        network_gate::CacheFlush::Subject(p.user_id),
+<a href=#854 id=854 data-nosnippet>854</a>        <span class="kw">async move </span>{
+<a href=#855 id=855 data-nosnippet>855</a>            <span class="kw">let </span>removed = repo
+<a href=#856 id=856 data-nosnippet>856</a>                .unassign_from_user_claimed(tenant_id, user_id, role_id, resource_id, claim)
+<a href=#857 id=857 data-nosnippet>857</a>                .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#858 id=858 data-nosnippet>858</a>            require_removed(removed, role_id)
+<a href=#859 id=859 data-nosnippet>859</a>        },
+<a href=#860 id=860 data-nosnippet>860</a>    )
+<a href=#861 id=861 data-nosnippet>861</a>    .<span class="kw">await
+<a href=#862 id=862 data-nosnippet>862</a></span>}
+<a href=#863 id=863 data-nosnippet>863</a>
+<a href=#864 id=864 data-nosnippet>864</a><span class="comment">// -----------------------------------------------------------------------
+<a href=#865 id=865 data-nosnippet>865</a>// Handlers — Role ↔ Service account assignment
+<a href=#866 id=866 data-nosnippet>866</a>//
+<a href=#867 id=867 data-nosnippet>867</a>// A service account is a principal like any other, and the authorization engine
+<a href=#868 id=868 data-nosnippet>868</a>// has always treated it as one: `RequirePermission::check_subject` applies RBAC
+<a href=#869 id=869 data-nosnippet>869</a>// identically to a machine and a person, and `has_role` is declared
+<a href=#870 id=870 data-nosnippet>870</a>// `User/ServiceAccount/Group -&gt; Role`. What did not exist was any way to create
+<a href=#871 id=871 data-nosnippet>871</a>// the edge — so a service account could authenticate and then do nothing, and
+<a href=#872 id=872 data-nosnippet>872</a>// the only workaround was to give a machine a human's account.
+<a href=#873 id=873 data-nosnippet>873</a>// -----------------------------------------------------------------------
+<a href=#874 id=874 data-nosnippet>874</a>
+<a href=#875 id=875 data-nosnippet>875</a></span><span class="doccomment">/// `POST /api/v1/roles/{role_id}/service-accounts`
+<a href=#876 id=876 data-nosnippet>876</a></span><span class="attr">#[utoipa::path(
+<a href=#877 id=877 data-nosnippet>877</a>    post,
+<a href=#878 id=878 data-nosnippet>878</a>    path = <span class="string">"/api/v1/roles/{role_id}/service-accounts"</span>,
+<a href=#879 id=879 data-nosnippet>879</a>    tag = <span class="string">"roles"</span>,
+<a href=#880 id=880 data-nosnippet>880</a>    params((<span class="string">"role_id" </span>= Uuid, Path, description = <span class="string">"Role ID"</span>)),
+<a href=#881 id=881 data-nosnippet>881</a>    request_body = AssignRoleToServiceAccountRequest,
+<a href=#882 id=882 data-nosnippet>882</a>    responses(
+<a href=#883 id=883 data-nosnippet>883</a>        (status = <span class="number">409</span>, description = <span class="string">"`already_exists`: the subject already holds this role on this resource, or tenant-wide when the request names none, whatever `inherit` and `tenant_scope` say; the same role on another resource is another assignment. Or `conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale"</span>, body = <span class="kw">crate</span>::handlers::network::NetworkConflictResponse),
+<a href=#884 id=884 data-nosnippet>884</a>        (status = <span class="number">204</span>, description = <span class="string">"Role assigned to service account"</span>),
+<a href=#885 id=885 data-nosnippet>885</a>        (status = <span class="number">404</span>, description = <span class="string">"Role or service account not found in this tenant"</span>),
+<a href=#886 id=886 data-nosnippet>886</a>    ),
+<a href=#887 id=887 data-nosnippet>887</a>    security((<span class="string">"bearer" </span>= []</span>), (<span class="string">"service_account" </span>= []))
+<a href=#888 id=888 data-nosnippet>888</a>)]
+<a href=#889 id=889 data-nosnippet>889</a><span class="kw">pub async fn </span>assign_to_service_account&lt;C: Connection + Clone&gt;(
+<a href=#890 id=890 data-nosnippet>890</a>    principal: AuthenticatedPrincipal,
+<a href=#891 id=891 data-nosnippet>891</a>    authz: AuthzData,
+<a href=#892 id=892 data-nosnippet>892</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
+<a href=#893 id=893 data-nosnippet>893</a>    path: web::Path&lt;Uuid&gt;,
+<a href=#894 id=894 data-nosnippet>894</a>    body: web::Json&lt;AssignRoleToServiceAccountRequest&gt;,
+<a href=#895 id=895 data-nosnippet>895</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
+<a href=#896 id=896 data-nosnippet>896</a>    RequirePermission::new(<span class="string">"roles:assign"</span>, Uuid::nil())
+<a href=#897 id=897 data-nosnippet>897</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
+<a href=#898 id=898 data-nosnippet>898</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#899 id=899 data-nosnippet>899</a>    <span class="kw">let </span>req = body.into_inner();
+<a href=#900 id=900 data-nosnippet>900</a>    <span class="kw">let </span>role_id = path.into_inner();
+<a href=#901 id=901 data-nosnippet>901</a>
+<a href=#902 id=902 data-nosnippet>902</a>    <span class="comment">// X1 `grant.pre_assign` — the same veto-only four-eyes hook the user and
+<a href=#903 id=903 data-nosnippet>903</a>    // group paths fire, with `grantee_kind` naming which. A rule that reviews
+<a href=#904 id=904 data-nosnippet>904</a>    // human grants and silently ignores machine ones reviews the easier half.
+<a href=#905 id=905 data-nosnippet>905</a>    </span><span class="kw">let </span>scope = pre_assign_and_scope(
+<a href=#906 id=906 data-nosnippet>906</a>        state.get_ref(),
+<a href=#907 id=907 data-nosnippet>907</a>        <span class="kw-2">&amp;</span>principal,
+<a href=#908 id=908 data-nosnippet>908</a>        AssignmentGrantee {
+<a href=#909 id=909 data-nosnippet>909</a>            kind: <span class="string">"service_account"</span>,
+<a href=#910 id=910 data-nosnippet>910</a>            id_key: <span class="string">"service_account_id"</span>,
+<a href=#911 id=911 data-nosnippet>911</a>            id: req.service_account_id,
+<a href=#912 id=912 data-nosnippet>912</a>        },
+<a href=#913 id=913 data-nosnippet>913</a>        role_id,
+<a href=#914 id=914 data-nosnippet>914</a>        req.resource_id,
+<a href=#915 id=915 data-nosnippet>915</a>        req.tenant_scope,
+<a href=#916 id=916 data-nosnippet>916</a>        req.inherit,
+<a href=#917 id=917 data-nosnippet>917</a>    )
+<a href=#918 id=918 data-nosnippet>918</a>    .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#919 id=919 data-nosnippet>919</a>    <span class="comment">// §5.3 / §4.2: this is how a device is given `network:join`.
+<a href=#920 id=920 data-nosnippet>920</a>    </span><span class="kw">let </span>write = NetworkWrite::RoleAssign {
+<a href=#921 id=921 data-nosnippet>921</a>        role_id,
+<a href=#922 id=922 data-nosnippet>922</a>        grantee: Grantee::ServiceAccount(req.service_account_id),
+<a href=#923 id=923 data-nosnippet>923</a>        resource_id: req.resource_id,
+<a href=#924 id=924 data-nosnippet>924</a>        inherit: scope.inherit,
+<a href=#925 id=925 data-nosnippet>925</a>    };
+<a href=#926 id=926 data-nosnippet>926</a>    <span class="kw">let </span>cleared =
+<a href=#927 id=927 data-nosnippet>927</a>        network_gate::authorize(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref(), <span class="kw-2">&amp;</span>state, write).<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#928 id=928 data-nosnippet>928</a>    <span class="kw">let </span>repo = state.role_repo.clone();
+<a href=#929 id=929 data-nosnippet>929</a>    <span class="kw">let </span>tenant_id = principal.tenant_id;
+<a href=#930 id=930 data-nosnippet>930</a>    <span class="kw">let </span>service_account_id = req.service_account_id;
+<a href=#931 id=931 data-nosnippet>931</a>    <span class="kw">let </span>claim = cleared.role_claim();
+<a href=#932 id=932 data-nosnippet>932</a>    <span class="comment">// R111W4-02 / R112W4-01: the write, its row and the D7 flush run as one
+<a href=#933 id=933 data-nosnippet>933</a>    // task, which a client that goes away does not cancel.
+<a href=#934 id=934 data-nosnippet>934</a>    // D7: the machine's own effective permissions changed — targeted flush, on
+<a href=#935 id=935 data-nosnippet>935</a>    // the same terms as the user path. The engine caches by `(tenant, subject)`
+<a href=#936 id=936 data-nosnippet>936</a>    // and does not care which table the subject came from.
+<a href=#937 id=937 data-nosnippet>937</a>    </span>record_role_write(
+<a href=#938 id=938 data-nosnippet>938</a>        <span class="kw-2">&amp;</span>principal,
+<a href=#939 id=939 data-nosnippet>939</a>        authz.get_ref(),
+<a href=#940 id=940 data-nosnippet>940</a>        state.get_ref(),
+<a href=#941 id=941 data-nosnippet>941</a>        write,
+<a href=#942 id=942 data-nosnippet>942</a>        <span class="kw-2">&amp;</span>cleared,
+<a href=#943 id=943 data-nosnippet>943</a>        network_gate::CacheFlush::Subject(req.service_account_id),
+<a href=#944 id=944 data-nosnippet>944</a>        <span class="kw">async move </span>{
+<a href=#945 id=945 data-nosnippet>945</a>            repo.assign_to_service_account_claimed(
+<a href=#946 id=946 data-nosnippet>946</a>                tenant_id,
+<a href=#947 id=947 data-nosnippet>947</a>                service_account_id,
+<a href=#948 id=948 data-nosnippet>948</a>                role_id,
+<a href=#949 id=949 data-nosnippet>949</a>                scope,
+<a href=#950 id=950 data-nosnippet>950</a>                claim,
+<a href=#951 id=951 data-nosnippet>951</a>            )
+<a href=#952 id=952 data-nosnippet>952</a>            .<span class="kw">await
+<a href=#953 id=953 data-nosnippet>953</a>        </span>},
+<a href=#954 id=954 data-nosnippet>954</a>    )
+<a href=#955 id=955 data-nosnippet>955</a>    .<span class="kw">await
+<a href=#956 id=956 data-nosnippet>956</a></span>}
+<a href=#957 id=957 data-nosnippet>957</a>
+<a href=#958 id=958 data-nosnippet>958</a><span class="doccomment">/// `DELETE /api/v1/roles/{role_id}/service-accounts/{service_account_id}`
+<a href=#959 id=959 data-nosnippet>959</a></span><span class="attr">#[utoipa::path(
+<a href=#960 id=960 data-nosnippet>960</a>    delete,
+<a href=#961 id=961 data-nosnippet>961</a>    path = <span class="string">"/api/v1/roles/{role_id}/service-accounts/{service_account_id}"</span>,
+<a href=#962 id=962 data-nosnippet>962</a>    tag = <span class="string">"roles"</span>,
+<a href=#963 id=963 data-nosnippet>963</a>    params(
+<a href=#964 id=964 data-nosnippet>964</a>        (<span class="string">"role_id" </span>= Uuid, Path, description = <span class="string">"Role ID"</span>),
+<a href=#965 id=965 data-nosnippet>965</a>        (<span class="string">"service_account_id" </span>= Uuid, Path, description = <span class="string">"Service account ID"</span>),
+<a href=#966 id=966 data-nosnippet>966</a>        UnassignQuery,
+<a href=#967 id=967 data-nosnippet>967</a>    ),
+<a href=#968 id=968 data-nosnippet>968</a>    responses(
+<a href=#969 id=969 data-nosnippet>969</a>        (status = <span class="number">409</span>, description = <span class="string">"`conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale"</span>, body = <span class="kw">crate</span>::handlers::network::NetworkConflictResponse),
+<a href=#970 id=970 data-nosnippet>970</a>        (status = <span class="number">204</span>, description = <span class="string">"Role unassigned from service account"</span>),
+<a href=#971 id=971 data-nosnippet>971</a>        (status = <span class="number">404</span>, description = <span class="string">"`not_found`: the service account does not hold this role on this resource, or tenant-wide when the request names none; nothing was removed"</span>),
+<a href=#972 id=972 data-nosnippet>972</a>    ),
+<a href=#973 id=973 data-nosnippet>973</a>    security((<span class="string">"bearer" </span>= []</span>), (<span class="string">"service_account" </span>= []))
+<a href=#974 id=974 data-nosnippet>974</a>)]
+<a href=#975 id=975 data-nosnippet>975</a><span class="kw">pub async fn </span>unassign_from_service_account&lt;C: Connection + Clone&gt;(
+<a href=#976 id=976 data-nosnippet>976</a>    principal: AuthenticatedPrincipal,
+<a href=#977 id=977 data-nosnippet>977</a>    authz: AuthzData,
+<a href=#978 id=978 data-nosnippet>978</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
+<a href=#979 id=979 data-nosnippet>979</a>    path: web::Path&lt;RoleServiceAccountPath&gt;,
+<a href=#980 id=980 data-nosnippet>980</a>    query: web::Query&lt;UnassignQuery&gt;,
+<a href=#981 id=981 data-nosnippet>981</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
+<a href=#982 id=982 data-nosnippet>982</a>    RequirePermission::new(<span class="string">"roles:unassign"</span>, Uuid::nil())
+<a href=#983 id=983 data-nosnippet>983</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
+<a href=#984 id=984 data-nosnippet>984</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#985 id=985 data-nosnippet>985</a>    <span class="kw">let </span>p = path.into_inner();
+<a href=#986 id=986 data-nosnippet>986</a>    <span class="comment">// §5.3: releasing a device from a quarantine deny widens access.
+<a href=#987 id=987 data-nosnippet>987</a>    </span><span class="kw">let </span>write = NetworkWrite::RoleUnassign {
+<a href=#988 id=988 data-nosnippet>988</a>        role_id: p.role_id,
+<a href=#989 id=989 data-nosnippet>989</a>        grantee: Grantee::ServiceAccount(p.service_account_id),
+<a href=#990 id=990 data-nosnippet>990</a>        resource_id: query.resource_id,
+<a href=#991 id=991 data-nosnippet>991</a>    };
+<a href=#992 id=992 data-nosnippet>992</a>    <span class="kw">let </span>cleared =
+<a href=#993 id=993 data-nosnippet>993</a>        network_gate::authorize(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref(), <span class="kw-2">&amp;</span>state, write).<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#994 id=994 data-nosnippet>994</a>    <span class="kw">let </span>repo = state.role_repo.clone();
+<a href=#995 id=995 data-nosnippet>995</a>    <span class="kw">let </span>tenant_id = principal.tenant_id;
+<a href=#996 id=996 data-nosnippet>996</a>    <span class="kw">let </span>service_account_id = p.service_account_id;
+<a href=#997 id=997 data-nosnippet>997</a>    <span class="kw">let </span>role_id = p.role_id;
+<a href=#998 id=998 data-nosnippet>998</a>    <span class="kw">let </span>resource_id = query.resource_id;
+<a href=#999 id=999 data-nosnippet>999</a>    <span class="kw">let </span>claim = cleared.role_claim();
+<a href=#1000 id=1000 data-nosnippet>1000</a>    <span class="comment">// R111W4-02 / R112W4-01: the write, its row and the D7 flush run as one
+<a href=#1001 id=1001 data-nosnippet>1001</a>    // task, which a client that goes away does not cancel.
+<a href=#1002 id=1002 data-nosnippet>1002</a>    // D7 (REVOCATION — security critical): a cached allow must not outlive the
+<a href=#1003 id=1003 data-nosnippet>1003</a>    // grant. See `unassign_from_user` for why this direction of staleness is the
+<a href=#1004 id=1004 data-nosnippet>1004</a>    // dangerous one.
+<a href=#1005 id=1005 data-nosnippet>1005</a>    </span>record_role_write(
+<a href=#1006 id=1006 data-nosnippet>1006</a>        <span class="kw-2">&amp;</span>principal,
+<a href=#1007 id=1007 data-nosnippet>1007</a>        authz.get_ref(),
+<a href=#1008 id=1008 data-nosnippet>1008</a>        state.get_ref(),
+<a href=#1009 id=1009 data-nosnippet>1009</a>        write,
+<a href=#1010 id=1010 data-nosnippet>1010</a>        <span class="kw-2">&amp;</span>cleared,
+<a href=#1011 id=1011 data-nosnippet>1011</a>        network_gate::CacheFlush::Subject(p.service_account_id),
+<a href=#1012 id=1012 data-nosnippet>1012</a>        <span class="kw">async move </span>{
+<a href=#1013 id=1013 data-nosnippet>1013</a>            <span class="kw">let </span>removed = repo
+<a href=#1014 id=1014 data-nosnippet>1014</a>                .unassign_from_service_account_claimed(
+<a href=#1015 id=1015 data-nosnippet>1015</a>                    tenant_id,
+<a href=#1016 id=1016 data-nosnippet>1016</a>                    service_account_id,
+<a href=#1017 id=1017 data-nosnippet>1017</a>                    role_id,
+<a href=#1018 id=1018 data-nosnippet>1018</a>                    resource_id,
+<a href=#1019 id=1019 data-nosnippet>1019</a>                    claim,
+<a href=#1020 id=1020 data-nosnippet>1020</a>                )
+<a href=#1021 id=1021 data-nosnippet>1021</a>                .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#1022 id=1022 data-nosnippet>1022</a>            require_removed(removed, role_id)
+<a href=#1023 id=1023 data-nosnippet>1023</a>        },
+<a href=#1024 id=1024 data-nosnippet>1024</a>    )
+<a href=#1025 id=1025 data-nosnippet>1025</a>    .<span class="kw">await
+<a href=#1026 id=1026 data-nosnippet>1026</a></span>}
+<a href=#1027 id=1027 data-nosnippet>1027</a>
+<a href=#1028 id=1028 data-nosnippet>1028</a><span class="doccomment">/// `GET /api/v1/roles/{role_id}/service-accounts`
+<a href=#1029 id=1029 data-nosnippet>1029</a></span><span class="attr">#[utoipa::path(
+<a href=#1030 id=1030 data-nosnippet>1030</a>    get,
+<a href=#1031 id=1031 data-nosnippet>1031</a>    path = <span class="string">"/api/v1/roles/{role_id}/service-accounts"</span>,
+<a href=#1032 id=1032 data-nosnippet>1032</a>    tag = <span class="string">"roles"</span>,
+<a href=#1033 id=1033 data-nosnippet>1033</a>    params((<span class="string">"role_id" </span>= Uuid, Path, description = <span class="string">"Role ID"</span>)),
+<a href=#1034 id=1034 data-nosnippet>1034</a>    responses(
+<a href=#1035 id=1035 data-nosnippet>1035</a>        (status = <span class="number">200</span>, description = <span class="string">"Service-account assignments of this role"</span>,
+<a href=#1036 id=1036 data-nosnippet>1036</a>         body = [RoleServiceAccountAssignment]</span>),
+<a href=#1037 id=1037 data-nosnippet>1037</a>    ),
+<a href=#1038 id=1038 data-nosnippet>1038</a>    security((<span class="string">"bearer" </span>= []), (<span class="string">"service_account" </span>= []))
+<a href=#1039 id=1039 data-nosnippet>1039</a>)]
+<a href=#1040 id=1040 data-nosnippet>1040</a><span class="kw">pub async fn </span>list_service_accounts&lt;C: Connection + Clone&gt;(
+<a href=#1041 id=1041 data-nosnippet>1041</a>    principal: AuthenticatedPrincipal,
+<a href=#1042 id=1042 data-nosnippet>1042</a>    authz: AuthzData,
+<a href=#1043 id=1043 data-nosnippet>1043</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
+<a href=#1044 id=1044 data-nosnippet>1044</a>    path: web::Path&lt;Uuid&gt;,
+<a href=#1045 id=1045 data-nosnippet>1045</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
+<a href=#1046 id=1046 data-nosnippet>1046</a>    RequirePermission::new(<span class="string">"roles:get"</span>, Uuid::nil())
+<a href=#1047 id=1047 data-nosnippet>1047</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
+<a href=#1048 id=1048 data-nosnippet>1048</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#1049 id=1049 data-nosnippet>1049</a>    <span class="kw">let </span>role_id = path.into_inner();
+<a href=#1050 id=1050 data-nosnippet>1050</a>    <span class="kw">let </span>assignments = state
+<a href=#1051 id=1051 data-nosnippet>1051</a>        .role_repo
+<a href=#1052 id=1052 data-nosnippet>1052</a>        .get_role_service_account_assignments(principal.tenant_id, role_id)
+<a href=#1053 id=1053 data-nosnippet>1053</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#1054 id=1054 data-nosnippet>1054</a>    <span class="kw">let </span><span class="kw-2">mut </span>rows = Vec::with_capacity(assignments.len());
+<a href=#1055 id=1055 data-nosnippet>1055</a>    <span class="kw">for </span>a <span class="kw">in </span>assignments {
+<a href=#1056 id=1056 data-nosnippet>1056</a>        rows.push(RoleServiceAccountAssignment {
+<a href=#1057 id=1057 data-nosnippet>1057</a>            service_account: ServiceAccountResponse::from(
+<a href=#1058 id=1058 data-nosnippet>1058</a>                state
+<a href=#1059 id=1059 data-nosnippet>1059</a>                    .service_account_repo
+<a href=#1060 id=1060 data-nosnippet>1060</a>                    .get_by_id(principal.tenant_id, a.subject_id)
+<a href=#1061 id=1061 data-nosnippet>1061</a>                    .<span class="kw">await</span><span class="question-mark">?</span>,
+<a href=#1062 id=1062 data-nosnippet>1062</a>            ),
+<a href=#1063 id=1063 data-nosnippet>1063</a>            resource_id: a.resource_id,
+<a href=#1064 id=1064 data-nosnippet>1064</a>            tenant_scope: a.tenant_scope.clone(),
+<a href=#1065 id=1065 data-nosnippet>1065</a>            inherit: a.inherit,
+<a href=#1066 id=1066 data-nosnippet>1066</a>        });
+<a href=#1067 id=1067 data-nosnippet>1067</a>    }
+<a href=#1068 id=1068 data-nosnippet>1068</a>    <span class="prelude-val">Ok</span>(HttpResponse::Ok().json(rows))
+<a href=#1069 id=1069 data-nosnippet>1069</a>}
+<a href=#1070 id=1070 data-nosnippet>1070</a>
+<a href=#1071 id=1071 data-nosnippet>1071</a><span class="doccomment">/// `GET /api/v1/service-accounts/{service_account_id}/roles`
+<a href=#1072 id=1072 data-nosnippet>1072</a></span><span class="attr">#[utoipa::path(
+<a href=#1073 id=1073 data-nosnippet>1073</a>    get,
+<a href=#1074 id=1074 data-nosnippet>1074</a>    path = <span class="string">"/api/v1/service-accounts/{service_account_id}/roles"</span>,
+<a href=#1075 id=1075 data-nosnippet>1075</a>    tag = <span class="string">"roles"</span>,
+<a href=#1076 id=1076 data-nosnippet>1076</a>    params((<span class="string">"service_account_id" </span>= Uuid, Path, description = <span class="string">"Service account ID"</span>)),
+<a href=#1077 id=1077 data-nosnippet>1077</a>    responses(
+<a href=#1078 id=1078 data-nosnippet>1078</a>        (status = <span class="number">200</span>, description = <span class="string">"Role assignments of this service account, \
+<a href=#1079 id=1079 data-nosnippet>1079</a>                                      direct and inherited through groups"</span>,
+<a href=#1080 id=1080 data-nosnippet>1080</a>         body = [RoleAssignment]</span>),
+<a href=#1081 id=1081 data-nosnippet>1081</a>        (status = <span class="number">404</span>, description = <span class="string">"Service account not found in this tenant"</span>),
+<a href=#1082 id=1082 data-nosnippet>1082</a>    ),
+<a href=#1083 id=1083 data-nosnippet>1083</a>    security((<span class="string">"bearer" </span>= []), (<span class="string">"service_account" </span>= []))
+<a href=#1084 id=1084 data-nosnippet>1084</a>)]
+<a href=#1085 id=1085 data-nosnippet>1085</a><span class="kw">pub async fn </span>list_service_account_roles&lt;C: Connection + Clone&gt;(
+<a href=#1086 id=1086 data-nosnippet>1086</a>    principal: AuthenticatedPrincipal,
+<a href=#1087 id=1087 data-nosnippet>1087</a>    authz: AuthzData,
+<a href=#1088 id=1088 data-nosnippet>1088</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
+<a href=#1089 id=1089 data-nosnippet>1089</a>    path: web::Path&lt;Uuid&gt;,
+<a href=#1090 id=1090 data-nosnippet>1090</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
+<a href=#1091 id=1091 data-nosnippet>1091</a>    RequirePermission::new(<span class="string">"roles:get"</span>, Uuid::nil())
+<a href=#1092 id=1092 data-nosnippet>1092</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
+<a href=#1093 id=1093 data-nosnippet>1093</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#1094 id=1094 data-nosnippet>1094</a>    <span class="kw">let </span>target = path.into_inner();
+<a href=#1095 id=1095 data-nosnippet>1095</a>    <span class="comment">// Confine the lookup to the caller's tenant first, for the same reason
+<a href=#1096 id=1096 data-nosnippet>1096</a>    // `list_user_roles` does: a missing account must read as 404 rather than as
+<a href=#1097 id=1097 data-nosnippet>1097</a>    // an empty role list, which would say "this account has no roles" about an
+<a href=#1098 id=1098 data-nosnippet>1098</a>    // account belonging to some other tenant.
+<a href=#1099 id=1099 data-nosnippet>1099</a>    </span>state
+<a href=#1100 id=1100 data-nosnippet>1100</a>        .service_account_repo
+<a href=#1101 id=1101 data-nosnippet>1101</a>        .get_by_id(principal.tenant_id, target)
+<a href=#1102 id=1102 data-nosnippet>1102</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#1103 id=1103 data-nosnippet>1103</a>    <span class="kw">let </span>assignments = state
+<a href=#1104 id=1104 data-nosnippet>1104</a>        .role_repo
+<a href=#1105 id=1105 data-nosnippet>1105</a>        .get_user_role_assignments(principal.tenant_id, target)
+<a href=#1106 id=1106 data-nosnippet>1106</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#1107 id=1107 data-nosnippet>1107</a>    <span class="prelude-val">Ok</span>(HttpResponse::Ok().json(assignments))
+<a href=#1108 id=1108 data-nosnippet>1108</a>}
+<a href=#1109 id=1109 data-nosnippet>1109</a>
+<a href=#1110 id=1110 data-nosnippet>1110</a><span class="comment">// -----------------------------------------------------------------------
+<a href=#1111 id=1111 data-nosnippet>1111</a>// Handlers — Role ↔ Group assignment
+<a href=#1112 id=1112 data-nosnippet>1112</a>// -----------------------------------------------------------------------
+<a href=#1113 id=1113 data-nosnippet>1113</a>
+<a href=#1114 id=1114 data-nosnippet>1114</a></span><span class="doccomment">/// `POST /api/v1/roles/{role_id}/groups`
+<a href=#1115 id=1115 data-nosnippet>1115</a></span><span class="attr">#[utoipa::path(
+<a href=#1116 id=1116 data-nosnippet>1116</a>    post,
+<a href=#1117 id=1117 data-nosnippet>1117</a>    path = <span class="string">"/api/v1/roles/{role_id}/groups"</span>,
+<a href=#1118 id=1118 data-nosnippet>1118</a>    tag = <span class="string">"roles"</span>,
+<a href=#1119 id=1119 data-nosnippet>1119</a>    params((<span class="string">"role_id" </span>= Uuid, Path, description = <span class="string">"Role ID"</span>)),
+<a href=#1120 id=1120 data-nosnippet>1120</a>    request_body = AssignRoleToGroupRequest,
+<a href=#1121 id=1121 data-nosnippet>1121</a>    responses(
+<a href=#1122 id=1122 data-nosnippet>1122</a>        (status = <span class="number">409</span>, description = <span class="string">"`already_exists`: the subject already holds this role on this resource, or tenant-wide when the request names none, whatever `inherit` and `tenant_scope` say; the same role on another resource is another assignment. Or `conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale"</span>, body = <span class="kw">crate</span>::handlers::network::NetworkConflictResponse),
+<a href=#1123 id=1123 data-nosnippet>1123</a>        (status = <span class="number">204</span>, description = <span class="string">"Role assigned to group"</span>),
+<a href=#1124 id=1124 data-nosnippet>1124</a>    ),
+<a href=#1125 id=1125 data-nosnippet>1125</a>    security((<span class="string">"bearer" </span>= []</span>), (<span class="string">"service_account" </span>= []))
+<a href=#1126 id=1126 data-nosnippet>1126</a>)]
+<a href=#1127 id=1127 data-nosnippet>1127</a><span class="kw">pub async fn </span>assign_to_group&lt;C: Connection + Clone&gt;(
+<a href=#1128 id=1128 data-nosnippet>1128</a>    principal: AuthenticatedPrincipal,
+<a href=#1129 id=1129 data-nosnippet>1129</a>    authz: AuthzData,
+<a href=#1130 id=1130 data-nosnippet>1130</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
+<a href=#1131 id=1131 data-nosnippet>1131</a>    path: web::Path&lt;Uuid&gt;,
+<a href=#1132 id=1132 data-nosnippet>1132</a>    body: web::Json&lt;AssignRoleToGroupRequest&gt;,
+<a href=#1133 id=1133 data-nosnippet>1133</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
+<a href=#1134 id=1134 data-nosnippet>1134</a>    RequirePermission::new(<span class="string">"roles:assign"</span>, Uuid::nil())
+<a href=#1135 id=1135 data-nosnippet>1135</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
+<a href=#1136 id=1136 data-nosnippet>1136</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#1137 id=1137 data-nosnippet>1137</a>    <span class="kw">let </span>req = body.into_inner();
+<a href=#1138 id=1138 data-nosnippet>1138</a>    <span class="kw">let </span>role_id = path.into_inner();
+<a href=#1139 id=1139 data-nosnippet>1139</a>
+<a href=#1140 id=1140 data-nosnippet>1140</a>    <span class="comment">// X1 `grant.pre_assign` — the group half. A role assigned to a group is
+<a href=#1141 id=1141 data-nosnippet>1141</a>    // inherited by every member, so it is the *wider* of the two assignment
+<a href=#1142 id=1142 data-nosnippet>1142</a>    // paths and the one a four-eyes rule most needs to see.
+<a href=#1143 id=1143 data-nosnippet>1143</a>    </span><span class="kw">let </span>scope = pre_assign_and_scope(
+<a href=#1144 id=1144 data-nosnippet>1144</a>        state.get_ref(),
+<a href=#1145 id=1145 data-nosnippet>1145</a>        <span class="kw-2">&amp;</span>principal,
+<a href=#1146 id=1146 data-nosnippet>1146</a>        AssignmentGrantee {
+<a href=#1147 id=1147 data-nosnippet>1147</a>            kind: <span class="string">"group"</span>,
+<a href=#1148 id=1148 data-nosnippet>1148</a>            id_key: <span class="string">"group_id"</span>,
+<a href=#1149 id=1149 data-nosnippet>1149</a>            id: req.group_id,
+<a href=#1150 id=1150 data-nosnippet>1150</a>        },
+<a href=#1151 id=1151 data-nosnippet>1151</a>        role_id,
+<a href=#1152 id=1152 data-nosnippet>1152</a>        req.resource_id,
+<a href=#1153 id=1153 data-nosnippet>1153</a>        req.tenant_scope,
+<a href=#1154 id=1154 data-nosnippet>1154</a>        req.inherit,
+<a href=#1155 id=1155 data-nosnippet>1155</a>    )
+<a href=#1156 id=1156 data-nosnippet>1156</a>    .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#1157 id=1157 data-nosnippet>1157</a>    <span class="comment">// §4.2 rule 2: a network-sensitive role is never assigned to a group.
+<a href=#1158 id=1158 data-nosnippet>1158</a>    </span><span class="kw">let </span>write = NetworkWrite::RoleAssign {
+<a href=#1159 id=1159 data-nosnippet>1159</a>        role_id,
+<a href=#1160 id=1160 data-nosnippet>1160</a>        grantee: Grantee::Group(req.group_id),
+<a href=#1161 id=1161 data-nosnippet>1161</a>        resource_id: req.resource_id,
+<a href=#1162 id=1162 data-nosnippet>1162</a>        inherit: scope.inherit,
+<a href=#1163 id=1163 data-nosnippet>1163</a>    };
+<a href=#1164 id=1164 data-nosnippet>1164</a>    <span class="kw">let </span>cleared =
+<a href=#1165 id=1165 data-nosnippet>1165</a>        network_gate::authorize(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref(), <span class="kw-2">&amp;</span>state, write).<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#1166 id=1166 data-nosnippet>1166</a>    <span class="kw">let </span>repo = state.role_repo.clone();
+<a href=#1167 id=1167 data-nosnippet>1167</a>    <span class="kw">let </span>tenant_id = principal.tenant_id;
+<a href=#1168 id=1168 data-nosnippet>1168</a>    <span class="kw">let </span>group_id = req.group_id;
+<a href=#1169 id=1169 data-nosnippet>1169</a>    <span class="kw">let </span>claim = cleared.role_claim();
+<a href=#1170 id=1170 data-nosnippet>1170</a>    <span class="comment">// R111W4-02 / R112W4-01: the write, its row and the D7 flush run as one
+<a href=#1171 id=1171 data-nosnippet>1171</a>    // task, which a client that goes away does not cancel.
+<a href=#1172 id=1172 data-nosnippet>1172</a>    // D7: the affected subjects are every member of the group (set unknown
+<a href=#1173 id=1173 data-nosnippet>1173</a>    // without a query) — conservative per-tenant flush.
+<a href=#1174 id=1174 data-nosnippet>1174</a>    </span>record_role_write(
+<a href=#1175 id=1175 data-nosnippet>1175</a>        <span class="kw-2">&amp;</span>principal,
+<a href=#1176 id=1176 data-nosnippet>1176</a>        authz.get_ref(),
+<a href=#1177 id=1177 data-nosnippet>1177</a>        state.get_ref(),
+<a href=#1178 id=1178 data-nosnippet>1178</a>        write,
+<a href=#1179 id=1179 data-nosnippet>1179</a>        <span class="kw-2">&amp;</span>cleared,
+<a href=#1180 id=1180 data-nosnippet>1180</a>        network_gate::CacheFlush::Tenant,
+<a href=#1181 id=1181 data-nosnippet>1181</a>        <span class="kw">async move </span>{
+<a href=#1182 id=1182 data-nosnippet>1182</a>            repo.assign_to_group_claimed(tenant_id, group_id, role_id, scope, claim)
+<a href=#1183 id=1183 data-nosnippet>1183</a>                .<span class="kw">await
+<a href=#1184 id=1184 data-nosnippet>1184</a>        </span>},
+<a href=#1185 id=1185 data-nosnippet>1185</a>    )
+<a href=#1186 id=1186 data-nosnippet>1186</a>    .<span class="kw">await
+<a href=#1187 id=1187 data-nosnippet>1187</a></span>}
+<a href=#1188 id=1188 data-nosnippet>1188</a>
+<a href=#1189 id=1189 data-nosnippet>1189</a><span class="doccomment">/// `DELETE /api/v1/roles/{role_id}/groups/{group_id}`
+<a href=#1190 id=1190 data-nosnippet>1190</a></span><span class="attr">#[utoipa::path(
+<a href=#1191 id=1191 data-nosnippet>1191</a>    delete,
+<a href=#1192 id=1192 data-nosnippet>1192</a>    path = <span class="string">"/api/v1/roles/{role_id}/groups/{group_id}"</span>,
+<a href=#1193 id=1193 data-nosnippet>1193</a>    tag = <span class="string">"roles"</span>,
+<a href=#1194 id=1194 data-nosnippet>1194</a>    params(
+<a href=#1195 id=1195 data-nosnippet>1195</a>        (<span class="string">"role_id" </span>= Uuid, Path, description = <span class="string">"Role ID"</span>),
+<a href=#1196 id=1196 data-nosnippet>1196</a>        (<span class="string">"group_id" </span>= Uuid, Path, description = <span class="string">"Group ID"</span>),
+<a href=#1197 id=1197 data-nosnippet>1197</a>        UnassignQuery,
+<a href=#1198 id=1198 data-nosnippet>1198</a>    ),
+<a href=#1199 id=1199 data-nosnippet>1199</a>    responses(
+<a href=#1200 id=1200 data-nosnippet>1200</a>        (status = <span class="number">409</span>, description = <span class="string">"`conflict` with `reason_code` `stale_version`: the role or its assignments changed since they were read, or the network gate refused the write as stale"</span>, body = <span class="kw">crate</span>::handlers::network::NetworkConflictResponse),
+<a href=#1201 id=1201 data-nosnippet>1201</a>        (status = <span class="number">204</span>, description = <span class="string">"Role unassigned from group"</span>),
+<a href=#1202 id=1202 data-nosnippet>1202</a>        (status = <span class="number">404</span>, description = <span class="string">"`not_found`: the group does not hold this role on this resource, or tenant-wide when the request names none; nothing was removed"</span>),
+<a href=#1203 id=1203 data-nosnippet>1203</a>    ),
+<a href=#1204 id=1204 data-nosnippet>1204</a>    security((<span class="string">"bearer" </span>= []</span>), (<span class="string">"service_account" </span>= []))
+<a href=#1205 id=1205 data-nosnippet>1205</a>)]
+<a href=#1206 id=1206 data-nosnippet>1206</a><span class="kw">pub async fn </span>unassign_from_group&lt;C: Connection + Clone&gt;(
+<a href=#1207 id=1207 data-nosnippet>1207</a>    principal: AuthenticatedPrincipal,
+<a href=#1208 id=1208 data-nosnippet>1208</a>    authz: AuthzData,
+<a href=#1209 id=1209 data-nosnippet>1209</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
+<a href=#1210 id=1210 data-nosnippet>1210</a>    path: web::Path&lt;RoleGroupPath&gt;,
+<a href=#1211 id=1211 data-nosnippet>1211</a>    query: web::Query&lt;UnassignQuery&gt;,
+<a href=#1212 id=1212 data-nosnippet>1212</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
+<a href=#1213 id=1213 data-nosnippet>1213</a>    RequirePermission::new(<span class="string">"roles:unassign"</span>, Uuid::nil())
+<a href=#1214 id=1214 data-nosnippet>1214</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
+<a href=#1215 id=1215 data-nosnippet>1215</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#1216 id=1216 data-nosnippet>1216</a>    <span class="kw">let </span>p = path.into_inner();
+<a href=#1217 id=1217 data-nosnippet>1217</a>    <span class="comment">// Rule 2 keeps network roles off groups; checked anyway, so that a group
+<a href=#1218 id=1218 data-nosnippet>1218</a>    // edge that predates the rule cannot be released around §5.3.
+<a href=#1219 id=1219 data-nosnippet>1219</a>    </span><span class="kw">let </span>write = NetworkWrite::RoleUnassign {
+<a href=#1220 id=1220 data-nosnippet>1220</a>        role_id: p.role_id,
+<a href=#1221 id=1221 data-nosnippet>1221</a>        grantee: Grantee::Group(p.group_id),
+<a href=#1222 id=1222 data-nosnippet>1222</a>        resource_id: query.resource_id,
+<a href=#1223 id=1223 data-nosnippet>1223</a>    };
+<a href=#1224 id=1224 data-nosnippet>1224</a>    <span class="kw">let </span>cleared =
+<a href=#1225 id=1225 data-nosnippet>1225</a>        network_gate::authorize(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref(), <span class="kw-2">&amp;</span>state, write).<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#1226 id=1226 data-nosnippet>1226</a>    <span class="kw">let </span>repo = state.role_repo.clone();
+<a href=#1227 id=1227 data-nosnippet>1227</a>    <span class="kw">let </span>tenant_id = principal.tenant_id;
+<a href=#1228 id=1228 data-nosnippet>1228</a>    <span class="kw">let </span>group_id = p.group_id;
+<a href=#1229 id=1229 data-nosnippet>1229</a>    <span class="kw">let </span>role_id = p.role_id;
+<a href=#1230 id=1230 data-nosnippet>1230</a>    <span class="kw">let </span>resource_id = query.resource_id;
+<a href=#1231 id=1231 data-nosnippet>1231</a>    <span class="kw">let </span>claim = cleared.role_claim();
+<a href=#1232 id=1232 data-nosnippet>1232</a>    <span class="comment">// R111W4-02 / R112W4-01: the write, its row and the D7 flush run as one
+<a href=#1233 id=1233 data-nosnippet>1233</a>    // task, which a client that goes away does not cancel.
+<a href=#1234 id=1234 data-nosnippet>1234</a>    // D7 (REVOCATION — security critical): unassigning a role from a group
+<a href=#1235 id=1235 data-nosnippet>1235</a>    // revokes it from every member. The member set isn't known here without a
+<a href=#1236 id=1236 data-nosnippet>1236</a>    // query, so flush the whole tenant — this must never leave a stale allow.
+<a href=#1237 id=1237 data-nosnippet>1237</a>    </span>record_role_write(
+<a href=#1238 id=1238 data-nosnippet>1238</a>        <span class="kw-2">&amp;</span>principal,
+<a href=#1239 id=1239 data-nosnippet>1239</a>        authz.get_ref(),
+<a href=#1240 id=1240 data-nosnippet>1240</a>        state.get_ref(),
+<a href=#1241 id=1241 data-nosnippet>1241</a>        write,
+<a href=#1242 id=1242 data-nosnippet>1242</a>        <span class="kw-2">&amp;</span>cleared,
+<a href=#1243 id=1243 data-nosnippet>1243</a>        network_gate::CacheFlush::Tenant,
+<a href=#1244 id=1244 data-nosnippet>1244</a>        <span class="kw">async move </span>{
+<a href=#1245 id=1245 data-nosnippet>1245</a>            <span class="kw">let </span>removed = repo
+<a href=#1246 id=1246 data-nosnippet>1246</a>                .unassign_from_group_claimed(tenant_id, group_id, role_id, resource_id, claim)
+<a href=#1247 id=1247 data-nosnippet>1247</a>                .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#1248 id=1248 data-nosnippet>1248</a>            require_removed(removed, role_id)
+<a href=#1249 id=1249 data-nosnippet>1249</a>        },
+<a href=#1250 id=1250 data-nosnippet>1250</a>    )
+<a href=#1251 id=1251 data-nosnippet>1251</a>    .<span class="kw">await
+<a href=#1252 id=1252 data-nosnippet>1252</a></span>}
+<a href=#1253 id=1253 data-nosnippet>1253</a>
+<a href=#1254 id=1254 data-nosnippet>1254</a><span class="doccomment">/// `GET /api/v1/roles/{role_id}/users`
+<a href=#1255 id=1255 data-nosnippet>1255</a>///
+<a href=#1256 id=1256 data-nosnippet>1256</a>/// Lists this role's user assignments (the inverse of
+<a href=#1257 id=1257 data-nosnippet>1257</a>/// `GET /users/{user_id}/roles`). Used by the role detail page's members panel.
+<a href=#1258 id=1258 data-nosnippet>1258</a>///
+<a href=#1259 id=1259 data-nosnippet>1259</a>/// Directly-assigned users only — a user who reaches this role through a group
+<a href=#1260 id=1260 data-nosnippet>1260</a>/// is not a member of it and has no grant here to revoke. `resource_id` says
+<a href=#1261 id=1261 data-nosnippet>1261</a>/// whether the grant is global or applies only under one resource. A user who
+<a href=#1262 id=1262 data-nosnippet>1262</a>/// holds the role on several resources appears once per assignment.
+<a href=#1263 id=1263 data-nosnippet>1263</a></span><span class="attr">#[utoipa::path(
+<a href=#1264 id=1264 data-nosnippet>1264</a>    get,
+<a href=#1265 id=1265 data-nosnippet>1265</a>    path = <span class="string">"/api/v1/roles/{role_id}/users"</span>,
+<a href=#1266 id=1266 data-nosnippet>1266</a>    tag = <span class="string">"roles"</span>,
+<a href=#1267 id=1267 data-nosnippet>1267</a>    params((<span class="string">"role_id" </span>= Uuid, Path, description = <span class="string">"Role ID"</span>)),
+<a href=#1268 id=1268 data-nosnippet>1268</a>    responses(
+<a href=#1269 id=1269 data-nosnippet>1269</a>        (status = <span class="number">200</span>, description = <span class="string">"User assignments of this role"</span>,
+<a href=#1270 id=1270 data-nosnippet>1270</a>         body = [RoleUserAssignment]</span>),
+<a href=#1271 id=1271 data-nosnippet>1271</a>    ),
+<a href=#1272 id=1272 data-nosnippet>1272</a>    security((<span class="string">"bearer" </span>= []), (<span class="string">"service_account" </span>= []))
+<a href=#1273 id=1273 data-nosnippet>1273</a>)]
+<a href=#1274 id=1274 data-nosnippet>1274</a><span class="kw">pub async fn </span>list_users&lt;C: Connection + Clone&gt;(
+<a href=#1275 id=1275 data-nosnippet>1275</a>    principal: AuthenticatedPrincipal,
+<a href=#1276 id=1276 data-nosnippet>1276</a>    authz: AuthzData,
+<a href=#1277 id=1277 data-nosnippet>1277</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
+<a href=#1278 id=1278 data-nosnippet>1278</a>    path: web::Path&lt;Uuid&gt;,
+<a href=#1279 id=1279 data-nosnippet>1279</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
+<a href=#1280 id=1280 data-nosnippet>1280</a>    RequirePermission::new(<span class="string">"roles:get"</span>, Uuid::nil())
+<a href=#1281 id=1281 data-nosnippet>1281</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
+<a href=#1282 id=1282 data-nosnippet>1282</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#1283 id=1283 data-nosnippet>1283</a>    <span class="kw">let </span>role_id = path.into_inner();
+<a href=#1284 id=1284 data-nosnippet>1284</a>    <span class="kw">let </span>assignments = state
+<a href=#1285 id=1285 data-nosnippet>1285</a>        .role_repo
+<a href=#1286 id=1286 data-nosnippet>1286</a>        .get_role_user_assignments(principal.tenant_id, role_id)
+<a href=#1287 id=1287 data-nosnippet>1287</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#1288 id=1288 data-nosnippet>1288</a>    <span class="kw">let </span><span class="kw-2">mut </span>rows = Vec::with_capacity(assignments.len());
+<a href=#1289 id=1289 data-nosnippet>1289</a>    <span class="kw">for </span>a <span class="kw">in </span>assignments {
+<a href=#1290 id=1290 data-nosnippet>1290</a>        rows.push(RoleUserAssignment {
+<a href=#1291 id=1291 data-nosnippet>1291</a>            user: UserResponse::from(
+<a href=#1292 id=1292 data-nosnippet>1292</a>                state
+<a href=#1293 id=1293 data-nosnippet>1293</a>                    .user_repo
+<a href=#1294 id=1294 data-nosnippet>1294</a>                    .get_by_id(principal.tenant_id, a.subject_id)
+<a href=#1295 id=1295 data-nosnippet>1295</a>                    .<span class="kw">await</span><span class="question-mark">?</span>,
+<a href=#1296 id=1296 data-nosnippet>1296</a>            ),
+<a href=#1297 id=1297 data-nosnippet>1297</a>            resource_id: a.resource_id,
+<a href=#1298 id=1298 data-nosnippet>1298</a>            tenant_scope: a.tenant_scope.clone(),
+<a href=#1299 id=1299 data-nosnippet>1299</a>            inherit: a.inherit,
+<a href=#1300 id=1300 data-nosnippet>1300</a>        });
+<a href=#1301 id=1301 data-nosnippet>1301</a>    }
+<a href=#1302 id=1302 data-nosnippet>1302</a>    <span class="prelude-val">Ok</span>(HttpResponse::Ok().json(rows))
+<a href=#1303 id=1303 data-nosnippet>1303</a>}
+<a href=#1304 id=1304 data-nosnippet>1304</a>
+<a href=#1305 id=1305 data-nosnippet>1305</a><span class="doccomment">/// `GET /api/v1/roles/{role_id}/groups`
+<a href=#1306 id=1306 data-nosnippet>1306</a>///
+<a href=#1307 id=1307 data-nosnippet>1307</a>/// Lists this role's group assignments (the inverse of
+<a href=#1308 id=1308 data-nosnippet>1308</a>/// `GET /groups/{group_id}/roles`), each with the resource it is scoped to —
+<a href=#1309 id=1309 data-nosnippet>1309</a>/// see [`list_users`] for why that field is here.
+<a href=#1310 id=1310 data-nosnippet>1310</a></span><span class="attr">#[utoipa::path(
+<a href=#1311 id=1311 data-nosnippet>1311</a>    get,
+<a href=#1312 id=1312 data-nosnippet>1312</a>    path = <span class="string">"/api/v1/roles/{role_id}/groups"</span>,
+<a href=#1313 id=1313 data-nosnippet>1313</a>    tag = <span class="string">"roles"</span>,
+<a href=#1314 id=1314 data-nosnippet>1314</a>    params((<span class="string">"role_id" </span>= Uuid, Path, description = <span class="string">"Role ID"</span>)),
+<a href=#1315 id=1315 data-nosnippet>1315</a>    responses(
+<a href=#1316 id=1316 data-nosnippet>1316</a>        (status = <span class="number">200</span>, description = <span class="string">"Group assignments of this role"</span>,
+<a href=#1317 id=1317 data-nosnippet>1317</a>         body = [RoleGroupAssignment]</span>),
+<a href=#1318 id=1318 data-nosnippet>1318</a>    ),
+<a href=#1319 id=1319 data-nosnippet>1319</a>    security((<span class="string">"bearer" </span>= []), (<span class="string">"service_account" </span>= []))
+<a href=#1320 id=1320 data-nosnippet>1320</a>)]
+<a href=#1321 id=1321 data-nosnippet>1321</a><span class="kw">pub async fn </span>list_groups&lt;C: Connection + Clone&gt;(
+<a href=#1322 id=1322 data-nosnippet>1322</a>    principal: AuthenticatedPrincipal,
+<a href=#1323 id=1323 data-nosnippet>1323</a>    authz: AuthzData,
+<a href=#1324 id=1324 data-nosnippet>1324</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
+<a href=#1325 id=1325 data-nosnippet>1325</a>    path: web::Path&lt;Uuid&gt;,
+<a href=#1326 id=1326 data-nosnippet>1326</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
+<a href=#1327 id=1327 data-nosnippet>1327</a>    RequirePermission::new(<span class="string">"roles:get"</span>, Uuid::nil())
+<a href=#1328 id=1328 data-nosnippet>1328</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
+<a href=#1329 id=1329 data-nosnippet>1329</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#1330 id=1330 data-nosnippet>1330</a>    <span class="kw">let </span>role_id = path.into_inner();
+<a href=#1331 id=1331 data-nosnippet>1331</a>    <span class="kw">let </span>assignments = state
+<a href=#1332 id=1332 data-nosnippet>1332</a>        .role_repo
+<a href=#1333 id=1333 data-nosnippet>1333</a>        .get_role_group_assignments(principal.tenant_id, role_id)
+<a href=#1334 id=1334 data-nosnippet>1334</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#1335 id=1335 data-nosnippet>1335</a>    <span class="kw">let </span><span class="kw-2">mut </span>rows = Vec::with_capacity(assignments.len());
+<a href=#1336 id=1336 data-nosnippet>1336</a>    <span class="kw">for </span>a <span class="kw">in </span>assignments {
+<a href=#1337 id=1337 data-nosnippet>1337</a>        rows.push(RoleGroupAssignment {
+<a href=#1338 id=1338 data-nosnippet>1338</a>            group: state
+<a href=#1339 id=1339 data-nosnippet>1339</a>                .group_repo
+<a href=#1340 id=1340 data-nosnippet>1340</a>                .get_by_id(principal.tenant_id, a.subject_id)
+<a href=#1341 id=1341 data-nosnippet>1341</a>                .<span class="kw">await</span><span class="question-mark">?</span>,
+<a href=#1342 id=1342 data-nosnippet>1342</a>            resource_id: a.resource_id,
+<a href=#1343 id=1343 data-nosnippet>1343</a>            tenant_scope: a.tenant_scope.clone(),
+<a href=#1344 id=1344 data-nosnippet>1344</a>            inherit: a.inherit,
+<a href=#1345 id=1345 data-nosnippet>1345</a>        });
+<a href=#1346 id=1346 data-nosnippet>1346</a>    }
+<a href=#1347 id=1347 data-nosnippet>1347</a>    <span class="prelude-val">Ok</span>(HttpResponse::Ok().json(rows))
+<a href=#1348 id=1348 data-nosnippet>1348</a>}
+<a href=#1349 id=1349 data-nosnippet>1349</a>
+<a href=#1350 id=1350 data-nosnippet>1350</a><span class="doccomment">/// `GET /api/v1/users/{user_id}/roles`
+<a href=#1351 id=1351 data-nosnippet>1351</a>///
+<a href=#1352 id=1352 data-nosnippet>1352</a>/// Lists a user's role assignments with the resource each is scoped to.
+<a href=#1353 id=1353 data-nosnippet>1353</a>///
+<a href=#1354 id=1354 data-nosnippet>1354</a>/// Includes roles reaching the user **through group membership**, not only the
+<a href=#1355 id=1355 data-nosnippet>1355</a>/// ones assigned to them directly — that is what a user's effective role list
+<a href=#1356 id=1356 data-nosnippet>1356</a>/// is, and splitting the two would give a caller a list that disagrees with the
+<a href=#1357 id=1357 data-nosnippet>1357</a>/// authorization decision. Anything the role detail page's members panel shows
+<a href=#1358 id=1358 data-nosnippet>1358</a>/// as a group assignment therefore also appears here for each member.
+<a href=#1359 id=1359 data-nosnippet>1359</a>///
+<a href=#1360 id=1360 data-nosnippet>1360</a>/// Each row carries `source` (`direct` or `group`) and, for group rows,
+<a href=#1361 id=1361 data-nosnippet>1361</a>/// `group_id` and `group_name`, so a caller can tell what it may unassign from
+<a href=#1362 id=1362 data-nosnippet>1362</a>/// the user and what has to be changed on the group. The group's id and name
+<a href=#1363 id=1363 data-nosnippet>1363</a>/// are included only when the caller also holds `groups:get` (U-bundle review
+<a href=#1364 id=1364 data-nosnippet>1364</a>/// L2); without it a group row says `source: group` and nothing more.
+<a href=#1365 id=1365 data-nosnippet>1365</a></span><span class="attr">#[utoipa::path(
+<a href=#1366 id=1366 data-nosnippet>1366</a>    get,
+<a href=#1367 id=1367 data-nosnippet>1367</a>    path = <span class="string">"/api/v1/users/{user_id}/roles"</span>,
+<a href=#1368 id=1368 data-nosnippet>1368</a>    tag = <span class="string">"roles"</span>,
+<a href=#1369 id=1369 data-nosnippet>1369</a>    params((<span class="string">"user_id" </span>= Uuid, Path, description = <span class="string">"User ID"</span>)),
+<a href=#1370 id=1370 data-nosnippet>1370</a>    responses(
+<a href=#1371 id=1371 data-nosnippet>1371</a>        (status = <span class="number">200</span>, description = <span class="string">"Role assignments of this user, each with its source"</span>,
+<a href=#1372 id=1372 data-nosnippet>1372</a>         body = [UserRoleAssignment]</span>),
+<a href=#1373 id=1373 data-nosnippet>1373</a>    ),
+<a href=#1374 id=1374 data-nosnippet>1374</a>    security((<span class="string">"bearer" </span>= []), (<span class="string">"service_account" </span>= []))
+<a href=#1375 id=1375 data-nosnippet>1375</a>)]
+<a href=#1376 id=1376 data-nosnippet>1376</a><span class="kw">pub async fn </span>list_user_roles&lt;C: Connection + Clone&gt;(
+<a href=#1377 id=1377 data-nosnippet>1377</a>    principal: AuthenticatedPrincipal,
+<a href=#1378 id=1378 data-nosnippet>1378</a>    authz: AuthzData,
+<a href=#1379 id=1379 data-nosnippet>1379</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
+<a href=#1380 id=1380 data-nosnippet>1380</a>    path: web::Path&lt;Uuid&gt;,
+<a href=#1381 id=1381 data-nosnippet>1381</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
+<a href=#1382 id=1382 data-nosnippet>1382</a>    RequirePermission::new(<span class="string">"roles:get"</span>, Uuid::nil())
+<a href=#1383 id=1383 data-nosnippet>1383</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
+<a href=#1384 id=1384 data-nosnippet>1384</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#1385 id=1385 data-nosnippet>1385</a>    <span class="kw">let </span>target = path.into_inner();
+<a href=#1386 id=1386 data-nosnippet>1386</a>    <span class="comment">// Confine the lookup to the caller's tenant before touching the edges: the
+<a href=#1387 id=1387 data-nosnippet>1387</a>    // repository predicate does the same, but a missing user must read as 404
+<a href=#1388 id=1388 data-nosnippet>1388</a>    // rather than as an empty role list, which would say "this user has no
+<a href=#1389 id=1389 data-nosnippet>1389</a>    // roles" about a user of some other tenant.
+<a href=#1390 id=1390 data-nosnippet>1390</a>    </span>state
+<a href=#1391 id=1391 data-nosnippet>1391</a>        .user_repo
+<a href=#1392 id=1392 data-nosnippet>1392</a>        .get_by_id(principal.tenant_id, target)
+<a href=#1393 id=1393 data-nosnippet>1393</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#1394 id=1394 data-nosnippet>1394</a>    <span class="comment">// U-bundle review L1: the repository answers the two halves apart, each
+<a href=#1395 id=1395 data-nosnippet>1395</a>    // inherited row with the group it comes through — no matching of one list
+<a href=#1396 id=1396 data-nosnippet>1396</a>    // against another, which mixed up a direct and a group assignment of the
+<a href=#1397 id=1397 data-nosnippet>1397</a>    // same role on the same resource.
+<a href=#1398 id=1398 data-nosnippet>1398</a>    </span><span class="kw">let </span>(direct, inherited) = state
+<a href=#1399 id=1399 data-nosnippet>1399</a>        .role_repo
+<a href=#1400 id=1400 data-nosnippet>1400</a>        .get_user_role_assignments_by_source(principal.tenant_id, target)
+<a href=#1401 id=1401 data-nosnippet>1401</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
 <a href=#1402 id=1402 data-nosnippet>1402</a>
-<a href=#1403 id=1403 data-nosnippet>1403</a>    <span class="kw">let </span><span class="kw-2">mut </span>rows = Vec::with_capacity(direct.len() + inherited.len());
-<a href=#1404 id=1404 data-nosnippet>1404</a>    <span class="kw">for </span>assignment <span class="kw">in </span>direct {
-<a href=#1405 id=1405 data-nosnippet>1405</a>        rows.push(UserRoleAssignment {
-<a href=#1406 id=1406 data-nosnippet>1406</a>            assignment,
-<a href=#1407 id=1407 data-nosnippet>1407</a>            source: UserRoleSource::Direct,
-<a href=#1408 id=1408 data-nosnippet>1408</a>            group_id: <span class="prelude-val">None</span>,
-<a href=#1409 id=1409 data-nosnippet>1409</a>            group_name: <span class="prelude-val">None</span>,
-<a href=#1410 id=1410 data-nosnippet>1410</a>        });
-<a href=#1411 id=1411 data-nosnippet>1411</a>    }
-<a href=#1412 id=1412 data-nosnippet>1412</a>    <span class="kw">for </span>(group_id, assignment) <span class="kw">in </span>inherited {
-<a href=#1413 id=1413 data-nosnippet>1413</a>        <span class="kw">let </span>(group_id, group_name) = <span class="kw">match </span><span class="kw-2">&amp;</span>group_names {
-<a href=#1414 id=1414 data-nosnippet>1414</a>            <span class="prelude-val">Some</span>(names) =&gt; (<span class="prelude-val">Some</span>(group_id), names.get(<span class="kw-2">&amp;</span>group_id).cloned()),
-<a href=#1415 id=1415 data-nosnippet>1415</a>            <span class="prelude-val">None </span>=&gt; (<span class="prelude-val">None</span>, <span class="prelude-val">None</span>),
-<a href=#1416 id=1416 data-nosnippet>1416</a>        };
-<a href=#1417 id=1417 data-nosnippet>1417</a>        rows.push(UserRoleAssignment {
-<a href=#1418 id=1418 data-nosnippet>1418</a>            assignment,
-<a href=#1419 id=1419 data-nosnippet>1419</a>            source: UserRoleSource::Group,
-<a href=#1420 id=1420 data-nosnippet>1420</a>            group_id,
-<a href=#1421 id=1421 data-nosnippet>1421</a>            group_name,
-<a href=#1422 id=1422 data-nosnippet>1422</a>        });
-<a href=#1423 id=1423 data-nosnippet>1423</a>    }
-<a href=#1424 id=1424 data-nosnippet>1424</a>    <span class="prelude-val">Ok</span>(HttpResponse::Ok().json(rows))
-<a href=#1425 id=1425 data-nosnippet>1425</a>}
-<a href=#1426 id=1426 data-nosnippet>1426</a>
-<a href=#1427 id=1427 data-nosnippet>1427</a><span class="doccomment">/// `GET /api/v1/groups/{group_id}/roles`
-<a href=#1428 id=1428 data-nosnippet>1428</a>///
-<a href=#1429 id=1429 data-nosnippet>1429</a>/// Lists a group's role assignments with the resource each is scoped to. Every
-<a href=#1430 id=1430 data-nosnippet>1430</a>/// member of the group inherits these.
-<a href=#1431 id=1431 data-nosnippet>1431</a></span><span class="attr">#[utoipa::path(
-<a href=#1432 id=1432 data-nosnippet>1432</a>    get,
-<a href=#1433 id=1433 data-nosnippet>1433</a>    path = <span class="string">"/api/v1/groups/{group_id}/roles"</span>,
-<a href=#1434 id=1434 data-nosnippet>1434</a>    tag = <span class="string">"roles"</span>,
-<a href=#1435 id=1435 data-nosnippet>1435</a>    params((<span class="string">"group_id" </span>= Uuid, Path, description = <span class="string">"Group ID"</span>)),
-<a href=#1436 id=1436 data-nosnippet>1436</a>    responses(
-<a href=#1437 id=1437 data-nosnippet>1437</a>        (status = <span class="number">200</span>, description = <span class="string">"Role assignments of this group"</span>,
-<a href=#1438 id=1438 data-nosnippet>1438</a>         body = [RoleAssignment]</span>),
-<a href=#1439 id=1439 data-nosnippet>1439</a>    ),
-<a href=#1440 id=1440 data-nosnippet>1440</a>    security((<span class="string">"bearer" </span>= []), (<span class="string">"service_account" </span>= []))
-<a href=#1441 id=1441 data-nosnippet>1441</a>)]
-<a href=#1442 id=1442 data-nosnippet>1442</a><span class="kw">pub async fn </span>list_group_roles&lt;C: Connection + Clone&gt;(
-<a href=#1443 id=1443 data-nosnippet>1443</a>    principal: AuthenticatedPrincipal,
-<a href=#1444 id=1444 data-nosnippet>1444</a>    authz: AuthzData,
-<a href=#1445 id=1445 data-nosnippet>1445</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
-<a href=#1446 id=1446 data-nosnippet>1446</a>    path: web::Path&lt;Uuid&gt;,
-<a href=#1447 id=1447 data-nosnippet>1447</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
-<a href=#1448 id=1448 data-nosnippet>1448</a>    RequirePermission::new(<span class="string">"roles:get"</span>, Uuid::nil())
-<a href=#1449 id=1449 data-nosnippet>1449</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
-<a href=#1450 id=1450 data-nosnippet>1450</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#1451 id=1451 data-nosnippet>1451</a>    <span class="kw">let </span>group_id = path.into_inner();
-<a href=#1452 id=1452 data-nosnippet>1452</a>    <span class="comment">// Same reason as `list_user_roles`: 404 for a group of another tenant, not
-<a href=#1453 id=1453 data-nosnippet>1453</a>    // an empty list.
-<a href=#1454 id=1454 data-nosnippet>1454</a>    </span>state
-<a href=#1455 id=1455 data-nosnippet>1455</a>        .group_repo
-<a href=#1456 id=1456 data-nosnippet>1456</a>        .get_by_id(principal.tenant_id, group_id)
-<a href=#1457 id=1457 data-nosnippet>1457</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#1458 id=1458 data-nosnippet>1458</a>    <span class="kw">let </span>assignments = state
-<a href=#1459 id=1459 data-nosnippet>1459</a>        .role_repo
-<a href=#1460 id=1460 data-nosnippet>1460</a>        .get_group_role_assignments(principal.tenant_id, group_id)
-<a href=#1461 id=1461 data-nosnippet>1461</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#1462 id=1462 data-nosnippet>1462</a>    <span class="prelude-val">Ok</span>(HttpResponse::Ok().json(assignments))
-<a href=#1463 id=1463 data-nosnippet>1463</a>}
+<a href=#1403 id=1403 data-nosnippet>1403</a>    <span class="comment">// U-bundle review L2: which groups a user belongs to is the groups
+<a href=#1404 id=1404 data-nosnippet>1404</a>    // resource's to disclose. A caller without `groups:get` still sees that a
+<a href=#1405 id=1405 data-nosnippet>1405</a>    // row comes from a group, never which one.
+<a href=#1406 id=1406 data-nosnippet>1406</a>    </span><span class="kw">let </span>group_names: <span class="prelude-ty">Option</span>&lt;std::collections::HashMap&lt;Uuid, String&gt;&gt; =
+<a href=#1407 id=1407 data-nosnippet>1407</a>        <span class="kw">if </span>RequirePermission::new(<span class="string">"groups:get"</span>, Uuid::nil())
+<a href=#1408 id=1408 data-nosnippet>1408</a>            .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
+<a href=#1409 id=1409 data-nosnippet>1409</a>            .<span class="kw">await
+<a href=#1410 id=1410 data-nosnippet>1410</a>            </span>.is_ok()
+<a href=#1411 id=1411 data-nosnippet>1411</a>        {
+<a href=#1412 id=1412 data-nosnippet>1412</a>            <span class="prelude-val">Some</span>(
+<a href=#1413 id=1413 data-nosnippet>1413</a>                state
+<a href=#1414 id=1414 data-nosnippet>1414</a>                    .group_repo
+<a href=#1415 id=1415 data-nosnippet>1415</a>                    .get_user_groups(principal.tenant_id, target)
+<a href=#1416 id=1416 data-nosnippet>1416</a>                    .<span class="kw">await</span><span class="question-mark">?
+<a href=#1417 id=1417 data-nosnippet>1417</a>                    </span>.into_iter()
+<a href=#1418 id=1418 data-nosnippet>1418</a>                    .map(|g| (g.id, g.name))
+<a href=#1419 id=1419 data-nosnippet>1419</a>                    .collect(),
+<a href=#1420 id=1420 data-nosnippet>1420</a>            )
+<a href=#1421 id=1421 data-nosnippet>1421</a>        } <span class="kw">else </span>{
+<a href=#1422 id=1422 data-nosnippet>1422</a>            <span class="prelude-val">None
+<a href=#1423 id=1423 data-nosnippet>1423</a>        </span>};
+<a href=#1424 id=1424 data-nosnippet>1424</a>
+<a href=#1425 id=1425 data-nosnippet>1425</a>    <span class="kw">let </span><span class="kw-2">mut </span>rows = Vec::with_capacity(direct.len() + inherited.len());
+<a href=#1426 id=1426 data-nosnippet>1426</a>    <span class="kw">for </span>assignment <span class="kw">in </span>direct {
+<a href=#1427 id=1427 data-nosnippet>1427</a>        rows.push(UserRoleAssignment {
+<a href=#1428 id=1428 data-nosnippet>1428</a>            assignment,
+<a href=#1429 id=1429 data-nosnippet>1429</a>            source: UserRoleSource::Direct,
+<a href=#1430 id=1430 data-nosnippet>1430</a>            group_id: <span class="prelude-val">None</span>,
+<a href=#1431 id=1431 data-nosnippet>1431</a>            group_name: <span class="prelude-val">None</span>,
+<a href=#1432 id=1432 data-nosnippet>1432</a>        });
+<a href=#1433 id=1433 data-nosnippet>1433</a>    }
+<a href=#1434 id=1434 data-nosnippet>1434</a>    <span class="kw">for </span>(group_id, assignment) <span class="kw">in </span>inherited {
+<a href=#1435 id=1435 data-nosnippet>1435</a>        <span class="kw">let </span>(group_id, group_name) = <span class="kw">match </span><span class="kw-2">&amp;</span>group_names {
+<a href=#1436 id=1436 data-nosnippet>1436</a>            <span class="prelude-val">Some</span>(names) =&gt; (<span class="prelude-val">Some</span>(group_id), names.get(<span class="kw-2">&amp;</span>group_id).cloned()),
+<a href=#1437 id=1437 data-nosnippet>1437</a>            <span class="prelude-val">None </span>=&gt; (<span class="prelude-val">None</span>, <span class="prelude-val">None</span>),
+<a href=#1438 id=1438 data-nosnippet>1438</a>        };
+<a href=#1439 id=1439 data-nosnippet>1439</a>        rows.push(UserRoleAssignment {
+<a href=#1440 id=1440 data-nosnippet>1440</a>            assignment,
+<a href=#1441 id=1441 data-nosnippet>1441</a>            source: UserRoleSource::Group,
+<a href=#1442 id=1442 data-nosnippet>1442</a>            group_id,
+<a href=#1443 id=1443 data-nosnippet>1443</a>            group_name,
+<a href=#1444 id=1444 data-nosnippet>1444</a>        });
+<a href=#1445 id=1445 data-nosnippet>1445</a>    }
+<a href=#1446 id=1446 data-nosnippet>1446</a>    <span class="prelude-val">Ok</span>(HttpResponse::Ok().json(rows))
+<a href=#1447 id=1447 data-nosnippet>1447</a>}
+<a href=#1448 id=1448 data-nosnippet>1448</a>
+<a href=#1449 id=1449 data-nosnippet>1449</a><span class="doccomment">/// `GET /api/v1/groups/{group_id}/roles`
+<a href=#1450 id=1450 data-nosnippet>1450</a>///
+<a href=#1451 id=1451 data-nosnippet>1451</a>/// Lists a group's role assignments with the resource each is scoped to. Every
+<a href=#1452 id=1452 data-nosnippet>1452</a>/// member of the group inherits these.
+<a href=#1453 id=1453 data-nosnippet>1453</a></span><span class="attr">#[utoipa::path(
+<a href=#1454 id=1454 data-nosnippet>1454</a>    get,
+<a href=#1455 id=1455 data-nosnippet>1455</a>    path = <span class="string">"/api/v1/groups/{group_id}/roles"</span>,
+<a href=#1456 id=1456 data-nosnippet>1456</a>    tag = <span class="string">"roles"</span>,
+<a href=#1457 id=1457 data-nosnippet>1457</a>    params((<span class="string">"group_id" </span>= Uuid, Path, description = <span class="string">"Group ID"</span>)),
+<a href=#1458 id=1458 data-nosnippet>1458</a>    responses(
+<a href=#1459 id=1459 data-nosnippet>1459</a>        (status = <span class="number">200</span>, description = <span class="string">"Role assignments of this group"</span>,
+<a href=#1460 id=1460 data-nosnippet>1460</a>         body = [RoleAssignment]</span>),
+<a href=#1461 id=1461 data-nosnippet>1461</a>    ),
+<a href=#1462 id=1462 data-nosnippet>1462</a>    security((<span class="string">"bearer" </span>= []), (<span class="string">"service_account" </span>= []))
+<a href=#1463 id=1463 data-nosnippet>1463</a>)]
+<a href=#1464 id=1464 data-nosnippet>1464</a><span class="kw">pub async fn </span>list_group_roles&lt;C: Connection + Clone&gt;(
+<a href=#1465 id=1465 data-nosnippet>1465</a>    principal: AuthenticatedPrincipal,
+<a href=#1466 id=1466 data-nosnippet>1466</a>    authz: AuthzData,
+<a href=#1467 id=1467 data-nosnippet>1467</a>    state: web::Data&lt;AppState&lt;C&gt;&gt;,
+<a href=#1468 id=1468 data-nosnippet>1468</a>    path: web::Path&lt;Uuid&gt;,
+<a href=#1469 id=1469 data-nosnippet>1469</a>) -&gt; <span class="prelude-ty">Result</span>&lt;HttpResponse, AxiamApiError&gt; {
+<a href=#1470 id=1470 data-nosnippet>1470</a>    RequirePermission::new(<span class="string">"roles:get"</span>, Uuid::nil())
+<a href=#1471 id=1471 data-nosnippet>1471</a>        .check(<span class="kw-2">&amp;</span>principal, authz.get_ref().as_ref())
+<a href=#1472 id=1472 data-nosnippet>1472</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#1473 id=1473 data-nosnippet>1473</a>    <span class="kw">let </span>group_id = path.into_inner();
+<a href=#1474 id=1474 data-nosnippet>1474</a>    <span class="comment">// Same reason as `list_user_roles`: 404 for a group of another tenant, not
+<a href=#1475 id=1475 data-nosnippet>1475</a>    // an empty list.
+<a href=#1476 id=1476 data-nosnippet>1476</a>    </span>state
+<a href=#1477 id=1477 data-nosnippet>1477</a>        .group_repo
+<a href=#1478 id=1478 data-nosnippet>1478</a>        .get_by_id(principal.tenant_id, group_id)
+<a href=#1479 id=1479 data-nosnippet>1479</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#1480 id=1480 data-nosnippet>1480</a>    <span class="kw">let </span>assignments = state
+<a href=#1481 id=1481 data-nosnippet>1481</a>        .role_repo
+<a href=#1482 id=1482 data-nosnippet>1482</a>        .get_group_role_assignments(principal.tenant_id, group_id)
+<a href=#1483 id=1483 data-nosnippet>1483</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#1484 id=1484 data-nosnippet>1484</a>    <span class="prelude-val">Ok</span>(HttpResponse::Ok().json(assignments))
+<a href=#1485 id=1485 data-nosnippet>1485</a>}
 </code></pre></div></section></main></body></html>

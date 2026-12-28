@@ -1,4 +1,4 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `crates/axiam-core/src/tls.rs`."><title>tls.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../" data-static-root-path="../../static.files/" data-current-crate="axiam_core" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../static.files/storage-41dd4d93.js"></script><script defer src="../../static.files/src-script-813739b1.js"></script><script defer src="../../src-files.js"></script><script defer src="../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">axiam_core/</div>tls.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! The rustls [`CryptoProvider`] every AXIAM TLS endpoint is built with
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `crates/axiam-core/src/tls.rs`."><title>tls.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../static.files/rustdoc-020b02a2.css"><meta name="rustdoc-vars" data-root-path="../../" data-static-root-path="../../static.files/" data-current-crate="axiam_core" data-themes="" data-resource-suffix="" data-rustdoc-version="1.101.0 (4fe83d837 2026-12-22)" data-channel="1.101.0" data-search-js="search-835b9732.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-9b351432.js" ><script src="../../static.files/storage-41dd4d93.js"></script><script defer src="../../static.files/src-script-813739b1.js"></script><script defer src="../../src-files.js"></script><script defer src="../../static.files/main-b2682d9c.js"></script><noscript><link rel="stylesheet" href="../../static.files/noscript-101b5a15.css"></noscript><link rel="alternate icon" type="image/png" href="../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">axiam_core/</div>tls.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! The rustls [`CryptoProvider`] every AXIAM TLS endpoint is built with
 <a href=#2 id=2 data-nosnippet>2</a>//! (feature `tls`).
 <a href=#3 id=3 data-nosnippet>3</a>//!
 <a href=#4 id=4 data-nosnippet>4</a>//! One constructor, so the REST listener, the gRPC listener, the AMQP, LDAP,
@@ -11,331 +11,487 @@
 <a href=#11 id=11 data-nosnippet>11</a>//!
 <a href=#12 id=12 data-nosnippet>12</a>//! rustls' `aws-lc-rs` provider, with:
 <a href=#13 id=13 data-nosnippet>13</a>//!
-<a href=#14 id=14 data-nosnippet>14</a>//! * **Key exchange** pinned to `X25519MLKEM768`, `X25519`, `secp256r1`,
-<a href=#15 id=15 data-nosnippet>15</a>//!   `secp384r1`, in that order. As a **client** AXIAM offers the hybrid group
-<a href=#16 id=16 data-nosnippet>16</a>//!   first; a server without ML-KEM selects a classical group from the same
-<a href=#17 id=17 data-nosnippet>17</a>//!   list (at worst one `HelloRetryRequest` round trip), so nothing requires
-<a href=#18 id=18 data-nosnippet>18</a>//!   it. As a **server**, rustls 0.23 picks the first group *in the client's
-<a href=#19 id=19 data-nosnippet>19</a>//!   preference order* that it supports (`server/hs.rs`,
-<a href=#20 id=20 data-nosnippet>20</a>//!   `choose_suite_and_kx_group`): the listeners make the hybrid group
-<a href=#21 id=21 data-nosnippet>21</a>//!   available, and a client that prefers it gets it, while a client that
-<a href=#22 id=22 data-nosnippet>22</a>//!   prefers X25519 gets X25519 exactly as before. Which is why the SDK
-<a href=#23 id=23 data-nosnippet>23</a>//!   contract (§6.2) has the clients offer it first. The list is written out
-<a href=#24 id=24 data-nosnippet>24</a>//!   rather than inherited from
-<a href=#25 id=25 data-nosnippet>25</a>//!   `aws_lc_rs::default_provider()` so a change to rustls'
-<a href=#26 id=26 data-nosnippet>26</a>//!   `prefer-post-quantum` feature cannot reorder it unnoticed.
-<a href=#27 id=27 data-nosnippet>27</a>//! * **Signature verification** pinned to the `aws-lc-rs` set **minus
-<a href=#28 id=28 data-nosnippet>28</a>//!   ML-DSA** ([`SIGNATURE_VERIFICATION`]): RSA, Ed25519 and ECDSA on P-256,
-<a href=#29 id=29 data-nosnippet>29</a>//!   P-384 and P-521. P-521 is accepted because AXIAM's PKI issues
-<a href=#30 id=30 data-nosnippet>30</a>//!   `EcdsaP521` CAs and leaves; ML-DSA-44/65/87 is not, until AXIAM can issue
-<a href=#31 id=31 data-nosnippet>31</a>//!   it (see the constant's documentation).
-<a href=#32 id=32 data-nosnippet>32</a>//! * Everything else — cipher suites, key loading, randomness, HMAC — is the
-<a href=#33 id=33 data-nosnippet>33</a>//!   `aws-lc-rs` default.
-<a href=#34 id=34 data-nosnippet>34</a>//!
-<a href=#35 id=35 data-nosnippet>35</a>//! What stays classical: certificates and their signatures, the
-<a href=#36 id=36 data-nosnippet>36</a>//! `CertificateVerify` signature in every handshake, Ed25519 JWTs and the PKI.
-<a href=#37 id=37 data-nosnippet>37</a>//! Only the ephemeral key agreement — what a recorded session would need to be
-<a href=#38 id=38 data-nosnippet>38</a>//! decrypted later — becomes hybrid post-quantum.
-<a href=#39 id=39 data-nosnippet>39</a>//!
-<a href=#40 id=40 data-nosnippet>40</a>//! `ring` stays linked for non-TLS crypto (the Sign in with Apple ES256 signer
-<a href=#41 id=41 data-nosnippet>41</a>//! in `axiam-federation`, rcgen in `axiam-pki`, `axiam-auth`'s test
-<a href=#42 id=42 data-nosnippet>42</a>//! authenticator) and as reqwest 0.12's fallback when no process default is installed;
-<a href=#43 id=43 data-nosnippet>43</a>//! [`install_process_default`] is what keeps that fallback from being used.
-<a href=#44 id=44 data-nosnippet>44</a>
-<a href=#45 id=45 data-nosnippet>45</a></span><span class="kw">use </span>std::sync::Arc;
-<a href=#46 id=46 data-nosnippet>46</a>
-<a href=#47 id=47 data-nosnippet>47</a><span class="kw">use </span>rustls::crypto::aws_lc_rs;
-<a href=#48 id=48 data-nosnippet>48</a><span class="kw">use </span>rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
-<a href=#49 id=49 data-nosnippet>49</a><span class="kw">use </span>rustls::server::ProducesTickets;
-<a href=#50 id=50 data-nosnippet>50</a><span class="kw">use </span>rustls::{NamedGroup, SignatureScheme};
-<a href=#51 id=51 data-nosnippet>51</a><span class="kw">use </span>webpki::aws_lc_rs <span class="kw">as </span>algs;
-<a href=#52 id=52 data-nosnippet>52</a>
-<a href=#53 id=53 data-nosnippet>53</a><span class="doccomment">/// The key-exchange group AXIAM offers first as a client and supports on
-<a href=#54 id=54 data-nosnippet>54</a>/// every listener.
-<a href=#55 id=55 data-nosnippet>55</a></span><span class="kw">pub const </span>POST_QUANTUM_KX_GROUP: NamedGroup = NamedGroup::X25519MLKEM768;
+<a href=#14 id=14 data-nosnippet>14</a>//! * **Key exchange** pinned to `X25519MLKEM768`, `SecP256r1MLKEM768`,
+<a href=#15 id=15 data-nosnippet>15</a>//!   `SecP384r1MLKEM1024`, `X25519`, `secp256r1`, `secp384r1`, in that order
+<a href=#16 id=16 data-nosnippet>16</a>//!   (PQ-1); outgoing connections have `SecP384r1MLKEM1024` behind `X25519`
+<a href=#17 id=17 data-nosnippet>17</a>//!   ([`outbound_crypto_provider`]). The two NIST-curve hybrids are for a peer
+<a href=#18 id=18 data-nosnippet>18</a>//!   that is limited to those curves, which used to end on classical P-256 or
+<a href=#19 id=19 data-nosnippet>19</a>//!   P-384. As a **client**
+<a href=#20 id=20 data-nosnippet>20</a>//!   AXIAM offers `X25519MLKEM768` first; a server without ML-KEM selects a
+<a href=#21 id=21 data-nosnippet>21</a>//!   classical group from the same list (without a `HelloRetryRequest` when it
+<a href=#22 id=22 data-nosnippet>22</a>//!   has X25519), so nothing requires it. As a **server**, rustls 0.23.49
+<a href=#23 id=23 data-nosnippet>23</a>//!   ranks every post-quantum group above every classical one, wherever the
+<a href=#24 id=24 data-nosnippet>24</a>//!   client listed it, and follows the **client's** order among the
+<a href=#25 id=25 data-nosnippet>25</a>//!   post-quantum ones (`server/hs.rs`, `choose_suite_and_kx_group`, with
+<a href=#26 id=26 data-nosnippet>26</a>//!   `NamedGroup::rank`); this list only decides what is available. A client
+<a href=#27 id=27 data-nosnippet>27</a>//!   that lists no hybrid group gets a classical one, which is why the SDK
+<a href=#28 id=28 data-nosnippet>28</a>//!   contract (§6.2) has the clients offer it. The list is written out rather
+<a href=#29 id=29 data-nosnippet>29</a>//!   than inherited from `aws_lc_rs::default_provider()` so a change to
+<a href=#30 id=30 data-nosnippet>30</a>//!   rustls' defaults cannot reorder it unnoticed.
+<a href=#31 id=31 data-nosnippet>31</a>//! * **Signature verification** pinned to the `aws-lc-rs` set **minus
+<a href=#32 id=32 data-nosnippet>32</a>//!   ML-DSA** ([`SIGNATURE_VERIFICATION`]): RSA, Ed25519 and ECDSA on P-256,
+<a href=#33 id=33 data-nosnippet>33</a>//!   P-384 and P-521. P-521 is accepted because AXIAM's PKI issues
+<a href=#34 id=34 data-nosnippet>34</a>//!   `EcdsaP521` CAs and leaves; ML-DSA-44/65/87 is not, until AXIAM can issue
+<a href=#35 id=35 data-nosnippet>35</a>//!   it (see the constant's documentation).
+<a href=#36 id=36 data-nosnippet>36</a>//! * Everything else — cipher suites, key loading, randomness, HMAC — is the
+<a href=#37 id=37 data-nosnippet>37</a>//!   `aws-lc-rs` default.
+<a href=#38 id=38 data-nosnippet>38</a>//!
+<a href=#39 id=39 data-nosnippet>39</a>//! What stays classical: certificates and their signatures, the
+<a href=#40 id=40 data-nosnippet>40</a>//! `CertificateVerify` signature in every handshake, Ed25519 JWTs and the PKI.
+<a href=#41 id=41 data-nosnippet>41</a>//! Only the ephemeral key agreement — what a recorded session would need to be
+<a href=#42 id=42 data-nosnippet>42</a>//! decrypted later — becomes hybrid post-quantum.
+<a href=#43 id=43 data-nosnippet>43</a>//!
+<a href=#44 id=44 data-nosnippet>44</a>//! `ring` stays linked for non-TLS crypto (the Sign in with Apple ES256 signer
+<a href=#45 id=45 data-nosnippet>45</a>//! in `axiam-federation`, rcgen in `axiam-pki`, `axiam-auth`'s test
+<a href=#46 id=46 data-nosnippet>46</a>//! authenticator) and as reqwest 0.12's fallback when no process default is installed;
+<a href=#47 id=47 data-nosnippet>47</a>//! [`install_process_default`] is what keeps that fallback from being used.
+<a href=#48 id=48 data-nosnippet>48</a>
+<a href=#49 id=49 data-nosnippet>49</a></span><span class="kw">use </span>std::sync::Arc;
+<a href=#50 id=50 data-nosnippet>50</a>
+<a href=#51 id=51 data-nosnippet>51</a><span class="kw">use </span>rustls::crypto::aws_lc_rs;
+<a href=#52 id=52 data-nosnippet>52</a><span class="kw">use </span>rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
+<a href=#53 id=53 data-nosnippet>53</a><span class="kw">use </span>rustls::server::ProducesTickets;
+<a href=#54 id=54 data-nosnippet>54</a><span class="kw">use </span>rustls::{NamedGroup, SignatureScheme};
+<a href=#55 id=55 data-nosnippet>55</a><span class="kw">use </span>webpki::aws_lc_rs <span class="kw">as </span>algs;
 <a href=#56 id=56 data-nosnippet>56</a>
-<a href=#57 id=57 data-nosnippet>57</a><span class="doccomment">/// Signature algorithms accepted from a TLS peer: the `aws-lc-rs` provider's
-<a href=#58 id=58 data-nosnippet>58</a>/// set **without ML-DSA**.
-<a href=#59 id=59 data-nosnippet>59</a>///
-<a href=#60 id=60 data-nosnippet>60</a>/// Mirrors `rustls::crypto::aws_lc_rs`'s `SUPPORTED_SIG_ALGS` (rustls 0.23.46)
-<a href=#61 id=61 data-nosnippet>61</a>/// entry for entry and in the same order, minus `ML_DSA_44/65/87` and their
-<a href=#62 id=62 data-nosnippet>62</a>/// three `SignatureScheme` mappings. Against the `ring` set this module first
-<a href=#63 id=63 data-nosnippet>63</a>/// pinned, it adds ECDSA P-521 (with SHA-256/384/512) and SHA-512 over P-256
-<a href=#64 id=64 data-nosnippet>64</a>/// and P-384 — what a chain under an `EcdsaP521` CA, or a peer with a P-521
-<a href=#65 id=65 data-nosnippet>65</a>/// key, needs to verify — and nothing else. The unit tests compare it with
-<a href=#66 id=66 data-nosnippet>66</a>/// both providers.
-<a href=#67 id=67 data-nosnippet>67</a>///
-<a href=#68 id=68 data-nosnippet>68</a>/// ML-DSA is held back until its TLS code points and certificate profile are
-<a href=#69 id=69 data-nosnippet>69</a>/// final and AXIAM's PKI can issue it: accepting a signature algorithm AXIAM
-<a href=#70 id=70 data-nosnippet>70</a>/// cannot itself produce widens the pre-authentication parser surface for no
-<a href=#71 id=71 data-nosnippet>71</a>/// key AXIAM manages, and ML-DSA signatures protect nothing against
-<a href=#72 id=72 data-nosnippet>72</a>/// harvest-now-decrypt-later (key exchange does that).
-<a href=#73 id=73 data-nosnippet>73</a></span><span class="kw">pub static </span>SIGNATURE_VERIFICATION: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
-<a href=#74 id=74 data-nosnippet>74</a>    all: <span class="kw-2">&amp;</span>[
-<a href=#75 id=75 data-nosnippet>75</a>        algs::ECDSA_P256_SHA256,
-<a href=#76 id=76 data-nosnippet>76</a>        algs::ECDSA_P256_SHA384,
-<a href=#77 id=77 data-nosnippet>77</a>        algs::ECDSA_P256_SHA512,
-<a href=#78 id=78 data-nosnippet>78</a>        algs::ECDSA_P384_SHA256,
-<a href=#79 id=79 data-nosnippet>79</a>        algs::ECDSA_P384_SHA384,
-<a href=#80 id=80 data-nosnippet>80</a>        algs::ECDSA_P384_SHA512,
-<a href=#81 id=81 data-nosnippet>81</a>        algs::ECDSA_P521_SHA256,
-<a href=#82 id=82 data-nosnippet>82</a>        algs::ECDSA_P521_SHA384,
-<a href=#83 id=83 data-nosnippet>83</a>        algs::ECDSA_P521_SHA512,
-<a href=#84 id=84 data-nosnippet>84</a>        algs::ED25519,
-<a href=#85 id=85 data-nosnippet>85</a>        algs::RSA_PSS_2048_8192_SHA256_LEGACY_KEY,
-<a href=#86 id=86 data-nosnippet>86</a>        algs::RSA_PSS_2048_8192_SHA384_LEGACY_KEY,
-<a href=#87 id=87 data-nosnippet>87</a>        algs::RSA_PSS_2048_8192_SHA512_LEGACY_KEY,
-<a href=#88 id=88 data-nosnippet>88</a>        algs::RSA_PKCS1_2048_8192_SHA256,
-<a href=#89 id=89 data-nosnippet>89</a>        algs::RSA_PKCS1_2048_8192_SHA384,
-<a href=#90 id=90 data-nosnippet>90</a>        algs::RSA_PKCS1_2048_8192_SHA512,
-<a href=#91 id=91 data-nosnippet>91</a>        algs::RSA_PKCS1_2048_8192_SHA256_ABSENT_PARAMS,
-<a href=#92 id=92 data-nosnippet>92</a>        algs::RSA_PKCS1_2048_8192_SHA384_ABSENT_PARAMS,
-<a href=#93 id=93 data-nosnippet>93</a>        algs::RSA_PKCS1_2048_8192_SHA512_ABSENT_PARAMS,
-<a href=#94 id=94 data-nosnippet>94</a>    ],
-<a href=#95 id=95 data-nosnippet>95</a>    mapping: <span class="kw-2">&amp;</span>[
-<a href=#96 id=96 data-nosnippet>96</a>        <span class="comment">// For TLS 1.2 the curve is not fixed by the SignatureScheme; for
-<a href=#97 id=97 data-nosnippet>97</a>        // TLS 1.3 it is.
-<a href=#98 id=98 data-nosnippet>98</a>        </span>(
-<a href=#99 id=99 data-nosnippet>99</a>            SignatureScheme::ECDSA_NISTP384_SHA384,
-<a href=#100 id=100 data-nosnippet>100</a>            <span class="kw-2">&amp;</span>[
-<a href=#101 id=101 data-nosnippet>101</a>                algs::ECDSA_P384_SHA384,
-<a href=#102 id=102 data-nosnippet>102</a>                algs::ECDSA_P256_SHA384,
-<a href=#103 id=103 data-nosnippet>103</a>                algs::ECDSA_P521_SHA384,
-<a href=#104 id=104 data-nosnippet>104</a>            ],
-<a href=#105 id=105 data-nosnippet>105</a>        ),
-<a href=#106 id=106 data-nosnippet>106</a>        (
-<a href=#107 id=107 data-nosnippet>107</a>            SignatureScheme::ECDSA_NISTP256_SHA256,
-<a href=#108 id=108 data-nosnippet>108</a>            <span class="kw-2">&amp;</span>[
-<a href=#109 id=109 data-nosnippet>109</a>                algs::ECDSA_P256_SHA256,
-<a href=#110 id=110 data-nosnippet>110</a>                algs::ECDSA_P384_SHA256,
-<a href=#111 id=111 data-nosnippet>111</a>                algs::ECDSA_P521_SHA256,
-<a href=#112 id=112 data-nosnippet>112</a>            ],
-<a href=#113 id=113 data-nosnippet>113</a>        ),
-<a href=#114 id=114 data-nosnippet>114</a>        (
-<a href=#115 id=115 data-nosnippet>115</a>            SignatureScheme::ECDSA_NISTP521_SHA512,
-<a href=#116 id=116 data-nosnippet>116</a>            <span class="kw-2">&amp;</span>[
-<a href=#117 id=117 data-nosnippet>117</a>                algs::ECDSA_P521_SHA512,
-<a href=#118 id=118 data-nosnippet>118</a>                algs::ECDSA_P384_SHA512,
-<a href=#119 id=119 data-nosnippet>119</a>                algs::ECDSA_P256_SHA512,
-<a href=#120 id=120 data-nosnippet>120</a>            ],
-<a href=#121 id=121 data-nosnippet>121</a>        ),
-<a href=#122 id=122 data-nosnippet>122</a>        (SignatureScheme::ED25519, <span class="kw-2">&amp;</span>[algs::ED25519]),
-<a href=#123 id=123 data-nosnippet>123</a>        (
-<a href=#124 id=124 data-nosnippet>124</a>            SignatureScheme::RSA_PSS_SHA512,
-<a href=#125 id=125 data-nosnippet>125</a>            <span class="kw-2">&amp;</span>[algs::RSA_PSS_2048_8192_SHA512_LEGACY_KEY],
-<a href=#126 id=126 data-nosnippet>126</a>        ),
+<a href=#57 id=57 data-nosnippet>57</a><span class="doccomment">/// The key-exchange group AXIAM offers first as a client and supports on
+<a href=#58 id=58 data-nosnippet>58</a>/// every listener.
+<a href=#59 id=59 data-nosnippet>59</a></span><span class="kw">pub const </span>POST_QUANTUM_KX_GROUP: NamedGroup = NamedGroup::X25519MLKEM768;
+<a href=#60 id=60 data-nosnippet>60</a>
+<a href=#61 id=61 data-nosnippet>61</a><span class="doccomment">/// Signature algorithms accepted from a TLS peer: the `aws-lc-rs` provider's
+<a href=#62 id=62 data-nosnippet>62</a>/// set **without ML-DSA**.
+<a href=#63 id=63 data-nosnippet>63</a>///
+<a href=#64 id=64 data-nosnippet>64</a>/// Mirrors `rustls::crypto::aws_lc_rs`'s `SUPPORTED_SIG_ALGS` (rustls 0.23.46)
+<a href=#65 id=65 data-nosnippet>65</a>/// entry for entry and in the same order, minus `ML_DSA_44/65/87` and their
+<a href=#66 id=66 data-nosnippet>66</a>/// three `SignatureScheme` mappings. Against the `ring` set this module first
+<a href=#67 id=67 data-nosnippet>67</a>/// pinned, it adds ECDSA P-521 (with SHA-256/384/512) and SHA-512 over P-256
+<a href=#68 id=68 data-nosnippet>68</a>/// and P-384 — what a chain under an `EcdsaP521` CA, or a peer with a P-521
+<a href=#69 id=69 data-nosnippet>69</a>/// key, needs to verify — and nothing else. The unit tests compare it with
+<a href=#70 id=70 data-nosnippet>70</a>/// both providers.
+<a href=#71 id=71 data-nosnippet>71</a>///
+<a href=#72 id=72 data-nosnippet>72</a>/// ML-DSA is held back until its TLS code points and certificate profile are
+<a href=#73 id=73 data-nosnippet>73</a>/// final and AXIAM's PKI can issue it: accepting a signature algorithm AXIAM
+<a href=#74 id=74 data-nosnippet>74</a>/// cannot itself produce widens the pre-authentication parser surface for no
+<a href=#75 id=75 data-nosnippet>75</a>/// key AXIAM manages, and ML-DSA signatures protect nothing against
+<a href=#76 id=76 data-nosnippet>76</a>/// harvest-now-decrypt-later (key exchange does that).
+<a href=#77 id=77 data-nosnippet>77</a></span><span class="kw">pub static </span>SIGNATURE_VERIFICATION: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
+<a href=#78 id=78 data-nosnippet>78</a>    all: <span class="kw-2">&amp;</span>[
+<a href=#79 id=79 data-nosnippet>79</a>        algs::ECDSA_P256_SHA256,
+<a href=#80 id=80 data-nosnippet>80</a>        algs::ECDSA_P256_SHA384,
+<a href=#81 id=81 data-nosnippet>81</a>        algs::ECDSA_P256_SHA512,
+<a href=#82 id=82 data-nosnippet>82</a>        algs::ECDSA_P384_SHA256,
+<a href=#83 id=83 data-nosnippet>83</a>        algs::ECDSA_P384_SHA384,
+<a href=#84 id=84 data-nosnippet>84</a>        algs::ECDSA_P384_SHA512,
+<a href=#85 id=85 data-nosnippet>85</a>        algs::ECDSA_P521_SHA256,
+<a href=#86 id=86 data-nosnippet>86</a>        algs::ECDSA_P521_SHA384,
+<a href=#87 id=87 data-nosnippet>87</a>        algs::ECDSA_P521_SHA512,
+<a href=#88 id=88 data-nosnippet>88</a>        algs::ED25519,
+<a href=#89 id=89 data-nosnippet>89</a>        algs::RSA_PSS_2048_8192_SHA256_LEGACY_KEY,
+<a href=#90 id=90 data-nosnippet>90</a>        algs::RSA_PSS_2048_8192_SHA384_LEGACY_KEY,
+<a href=#91 id=91 data-nosnippet>91</a>        algs::RSA_PSS_2048_8192_SHA512_LEGACY_KEY,
+<a href=#92 id=92 data-nosnippet>92</a>        algs::RSA_PKCS1_2048_8192_SHA256,
+<a href=#93 id=93 data-nosnippet>93</a>        algs::RSA_PKCS1_2048_8192_SHA384,
+<a href=#94 id=94 data-nosnippet>94</a>        algs::RSA_PKCS1_2048_8192_SHA512,
+<a href=#95 id=95 data-nosnippet>95</a>        algs::RSA_PKCS1_2048_8192_SHA256_ABSENT_PARAMS,
+<a href=#96 id=96 data-nosnippet>96</a>        algs::RSA_PKCS1_2048_8192_SHA384_ABSENT_PARAMS,
+<a href=#97 id=97 data-nosnippet>97</a>        algs::RSA_PKCS1_2048_8192_SHA512_ABSENT_PARAMS,
+<a href=#98 id=98 data-nosnippet>98</a>    ],
+<a href=#99 id=99 data-nosnippet>99</a>    mapping: <span class="kw-2">&amp;</span>[
+<a href=#100 id=100 data-nosnippet>100</a>        <span class="comment">// For TLS 1.2 the curve is not fixed by the SignatureScheme; for
+<a href=#101 id=101 data-nosnippet>101</a>        // TLS 1.3 it is.
+<a href=#102 id=102 data-nosnippet>102</a>        </span>(
+<a href=#103 id=103 data-nosnippet>103</a>            SignatureScheme::ECDSA_NISTP384_SHA384,
+<a href=#104 id=104 data-nosnippet>104</a>            <span class="kw-2">&amp;</span>[
+<a href=#105 id=105 data-nosnippet>105</a>                algs::ECDSA_P384_SHA384,
+<a href=#106 id=106 data-nosnippet>106</a>                algs::ECDSA_P256_SHA384,
+<a href=#107 id=107 data-nosnippet>107</a>                algs::ECDSA_P521_SHA384,
+<a href=#108 id=108 data-nosnippet>108</a>            ],
+<a href=#109 id=109 data-nosnippet>109</a>        ),
+<a href=#110 id=110 data-nosnippet>110</a>        (
+<a href=#111 id=111 data-nosnippet>111</a>            SignatureScheme::ECDSA_NISTP256_SHA256,
+<a href=#112 id=112 data-nosnippet>112</a>            <span class="kw-2">&amp;</span>[
+<a href=#113 id=113 data-nosnippet>113</a>                algs::ECDSA_P256_SHA256,
+<a href=#114 id=114 data-nosnippet>114</a>                algs::ECDSA_P384_SHA256,
+<a href=#115 id=115 data-nosnippet>115</a>                algs::ECDSA_P521_SHA256,
+<a href=#116 id=116 data-nosnippet>116</a>            ],
+<a href=#117 id=117 data-nosnippet>117</a>        ),
+<a href=#118 id=118 data-nosnippet>118</a>        (
+<a href=#119 id=119 data-nosnippet>119</a>            SignatureScheme::ECDSA_NISTP521_SHA512,
+<a href=#120 id=120 data-nosnippet>120</a>            <span class="kw-2">&amp;</span>[
+<a href=#121 id=121 data-nosnippet>121</a>                algs::ECDSA_P521_SHA512,
+<a href=#122 id=122 data-nosnippet>122</a>                algs::ECDSA_P384_SHA512,
+<a href=#123 id=123 data-nosnippet>123</a>                algs::ECDSA_P256_SHA512,
+<a href=#124 id=124 data-nosnippet>124</a>            ],
+<a href=#125 id=125 data-nosnippet>125</a>        ),
+<a href=#126 id=126 data-nosnippet>126</a>        (SignatureScheme::ED25519, <span class="kw-2">&amp;</span>[algs::ED25519]),
 <a href=#127 id=127 data-nosnippet>127</a>        (
-<a href=#128 id=128 data-nosnippet>128</a>            SignatureScheme::RSA_PSS_SHA384,
-<a href=#129 id=129 data-nosnippet>129</a>            <span class="kw-2">&amp;</span>[algs::RSA_PSS_2048_8192_SHA384_LEGACY_KEY],
+<a href=#128 id=128 data-nosnippet>128</a>            SignatureScheme::RSA_PSS_SHA512,
+<a href=#129 id=129 data-nosnippet>129</a>            <span class="kw-2">&amp;</span>[algs::RSA_PSS_2048_8192_SHA512_LEGACY_KEY],
 <a href=#130 id=130 data-nosnippet>130</a>        ),
 <a href=#131 id=131 data-nosnippet>131</a>        (
-<a href=#132 id=132 data-nosnippet>132</a>            SignatureScheme::RSA_PSS_SHA256,
-<a href=#133 id=133 data-nosnippet>133</a>            <span class="kw-2">&amp;</span>[algs::RSA_PSS_2048_8192_SHA256_LEGACY_KEY],
+<a href=#132 id=132 data-nosnippet>132</a>            SignatureScheme::RSA_PSS_SHA384,
+<a href=#133 id=133 data-nosnippet>133</a>            <span class="kw-2">&amp;</span>[algs::RSA_PSS_2048_8192_SHA384_LEGACY_KEY],
 <a href=#134 id=134 data-nosnippet>134</a>        ),
 <a href=#135 id=135 data-nosnippet>135</a>        (
-<a href=#136 id=136 data-nosnippet>136</a>            SignatureScheme::RSA_PKCS1_SHA512,
-<a href=#137 id=137 data-nosnippet>137</a>            <span class="kw-2">&amp;</span>[algs::RSA_PKCS1_2048_8192_SHA512],
+<a href=#136 id=136 data-nosnippet>136</a>            SignatureScheme::RSA_PSS_SHA256,
+<a href=#137 id=137 data-nosnippet>137</a>            <span class="kw-2">&amp;</span>[algs::RSA_PSS_2048_8192_SHA256_LEGACY_KEY],
 <a href=#138 id=138 data-nosnippet>138</a>        ),
 <a href=#139 id=139 data-nosnippet>139</a>        (
-<a href=#140 id=140 data-nosnippet>140</a>            SignatureScheme::RSA_PKCS1_SHA384,
-<a href=#141 id=141 data-nosnippet>141</a>            <span class="kw-2">&amp;</span>[algs::RSA_PKCS1_2048_8192_SHA384],
+<a href=#140 id=140 data-nosnippet>140</a>            SignatureScheme::RSA_PKCS1_SHA512,
+<a href=#141 id=141 data-nosnippet>141</a>            <span class="kw-2">&amp;</span>[algs::RSA_PKCS1_2048_8192_SHA512],
 <a href=#142 id=142 data-nosnippet>142</a>        ),
 <a href=#143 id=143 data-nosnippet>143</a>        (
-<a href=#144 id=144 data-nosnippet>144</a>            SignatureScheme::RSA_PKCS1_SHA256,
-<a href=#145 id=145 data-nosnippet>145</a>            <span class="kw-2">&amp;</span>[algs::RSA_PKCS1_2048_8192_SHA256],
+<a href=#144 id=144 data-nosnippet>144</a>            SignatureScheme::RSA_PKCS1_SHA384,
+<a href=#145 id=145 data-nosnippet>145</a>            <span class="kw-2">&amp;</span>[algs::RSA_PKCS1_2048_8192_SHA384],
 <a href=#146 id=146 data-nosnippet>146</a>        ),
-<a href=#147 id=147 data-nosnippet>147</a>    ],
-<a href=#148 id=148 data-nosnippet>148</a>};
-<a href=#149 id=149 data-nosnippet>149</a>
-<a href=#150 id=150 data-nosnippet>150</a><span class="doccomment">/// The provider described in the module documentation.
-<a href=#151 id=151 data-nosnippet>151</a>///
-<a href=#152 id=152 data-nosnippet>152</a>/// Cheap to build (a handful of `&amp;'static` references and two small `Vec`s);
-<a href=#153 id=153 data-nosnippet>153</a>/// callers that need an `Arc` wrap it themselves, as rustls' own builders do.
-<a href=#154 id=154 data-nosnippet>154</a></span><span class="kw">pub fn </span>crypto_provider() -&gt; CryptoProvider {
-<a href=#155 id=155 data-nosnippet>155</a>    CryptoProvider {
-<a href=#156 id=156 data-nosnippet>156</a>        kx_groups: <span class="macro">vec!</span>[
-<a href=#157 id=157 data-nosnippet>157</a>            aws_lc_rs::kx_group::X25519MLKEM768,
-<a href=#158 id=158 data-nosnippet>158</a>            aws_lc_rs::kx_group::X25519,
-<a href=#159 id=159 data-nosnippet>159</a>            aws_lc_rs::kx_group::SECP256R1,
-<a href=#160 id=160 data-nosnippet>160</a>            aws_lc_rs::kx_group::SECP384R1,
-<a href=#161 id=161 data-nosnippet>161</a>        ],
-<a href=#162 id=162 data-nosnippet>162</a>        signature_verification_algorithms: SIGNATURE_VERIFICATION,
-<a href=#163 id=163 data-nosnippet>163</a>        ..aws_lc_rs::default_provider()
-<a href=#164 id=164 data-nosnippet>164</a>    }
-<a href=#165 id=165 data-nosnippet>165</a>}
-<a href=#166 id=166 data-nosnippet>166</a>
-<a href=#167 id=167 data-nosnippet>167</a><span class="doccomment">/// Install [`crypto_provider`] as the process-level rustls default.
-<a href=#168 id=168 data-nosnippet>168</a>///
-<a href=#169 id=169 data-nosnippet>169</a>/// The workspace links both `ring` and `aws-lc-rs` into rustls, so rustls will
-<a href=#170 id=170 data-nosnippet>170</a>/// not choose a default on its own, and any code that asks for one (tonic,
-<a href=#171 id=171 data-nosnippet>171</a>/// lapin's connector, `ClientConfig::builder()`) panics without this. reqwest
-<a href=#172 id=172 data-nosnippet>172</a>/// 0.12 and lettre take the installed default when there is one, which is how
-<a href=#173 id=173 data-nosnippet>173</a>/// the outbound HTTP and SMTP clients get the hybrid group too.
-<a href=#174 id=174 data-nosnippet>174</a>///
-<a href=#175 id=175 data-nosnippet>175</a>/// Returns `true` if this call installed it, `false` if a default was already
-<a href=#176 id=176 data-nosnippet>176</a>/// installed (by an earlier call, or by an embedder). Idempotent.
-<a href=#177 id=177 data-nosnippet>177</a></span><span class="kw">pub fn </span>install_process_default() -&gt; bool {
-<a href=#178 id=178 data-nosnippet>178</a>    crypto_provider().install_default().is_ok()
-<a href=#179 id=179 data-nosnippet>179</a>}
-<a href=#180 id=180 data-nosnippet>180</a>
-<a href=#181 id=181 data-nosnippet>181</a><span class="doccomment">/// Whether the installed process-default provider offers
-<a href=#182 id=182 data-nosnippet>182</a>/// [`POST_QUANTUM_KX_GROUP`] first — `false` when none is installed, or when
-<a href=#183 id=183 data-nosnippet>183</a>/// an embedder installed a different one before AXIAM could.
-<a href=#184 id=184 data-nosnippet>184</a></span><span class="kw">pub fn </span>process_default_prefers_post_quantum() -&gt; bool {
-<a href=#185 id=185 data-nosnippet>185</a>    CryptoProvider::get_default().is_some_and(|p| offers_post_quantum_first(p))
-<a href=#186 id=186 data-nosnippet>186</a>}
-<a href=#187 id=187 data-nosnippet>187</a>
-<a href=#188 id=188 data-nosnippet>188</a><span class="doccomment">/// Whether `provider` offers [`POST_QUANTUM_KX_GROUP`] as its first group.
-<a href=#189 id=189 data-nosnippet>189</a></span><span class="kw">pub fn </span>offers_post_quantum_first(provider: <span class="kw-2">&amp;</span>CryptoProvider) -&gt; bool {
-<a href=#190 id=190 data-nosnippet>190</a>    provider
-<a href=#191 id=191 data-nosnippet>191</a>        .kx_groups
-<a href=#192 id=192 data-nosnippet>192</a>        .first()
-<a href=#193 id=193 data-nosnippet>193</a>        .is_some_and(|g| g.name() == POST_QUANTUM_KX_GROUP)
-<a href=#194 id=194 data-nosnippet>194</a>}
-<a href=#195 id=195 data-nosnippet>195</a>
-<a href=#196 id=196 data-nosnippet>196</a><span class="doccomment">/// A TLS 1.3 session-ticket encrypter from the same provider.
-<a href=#197 id=197 data-nosnippet>197</a>///
-<a href=#198 id=198 data-nosnippet>198</a>/// Replaces `rustls::crypto::ring::Ticketer` on the REST listener.
-<a href=#199 id=199 data-nosnippet>199</a></span><span class="kw">pub fn </span>ticketer() -&gt; <span class="prelude-ty">Result</span>&lt;Arc&lt;<span class="kw">dyn </span>ProducesTickets&gt;, rustls::Error&gt; {
-<a href=#200 id=200 data-nosnippet>200</a>    aws_lc_rs::Ticketer::new()
-<a href=#201 id=201 data-nosnippet>201</a>}
-<a href=#202 id=202 data-nosnippet>202</a>
-<a href=#203 id=203 data-nosnippet>203</a><span class="attr">#[cfg(test)]
-<a href=#204 id=204 data-nosnippet>204</a></span><span class="kw">mod </span>tests {
-<a href=#205 id=205 data-nosnippet>205</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
-<a href=#206 id=206 data-nosnippet>206</a>
-<a href=#207 id=207 data-nosnippet>207</a>    <span class="kw">fn </span>names(p: <span class="kw-2">&amp;</span>CryptoProvider) -&gt; Vec&lt;NamedGroup&gt; {
-<a href=#208 id=208 data-nosnippet>208</a>        p.kx_groups.iter().map(|g| g.name()).collect()
-<a href=#209 id=209 data-nosnippet>209</a>    }
-<a href=#210 id=210 data-nosnippet>210</a>
-<a href=#211 id=211 data-nosnippet>211</a>    <span class="attr">#[test]
-<a href=#212 id=212 data-nosnippet>212</a>    </span><span class="kw">fn </span>hybrid_group_first_then_classical_fallbacks() {
-<a href=#213 id=213 data-nosnippet>213</a>        <span class="macro">assert_eq!</span>(
-<a href=#214 id=214 data-nosnippet>214</a>            names(<span class="kw-2">&amp;</span>crypto_provider()),
-<a href=#215 id=215 data-nosnippet>215</a>            <span class="macro">vec!</span>[
-<a href=#216 id=216 data-nosnippet>216</a>                NamedGroup::X25519MLKEM768,
-<a href=#217 id=217 data-nosnippet>217</a>                NamedGroup::X25519,
-<a href=#218 id=218 data-nosnippet>218</a>                NamedGroup::secp256r1,
-<a href=#219 id=219 data-nosnippet>219</a>                NamedGroup::secp384r1,
-<a href=#220 id=220 data-nosnippet>220</a>            ]
-<a href=#221 id=221 data-nosnippet>221</a>        );
-<a href=#222 id=222 data-nosnippet>222</a>        <span class="macro">assert!</span>(offers_post_quantum_first(<span class="kw-2">&amp;</span>crypto_provider()));
-<a href=#223 id=223 data-nosnippet>223</a>    }
-<a href=#224 id=224 data-nosnippet>224</a>
-<a href=#225 id=225 data-nosnippet>225</a>    <span class="attr">#[test]
-<a href=#226 id=226 data-nosnippet>226</a>    </span><span class="kw">fn </span>same_groups_as_aws_lc_default_pin_keeps_x25519_ahead_of_p384() {
-<a href=#227 id=227 data-nosnippet>227</a>        <span class="comment">// The pin is now doing work: rustls 0.23.48 moved secp384r1 ahead of
-<a href=#228 id=228 data-nosnippet>228</a>        // X25519 in the aws-lc-rs default. AXIAM keeps X25519 as the first
-<a href=#229 id=229 data-nosnippet>229</a>        // classical fallback (module docs, CONTRACT §6.2), so the order
-<a href=#230 id=230 data-nosnippet>230</a>        // differs on purpose while the set of groups must not.
-<a href=#231 id=231 data-nosnippet>231</a>        </span><span class="kw">let </span>ours = names(<span class="kw-2">&amp;</span>crypto_provider());
-<a href=#232 id=232 data-nosnippet>232</a>        <span class="kw">let </span>theirs = names(<span class="kw-2">&amp;</span>aws_lc_rs::default_provider());
-<a href=#233 id=233 data-nosnippet>233</a>        <span class="macro">assert_eq!</span>(
-<a href=#234 id=234 data-nosnippet>234</a>            theirs,
-<a href=#235 id=235 data-nosnippet>235</a>            <span class="macro">vec!</span>[
-<a href=#236 id=236 data-nosnippet>236</a>                NamedGroup::X25519MLKEM768,
-<a href=#237 id=237 data-nosnippet>237</a>                NamedGroup::secp384r1,
-<a href=#238 id=238 data-nosnippet>238</a>                NamedGroup::X25519,
-<a href=#239 id=239 data-nosnippet>239</a>                NamedGroup::secp256r1,
-<a href=#240 id=240 data-nosnippet>240</a>            ],
-<a href=#241 id=241 data-nosnippet>241</a>            <span class="string">"rustls changed its default key-exchange order again; re-check the pin"
-<a href=#242 id=242 data-nosnippet>242</a>        </span>);
-<a href=#243 id=243 data-nosnippet>243</a>        <span class="kw">let </span><span class="kw-2">mut </span>sorted_ours: Vec&lt;u16&gt; = ours.iter().map(|<span class="kw-2">&amp;</span>g| u16::from(g)).collect();
-<a href=#244 id=244 data-nosnippet>244</a>        <span class="kw">let </span><span class="kw-2">mut </span>sorted_theirs: Vec&lt;u16&gt; = theirs.iter().map(|<span class="kw-2">&amp;</span>g| u16::from(g)).collect();
-<a href=#245 id=245 data-nosnippet>245</a>        sorted_ours.sort_unstable();
-<a href=#246 id=246 data-nosnippet>246</a>        sorted_theirs.sort_unstable();
-<a href=#247 id=247 data-nosnippet>247</a>        <span class="macro">assert_eq!</span>(sorted_ours, sorted_theirs, <span class="string">"same groups, different order"</span>);
-<a href=#248 id=248 data-nosnippet>248</a>        <span class="macro">assert_eq!</span>(ours[<span class="number">0</span>], theirs[<span class="number">0</span>], <span class="string">"both offer the hybrid group first"</span>);
-<a href=#249 id=249 data-nosnippet>249</a>    }
-<a href=#250 id=250 data-nosnippet>250</a>
-<a href=#251 id=251 data-nosnippet>251</a>    <span class="kw">fn </span>alg_ids(
-<a href=#252 id=252 data-nosnippet>252</a>        a: <span class="kw-2">&amp;</span>[<span class="kw-2">&amp;</span><span class="kw">dyn </span>rustls::pki_types::SignatureVerificationAlgorithm],
-<a href=#253 id=253 data-nosnippet>253</a>    ) -&gt; Vec&lt;(Vec&lt;u8&gt;, Vec&lt;u8&gt;)&gt; {
-<a href=#254 id=254 data-nosnippet>254</a>        a.iter()
-<a href=#255 id=255 data-nosnippet>255</a>            .map(|a| {
-<a href=#256 id=256 data-nosnippet>256</a>                (
-<a href=#257 id=257 data-nosnippet>257</a>                    a.public_key_alg_id().as_ref().to_vec(),
-<a href=#258 id=258 data-nosnippet>258</a>                    a.signature_alg_id().as_ref().to_vec(),
-<a href=#259 id=259 data-nosnippet>259</a>                )
-<a href=#260 id=260 data-nosnippet>260</a>            })
-<a href=#261 id=261 data-nosnippet>261</a>            .collect()
-<a href=#262 id=262 data-nosnippet>262</a>    }
-<a href=#263 id=263 data-nosnippet>263</a>
-<a href=#264 id=264 data-nosnippet>264</a>    <span class="attr">#[test]
-<a href=#265 id=265 data-nosnippet>265</a>    </span><span class="kw">fn </span>signature_verification_set_is_aws_lc_without_ml_dsa() {
-<a href=#266 id=266 data-nosnippet>266</a>        <span class="kw">let </span>ml_dsa = [
-<a href=#267 id=267 data-nosnippet>267</a>            SignatureScheme::ML_DSA_44,
-<a href=#268 id=268 data-nosnippet>268</a>            SignatureScheme::ML_DSA_65,
-<a href=#269 id=269 data-nosnippet>269</a>            SignatureScheme::ML_DSA_87,
-<a href=#270 id=270 data-nosnippet>270</a>        ];
-<a href=#271 id=271 data-nosnippet>271</a>        <span class="kw">let </span>aws = aws_lc_rs::default_provider().signature_verification_algorithms;
-<a href=#272 id=272 data-nosnippet>272</a>        <span class="kw">let </span>ours = crypto_provider().signature_verification_algorithms;
-<a href=#273 id=273 data-nosnippet>273</a>
-<a href=#274 id=274 data-nosnippet>274</a>        <span class="kw">let </span>expected_schemes: Vec&lt;<span class="kw">_</span>&gt; = aws
-<a href=#275 id=275 data-nosnippet>275</a>            .supported_schemes()
-<a href=#276 id=276 data-nosnippet>276</a>            .into_iter()
-<a href=#277 id=277 data-nosnippet>277</a>            .filter(|s| !ml_dsa.contains(s))
-<a href=#278 id=278 data-nosnippet>278</a>            .collect();
-<a href=#279 id=279 data-nosnippet>279</a>        <span class="macro">assert_eq!</span>(ours.supported_schemes(), expected_schemes);
-<a href=#280 id=280 data-nosnippet>280</a>        <span class="comment">// aws-lc's list ends with the three ML-DSA entries; everything before
-<a href=#281 id=281 data-nosnippet>281</a>        // them is ours, in the same order.
-<a href=#282 id=282 data-nosnippet>282</a>        </span><span class="macro">assert_eq!</span>(alg_ids(ours.all), alg_ids(<span class="kw-2">&amp;</span>aws.all[..aws.all.len() - <span class="number">3</span>]));
-<a href=#283 id=283 data-nosnippet>283</a>        <span class="kw">for </span>((sa, la), (sb, lb)) <span class="kw">in </span>ours.mapping.iter().zip(aws.mapping) {
-<a href=#284 id=284 data-nosnippet>284</a>            <span class="macro">assert_eq!</span>(sa, sb);
-<a href=#285 id=285 data-nosnippet>285</a>            <span class="macro">assert_eq!</span>(alg_ids(la), alg_ids(lb));
-<a href=#286 id=286 data-nosnippet>286</a>        }
-<a href=#287 id=287 data-nosnippet>287</a>        <span class="kw">for </span>s <span class="kw">in </span>ml_dsa {
-<a href=#288 id=288 data-nosnippet>288</a>            <span class="macro">assert!</span>(
-<a href=#289 id=289 data-nosnippet>289</a>                !ours.supported_schemes().contains(<span class="kw-2">&amp;</span>s),
-<a href=#290 id=290 data-nosnippet>290</a>                <span class="string">"{s:?}: ML-DSA waits until AXIAM's PKI can issue it"
-<a href=#291 id=291 data-nosnippet>291</a>            </span>);
-<a href=#292 id=292 data-nosnippet>292</a>        }
-<a href=#293 id=293 data-nosnippet>293</a>    }
-<a href=#294 id=294 data-nosnippet>294</a>
-<a href=#295 id=295 data-nosnippet>295</a>    <span class="attr">#[test]
-<a href=#296 id=296 data-nosnippet>296</a>    </span><span class="comment">// ring is the baseline these tests compare against, not a provider AXIAM
-<a href=#297 id=297 data-nosnippet>297</a>    // uses; rustls 0.23.48 deprecated it for lacking post-quantum KEX.
-<a href=#298 id=298 data-nosnippet>298</a>    </span><span class="attr">#[allow(deprecated)]
-<a href=#299 id=299 data-nosnippet>299</a>    </span><span class="kw">fn </span>signature_verification_is_rings_plus_p521_and_sha512() {
-<a href=#300 id=300 data-nosnippet>300</a>        <span class="kw">let </span>ring = rustls::crypto::ring::default_provider().signature_verification_algorithms;
-<a href=#301 id=301 data-nosnippet>301</a>        <span class="kw">let </span>ours = crypto_provider().signature_verification_algorithms;
-<a href=#302 id=302 data-nosnippet>302</a>        <span class="kw">let </span>ours_ids = alg_ids(ours.all);
-<a href=#303 id=303 data-nosnippet>303</a>        <span class="kw">for </span>id <span class="kw">in </span>alg_ids(ring.all) {
-<a href=#304 id=304 data-nosnippet>304</a>            <span class="macro">assert!</span>(ours_ids.contains(<span class="kw-2">&amp;</span>id), <span class="string">"nothing ring accepted is dropped"</span>);
-<a href=#305 id=305 data-nosnippet>305</a>        }
-<a href=#306 id=306 data-nosnippet>306</a>        <span class="macro">assert_eq!</span>(ours.all.len(), ring.all.len() + <span class="number">5</span>);
-<a href=#307 id=307 data-nosnippet>307</a>        <span class="macro">assert!</span>(
-<a href=#308 id=308 data-nosnippet>308</a>            ours.supported_schemes()
-<a href=#309 id=309 data-nosnippet>309</a>                .contains(<span class="kw-2">&amp;</span>SignatureScheme::ECDSA_NISTP521_SHA512)
-<a href=#310 id=310 data-nosnippet>310</a>        );
-<a href=#311 id=311 data-nosnippet>311</a>        <span class="macro">assert!</span>(
-<a href=#312 id=312 data-nosnippet>312</a>            !ring
-<a href=#313 id=313 data-nosnippet>313</a>                .supported_schemes()
-<a href=#314 id=314 data-nosnippet>314</a>                .contains(<span class="kw-2">&amp;</span>SignatureScheme::ECDSA_NISTP521_SHA512)
-<a href=#315 id=315 data-nosnippet>315</a>        );
-<a href=#316 id=316 data-nosnippet>316</a>    }
-<a href=#317 id=317 data-nosnippet>317</a>
-<a href=#318 id=318 data-nosnippet>318</a>    <span class="attr">#[test]
-<a href=#319 id=319 data-nosnippet>319</a>    </span><span class="comment">// ring is the baseline these tests compare against, not a provider AXIAM
-<a href=#320 id=320 data-nosnippet>320</a>    // uses; rustls 0.23.48 deprecated it for lacking post-quantum KEX.
-<a href=#321 id=321 data-nosnippet>321</a>    </span><span class="attr">#[allow(deprecated)]
-<a href=#322 id=322 data-nosnippet>322</a>    </span><span class="kw">fn </span>cipher_suites_are_tls13_and_tls12_defaults() {
-<a href=#323 id=323 data-nosnippet>323</a>        <span class="kw">let </span>ours: Vec&lt;<span class="kw">_</span>&gt; = crypto_provider()
-<a href=#324 id=324 data-nosnippet>324</a>            .cipher_suites
-<a href=#325 id=325 data-nosnippet>325</a>            .iter()
-<a href=#326 id=326 data-nosnippet>326</a>            .map(|s| s.suite())
-<a href=#327 id=327 data-nosnippet>327</a>            .collect();
-<a href=#328 id=328 data-nosnippet>328</a>        <span class="kw">let </span>ring: Vec&lt;<span class="kw">_</span>&gt; = rustls::crypto::ring::default_provider()
-<a href=#329 id=329 data-nosnippet>329</a>            .cipher_suites
-<a href=#330 id=330 data-nosnippet>330</a>            .iter()
-<a href=#331 id=331 data-nosnippet>331</a>            .map(|s| s.suite())
-<a href=#332 id=332 data-nosnippet>332</a>            .collect();
-<a href=#333 id=333 data-nosnippet>333</a>        <span class="macro">assert_eq!</span>(ours, ring, <span class="string">"only key exchange is meant to change"</span>);
-<a href=#334 id=334 data-nosnippet>334</a>    }
-<a href=#335 id=335 data-nosnippet>335</a>
-<a href=#336 id=336 data-nosnippet>336</a>    <span class="attr">#[test]
-<a href=#337 id=337 data-nosnippet>337</a>    </span><span class="kw">fn </span>ticketer_builds() {
-<a href=#338 id=338 data-nosnippet>338</a>        <span class="macro">assert!</span>(ticketer().expect(<span class="string">"aws-lc ticketer"</span>).enabled());
-<a href=#339 id=339 data-nosnippet>339</a>    }
-<a href=#340 id=340 data-nosnippet>340</a>}
+<a href=#147 id=147 data-nosnippet>147</a>        (
+<a href=#148 id=148 data-nosnippet>148</a>            SignatureScheme::RSA_PKCS1_SHA256,
+<a href=#149 id=149 data-nosnippet>149</a>            <span class="kw-2">&amp;</span>[algs::RSA_PKCS1_2048_8192_SHA256],
+<a href=#150 id=150 data-nosnippet>150</a>        ),
+<a href=#151 id=151 data-nosnippet>151</a>    ],
+<a href=#152 id=152 data-nosnippet>152</a>};
+<a href=#153 id=153 data-nosnippet>153</a>
+<a href=#154 id=154 data-nosnippet>154</a><span class="doccomment">/// The provider described in the module documentation.
+<a href=#155 id=155 data-nosnippet>155</a>///
+<a href=#156 id=156 data-nosnippet>156</a>/// Cheap to build (a handful of `&amp;'static` references and two small `Vec`s);
+<a href=#157 id=157 data-nosnippet>157</a>/// callers that need an `Arc` wrap it themselves, as rustls' own builders do.
+<a href=#158 id=158 data-nosnippet>158</a></span><span class="kw">pub fn </span>crypto_provider() -&gt; CryptoProvider {
+<a href=#159 id=159 data-nosnippet>159</a>    CryptoProvider {
+<a href=#160 id=160 data-nosnippet>160</a>        kx_groups: <span class="macro">vec!</span>[
+<a href=#161 id=161 data-nosnippet>161</a>            aws_lc_rs::kx_group::X25519MLKEM768,
+<a href=#162 id=162 data-nosnippet>162</a>            aws_lc_rs::kx_group::SECP256R1MLKEM768,
+<a href=#163 id=163 data-nosnippet>163</a>            aws_lc_rs::kx_group::SECP384R1MLKEM1024,
+<a href=#164 id=164 data-nosnippet>164</a>            aws_lc_rs::kx_group::X25519,
+<a href=#165 id=165 data-nosnippet>165</a>            aws_lc_rs::kx_group::SECP256R1,
+<a href=#166 id=166 data-nosnippet>166</a>            aws_lc_rs::kx_group::SECP384R1,
+<a href=#167 id=167 data-nosnippet>167</a>        ],
+<a href=#168 id=168 data-nosnippet>168</a>        signature_verification_algorithms: SIGNATURE_VERIFICATION,
+<a href=#169 id=169 data-nosnippet>169</a>        ..aws_lc_rs::default_provider()
+<a href=#170 id=170 data-nosnippet>170</a>    }
+<a href=#171 id=171 data-nosnippet>171</a>}
+<a href=#172 id=172 data-nosnippet>172</a>
+<a href=#173 id=173 data-nosnippet>173</a><span class="doccomment">/// The provider for AXIAM's own **outgoing** connections: [`crypto_provider`]
+<a href=#174 id=174 data-nosnippet>174</a>/// with `SecP384r1MLKEM1024` behind `X25519`, or, with `prefer_strongest`, at
+<a href=#175 id=175 data-nosnippet>175</a>/// the front (PQ-1, `AXIAM__OUTBOUND_TLS__PREFER_STRONGEST_KEX`).
+<a href=#176 id=176 data-nosnippet>176</a>///
+<a href=#177 id=177 data-nosnippet>177</a>/// A preference, never a requirement: every group stays offered. The listeners
+<a href=#178 id=178 data-nosnippet>178</a>/// use [`crypto_provider`] and do not know the setting.
+<a href=#179 id=179 data-nosnippet>179</a>///
+<a href=#180 id=180 data-nosnippet>180</a>/// # Why behind `X25519`
+<a href=#181 id=181 data-nosnippet>181</a>///
+<a href=#182 id=182 data-nosnippet>182</a>/// A rustls client sends a key share for the first group that
+<a href=#183 id=183 data-nosnippet>183</a>/// `NamedGroup::post_quantum_secure` knows as post-quantum and one for the
+<a href=#184 id=184 data-nosnippet>184</a>/// first that it does not, and in 0.23.49 it does not know
+<a href=#185 id=185 data-nosnippet>185</a>/// `SecP384r1MLKEM1024`. Ahead of `X25519`, that group took the second share:
+<a href=#186 id=186 data-nosnippet>186</a>/// 1.6 KB more in the first `ClientHello`, and a `HelloRetryRequest` from every
+<a href=#187 id=187 data-nosnippet>187</a>/// server without ML-KEM. reqwest, lettre and lapin build their own
+<a href=#188 id=188 data-nosnippet>188</a>/// `ClientConfig`, so the order is the only thing AXIAM can set for them.
+<a href=#189 id=189 data-nosnippet>189</a>///
+<a href=#190 id=190 data-nosnippet>190</a>/// The price: a server whose only hybrid group is `SecP384r1MLKEM1024` finds no
+<a href=#191 id=191 data-nosnippet>191</a>/// share for it. rustls and Go ask for one; OpenSSL 3.5 takes `X25519` if it
+<a href=#192 id=192 data-nosnippet>192</a>/// has that too.
+<a href=#193 id=193 data-nosnippet>193</a></span><span class="kw">pub fn </span>outbound_crypto_provider(prefer_strongest: bool) -&gt; CryptoProvider {
+<a href=#194 id=194 data-nosnippet>194</a>    <span class="kw">use </span>aws_lc_rs::kx_group::<span class="kw-2">*</span>;
+<a href=#195 id=195 data-nosnippet>195</a>    <span class="kw">let </span>kx_groups = <span class="kw">if </span>prefer_strongest {
+<a href=#196 id=196 data-nosnippet>196</a>        <span class="macro">vec!</span>[
+<a href=#197 id=197 data-nosnippet>197</a>            SECP384R1MLKEM1024,
+<a href=#198 id=198 data-nosnippet>198</a>            X25519MLKEM768,
+<a href=#199 id=199 data-nosnippet>199</a>            SECP256R1MLKEM768,
+<a href=#200 id=200 data-nosnippet>200</a>            X25519,
+<a href=#201 id=201 data-nosnippet>201</a>            SECP256R1,
+<a href=#202 id=202 data-nosnippet>202</a>            SECP384R1,
+<a href=#203 id=203 data-nosnippet>203</a>        ]
+<a href=#204 id=204 data-nosnippet>204</a>    } <span class="kw">else </span>{
+<a href=#205 id=205 data-nosnippet>205</a>        <span class="macro">vec!</span>[
+<a href=#206 id=206 data-nosnippet>206</a>            X25519MLKEM768,
+<a href=#207 id=207 data-nosnippet>207</a>            SECP256R1MLKEM768,
+<a href=#208 id=208 data-nosnippet>208</a>            X25519,
+<a href=#209 id=209 data-nosnippet>209</a>            SECP384R1MLKEM1024,
+<a href=#210 id=210 data-nosnippet>210</a>            SECP256R1,
+<a href=#211 id=211 data-nosnippet>211</a>            SECP384R1,
+<a href=#212 id=212 data-nosnippet>212</a>        ]
+<a href=#213 id=213 data-nosnippet>213</a>    };
+<a href=#214 id=214 data-nosnippet>214</a>    CryptoProvider {
+<a href=#215 id=215 data-nosnippet>215</a>        kx_groups,
+<a href=#216 id=216 data-nosnippet>216</a>        ..crypto_provider()
+<a href=#217 id=217 data-nosnippet>217</a>    }
+<a href=#218 id=218 data-nosnippet>218</a>}
+<a href=#219 id=219 data-nosnippet>219</a>
+<a href=#220 id=220 data-nosnippet>220</a><span class="doccomment">/// Whether `group` combines ML-KEM with a classical curve.
+<a href=#221 id=221 data-nosnippet>221</a></span><span class="kw">fn </span>is_hybrid(group: NamedGroup) -&gt; bool {
+<a href=#222 id=222 data-nosnippet>222</a>    <span class="macro">matches!</span>(
+<a href=#223 id=223 data-nosnippet>223</a>        group,
+<a href=#224 id=224 data-nosnippet>224</a>        NamedGroup::X25519MLKEM768 | NamedGroup::secp256r1MLKEM768 | NamedGroup::secp384r1MLKEM1024
+<a href=#225 id=225 data-nosnippet>225</a>    )
+<a href=#226 id=226 data-nosnippet>226</a>}
+<a href=#227 id=227 data-nosnippet>227</a>
+<a href=#228 id=228 data-nosnippet>228</a><span class="doccomment">/// Install [`outbound_crypto_provider`], with its default order, as the
+<a href=#229 id=229 data-nosnippet>229</a>/// process-level rustls default.
+<a href=#230 id=230 data-nosnippet>230</a>///
+<a href=#231 id=231 data-nosnippet>231</a>/// The workspace links both `ring` and `aws-lc-rs` into rustls, so rustls will
+<a href=#232 id=232 data-nosnippet>232</a>/// not choose a default on its own, and any code that asks for one (tonic,
+<a href=#233 id=233 data-nosnippet>233</a>/// lapin's connector, `ClientConfig::builder()`) panics without this. reqwest
+<a href=#234 id=234 data-nosnippet>234</a>/// 0.12 and lettre take the installed default when there is one, which is how
+<a href=#235 id=235 data-nosnippet>235</a>/// the outbound HTTP and SMTP clients get the hybrid group too.
+<a href=#236 id=236 data-nosnippet>236</a>///
+<a href=#237 id=237 data-nosnippet>237</a>/// Returns `true` if this call installed it, `false` if a default was already
+<a href=#238 id=238 data-nosnippet>238</a>/// installed (by an earlier call, or by an embedder). Idempotent.
+<a href=#239 id=239 data-nosnippet>239</a></span><span class="kw">pub fn </span>install_process_default() -&gt; bool {
+<a href=#240 id=240 data-nosnippet>240</a>    install_outbound_default(<span class="bool-val">false</span>)
+<a href=#241 id=241 data-nosnippet>241</a>}
+<a href=#242 id=242 data-nosnippet>242</a>
+<a href=#243 id=243 data-nosnippet>243</a><span class="doccomment">/// [`install_process_default`] with [`outbound_crypto_provider`]'s preference.
+<a href=#244 id=244 data-nosnippet>244</a>/// The process default is what the outgoing clients take; both listeners name
+<a href=#245 id=245 data-nosnippet>245</a>/// their provider themselves. It can be installed once, so the setting has to
+<a href=#246 id=246 data-nosnippet>246</a>/// be known before the first client is built.
+<a href=#247 id=247 data-nosnippet>247</a></span><span class="kw">pub fn </span>install_outbound_default(prefer_strongest: bool) -&gt; bool {
+<a href=#248 id=248 data-nosnippet>248</a>    outbound_crypto_provider(prefer_strongest)
+<a href=#249 id=249 data-nosnippet>249</a>        .install_default()
+<a href=#250 id=250 data-nosnippet>250</a>        .is_ok()
+<a href=#251 id=251 data-nosnippet>251</a>}
+<a href=#252 id=252 data-nosnippet>252</a>
+<a href=#253 id=253 data-nosnippet>253</a><span class="doccomment">/// Whether the installed process-default provider offers a post-quantum hybrid
+<a href=#254 id=254 data-nosnippet>254</a>/// group first — `false` when none is installed, or when an embedder installed
+<a href=#255 id=255 data-nosnippet>255</a>/// a different one before AXIAM could.
+<a href=#256 id=256 data-nosnippet>256</a></span><span class="kw">pub fn </span>process_default_prefers_post_quantum() -&gt; bool {
+<a href=#257 id=257 data-nosnippet>257</a>    CryptoProvider::get_default()
+<a href=#258 id=258 data-nosnippet>258</a>        .is_some_and(|p| p.kx_groups.first().is_some_and(|g| is_hybrid(g.name())))
+<a href=#259 id=259 data-nosnippet>259</a>}
+<a href=#260 id=260 data-nosnippet>260</a>
+<a href=#261 id=261 data-nosnippet>261</a><span class="doccomment">/// Whether `provider` offers [`POST_QUANTUM_KX_GROUP`] as its first group.
+<a href=#262 id=262 data-nosnippet>262</a></span><span class="kw">pub fn </span>offers_post_quantum_first(provider: <span class="kw-2">&amp;</span>CryptoProvider) -&gt; bool {
+<a href=#263 id=263 data-nosnippet>263</a>    provider
+<a href=#264 id=264 data-nosnippet>264</a>        .kx_groups
+<a href=#265 id=265 data-nosnippet>265</a>        .first()
+<a href=#266 id=266 data-nosnippet>266</a>        .is_some_and(|g| g.name() == POST_QUANTUM_KX_GROUP)
+<a href=#267 id=267 data-nosnippet>267</a>}
+<a href=#268 id=268 data-nosnippet>268</a>
+<a href=#269 id=269 data-nosnippet>269</a><span class="doccomment">/// A TLS 1.3 session-ticket encrypter from the same provider.
+<a href=#270 id=270 data-nosnippet>270</a>///
+<a href=#271 id=271 data-nosnippet>271</a>/// Replaces `rustls::crypto::ring::Ticketer` on the REST listener.
+<a href=#272 id=272 data-nosnippet>272</a></span><span class="kw">pub fn </span>ticketer() -&gt; <span class="prelude-ty">Result</span>&lt;Arc&lt;<span class="kw">dyn </span>ProducesTickets&gt;, rustls::Error&gt; {
+<a href=#273 id=273 data-nosnippet>273</a>    aws_lc_rs::Ticketer::new()
+<a href=#274 id=274 data-nosnippet>274</a>}
+<a href=#275 id=275 data-nosnippet>275</a>
+<a href=#276 id=276 data-nosnippet>276</a><span class="attr">#[cfg(test)]
+<a href=#277 id=277 data-nosnippet>277</a></span><span class="kw">mod </span>tests {
+<a href=#278 id=278 data-nosnippet>278</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#279 id=279 data-nosnippet>279</a>
+<a href=#280 id=280 data-nosnippet>280</a>    <span class="kw">fn </span>names(p: <span class="kw-2">&amp;</span>CryptoProvider) -&gt; Vec&lt;NamedGroup&gt; {
+<a href=#281 id=281 data-nosnippet>281</a>        p.kx_groups.iter().map(|g| g.name()).collect()
+<a href=#282 id=282 data-nosnippet>282</a>    }
+<a href=#283 id=283 data-nosnippet>283</a>
+<a href=#284 id=284 data-nosnippet>284</a>    <span class="attr">#[test]
+<a href=#285 id=285 data-nosnippet>285</a>    </span><span class="kw">fn </span>hybrid_groups_first_then_classical_fallbacks() {
+<a href=#286 id=286 data-nosnippet>286</a>        <span class="macro">assert_eq!</span>(
+<a href=#287 id=287 data-nosnippet>287</a>            names(<span class="kw-2">&amp;</span>crypto_provider()),
+<a href=#288 id=288 data-nosnippet>288</a>            <span class="macro">vec!</span>[
+<a href=#289 id=289 data-nosnippet>289</a>                NamedGroup::X25519MLKEM768,
+<a href=#290 id=290 data-nosnippet>290</a>                NamedGroup::secp256r1MLKEM768,
+<a href=#291 id=291 data-nosnippet>291</a>                NamedGroup::secp384r1MLKEM1024,
+<a href=#292 id=292 data-nosnippet>292</a>                NamedGroup::X25519,
+<a href=#293 id=293 data-nosnippet>293</a>                NamedGroup::secp256r1,
+<a href=#294 id=294 data-nosnippet>294</a>                NamedGroup::secp384r1,
+<a href=#295 id=295 data-nosnippet>295</a>            ]
+<a href=#296 id=296 data-nosnippet>296</a>        );
+<a href=#297 id=297 data-nosnippet>297</a>        <span class="macro">assert!</span>(offers_post_quantum_first(<span class="kw-2">&amp;</span>crypto_provider()));
+<a href=#298 id=298 data-nosnippet>298</a>    }
+<a href=#299 id=299 data-nosnippet>299</a>
+<a href=#300 id=300 data-nosnippet>300</a>    <span class="attr">#[test]
+<a href=#301 id=301 data-nosnippet>301</a>    </span><span class="kw">fn </span>the_strongest_group_moves_first_only_when_asked_for() {
+<a href=#302 id=302 data-nosnippet>302</a>        <span class="macro">assert_eq!</span>(
+<a href=#303 id=303 data-nosnippet>303</a>            names(<span class="kw-2">&amp;</span>outbound_crypto_provider(<span class="bool-val">false</span>)),
+<a href=#304 id=304 data-nosnippet>304</a>            <span class="macro">vec!</span>[
+<a href=#305 id=305 data-nosnippet>305</a>                NamedGroup::X25519MLKEM768,
+<a href=#306 id=306 data-nosnippet>306</a>                NamedGroup::secp256r1MLKEM768,
+<a href=#307 id=307 data-nosnippet>307</a>                NamedGroup::X25519,
+<a href=#308 id=308 data-nosnippet>308</a>                NamedGroup::secp384r1MLKEM1024,
+<a href=#309 id=309 data-nosnippet>309</a>                NamedGroup::secp256r1,
+<a href=#310 id=310 data-nosnippet>310</a>                NamedGroup::secp384r1,
+<a href=#311 id=311 data-nosnippet>311</a>            ]
+<a href=#312 id=312 data-nosnippet>312</a>        );
+<a href=#313 id=313 data-nosnippet>313</a>        <span class="macro">assert_eq!</span>(
+<a href=#314 id=314 data-nosnippet>314</a>            names(<span class="kw-2">&amp;</span>outbound_crypto_provider(<span class="bool-val">true</span>)),
+<a href=#315 id=315 data-nosnippet>315</a>            <span class="macro">vec!</span>[
+<a href=#316 id=316 data-nosnippet>316</a>                NamedGroup::secp384r1MLKEM1024,
+<a href=#317 id=317 data-nosnippet>317</a>                NamedGroup::X25519MLKEM768,
+<a href=#318 id=318 data-nosnippet>318</a>                NamedGroup::secp256r1MLKEM768,
+<a href=#319 id=319 data-nosnippet>319</a>                NamedGroup::X25519,
+<a href=#320 id=320 data-nosnippet>320</a>                NamedGroup::secp256r1,
+<a href=#321 id=321 data-nosnippet>321</a>                NamedGroup::secp384r1,
+<a href=#322 id=322 data-nosnippet>322</a>            ]
+<a href=#323 id=323 data-nosnippet>323</a>        );
+<a href=#324 id=324 data-nosnippet>324</a>    }
+<a href=#325 id=325 data-nosnippet>325</a>
+<a href=#326 id=326 data-nosnippet>326</a>    <span class="attr">#[test]
+<a href=#327 id=327 data-nosnippet>327</a>    </span><span class="kw">fn </span>the_aws_lc_default_still_differs_from_the_pin() {
+<a href=#328 id=328 data-nosnippet>328</a>        <span class="comment">// The pin does work: the aws-lc-rs default lacks the two NIST-curve
+<a href=#329 id=329 data-nosnippet>329</a>        // hybrids and has secp384r1 ahead of X25519 since rustls 0.23.48.
+<a href=#330 id=330 data-nosnippet>330</a>        </span><span class="macro">assert_eq!</span>(
+<a href=#331 id=331 data-nosnippet>331</a>            names(<span class="kw-2">&amp;</span>aws_lc_rs::default_provider()),
+<a href=#332 id=332 data-nosnippet>332</a>            <span class="macro">vec!</span>[
+<a href=#333 id=333 data-nosnippet>333</a>                NamedGroup::X25519MLKEM768,
+<a href=#334 id=334 data-nosnippet>334</a>                NamedGroup::secp384r1,
+<a href=#335 id=335 data-nosnippet>335</a>                NamedGroup::X25519,
+<a href=#336 id=336 data-nosnippet>336</a>                NamedGroup::secp256r1,
+<a href=#337 id=337 data-nosnippet>337</a>            ],
+<a href=#338 id=338 data-nosnippet>338</a>            <span class="string">"rustls changed its default key-exchange order again; re-check the pin"
+<a href=#339 id=339 data-nosnippet>339</a>        </span>);
+<a href=#340 id=340 data-nosnippet>340</a>        <span class="comment">// Nothing is offered without a classical half.
+<a href=#341 id=341 data-nosnippet>341</a>        </span><span class="kw">for </span>group <span class="kw">in </span>names(<span class="kw-2">&amp;</span>crypto_provider()) {
+<a href=#342 id=342 data-nosnippet>342</a>            <span class="macro">assert!</span>(
+<a href=#343 id=343 data-nosnippet>343</a>                !<span class="macro">matches!</span>(
+<a href=#344 id=344 data-nosnippet>344</a>                    group,
+<a href=#345 id=345 data-nosnippet>345</a>                    NamedGroup::MLKEM512 | NamedGroup::MLKEM768 | NamedGroup::MLKEM1024
+<a href=#346 id=346 data-nosnippet>346</a>                ),
+<a href=#347 id=347 data-nosnippet>347</a>                <span class="string">"{group:?}"
+<a href=#348 id=348 data-nosnippet>348</a>            </span>);
+<a href=#349 id=349 data-nosnippet>349</a>        }
+<a href=#350 id=350 data-nosnippet>350</a>    }
+<a href=#351 id=351 data-nosnippet>351</a>
+<a href=#352 id=352 data-nosnippet>352</a>    <span class="doccomment">/// The groups of the key shares in the first `ClientHello` of an outgoing
+<a href=#353 id=353 data-nosnippet>353</a>    /// connection, and the length of that message. rustls chooses the shares, as
+<a href=#354 id=354 data-nosnippet>354</a>    /// it does for every client AXIAM has.
+<a href=#355 id=355 data-nosnippet>355</a>    </span><span class="kw">fn </span>first_client_hello(prefer_strongest: bool) -&gt; (Vec&lt;u16&gt;, usize) {
+<a href=#356 id=356 data-nosnippet>356</a>        <span class="kw">let </span>provider = Arc::new(outbound_crypto_provider(prefer_strongest));
+<a href=#357 id=357 data-nosnippet>357</a>        <span class="kw">let </span>config = rustls::ClientConfig::builder_with_provider(provider)
+<a href=#358 id=358 data-nosnippet>358</a>            .with_protocol_versions(<span class="kw-2">&amp;</span>[<span class="kw-2">&amp;</span>rustls::version::TLS13])
+<a href=#359 id=359 data-nosnippet>359</a>            .unwrap()
+<a href=#360 id=360 data-nosnippet>360</a>            .with_root_certificates(rustls::RootCertStore::empty())
+<a href=#361 id=361 data-nosnippet>361</a>            .with_no_client_auth();
+<a href=#362 id=362 data-nosnippet>362</a>        <span class="kw">let </span>name = rustls::pki_types::ServerName::try_from(<span class="string">"localhost"</span>).unwrap();
+<a href=#363 id=363 data-nosnippet>363</a>        <span class="kw">let </span><span class="kw-2">mut </span>client = rustls::ClientConnection::new(Arc::new(config), name).unwrap();
+<a href=#364 id=364 data-nosnippet>364</a>        <span class="kw">let </span><span class="kw-2">mut </span>hello = Vec::new();
+<a href=#365 id=365 data-nosnippet>365</a>        client.write_tls(<span class="kw-2">&amp;mut </span>hello).unwrap();
+<a href=#366 id=366 data-nosnippet>366</a>
+<a href=#367 id=367 data-nosnippet>367</a>        <span class="kw">let </span>u16_at = |at: usize| usize::from(u16::from_be_bytes([hello[at], hello[at + <span class="number">1</span>]]));
+<a href=#368 id=368 data-nosnippet>368</a>        <span class="comment">// Record header (5), handshake header (4), version (2), random (32),
+<a href=#369 id=369 data-nosnippet>369</a>        // then three length-prefixed vectors, then the extensions.
+<a href=#370 id=370 data-nosnippet>370</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>at = <span class="number">5 </span>+ <span class="number">4 </span>+ <span class="number">2 </span>+ <span class="number">32</span>;
+<a href=#371 id=371 data-nosnippet>371</a>        at += <span class="number">1 </span>+ usize::from(hello[at]);
+<a href=#372 id=372 data-nosnippet>372</a>        at += <span class="number">2 </span>+ u16_at(at);
+<a href=#373 id=373 data-nosnippet>373</a>        at += <span class="number">1 </span>+ usize::from(hello[at]);
+<a href=#374 id=374 data-nosnippet>374</a>        at += <span class="number">2</span>;
+<a href=#375 id=375 data-nosnippet>375</a>        <span class="kw">while </span>u16_at(at) != <span class="number">51 </span>{
+<a href=#376 id=376 data-nosnippet>376</a>            at += <span class="number">4 </span>+ u16_at(at + <span class="number">2</span>);
+<a href=#377 id=377 data-nosnippet>377</a>        }
+<a href=#378 id=378 data-nosnippet>378</a>        <span class="kw">let </span>end = at + <span class="number">4 </span>+ u16_at(at + <span class="number">2</span>);
+<a href=#379 id=379 data-nosnippet>379</a>        at += <span class="number">6</span>;
+<a href=#380 id=380 data-nosnippet>380</a>        <span class="kw">let </span><span class="kw-2">mut </span>shares = Vec::new();
+<a href=#381 id=381 data-nosnippet>381</a>        <span class="kw">while </span>at &lt; end {
+<a href=#382 id=382 data-nosnippet>382</a>            shares.push(u16_at(at) <span class="kw">as </span>u16);
+<a href=#383 id=383 data-nosnippet>383</a>            at += <span class="number">4 </span>+ u16_at(at + <span class="number">2</span>);
+<a href=#384 id=384 data-nosnippet>384</a>        }
+<a href=#385 id=385 data-nosnippet>385</a>        (shares, hello.len())
+<a href=#386 id=386 data-nosnippet>386</a>    }
+<a href=#387 id=387 data-nosnippet>387</a>
+<a href=#388 id=388 data-nosnippet>388</a>    <span class="doccomment">/// PQ-1: the default order costs only the code points of the longer list.
+<a href=#389 id=389 data-nosnippet>389</a>    </span><span class="attr">#[test]
+<a href=#390 id=390 data-nosnippet>390</a>    </span><span class="kw">fn </span>the_default_client_hello_carries_one_hybrid_and_one_classical_share() {
+<a href=#391 id=391 data-nosnippet>391</a>        <span class="kw">let </span>ids = |groups: [NamedGroup; <span class="number">2</span>]| groups.map(u16::from).to_vec();
+<a href=#392 id=392 data-nosnippet>392</a>        <span class="kw">let </span>(shares, len) = first_client_hello(<span class="bool-val">false</span>);
+<a href=#393 id=393 data-nosnippet>393</a>        <span class="macro">assert_eq!</span>(
+<a href=#394 id=394 data-nosnippet>394</a>            shares,
+<a href=#395 id=395 data-nosnippet>395</a>            ids([NamedGroup::X25519MLKEM768, NamedGroup::X25519])
+<a href=#396 id=396 data-nosnippet>396</a>        );
+<a href=#397 id=397 data-nosnippet>397</a>        <span class="macro">assert!</span>(len &lt; <span class="number">1_600</span>, <span class="string">"{len}"</span>);
+<a href=#398 id=398 data-nosnippet>398</a>
+<a href=#399 id=399 data-nosnippet>399</a>        <span class="kw">let </span>(shares, len) = first_client_hello(<span class="bool-val">true</span>);
+<a href=#400 id=400 data-nosnippet>400</a>        <span class="macro">assert_eq!</span>(
+<a href=#401 id=401 data-nosnippet>401</a>            shares,
+<a href=#402 id=402 data-nosnippet>402</a>            ids([NamedGroup::secp384r1MLKEM1024, NamedGroup::X25519MLKEM768])
+<a href=#403 id=403 data-nosnippet>403</a>        );
+<a href=#404 id=404 data-nosnippet>404</a>        <span class="macro">assert!</span>((<span class="number">3_000</span>..<span class="number">3_300</span>).contains(<span class="kw-2">&amp;</span>len), <span class="string">"{len}"</span>);
+<a href=#405 id=405 data-nosnippet>405</a>    }
+<a href=#406 id=406 data-nosnippet>406</a>
+<a href=#407 id=407 data-nosnippet>407</a>    <span class="kw">fn </span>alg_ids(
+<a href=#408 id=408 data-nosnippet>408</a>        a: <span class="kw-2">&amp;</span>[<span class="kw-2">&amp;</span><span class="kw">dyn </span>rustls::pki_types::SignatureVerificationAlgorithm],
+<a href=#409 id=409 data-nosnippet>409</a>    ) -&gt; Vec&lt;(Vec&lt;u8&gt;, Vec&lt;u8&gt;)&gt; {
+<a href=#410 id=410 data-nosnippet>410</a>        a.iter()
+<a href=#411 id=411 data-nosnippet>411</a>            .map(|a| {
+<a href=#412 id=412 data-nosnippet>412</a>                (
+<a href=#413 id=413 data-nosnippet>413</a>                    a.public_key_alg_id().as_ref().to_vec(),
+<a href=#414 id=414 data-nosnippet>414</a>                    a.signature_alg_id().as_ref().to_vec(),
+<a href=#415 id=415 data-nosnippet>415</a>                )
+<a href=#416 id=416 data-nosnippet>416</a>            })
+<a href=#417 id=417 data-nosnippet>417</a>            .collect()
+<a href=#418 id=418 data-nosnippet>418</a>    }
+<a href=#419 id=419 data-nosnippet>419</a>
+<a href=#420 id=420 data-nosnippet>420</a>    <span class="attr">#[test]
+<a href=#421 id=421 data-nosnippet>421</a>    </span><span class="kw">fn </span>signature_verification_set_is_aws_lc_without_ml_dsa() {
+<a href=#422 id=422 data-nosnippet>422</a>        <span class="kw">let </span>ml_dsa = [
+<a href=#423 id=423 data-nosnippet>423</a>            SignatureScheme::ML_DSA_44,
+<a href=#424 id=424 data-nosnippet>424</a>            SignatureScheme::ML_DSA_65,
+<a href=#425 id=425 data-nosnippet>425</a>            SignatureScheme::ML_DSA_87,
+<a href=#426 id=426 data-nosnippet>426</a>        ];
+<a href=#427 id=427 data-nosnippet>427</a>        <span class="kw">let </span>aws = aws_lc_rs::default_provider().signature_verification_algorithms;
+<a href=#428 id=428 data-nosnippet>428</a>        <span class="kw">let </span>ours = crypto_provider().signature_verification_algorithms;
+<a href=#429 id=429 data-nosnippet>429</a>
+<a href=#430 id=430 data-nosnippet>430</a>        <span class="kw">let </span>expected_schemes: Vec&lt;<span class="kw">_</span>&gt; = aws
+<a href=#431 id=431 data-nosnippet>431</a>            .supported_schemes()
+<a href=#432 id=432 data-nosnippet>432</a>            .into_iter()
+<a href=#433 id=433 data-nosnippet>433</a>            .filter(|s| !ml_dsa.contains(s))
+<a href=#434 id=434 data-nosnippet>434</a>            .collect();
+<a href=#435 id=435 data-nosnippet>435</a>        <span class="macro">assert_eq!</span>(ours.supported_schemes(), expected_schemes);
+<a href=#436 id=436 data-nosnippet>436</a>        <span class="comment">// aws-lc's list ends with the three ML-DSA entries; everything before
+<a href=#437 id=437 data-nosnippet>437</a>        // them is ours, in the same order.
+<a href=#438 id=438 data-nosnippet>438</a>        </span><span class="macro">assert_eq!</span>(alg_ids(ours.all), alg_ids(<span class="kw-2">&amp;</span>aws.all[..aws.all.len() - <span class="number">3</span>]));
+<a href=#439 id=439 data-nosnippet>439</a>        <span class="kw">for </span>((sa, la), (sb, lb)) <span class="kw">in </span>ours.mapping.iter().zip(aws.mapping) {
+<a href=#440 id=440 data-nosnippet>440</a>            <span class="macro">assert_eq!</span>(sa, sb);
+<a href=#441 id=441 data-nosnippet>441</a>            <span class="macro">assert_eq!</span>(alg_ids(la), alg_ids(lb));
+<a href=#442 id=442 data-nosnippet>442</a>        }
+<a href=#443 id=443 data-nosnippet>443</a>        <span class="kw">for </span>s <span class="kw">in </span>ml_dsa {
+<a href=#444 id=444 data-nosnippet>444</a>            <span class="macro">assert!</span>(
+<a href=#445 id=445 data-nosnippet>445</a>                !ours.supported_schemes().contains(<span class="kw-2">&amp;</span>s),
+<a href=#446 id=446 data-nosnippet>446</a>                <span class="string">"{s:?}: ML-DSA waits until AXIAM's PKI can issue it"
+<a href=#447 id=447 data-nosnippet>447</a>            </span>);
+<a href=#448 id=448 data-nosnippet>448</a>        }
+<a href=#449 id=449 data-nosnippet>449</a>    }
+<a href=#450 id=450 data-nosnippet>450</a>
+<a href=#451 id=451 data-nosnippet>451</a>    <span class="attr">#[test]
+<a href=#452 id=452 data-nosnippet>452</a>    </span><span class="comment">// ring is the baseline these tests compare against, not a provider AXIAM
+<a href=#453 id=453 data-nosnippet>453</a>    // uses; rustls 0.23.48 deprecated it for lacking post-quantum KEX.
+<a href=#454 id=454 data-nosnippet>454</a>    </span><span class="attr">#[allow(deprecated)]
+<a href=#455 id=455 data-nosnippet>455</a>    </span><span class="kw">fn </span>signature_verification_is_rings_plus_p521_and_sha512() {
+<a href=#456 id=456 data-nosnippet>456</a>        <span class="kw">let </span>ring = rustls::crypto::ring::default_provider().signature_verification_algorithms;
+<a href=#457 id=457 data-nosnippet>457</a>        <span class="kw">let </span>ours = crypto_provider().signature_verification_algorithms;
+<a href=#458 id=458 data-nosnippet>458</a>        <span class="kw">let </span>ours_ids = alg_ids(ours.all);
+<a href=#459 id=459 data-nosnippet>459</a>        <span class="kw">for </span>id <span class="kw">in </span>alg_ids(ring.all) {
+<a href=#460 id=460 data-nosnippet>460</a>            <span class="macro">assert!</span>(ours_ids.contains(<span class="kw-2">&amp;</span>id), <span class="string">"nothing ring accepted is dropped"</span>);
+<a href=#461 id=461 data-nosnippet>461</a>        }
+<a href=#462 id=462 data-nosnippet>462</a>        <span class="macro">assert_eq!</span>(ours.all.len(), ring.all.len() + <span class="number">5</span>);
+<a href=#463 id=463 data-nosnippet>463</a>        <span class="macro">assert!</span>(
+<a href=#464 id=464 data-nosnippet>464</a>            ours.supported_schemes()
+<a href=#465 id=465 data-nosnippet>465</a>                .contains(<span class="kw-2">&amp;</span>SignatureScheme::ECDSA_NISTP521_SHA512)
+<a href=#466 id=466 data-nosnippet>466</a>        );
+<a href=#467 id=467 data-nosnippet>467</a>        <span class="macro">assert!</span>(
+<a href=#468 id=468 data-nosnippet>468</a>            !ring
+<a href=#469 id=469 data-nosnippet>469</a>                .supported_schemes()
+<a href=#470 id=470 data-nosnippet>470</a>                .contains(<span class="kw-2">&amp;</span>SignatureScheme::ECDSA_NISTP521_SHA512)
+<a href=#471 id=471 data-nosnippet>471</a>        );
+<a href=#472 id=472 data-nosnippet>472</a>    }
+<a href=#473 id=473 data-nosnippet>473</a>
+<a href=#474 id=474 data-nosnippet>474</a>    <span class="attr">#[test]
+<a href=#475 id=475 data-nosnippet>475</a>    </span><span class="comment">// ring is the baseline these tests compare against, not a provider AXIAM
+<a href=#476 id=476 data-nosnippet>476</a>    // uses; rustls 0.23.48 deprecated it for lacking post-quantum KEX.
+<a href=#477 id=477 data-nosnippet>477</a>    </span><span class="attr">#[allow(deprecated)]
+<a href=#478 id=478 data-nosnippet>478</a>    </span><span class="kw">fn </span>cipher_suites_are_tls13_and_tls12_defaults() {
+<a href=#479 id=479 data-nosnippet>479</a>        <span class="kw">let </span>ours: Vec&lt;<span class="kw">_</span>&gt; = crypto_provider()
+<a href=#480 id=480 data-nosnippet>480</a>            .cipher_suites
+<a href=#481 id=481 data-nosnippet>481</a>            .iter()
+<a href=#482 id=482 data-nosnippet>482</a>            .map(|s| s.suite())
+<a href=#483 id=483 data-nosnippet>483</a>            .collect();
+<a href=#484 id=484 data-nosnippet>484</a>        <span class="kw">let </span>ring: Vec&lt;<span class="kw">_</span>&gt; = rustls::crypto::ring::default_provider()
+<a href=#485 id=485 data-nosnippet>485</a>            .cipher_suites
+<a href=#486 id=486 data-nosnippet>486</a>            .iter()
+<a href=#487 id=487 data-nosnippet>487</a>            .map(|s| s.suite())
+<a href=#488 id=488 data-nosnippet>488</a>            .collect();
+<a href=#489 id=489 data-nosnippet>489</a>        <span class="macro">assert_eq!</span>(ours, ring, <span class="string">"only key exchange is meant to change"</span>);
+<a href=#490 id=490 data-nosnippet>490</a>    }
+<a href=#491 id=491 data-nosnippet>491</a>
+<a href=#492 id=492 data-nosnippet>492</a>    <span class="attr">#[test]
+<a href=#493 id=493 data-nosnippet>493</a>    </span><span class="kw">fn </span>ticketer_builds() {
+<a href=#494 id=494 data-nosnippet>494</a>        <span class="macro">assert!</span>(ticketer().expect(<span class="string">"aws-lc ticketer"</span>).enabled());
+<a href=#495 id=495 data-nosnippet>495</a>    }
+<a href=#496 id=496 data-nosnippet>496</a>}
 </code></pre></div></section></main></body></html>

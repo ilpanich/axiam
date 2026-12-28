@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["is_locked_out","policy_from_config","record_failed_login"],"struct":["SettingsLockoutPolicy","StaticLockoutPolicy"],"trait":["LockoutPolicySource"]};
+window.SIDEBAR_ITEMS = {"fn":["clear_after_provider_sign_in","is_locked_out","note_refused_login","policy_from_config","record_failed_login"],"struct":["SettingsLockoutPolicy","StaticLockoutPolicy"],"trait":["LockoutPolicySource"]};

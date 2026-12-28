@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"constant":["MINIMAL_PROFILE_UNAVAILABLE"],"enum":["DeploymentProfile"]};
+window.SIDEBAR_ITEMS = {"constant":["DEPLOYMENT_OPERATORS_ENV","MINIMAL_PROFILE_UNAVAILABLE"],"enum":["DeploymentProfile"],"struct":["DeploymentOperators"]};

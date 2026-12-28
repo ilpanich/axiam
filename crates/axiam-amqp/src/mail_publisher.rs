@@ -14,7 +14,7 @@ use lapin::{BasicProperties, Channel};
 use tracing::{error, warn};
 
 use crate::confirm::{self, PublishChannels, Published};
-use crate::connection::{AmqpManager, declare_mail_queues, queues};
+use crate::connection::{AmqpManager, mail_queues, queues};
 use crate::error::AmqpError;
 use crate::internal_envelope::{InternalSigner, MAIL_PURPOSE};
 
@@ -68,8 +68,7 @@ impl MailOutboundPublisher {
             && let Some(amqp) = &self.repair
         {
             warn!("Mail queue is gone - declaring it again");
-            let channel = amqp.create_channel().await?;
-            declare_mail_queues(&channel).await?;
+            amqp.restore_queues(mail_queues()).await;
             published = self
                 .channel
                 .publish(queues::MAIL_OUTBOUND, &payload, properties)

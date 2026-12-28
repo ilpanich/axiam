@@ -9,6 +9,7 @@
 //! cargo test -p axiam-amqp --test authz_reply_queue_broker_test -- --ignored --test-threads=1
 //! ```
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use axiam_amqp::authz_consumer::start_authz_consumer;
@@ -69,7 +70,7 @@ fn test_amqp_config() -> AmqpConfig {
 /// The production consumer on its own channel, over an in-memory datastore
 /// without a tenant: every request is answered with a deny, which is all a test
 /// of the route needs.
-async fn start_consumer(amqp: &AmqpManager, listed: &str) -> tokio::task::JoinHandle<()> {
+async fn start_consumer(amqp: &Arc<AmqpManager>, listed: &str) -> tokio::task::JoinHandle<()> {
     let db = Surreal::new::<Mem>(()).await.unwrap();
     db.use_ns("test").use_db("test").await.unwrap();
     axiam_db::run_migrations(&db).await.unwrap();
@@ -82,6 +83,7 @@ async fn start_consumer(amqp: &AmqpManager, listed: &str) -> tokio::task::JoinHa
     );
     let channel = amqp.create_channel().await.expect("consumer channel");
     tokio::spawn(start_authz_consumer(
+        Arc::clone(amqp),
         channel,
         engine,
         master_key().to_vec(),
@@ -156,9 +158,10 @@ async fn answered(channel: &Channel, queue: &str, wait: Duration) -> Option<Uuid
     }
 }
 
-async fn setup() -> (AmqpManager, Channel) {
+async fn setup() -> (Arc<AmqpManager>, Channel) {
     let amqp = AmqpManager::connect_with_retry(&test_amqp_config())
         .await
+        .map(Arc::new)
         .expect("connect to live RabbitMQ (just dev-up)");
     amqp.declare_queues().await.expect("declare queues");
     let channel = amqp.create_channel().await.expect("requester channel");

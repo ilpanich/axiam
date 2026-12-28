@@ -15,7 +15,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Mutex;
 
-use axiam_amqp::audit_consumer::{AuditIngestOutcome, process_audit_event};
+use axiam_amqp::audit_consumer::{AuditIngestOutcome, process_audit_delivery, process_audit_event};
 use axiam_amqp::messages::{
     AuditEventMessage, CURRENT_KEY_VERSION, derive_tenant_key, sign_payload,
 };
@@ -526,6 +526,22 @@ async fn duplicate_nonce_replay_is_nackdropped() {
     )
     .await;
     assert!(matches!(second, AuditIngestOutcome::NackDrop));
+
+    // The broker's own redelivery of it is no replay, but must be fresh.
+    for (later, recorded) in [(Duration::zero(), true), (skew() * 2, false)] {
+        let redelivery = process_audit_delivery(
+            &raw,
+            &audit_repo,
+            MASTER,
+            &nonce_repo,
+            &AnyTenant,
+            skew(),
+            now + later,
+            true,
+        )
+        .await;
+        assert_eq!(matches!(redelivery, AuditIngestOutcome::Ack), recorded);
+    }
 }
 
 #[tokio::test]

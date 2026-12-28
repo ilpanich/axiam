@@ -2505,11 +2505,11 @@ where
     // middleware writes SurrealDB directly — so they are unaffected.
     if let (Some(amqp), Some(amqp_signing_key)) = (&amqp, &amqp_signing_key) {
         // Spawn AMQP authorization consumer on a background task.
-        // Uses a publisher channel because the consumer also publishes responses.
         let amqp_channel = amqp
-            .create_publisher_channel()
+            .create_channel()
             .await
-            .expect("Failed to create AMQP authz publisher channel");
+            .expect("Failed to create AMQP authz consumer channel");
+        let authz_amqp = Arc::clone(amqp);
         let amqp_engine = {
             let engine = axiam_authz::AuthorizationEngine::new(
                 role_repo.clone(),
@@ -2538,6 +2538,7 @@ where
         let died = fatal_stop.clone();
         tokio::spawn(async move {
             axiam_amqp::authz_consumer::start_authz_consumer(
+                authz_amqp,
                 amqp_channel,
                 amqp_engine,
                 amqp_signing_key_clone,
@@ -2837,12 +2838,14 @@ where
                 .create_channel()
                 .await
                 .expect("Failed to create AMQP mail consumer channel");
+            let mail_amqp = Arc::clone(amqp);
             let died = fatal_stop.clone();
             let (mail_signer, mail_gate) = internal_queues
                 .clone()
                 .expect("the broker profile resolves the AMQP signing key");
             tokio::spawn(async move {
                 axiam_amqp::start_mail_consumer(
+                    mail_amqp,
                     mail_channel,
                     mail_gate,
                     mail_signer,

@@ -8,9 +8,11 @@
 //! cargo test -p axiam-amqp --test topology_repair_broker_test -- --ignored --test-threads=1
 //! ```
 
-use std::sync::Arc;
+mod broker;
+
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axiam_amqp::authz_consumer::start_authz_consumer;
 use axiam_amqp::connection::queues;
@@ -21,9 +23,8 @@ use axiam_amqp::messages::{
 use axiam_amqp::outbound::{OutboundTopology, run_outbound_consumer, spawn_outbound_consumer};
 use axiam_amqp::reactor::{LapinReactorTransport, ReactorTransport};
 use axiam_amqp::{
-    AmqpConfig, AmqpManager, AmqpOutboundPublisher, AmqpTlsConfig, InternalQueueGate,
-    InternalSigner, MailOutboundPublisher, OutboundDeliverers, OutboundRetryConfig, ReplyQueues,
-    start_mail_consumer,
+    AmqpManager, AmqpOutboundPublisher, InternalQueueGate, InternalSigner, MailOutboundPublisher,
+    OutboundDeliverers, OutboundRetryConfig, ReplyQueues, start_mail_consumer,
 };
 use axiam_authz::AuthorizationEngine;
 use axiam_core::models::email::{ProviderConfig, SetOrgEmailConfig, SmtpConfig};
@@ -43,119 +44,15 @@ use axiam_db::{
     SurrealUserRepository,
 };
 use chrono::Utc;
-use lapin::options::{
-    BasicGetOptions, BasicPublishOptions, QueueDeclareOptions, QueueDeleteOptions,
-};
+use lapin::options::{BasicPublishOptions, QueueDeclareOptions};
 use lapin::types::FieldTable;
 use lapin::{BasicProperties, Channel};
-use surrealdb::Surreal;
-use surrealdb::engine::local::{Db, Mem};
 use uuid::Uuid;
 
-/// Longer than the consumer's first reconnect wait (1 s) and the retry TTL.
-const PATIENCE: Duration = Duration::from_secs(15);
-
-/// The master signing key of this run.
-fn master_key() -> Vec<u8> {
-    static KEY: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-    KEY.get_or_init(|| {
-        [Uuid::new_v4(), Uuid::new_v4()]
-            .iter()
-            .flat_map(|u| u.into_bytes())
-            .collect()
-    })
-    .clone()
-}
-
-fn test_amqp_config() -> AmqpConfig {
-    AmqpConfig {
-        url: std::env::var("AXIAM__AMQP__URL")
-            .unwrap_or_else(|_| "amqps://axiam:axiam@localhost:5671".to_string()),
-        tls: AmqpTlsConfig {
-            ca_cert_path: Some(
-                std::env::var("AXIAM__AMQP__TLS__CA_CERT_PATH").unwrap_or_else(|_| {
-                    concat!(
-                        env!("CARGO_MANIFEST_DIR"),
-                        "/../../docker/.secrets/broker-tls/ca.pem"
-                    )
-                    .to_string()
-                }),
-            ),
-            ..AmqpTlsConfig::default()
-        },
-        ..AmqpConfig::default()
-    }
-}
-
-async fn connect() -> Arc<AmqpManager> {
-    Arc::new(
-        AmqpManager::connect_with_retry(&test_amqp_config())
-            .await
-            .expect("connect to a live RabbitMQ"),
-    )
-}
-
-async fn setup_db() -> Surreal<Db> {
-    let db = Surreal::new::<Mem>(()).await.unwrap();
-    db.use_ns("test").use_db("test").await.unwrap();
-    axiam_db::run_migrations(&db).await.unwrap();
-    db
-}
-
-async fn delete(amqp: &AmqpManager, queue: &str) {
-    let channel = amqp.create_channel().await.expect("channel");
-    channel
-        .queue_delete(queue.into(), QueueDeleteOptions::default())
-        .await
-        .expect("delete queue");
-}
-
-/// Whether the queue is there. A passive declare of a missing queue closes its
-/// channel, hence one channel per look.
-async fn exists(amqp: &AmqpManager, queue: &str) -> bool {
-    let channel = amqp.create_channel().await.expect("channel");
-    channel
-        .queue_declare(
-            queue.into(),
-            QueueDeclareOptions {
-                passive: true,
-                ..QueueDeclareOptions::default()
-            },
-            FieldTable::default(),
-        )
-        .await
-        .is_ok()
-}
-
-async fn wait_for_queue(amqp: &AmqpManager, queue: &str) {
-    let started = std::time::Instant::now();
-    while !exists(amqp, queue).await {
-        assert!(
-            started.elapsed() < PATIENCE,
-            "{queue} was not declared again"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
-/// The body of the next message on `queue`, if one comes in time.
-async fn next_on(amqp: &AmqpManager, queue: &str) -> Option<Vec<u8>> {
-    let started = std::time::Instant::now();
-    while started.elapsed() < PATIENCE {
-        if exists(amqp, queue).await {
-            let channel = amqp.create_channel().await.expect("channel");
-            let got = channel
-                .basic_get(queue.into(), BasicGetOptions { no_ack: true })
-                .await
-                .expect("basic.get");
-            if let Some(message) = got {
-                return Some(message.delivery.data);
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    None
-}
+use broker::{
+    Account, PATIENCE, connect, connect_as, delete, eventually, exists, master_key, next_on,
+    setup_db, wait_for_consumers, wait_for_queue,
+};
 
 /// The kind's three queues, empty.
 async fn fresh_topology(amqp: &AmqpManager, kind: OutboundKind) -> OutboundTopology {
@@ -254,28 +151,6 @@ async fn consumer(
     (publisher, attempts)
 }
 
-async fn wait_for_consumers(amqp: &AmqpManager, queue: &str) {
-    let started = std::time::Instant::now();
-    loop {
-        let channel = amqp.create_channel().await.expect("channel");
-        let declared = channel
-            .queue_declare(
-                queue.into(),
-                QueueDeclareOptions {
-                    passive: true,
-                    ..QueueDeclareOptions::default()
-                },
-                FieldTable::default(),
-            )
-            .await;
-        if declared.is_ok_and(|q| q.consumer_count() > 0) {
-            return;
-        }
-        assert!(started.elapsed() < PATIENCE, "no consumer on {queue}");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
 async fn wait_for_attempts(attempts: &AtomicU32, wanted: u32) {
     let started = std::time::Instant::now();
     while attempts.load(Ordering::SeqCst) < wanted {
@@ -310,42 +185,49 @@ async fn normal_delivery_and_retry_are_unchanged() {
     assert_eq!(attempts.load(Ordering::SeqCst), 3, "nothing is sent twice");
 }
 
-/// A publish the broker cannot route is not a success, also while other
-/// publishes on the same channel are being confirmed.
+/// A publish the broker cannot route is not a success, also while others are
+/// being confirmed: on the one channel of a publisher without repair, where
+/// they wait for each other, and on the channels the server's publisher uses
+/// side by side.
 #[tokio::test]
 #[ignore = "needs a live RabbitMQ broker"]
 async fn an_unroutable_publish_is_an_error() {
     let amqp = connect().await;
     let kind = OutboundKind::Webhook;
     let topology = fresh_topology(&amqp, kind).await;
-    let publisher = AmqpOutboundPublisher::new(
-        amqp.create_publisher_channel().await.expect("channel"),
+    delete(&amqp, &topology.retry).await;
+    // This account may not declare the queue again, so it stays away.
+    let account = Account::create("^$", ".*", ".*").await;
+    let limited = connect_as(Some(&account), None).await;
+    let lone = AmqpOutboundPublisher::new(
+        limited.create_publisher_channel().await.expect("channel"),
         InternalSigner::new(master_key()),
     );
-    delete(&amqp, &topology.retry).await;
+    let side_by_side = lone.clone().with_topology_repair(Arc::clone(&limited));
 
-    // Enough of them that the broker acknowledges several at once, which is
-    // when a returned message can be read for another publish.
-    let mut tasks = Vec::new();
-    for i in 0..20_000 {
-        let publisher = publisher.clone();
-        tasks.push(tokio::spawn(async move {
-            let msg = message(kind);
-            let routable = i % 2 == 0;
-            let result = if routable {
-                publisher.publish(&msg).await
-            } else {
-                publisher.publish_retry(&msg, 60_000).await
-            };
-            (routable, result.is_ok())
-        }));
+    for (publisher, count) in [(lone, 10_000), (side_by_side, 2_000)] {
+        let mut tasks = Vec::new();
+        for i in 0..count {
+            let publisher = publisher.clone();
+            tasks.push(tokio::spawn(async move {
+                let msg = message(kind);
+                let routable = i % 10 != 0;
+                let result = if routable {
+                    publisher.publish(&msg).await
+                } else {
+                    publisher.publish_retry(&msg, 60_000).await
+                };
+                (routable, result.is_ok())
+            }));
+        }
+        let mut wrong = 0;
+        for task in tasks {
+            let (routable, ok) = task.await.expect("task");
+            wrong += u32::from(routable != ok);
+        }
+        assert_eq!(wrong, 0, "publishes reported wrongly");
     }
-    let mut wrong = 0;
-    for task in tasks {
-        let (routable, ok) = task.await.expect("task");
-        wrong += u32::from(routable != ok);
-    }
-    assert_eq!(wrong, 0, "publishes reported wrongly");
+    account.remove().await;
 
     delete(&amqp, queues::MAIL_OUTBOUND).await;
     let mail = MailOutboundPublisher::new(
@@ -477,7 +359,7 @@ async fn a_delivery_whose_retry_cannot_be_queued_stays_and_is_paced() {
         amqp.create_publisher_channel().await.expect("channel"),
         InternalSigner::new(master_key()),
     );
-    let attempts = Arc::new(AtomicU32::new(0));
+    let attempts = Arc::new(Mutex::new(Vec::new()));
     let mut deliverers = OutboundDeliverers::new();
     deliverers
         .register(Arc::new(AlwaysRetry(Arc::clone(&attempts))))
@@ -506,10 +388,21 @@ async fn a_delivery_whose_retry_cannot_be_queued_stays_and_is_paced() {
     });
 
     producer.publish(&message(kind)).await.expect("enqueue");
-    // Waits of 1 s and 2 s: the third attempt is due after 3 s.
-    tokio::time::sleep(Duration::from_millis(5_000)).await;
-    let seen = attempts.load(Ordering::SeqCst);
-    assert!((2..=3).contains(&seen), "attempts in 5 s: {seen}");
+    // Waits of 1 s, 2 s and 4 s.
+    eventually("the fourth attempt", async || {
+        attempts.lock().unwrap().len() >= 4
+    })
+    .await;
+    let waits: Vec<_> = attempts
+        .lock()
+        .unwrap()
+        .windows(2)
+        .map(|pair| pair[1] - pair[0])
+        .collect();
+    assert!(
+        waits.windows(2).all(|pair| pair[1] > pair[0].mul_f32(1.5)),
+        "the waits do not grow: {waits:?}"
+    );
 
     consuming.abort();
     let _ = consuming.await;
@@ -519,7 +412,8 @@ async fn a_delivery_whose_retry_cannot_be_queued_stays_and_is_paced() {
     );
 }
 
-struct AlwaysRetry(Arc<AtomicU32>);
+/// Notes when it was called.
+struct AlwaysRetry(Arc<Mutex<Vec<Instant>>>);
 
 impl OutboundDeliverer for AlwaysRetry {
     fn kind(&self) -> OutboundKind {
@@ -530,7 +424,7 @@ impl OutboundDeliverer for AlwaysRetry {
         &'a self,
         _msg: &'a OutboundMessage,
     ) -> OutboundFuture<'a, Result<DeliveryOutcome, OutboundError>> {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        self.0.lock().unwrap().push(Instant::now());
         Box::pin(async {
             Ok(DeliveryOutcome::Retry {
                 reason: "receiver down".into(),
@@ -558,7 +452,8 @@ async fn a_deleted_shared_response_queue_loses_no_decision() {
         SurrealGroupRepository::new(db.clone()),
     );
     tokio::spawn(start_authz_consumer(
-        amqp.create_publisher_channel().await.expect("channel"),
+        Arc::clone(&amqp),
+        amqp.create_channel().await.expect("channel"),
         engine,
         master_key(),
         SurrealAmqpNonceRepository::new(db.clone()),
@@ -683,6 +578,7 @@ async fn a_mail_retry_survives_a_deleted_queue() {
         signer.clone(),
     );
     tokio::spawn(start_mail_consumer(
+        Arc::clone(&amqp),
         amqp.create_channel().await.expect("channel"),
         gate,
         signer,

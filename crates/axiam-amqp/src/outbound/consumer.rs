@@ -17,7 +17,9 @@
 //! If the retry copy cannot be published the original is **not** acked: it is
 //! requeued so the broker redelivers it (acking would drop the delivery with
 //! no retry and no DLQ entry, while the audit trail claimed a retry was
-//! scheduled; CQ-B49).
+//! scheduled; CQ-B49). The same if the DLQ is gone and cannot be declared: the
+//! broker would drop the dead letter. So a delivery may be attempted again, and
+//! its `delivery_failed` record is written once it is dead-lettered.
 //!
 //! What an attempt's outcome *means* (retry, dead-letter or delivered, and the
 //! audit row) is decided by `outcome::decide`, which the in-process dispatcher
@@ -48,7 +50,7 @@ use super::publisher::AmqpOutboundPublisher;
 use super::retry::OutboundRetryConfig;
 use super::topology::OutboundTopology;
 use super::wire;
-use crate::connection::{AmqpManager, declare_outbound_queues};
+use crate::connection::{AmqpManager, outbound_queues};
 use crate::error::AmqpError;
 use crate::internal_envelope::{
     InternalQueueGate, Rejection, outbound_purpose, rejection_audit_entry,
@@ -131,9 +133,10 @@ pub(crate) trait Settlement: Send + Sync {
 
 /// Publishes the TTL-delayed retry copy.
 pub(crate) trait RetryPublisher: Send + Sync {
-    /// Called before a delivery is nacked into the dead-letter queue.
-    fn before_dead_letter(&self, _kind: OutboundKind) -> impl Future<Output = ()> + Send {
-        std::future::ready(())
+    /// Called before a delivery is nacked into the dead-letter queue: would the
+    /// queue take it?
+    fn before_dead_letter(&self, _kind: OutboundKind) -> impl Future<Output = bool> + Send {
+        std::future::ready(true)
     }
 
     fn publish_retry(
@@ -173,8 +176,8 @@ impl Settlement for LapinSettlement<'_> {
 }
 
 impl RetryPublisher for AmqpOutboundPublisher {
-    async fn before_dead_letter(&self, kind: OutboundKind) {
-        self.restore_dead_letter_queue(kind).await;
+    async fn before_dead_letter(&self, kind: OutboundKind) -> bool {
+        self.dead_letter_queue_ready(kind).await
     }
 
     async fn publish_retry(&self, msg: &OutboundMessage, ttl_ms: u64) -> Result<(), String> {
@@ -263,8 +266,9 @@ where
         let delivery = match delivery_result {
             Ok(d) => d,
             Err(e) => {
-                error!(%kind, error = %e, "Error receiving outbound delivery");
-                continue;
+                // lapin reports a closed channel once and then nothing.
+                error!(%kind, error = %e, "Outbound consumer channel is closed");
+                break;
             }
         };
         let requeued = process_delivery(
@@ -354,9 +358,12 @@ where
             );
             let queue = OutboundTopology::for_kind(kind).primary;
             record(audit, rejection_audit_entry(&queue, rejection)).await;
-            retry.before_dead_letter(kind).await;
-            let _ = settle.nack(false).await;
-            return false;
+            // Without a DLQ only a message that failed no check may come again:
+            // a replay would return marked as redelivered, and be admitted.
+            let requeue =
+                !retry.before_dead_letter(kind).await && rejection == Rejection::NonceStore;
+            let _ = settle.nack(requeue).await;
+            return requeue;
         }
     };
 
@@ -403,11 +410,19 @@ where
             }
         }
         Verdict::DeadLetter { audit: entry } => {
+            if !retry.before_dead_letter(kind).await {
+                error!(
+                    %kind,
+                    delivery_id = %msg.delivery_id,
+                    "No dead-letter queue to keep a failed delivery in; requeuing it"
+                );
+                let _ = settle.nack(true).await;
+                return true;
+            }
             record(audit, entry).await;
 
             // Terminal: nack requeue=false -> the primary queue's DLX -> the DLQ
             // (replayable).
-            retry.before_dead_letter(kind).await;
             let _ = settle.nack(false).await;
         }
     }
@@ -448,19 +463,12 @@ struct BrokerSession<A> {
 impl<A: AuditLogRepository> ConsumerSession for BrokerSession<A> {
     type Channel = Channel;
 
-    /// A channel with the kind's queues declared on it: the consumer ends when
+    /// A channel, once the kind's queues are declared: the consumer ends when
     /// one is deleted (the broker cancels it), and comes back through here.
     async fn open(&self) -> Result<Channel, AmqpError> {
-        let channel = self.amqp.create_channel().await?;
-        match declare_outbound_queues(&channel, self.kind).await {
-            Ok(()) => Ok(channel),
-            Err(e) => {
-                // A broker user that may consume but no longer declare keeps
-                // consuming; the refusal closed the channel.
-                warn!(kind = %self.kind, error = %e, "Could not declare the outbound queues");
-                self.amqp.create_channel().await
-            }
-        }
+        // A broker user that may consume but no longer declare keeps consuming.
+        self.amqp.restore_queues(outbound_queues(self.kind)).await;
+        self.amqp.create_channel().await
     }
 
     fn consume(
@@ -668,8 +676,13 @@ mod tests {
     struct FakeRetry {
         published: Mutex<Vec<(u32, u64)>>,
         fail: bool,
+        no_dlq: bool,
     }
     impl RetryPublisher for FakeRetry {
+        async fn before_dead_letter(&self, _kind: OutboundKind) -> bool {
+            !self.no_dlq
+        }
+
         fn publish_retry(
             &self,
             msg: &OutboundMessage,
@@ -979,6 +992,39 @@ mod tests {
         assert!(rig.retry.published.lock().unwrap().is_empty());
         assert_eq!(rig.settle.calls(), ["nack(requeue=false)"]);
         assert_eq!(rig.audit.entries()[0].action, "webhook.delivery_failed");
+    }
+
+    /// Without a dead-letter queue the broker would drop the delivery: it comes
+    /// again instead, and the log does not say that it was given up.
+    #[tokio::test]
+    async fn a_failed_delivery_without_a_dead_letter_queue_is_requeued() {
+        let mut rig = Rig::new();
+        rig.retry.no_dlq = true;
+        let d = Scripted::new(Ok(DeliveryOutcome::DeadLetter {
+            reason: "target gone".into(),
+        }));
+        rig.run(&message(0), &d).await;
+        assert_eq!(rig.settle.calls(), ["nack(requeue=true)"]);
+        assert!(rig.audit.entries().is_empty());
+    }
+
+    /// A refused message is never handed back: marked as redelivered, a replay
+    /// would be admitted.
+    #[tokio::test]
+    async fn a_refused_message_is_not_requeued_without_a_dead_letter_queue() {
+        let mut rig = Rig::new();
+        rig.retry.no_dlq = true;
+        let d = Scripted::new(Ok(DeliveryOutcome::Delivered {
+            response_status: None,
+        }));
+        let bytes = wire::seal(&envelope_tests::signer(), &message(0), chrono::Utc::now()).unwrap();
+        rig.run_bytes(&bytes, &d).await;
+        rig.run_bytes(&bytes, &d).await;
+        rig.run_bytes(b"{not a webhook message", &d).await;
+        assert_eq!(
+            rig.settle.calls(),
+            ["ack", "nack(requeue=false)", "nack(requeue=false)"]
+        );
     }
 
     /// CQ-B49: a retry copy that cannot be enqueued must not cost the delivery.

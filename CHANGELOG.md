@@ -77,6 +77,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([#1124](https://github.com/ilpanich/axiam/issues/1124)): the outbound queues and their dead-letter
   queues, `axiam.mail.outbound` on publish, `axiam.authz.response` and reactor queues, with the same
   arguments as at start. See the deployment guide for what each deletion does.
+- A consumer of the message queues whose channel the broker closes no longer waits forever: it starts again
+  or, for authorization requests, audit events and mail, stops the server as any lost consumer does
+  ([#1124](https://github.com/ilpanich/axiam/issues/1124)). The same happens now when the broker stays away
+  longer than the reconnect attempts last, or refuses the server's queues after a restart.
+- An authorization request or audit event that the broker delivers again after a lost connection is
+  processed, not refused as a replay of itself. An audit event can therefore be recorded twice.
+- A failed webhook, SSF, SCIM or CIBA delivery stays queued while its dead-letter queue is missing and
+  cannot be declared; it was dropped.
+- Broker outages no longer use up channel numbers, and one reactor queue the server may not declare no
+  longer fails the round trips of other reactors.
 - The Kubernetes Vault StatefulSet (`k8s/vault/statefulset.yml`) starts
   ([#1133](https://github.com/ilpanich/axiam/issues/1133)). It runs `vault` directly: the image's
   entrypoint needs a capability the pod drops, and loaded the configuration twice. CI now starts the

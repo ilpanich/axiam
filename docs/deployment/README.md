@@ -3693,6 +3693,32 @@ back. All of this needs the `configure` right on the queues, which starting the
 server needs too. An account that lost it after the start keeps consuming the
 queues that exist, and a publish to a missing one fails.
 
+Two cases to know about:
+
+- **A missing primary queue.** The copies in a `.retry` queue go back to the
+  primary queue when their delay ends. One whose delay ends while the primary
+  queue is missing is dropped by the broker. The consumer declares the queue
+  again within about a second.
+- **A missing dead-letter queue that cannot be declared.** A failed delivery is
+  not given up: it goes back to its queue and is attempted again, after a wait of
+  up to 30 s, until the dead-letter queue is there or the message is older than
+  `AXIAM__AMQP__INTERNAL_QUEUES__MAX_AGE_SECS`. The consumer of that kind handles
+  one message at a time, so its other deliveries wait too. The log says
+  `No dead-letter queue to keep a failed delivery in`. The same wait applies
+  while a retry copy cannot be queued.
+
+### After a lost connection to the broker
+
+The server reconnects by itself. A message a consumer had taken and not yet
+settled is delivered again, marked as redelivered by the broker, and is processed
+again rather than refused as a replay. So a delivery, a mail, an authorization
+decision or an audit row can exist twice. A copy that somebody publishes does not
+carry the mark and is still refused.
+
+If the broker stays away for longer than the reconnect attempts last, or closes
+the channel of the authorization, audit or mail consumer, the server stops so
+that it is started again.
+
 ### Configuration reference
 
 | Variable | Default | Meaning |

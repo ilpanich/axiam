@@ -165,7 +165,7 @@ use tokio::sync::Mutex as TokioMutex;
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
-use crate::connection::exchanges;
+use crate::connection::{TemporaryChannel, exchanges, to_the_end};
 use crate::error::AmqpError;
 use crate::messages::{
     CURRENT_KEY_VERSION, CacheInvalidationMessage, MIN_ACCEPTED_KEY_VERSION, derive_tenant_key,
@@ -810,11 +810,11 @@ pub struct CacheInvalidationPublisher {
     /// happened to be assigned the same number), and the clear would discard a
     /// healthy replacement. The generation is monotonic and process-local, so
     /// the comparison is exact and does not rest on a lapin invariant.
-    channel: TokioMutex<Option<(u64, Channel)>>,
+    channel: Arc<TokioMutex<Option<(u64, Channel)>>>,
     /// Source of the generation stamps above. Every increment happens while
     /// the `channel` lock is held, which supplies all the ordering that
     /// matters; the counter is atomic purely so the slot's type stays simple.
-    next_generation: AtomicU64,
+    next_generation: Arc<AtomicU64>,
     master_key: Vec<u8>,
     origin_id: Uuid,
 }
@@ -834,8 +834,8 @@ impl CacheInvalidationPublisher {
     ) -> Self {
         Self {
             channels,
-            channel: TokioMutex::new(None),
-            next_generation: AtomicU64::new(0),
+            channel: Arc::default(),
+            next_generation: Arc::default(),
             master_key,
             origin_id,
         }
@@ -895,9 +895,24 @@ impl CacheInvalidationPublisher {
     /// reopen logic single-threaded while letting publishes proceed
     /// concurrently — which is what the AMQP channel already supports.
     async fn publish_payload(&self, payload: &[u8]) -> Result<(), AmqpError> {
-        let (generation, channel) = {
-            let mut slot = self.channel.lock().await;
-
+        let mut slot = Arc::clone(&self.channel).lock_owned().await;
+        let (channels, generations) = (
+            Arc::clone(&self.channels),
+            Arc::clone(&self.next_generation),
+        );
+        // To its end, with the lock: if every caller that gives up left a
+        // half-open channel behind, the channel numbers would run out.
+        let (generation, channel) = to_the_end(async move {
+            // lapin opens this channel again with the connection, whether or
+            // not it is still wanted; so it is kept.
+            if slot
+                .as_ref()
+                .is_some_and(|(_, c)| c.status().reconnecting())
+            {
+                return Err(AmqpError::Publish(
+                    "the broker connection is being restored".into(),
+                ));
+            }
             // Drop a channel the broker has already closed, so the next block
             // opens a fresh one instead of publishing into a dead handle.
             if slot.as_ref().is_some_and(|(_, c)| !c.status().connected()) {
@@ -905,14 +920,14 @@ impl CacheInvalidationPublisher {
                 *slot = None;
             }
             if slot.is_none() {
-                let opened = self.channels.open().await?;
-                let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
-                *slot = Some((generation, opened));
+                let opened = channels.open().await?;
+                *slot = Some((generations.fetch_add(1, Ordering::Relaxed), opened));
             }
             let (generation, channel) = slot.as_ref().expect("channel opened above");
-            (*generation, channel.clone())
+            Ok((*generation, channel.clone()))
             // Guard dropped here — the confirm below is awaited unlocked.
-        };
+        })
+        .await?;
 
         match Self::publish_on(&channel, payload).await {
             Ok(()) => Ok(()),
@@ -941,6 +956,7 @@ impl CacheInvalidationPublisher {
                 if slot.as_ref().is_some_and(|(g, _)| *g == generation) {
                     *slot = None;
                 }
+                drop(TemporaryChannel::from(channel));
                 Err(e)
             }
         }
@@ -965,7 +981,10 @@ impl CacheInvalidationPublisher {
             .map_err(|e| AmqpError::Publish(format!("cache invalidation publish failed: {e}")))?;
 
         match confirm.await {
-            Ok(Confirmation::Ack(_)) | Ok(Confirmation::NotRequested) => Ok(()),
+            Ok(Confirmation::Ack(_)) => Ok(()),
+            Ok(Confirmation::NotRequested) => Err(AmqpError::Publish(
+                "the cache invalidation channel has no publisher confirms".to_string(),
+            )),
             Ok(Confirmation::Nack(_)) => Err(AmqpError::Publish(
                 "cache invalidation broadcast was nacked by the broker".to_string(),
             )),
@@ -1143,8 +1162,9 @@ pub async fn run_cache_invalidation_consumer(
         let delivery = match delivery_result {
             Ok(d) => d,
             Err(e) => {
-                error!(error = %e, "Error receiving cache-invalidation delivery");
-                continue;
+                // lapin reports a closed channel once and then nothing.
+                error!(error = %e, "Cache-invalidation consumer channel is closed");
+                break;
             }
         };
 

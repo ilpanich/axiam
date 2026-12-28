@@ -12,7 +12,7 @@ use axiam_core::outbound::{
 use super::topology::OutboundTopology;
 use super::wire;
 use crate::confirm::{self, PublishChannels, Published};
-use crate::connection::{AmqpManager, declare_outbound_dlq, declare_outbound_queues};
+use crate::connection::{AmqpManager, outbound_queues};
 use crate::error::AmqpError;
 use crate::internal_envelope::InternalSigner;
 
@@ -29,7 +29,8 @@ use crate::internal_envelope::InternalSigner;
 /// A publish no queue takes is an error. Each publish waits for its confirm on
 /// a channel of its own, so that the broker's answer is known to be about the
 /// message it is read for; without [`Self::with_topology_repair`] there is one
-/// channel, and publishes wait for each other.
+/// channel, publishes wait for each other, and once the channel is lost they
+/// fail.
 #[derive(Clone)]
 pub struct AmqpOutboundPublisher {
     channel: PublishChannels,
@@ -93,25 +94,25 @@ impl AmqpOutboundPublisher {
             && let Some(amqp) = &self.repair
         {
             warn!(kind = %msg.kind, %queue, "Outbound queue is gone - declaring it again");
-            // Its own channel: a refused declaration closes the channel.
-            let channel = amqp.create_channel().await?;
-            declare_outbound_queues(&channel, msg.kind).await?;
+            amqp.restore_queues(outbound_queues(msg.kind)).await;
             published = self.channel.publish(queue, &payload, properties).await?;
         }
         confirm::require_queued(published, msg.kind.as_str())
     }
 
-    /// Before a delivery is dead-lettered: the broker drops it without a word
-    /// if the DLQ is gone.
-    pub(crate) async fn restore_dead_letter_queue(&self, kind: OutboundKind) {
-        let Some(amqp) = &self.repair else { return };
-        let restored = async {
-            let channel = amqp.create_channel().await?;
-            declare_outbound_dlq(&channel, kind).await
+    /// Before a delivery is dead-lettered: is the DLQ there, declared again if
+    /// need be? Without it the broker drops the delivery without a word.
+    pub(crate) async fn dead_letter_queue_ready(&self, kind: OutboundKind) -> bool {
+        let Some(amqp) = &self.repair else {
+            return true; // no means to look
         };
-        if let Err(e) = restored.await {
-            warn!(%kind, error = %e, "Could not declare the dead-letter queue");
+        let dlq = OutboundTopology::for_kind(kind).dlq;
+        if amqp.has_queue(&dlq).await {
+            return true;
         }
+        warn!(%kind, queue = %dlq, "Dead-letter queue is gone - declaring it again");
+        amqp.restore_queues(outbound_queues(kind)).await;
+        amqp.has_queue(&dlq).await
     }
 
     /// Publish to the kind's primary queue (first attempt, or a message that

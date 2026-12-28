@@ -7,9 +7,9 @@
 //!
 //! lapin attaches a returned message to whichever confirm completes next, and
 //! the broker may acknowledge several publishes at once. The return is only
-//! attributed to the right publish while **one publish at a time** waits for
-//! its confirm on a channel; publishers shared between tasks use
-//! [`PublishChannels`], which gives each publish a channel to itself.
+//! attributed to the right publish if a channel carries **one publish at a
+//! time** and is used again only once that one was answered. [`PublishChannels`]
+//! sees to both, also when a caller stops waiting.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -17,13 +17,14 @@ use lapin::options::BasicPublishOptions;
 use lapin::{BasicProperties, Channel, Confirmation};
 use tokio::sync::Semaphore;
 
-use crate::connection::AmqpManager;
+use crate::connection::{AmqpManager, TemporaryChannel, to_the_end};
 use crate::error::AmqpError;
 
 /// What the broker did with a publish it answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Published {
-    /// A queue has the message.
+    /// A queue has the message; or, where the publish did not ask for one, the
+    /// broker took it.
     Queued,
     /// No queue has that name; the broker dropped the message.
     Unroutable,
@@ -31,41 +32,33 @@ pub(crate) enum Published {
     Nacked,
 }
 
-/// Publish to `queue` through the default exchange and wait for the confirm.
-///
-/// The channel must have publisher confirms enabled, and no other publish may
-/// be waiting on it (see the module documentation).
-pub(crate) async fn publish_to_queue(
+fn failed(e: impl std::fmt::Display) -> AmqpError {
+    AmqpError::Publish(e.to_string())
+}
+
+/// Publish through the default exchange and wait for the confirm.
+async fn publish_and_confirm(
     channel: &Channel,
     queue: &str,
     payload: &[u8],
     properties: BasicProperties,
+    mandatory: bool,
 ) -> Result<Published, AmqpError> {
+    let options = BasicPublishOptions {
+        mandatory,
+        ..BasicPublishOptions::default()
+    };
     let confirm = channel
-        .basic_publish(
-            "".into(),
-            queue.into(),
-            BasicPublishOptions {
-                mandatory: true,
-                ..BasicPublishOptions::default()
-            },
-            payload,
-            properties,
-        )
+        .basic_publish("".into(), queue.into(), options, payload, properties)
         .await
-        .map_err(|e| AmqpError::Publish(e.to_string()))?;
-
+        .map_err(failed)?;
     // The returned message carries the payload: never log it.
-    Ok(
-        match confirm
-            .await
-            .map_err(|e| AmqpError::Publish(e.to_string()))?
-        {
-            Confirmation::Nack(_) => Published::Nacked,
-            Confirmation::Ack(Some(_)) => Published::Unroutable,
-            Confirmation::Ack(None) | Confirmation::NotRequested => Published::Queued,
-        },
-    )
+    match confirm.await.map_err(failed)? {
+        Confirmation::Ack(None) => Ok(Published::Queued),
+        Confirmation::Ack(Some(_)) => Ok(Published::Unroutable),
+        Confirmation::Nack(_) => Ok(Published::Nacked),
+        Confirmation::NotRequested => Err(failed("the channel has no publisher confirms")),
+    }
 }
 
 /// How many publishes of one publisher may wait for their confirm at once.
@@ -74,58 +67,112 @@ const CHANNELS: usize = 8;
 /// The confirm-enabled channels of one publisher. Clones share them.
 #[derive(Clone)]
 pub(crate) struct PublishChannels {
-    /// The channel the publisher was built with.
-    first: Channel,
-    /// Opens further channels; without it the publisher has `first` alone.
+    /// Opens further channels; without it there is only the one of [`Self::new`].
     amqp: Option<Arc<AmqpManager>>,
-    idle: Arc<Mutex<Vec<Channel>>>,
+    /// Channels on which every publish was answered.
+    idle: Arc<Mutex<Vec<TemporaryChannel>>>,
     turns: Arc<Semaphore>,
 }
 
 impl PublishChannels {
+    /// One channel. A publish that fails on it for another reason than the
+    /// broker's answer takes it along, and the later ones fail.
     pub(crate) fn new(channel: Channel) -> Self {
         Self {
-            idle: Arc::new(Mutex::new(vec![channel.clone()])),
-            first: channel,
             amqp: None,
+            idle: Arc::new(Mutex::new(vec![channel.into()])),
             turns: Arc::new(Semaphore::new(1)),
         }
     }
 
-    /// Let up to [`CHANNELS`] publishes wait for the broker side by side.
-    pub(crate) fn growing(mut self, amqp: Arc<AmqpManager>) -> Self {
-        self.amqp = Some(amqp);
-        self.turns = Arc::new(Semaphore::new(CHANNELS));
-        self
+    /// Up to [`CHANNELS`] channels of `amqp`, opened when they are needed.
+    pub(crate) fn of(amqp: Arc<AmqpManager>) -> Self {
+        Self {
+            amqp: Some(amqp),
+            idle: Arc::default(),
+            turns: Arc::new(Semaphore::new(CHANNELS)),
+        }
     }
 
-    fn idle(&self) -> std::sync::MutexGuard<'_, Vec<Channel>> {
+    /// Let up to [`CHANNELS`] publishes wait for the broker side by side.
+    pub(crate) fn growing(self, amqp: Arc<AmqpManager>) -> Self {
+        Self {
+            idle: self.idle,
+            ..Self::of(amqp)
+        }
+    }
+
+    fn idle(&self) -> std::sync::MutexGuard<'_, Vec<TemporaryChannel>> {
         self.idle.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// [`publish_to_queue`] on a channel nothing else publishes on meanwhile.
+    async fn take(&self) -> Result<TemporaryChannel, AmqpError> {
+        {
+            let mut idle = self.idle();
+            // Those lapin is about to open again with the connection are kept.
+            idle.retain(|c| c.status().connected() || c.status().reconnecting());
+            if let Some(i) = idle.iter().position(|c| c.status().connected()) {
+                return Ok(idle.swap_remove(i));
+            }
+        }
+        // Fails at once while there is no connection.
+        match &self.amqp {
+            Some(amqp) => Ok(amqp.create_publisher_channel().await?.into()),
+            None => Err(failed("the publisher's channel is not open")),
+        }
+    }
+
+    /// Publish to `queue`; a message it does not take is [`Published::Unroutable`].
     pub(crate) async fn publish(
         &self,
         queue: &str,
         payload: &[u8],
         properties: BasicProperties,
     ) -> Result<Published, AmqpError> {
-        let _turn = self
-            .turns
-            .acquire()
+        self.run(queue, payload, properties, true).await
+    }
+
+    /// As [`Self::publish`], for a queue that may be gone: then the message is
+    /// dropped, and that is [`Published::Queued`] too.
+    pub(crate) async fn publish_if_there(
+        &self,
+        queue: &str,
+        payload: &[u8],
+        properties: BasicProperties,
+    ) -> Result<Published, AmqpError> {
+        self.run(queue, payload, properties, false).await
+    }
+
+    async fn run(
+        &self,
+        queue: &str,
+        payload: &[u8],
+        properties: BasicProperties,
+        mandatory: bool,
+    ) -> Result<Published, AmqpError> {
+        let turn = Arc::clone(&self.turns)
+            .acquire_owned()
             .await
-            .map_err(|e| AmqpError::Publish(e.to_string()))?;
-        let idle = self.idle().pop().filter(|c| c.status().connected());
-        let channel = match (idle, &self.amqp) {
-            (Some(channel), _) => channel,
-            (None, Some(amqp)) => amqp.create_publisher_channel().await?,
-            (None, None) => self.first.clone(),
-        };
-        let published = publish_to_queue(&channel, queue, payload, properties).await;
-        // A cancelled publish does not get here: its confirm is still due, so
-        // the channel is not used again.
-        self.idle().push(channel);
-        published
+            .map_err(failed)?;
+        let (channels, queue, payload) = (self.clone(), queue.to_owned(), payload.to_vec());
+        // If the caller gives up, the publish keeps its turn and its channel
+        // until the broker answers. So a broker that does not answer costs no
+        // more than CHANNELS channels, and no outcome is read for another
+        // publish.
+        to_the_end(async move {
+            let _turn = turn;
+            let channel = channels.take().await?;
+            let published =
+                publish_and_confirm(&channel, &queue, &payload, properties, mandatory).await?;
+            // Not after an error: the broker may have returned a message whose
+            // confirm got lost, and the next publish would be given it.
+            let mut idle = channels.idle();
+            if idle.len() < CHANNELS {
+                idle.push(channel);
+            }
+            Ok(published)
+        })
+        .await
     }
 }
 
@@ -133,9 +180,7 @@ impl PublishChannels {
 pub(crate) fn require_queued(published: Published, what: &str) -> Result<(), AmqpError> {
     match published {
         Published::Queued => Ok(()),
-        Published::Unroutable => Err(AmqpError::Publish(format!(
-            "no queue took the {what} publish"
-        ))),
-        Published::Nacked => Err(AmqpError::Publish(format!("broker nacked {what} publish"))),
+        Published::Unroutable => Err(failed(format!("no queue took the {what} publish"))),
+        Published::Nacked => Err(failed(format!("broker nacked {what} publish"))),
     }
 }

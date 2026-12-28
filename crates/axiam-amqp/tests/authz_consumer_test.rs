@@ -8,7 +8,7 @@
 //! HMAC, key_version below minimum, stale/future `issued_at`, nonce replay,
 //! and a nonce-store error (via a mock nonce repo).
 
-use axiam_amqp::authz_consumer::{AuthzOutcome, process_authz_request};
+use axiam_amqp::authz_consumer::{AuthzOutcome, process_authz_delivery, process_authz_request};
 use axiam_amqp::messages::{AuthzRequest, CURRENT_KEY_VERSION, derive_tenant_key, sign_payload};
 use axiam_authz::AuthorizationEngine;
 use axiam_core::error::{AxiamError, AxiamResult};
@@ -558,6 +558,22 @@ async fn duplicate_nonce_replay_is_nackdropped() {
     )
     .await;
     assert!(matches!(second, AuthzOutcome::NackDrop));
+
+    // The broker's own redelivery of them is no replay, but must be fresh.
+    for (later, answered) in [(Duration::zero(), true), (skew() * 2, false)] {
+        let redelivery = process_authz_delivery(
+            &raw,
+            &engine,
+            MASTER,
+            &nonce_repo,
+            &tenants(&db),
+            skew(),
+            now + later,
+            true,
+        )
+        .await;
+        assert_eq!(matches!(redelivery, AuthzOutcome::Publish(_)), answered);
+    }
 }
 
 #[tokio::test]

@@ -710,9 +710,6 @@ jobs:
             docker compose -f docker/docker-compose.ci-broker.yml logs rabbitmq
             exit 1
           fi
-      - name: Broker log on failure
-        if: failure()
-        run: docker compose -f docker/docker-compose.ci-broker.yml logs rabbitmq
       # libxmlsec1-dev / libxml2-dev are required by the `saml` feature
       # (→ samael → libxmlsec1), which is on by default. Without them the
       # samael build script fails ("xmlsec1-config not found").
@@ -807,6 +804,18 @@ jobs:
         run: |
           cargo test -p axiam-amqp --test topology_repair_broker_test \
             -- --ignored --test-threads=1 --nocapture
+      - name: Build the broker failure test
+        run: cargo test -p axiam-amqp --test broker_failure_test --no-run
+      - timeout-minutes: 10
+        env:
+          RUST_BACKTRACE: "1"
+        run: |
+          cargo test -p axiam-amqp --test broker_failure_test \
+            -- --ignored --test-threads=1 --nocapture
+      # After every step that uses the broker.
+      - name: Broker log on failure
+        if: failure()
+        run: docker compose -f docker/docker-compose.ci-broker.yml logs rabbitmq
 
   frontend-quality:
     name: Frontend Lint + Type Check

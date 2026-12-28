@@ -80,7 +80,18 @@ the same arguments as at start, and opens up to eight publish channels per publi
 
 **Who is affected.** Deployments where something deletes AXIAM's queues at run time (a policy, a script,
 an operator). Errors about failed publishes can appear where messages were lost silently until now.
-A broker configured with a low `channel_max` must allow the additional channels (at most about 60).
+A broker configured with a low `channel_max` must allow the additional channels (at most about 80).
+
+**Also changed.**
+
+- When the broker closes the channel of the authorization, audit or mail consumer, the server stops, as it
+  does for any lost consumer, and the orchestrator restarts it. Until now the consumer could stay
+  subscribed to nothing without a sign. This includes a broker that stays away for longer than the
+  reconnect attempts last. A server that is not restarted automatically needs that now.
+- An audit event the broker delivers again after a lost connection is recorded, so an event can be in the
+  log twice. Its producer's metadata is equal in both rows.
+- A failed delivery whose dead-letter queue is missing and cannot be declared is attempted again until the
+  queue is back, at most for `AXIAM__AMQP__INTERNAL_QUEUES__MAX_AGE_SECS`.
 
 **What to do.** Nothing is required. No queue argument changes, so no queue has to be deleted or
 recreated. See [A queue deleted while the server runs](../docs/deployment/README.md#a-queue-deleted-while-the-server-runs).

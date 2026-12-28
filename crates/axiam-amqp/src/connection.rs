@@ -1,5 +1,7 @@
 //! RabbitMQ connection management.
 
+use std::sync::Arc;
+
 use lapin::options::{BasicQosOptions, ConfirmSelectOptions, QueueDeclareOptions};
 use lapin::tcp::{OwnedIdentity, OwnedTLSConfig};
 use lapin::types::FieldTable;
@@ -272,23 +274,33 @@ fn dead_letter_args(dlq: &str) -> FieldTable {
     args
 }
 
+/// A queue and the arguments it is declared with.
+pub(crate) type QueueDeclaration = (String, FieldTable);
+
 /// [`queues::AUTHZ_RESPONSE`], the shared response queue.
-pub(crate) async fn declare_response_queue(channel: &Channel) -> Result<(), AmqpError> {
-    declare_durable(channel, queues::AUTHZ_RESPONSE, FieldTable::default()).await
+pub(crate) fn response_queue() -> Vec<QueueDeclaration> {
+    vec![(queues::AUTHZ_RESPONSE.to_owned(), FieldTable::default())]
 }
 
 /// [`queues::MAIL_OUTBOUND`] and its dead-letter queue.
-pub(crate) async fn declare_mail_queues(channel: &Channel) -> Result<(), AmqpError> {
-    declare_durable(channel, queues::MAIL_OUTBOUND_DLQ, FieldTable::default()).await?;
-    let args = dead_letter_args(queues::MAIL_OUTBOUND_DLQ);
-    declare_durable(channel, queues::MAIL_OUTBOUND, args).await
+pub(crate) fn mail_queues() -> Vec<QueueDeclaration> {
+    let dlq = queues::MAIL_OUTBOUND_DLQ;
+    vec![
+        (dlq.to_owned(), FieldTable::default()),
+        (queues::MAIL_OUTBOUND.to_owned(), dead_letter_args(dlq)),
+    ]
 }
 
 /// The three queues of `kind`, in [`OutboundTopology::queue_specs`] order.
-pub(crate) async fn declare_outbound_queues(
-    channel: &Channel,
-    kind: OutboundKind,
-) -> Result<(), AmqpError> {
+pub(crate) fn outbound_queues(kind: OutboundKind) -> Vec<QueueDeclaration> {
+    OutboundTopology::for_kind(kind)
+        .queue_specs()
+        .map(|spec| (spec.name.clone(), spec.arguments()))
+        .into()
+}
+
+/// [`outbound_queues`] at start, where a refusal is final.
+async fn declare_outbound_queues(channel: &Channel, kind: OutboundKind) -> Result<(), AmqpError> {
     for spec in OutboundTopology::for_kind(kind).queue_specs() {
         declare_durable(channel, &spec.name, spec.arguments()).await?;
         info!(
@@ -301,13 +313,60 @@ pub(crate) async fn declare_outbound_queues(
     Ok(())
 }
 
-/// The dead-letter queue of `kind` alone.
-pub(crate) async fn declare_outbound_dlq(
-    channel: &Channel,
-    kind: OutboundKind,
-) -> Result<(), AmqpError> {
-    let [dlq, ..] = OutboundTopology::for_kind(kind).queue_specs();
-    declare_durable(channel, &dlq.name, dlq.arguments()).await
+/// Run `work` to its end, also if the caller stops waiting for it.
+///
+/// A channel whose request is still unanswered cannot be closed: if the
+/// connection is lost meanwhile, lapin opens the channel again and keeps it.
+pub(crate) async fn to_the_end<T: Send + 'static>(
+    work: impl Future<Output = Result<T, AmqpError>> + Send + 'static,
+) -> Result<T, AmqpError> {
+    tokio::spawn(work)
+        .await
+        .unwrap_or_else(|e| Err(AmqpError::Publish(e.to_string())))
+}
+
+/// A channel that is closed when this is dropped.
+///
+/// lapin closes a dropped channel only while it is connected. One that is
+/// dropped while the connection is being restored would be opened again and
+/// stay, until no channel number is left; that one is dropped afterwards.
+pub(crate) struct TemporaryChannel(Option<Channel>);
+
+impl TemporaryChannel {
+    /// The channel, no longer temporary.
+    pub(crate) fn keep(mut self) -> Channel {
+        self.0.take().expect("only `keep` and `drop` take it")
+    }
+}
+
+impl From<Channel> for TemporaryChannel {
+    fn from(channel: Channel) -> Self {
+        Self(Some(channel))
+    }
+}
+
+impl std::ops::Deref for TemporaryChannel {
+    type Target = Channel;
+
+    fn deref(&self) -> &Channel {
+        self.0.as_ref().expect("only `keep` and `drop` take it")
+    }
+}
+
+impl Drop for TemporaryChannel {
+    fn drop(&mut self) {
+        const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(500);
+        if let Some(channel) = self.0.take()
+            && channel.status().reconnecting()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(async move {
+                while channel.status().reconnecting() {
+                    tokio::time::sleep(LOOK_AGAIN).await;
+                }
+            });
+        }
+    }
 }
 
 /// Manages a RabbitMQ connection and channel.
@@ -518,16 +577,17 @@ impl AmqpManager {
 
     /// Create a new channel on the existing connection with QoS applied.
     pub async fn create_channel(&self) -> Result<Channel, AmqpError> {
-        let channel = self
+        let channel: TemporaryChannel = self
             .connection
             .create_channel()
             .await
-            .map_err(AmqpError::Channel)?;
+            .map_err(AmqpError::Channel)?
+            .into();
         channel
             .basic_qos(self.prefetch_count, BasicQosOptions::default())
             .await
             .map_err(AmqpError::Channel)?;
-        Ok(channel)
+        Ok(channel.keep())
     }
 
     /// Create a new channel with QoS and publisher confirms enabled.
@@ -535,12 +595,50 @@ impl AmqpManager {
     /// Use this for channels that will publish messages and need broker
     /// acknowledgement (`Confirmation::Ack`/`Nack` instead of `NotRequested`).
     pub async fn create_publisher_channel(&self) -> Result<Channel, AmqpError> {
-        let channel = self.create_channel().await?;
+        let channel = TemporaryChannel::from(self.create_channel().await?);
         channel
             .confirm_select(ConfirmSelectOptions::default())
             .await
             .map_err(AmqpError::Channel)?;
-        Ok(channel)
+        Ok(channel.keep())
+    }
+
+    /// Declare queues that are gone, with the arguments they had.
+    ///
+    /// Each on a channel of its own: the broker closes the channel of a refused
+    /// declaration, and one refusal must not keep the other queues away. A
+    /// refusal is logged; whether a queue is there is what the next publish or
+    /// consume tells.
+    pub(crate) async fn restore_queues(self: &Arc<Self>, queues: Vec<QueueDeclaration>) {
+        for (queue, arguments) in queues {
+            let (amqp, name) = (Arc::clone(self), queue.clone());
+            let restored = to_the_end(async move {
+                let channel = TemporaryChannel::from(amqp.create_channel().await?);
+                declare_durable(&channel, &name, arguments).await
+            });
+            if let Err(e) = restored.await {
+                warn!(%queue, error = %e, "Could not declare the queue again");
+            }
+        }
+    }
+
+    /// Whether the broker has `queue`. Needs no right to declare it; `false`
+    /// also if the broker cannot be asked.
+    pub(crate) async fn has_queue(self: &Arc<Self>, queue: &str) -> bool {
+        let (amqp, queue) = (Arc::clone(self), queue.to_owned());
+        to_the_end(async move {
+            let channel = TemporaryChannel::from(amqp.create_channel().await?);
+            let look = QueueDeclareOptions {
+                passive: true,
+                ..QueueDeclareOptions::default()
+            };
+            channel
+                .queue_declare(queue.into(), look, FieldTable::default())
+                .await
+                .map_err(AmqpError::Declaration)
+        })
+        .await
+        .is_ok()
     }
 
     /// Returns a reference to the underlying AMQP connection.

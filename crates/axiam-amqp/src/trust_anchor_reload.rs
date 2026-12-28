@@ -45,7 +45,7 @@ use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::cache_invalidation::{NonceGuard, PublisherChannelFactory, invalidation_queue_options};
-use crate::connection::exchanges;
+use crate::connection::{TemporaryChannel, exchanges};
 use crate::error::AmqpError;
 use crate::internal_envelope::{InternalSigner, Rejection, verify_envelope};
 use crate::messages::is_fresh;
@@ -184,7 +184,7 @@ impl TrustAnchorReloadPublisher {
 
     async fn publish_inner(&self) -> Result<(), AmqpError> {
         let payload = build_signed_reload(&self.signer, self.origin_id, Utc::now())?;
-        let channel = self.channels.open().await?;
+        let channel = TemporaryChannel::from(self.channels.open().await?);
         declare_exchange(&channel).await?;
         let confirmation = channel
             .basic_publish(
@@ -205,7 +205,10 @@ impl TrustAnchorReloadPublisher {
             Confirmation::Nack(_) => Err(AmqpError::Publish(
                 "trust-anchor reload was refused by the broker".into(),
             )),
-            Confirmation::Ack(_) | Confirmation::NotRequested => Ok(()),
+            Confirmation::NotRequested => Err(AmqpError::Publish(
+                "the trust-anchor reload channel has no publisher confirms".into(),
+            )),
+            Confirmation::Ack(_) => Ok(()),
         }
     }
 }

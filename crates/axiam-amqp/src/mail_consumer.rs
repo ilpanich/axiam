@@ -10,14 +10,16 @@
 //! [`MAX_RETRIES`] exhausted attempts the message is dead-lettered and a
 //! PII-minimal `email.delivery_failed` audit event is appended (D-16).
 
-use crate::confirm::{self, Published};
-use crate::connection::{declare_mail_queues, queues};
+use crate::confirm::{self, PublishChannels, Published};
+use crate::connection::{AmqpManager, mail_queues, queues};
 use crate::error::AmqpError;
 use crate::internal_envelope::{
     InternalQueueGate, InternalSigner, MAIL_PURPOSE, Rejection, rejection_audit_entry,
 };
 use crate::mail_publisher::seal_mail;
 use crate::messages::{MailType, OutboundMailMessage};
+use std::sync::Arc;
+
 use axiam_core::models::audit::{ActorType, AuditOutcome, CreateAuditLogEntry};
 use axiam_core::models::email_template::TemplateKind;
 use axiam_core::repository::{
@@ -30,9 +32,7 @@ use axiam_email::template::{TemplateContext, render_email, resolve_template};
 use futures_lite::StreamExt;
 use lapin::BasicProperties;
 use lapin::Channel;
-use lapin::options::{
-    BasicAckOptions, BasicConsumeOptions, BasicNackOptions, ConfirmSelectOptions,
-};
+use lapin::options::{BasicAckOptions, BasicConsumeOptions, BasicNackOptions};
 use lapin::types::FieldTable;
 use tracing::{error, info, warn};
 
@@ -612,17 +612,21 @@ where
     None
 }
 
-/// Publish a retry copy, declaring the mail queues again if they are gone. Only
-/// the consume loop publishes on `channel`, one message at a time.
-async fn republish_mail(channel: &Channel, payload: &[u8]) -> Result<(), AmqpError> {
+/// Publish a retry copy, declaring the mail queues again if they are gone.
+async fn republish_mail(
+    amqp: &Arc<AmqpManager>,
+    publisher: &PublishChannels,
+    payload: &[u8],
+) -> Result<(), AmqpError> {
     let properties = BasicProperties::default().with_delivery_mode(2);
     let queue = queues::MAIL_OUTBOUND;
-    let mut published =
-        confirm::publish_to_queue(channel, queue, payload, properties.clone()).await?;
+    let mut published = publisher
+        .publish(queue, payload, properties.clone())
+        .await?;
     if published == Published::Unroutable {
         warn!("Mail queue is gone - declaring it again");
-        declare_mail_queues(channel).await?;
-        published = confirm::publish_to_queue(channel, queue, payload, properties).await?;
+        amqp.restore_queues(mail_queues()).await;
+        published = publisher.publish(queue, payload, properties).await?;
     }
     confirm::require_queued(published, "mail retry")
 }
@@ -647,6 +651,7 @@ async fn republish_mail(channel: &Channel, payload: &[u8]) -> Result<(), AmqpErr
 /// and a retry copy is re-sealed with `signer` — fresh nonce and `issued_at`.
 #[allow(clippy::too_many_arguments)]
 pub async fn start_mail_consumer<E, A, U, T, N, O, L>(
+    amqp: Arc<AmqpManager>,
     channel: Channel,
     gate: InternalQueueGate,
     signer: InternalSigner,
@@ -669,16 +674,8 @@ pub async fn start_mail_consumer<E, A, U, T, N, O, L>(
 {
     info!("Starting mail AMQP consumer");
 
-    // The retry copy is published on this channel and must be confirmed before
-    // the original is acked.
-    if let Err(e) = channel
-        .confirm_select(ConfirmSelectOptions::default())
-        .await
-    {
-        error!(error = %e, "Failed to start mail consumer");
-        return;
-    }
-
+    // For the retry copies. Not on `channel`: an error there ends the consumer.
+    let publisher = PublishChannels::of(Arc::clone(&amqp));
     let mut consumer = match channel
         .basic_consume(
             queues::MAIL_OUTBOUND.into(),
@@ -699,8 +696,9 @@ pub async fn start_mail_consumer<E, A, U, T, N, O, L>(
         let delivery = match delivery_result {
             Ok(d) => d,
             Err(e) => {
-                error!(error = %e, "Error receiving mail delivery");
-                continue;
+                // lapin reports a closed channel once and then nothing.
+                error!(error = %e, "Mail consumer channel is closed");
+                break;
             }
         };
 
@@ -766,7 +764,7 @@ pub async fn start_mail_consumer<E, A, U, T, N, O, L>(
                 tokio::time::sleep(default_retry_delay(retry_msg.attempt_count)).await;
 
                 let queued = match seal_mail(&signer, &retry_msg) {
-                    Ok(payload) => republish_mail(&channel, &payload).await,
+                    Ok(payload) => republish_mail(&amqp, &publisher, &payload).await,
                     Err(e) => Err(AmqpError::Publish(e.to_string())),
                 };
                 match queued {

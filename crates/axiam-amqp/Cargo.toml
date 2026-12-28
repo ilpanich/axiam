@@ -36,6 +36,8 @@ uuid = { workspace = true }
 actix-web = { workspace = true }
 axiam-test-support = { workspace = true }
 axiam-db = { workspace = true }
+# The broker's management API: accounts with fewer rights, channel counts.
+reqwest = { workspace = true }
 surrealdb = { workspace = true, features = ["kv-mem"] }
 tokio-test = { workspace = true }
 tracing-subscriber = { workspace = true }

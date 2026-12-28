@@ -286,3 +286,13 @@ that never confirm, no requester's queue gets answers until one does (the shared
 
 No high finding, one medium, seven low. Medium: an `http://` origin on the list would get the session; only `https` and loopback will. C14 is done
 with the fixes, because the origin lists are checked at the same place.
+
+### Fixes for the CORS review and C14, `1f421f6`, `550bfba`, `4829160`, `35e3f50`; browser package README `2731222`
+
+Only `https` origins, and `http` ones on the loopback, get the browser session; any other listed `http` origin keeps the answer of 1.8, except
+that preflights are kept for five minutes instead of an hour. Both origin lists are checked right after the configuration is loaded: `*` or an
+unparsable CORS entry stops the start there, an entry that cannot work is named in a warning. A datastore failure while a tenant is read is a
+`500` now, not a `401`. Tests failed before for M1, L2, L3 and C14. Not verified: a real browser (K6), a build without SAML.
+
+**Wave 1 is complete.** Every review finding is fixed or documented. The last fixes were checked by reading the diff, not by another review; they
+are part of the review at the end of the server work.

@@ -28,7 +28,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use argon2::{Argon2, PasswordHasher, PasswordVerifier};
 use axiam_core::repository::UserRepository;
 use secrecy::{ExposeSecret, SecretString};
-use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -163,14 +163,22 @@ fn argon2id(secret: Option<&str>, params: argon2::Params) -> Result<Argon2<'_>, 
 /// against a hash whose password the reader knows, their own for instance. A
 /// pepper from a random generator is out of reach either way.
 ///
-/// Computed once per pepper and process. Changing anything here changes every
-/// version and rewrites every hash at its owner's next sign-in.
+/// Computed once per pepper and process: the cache is keyed by the pepper
+/// itself, which the configuration keeps in memory for as long, so no other
+/// digest of it is ever taken. Changing how the version is computed changes
+/// every version and rewrites every hash at its owner's next sign-in.
 fn pepper_tag(pepper: &str) -> Result<String, AuthError> {
-    static TAGS: Mutex<Vec<([u8; 32], String)>> = Mutex::new(Vec::new());
+    static TAGS: Mutex<Vec<(SecretString, String)>> = Mutex::new(Vec::new());
 
-    let key: [u8; 32] = Sha256::digest(pepper.as_bytes()).into();
     let mut tags = TAGS.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, tag)) = tags.iter().find(|(known, _)| *known == key) {
+    let is_this = |known: &SecretString| -> bool {
+        known
+            .expose_secret()
+            .as_bytes()
+            .ct_eq(pepper.as_bytes())
+            .into()
+    };
+    if let Some((_, tag)) = tags.iter().find(|(known, _)| is_this(known)) {
         return Ok(tag.clone());
     }
     let params = argon2::Params::new(19456, 4, 1, None)
@@ -184,7 +192,7 @@ fn pepper_tag(pepper: &str) -> Result<String, AuthError> {
         )
         .map_err(|e| AuthError::Crypto(format!("pepper version: {e}")))?;
     let tag = format!("{TAG_PREFIX}{}", hex::encode(version));
-    tags.push((key, tag.clone()));
+    tags.push((SecretString::from(pepper.to_owned()), tag.clone()));
     Ok(tag)
 }
 

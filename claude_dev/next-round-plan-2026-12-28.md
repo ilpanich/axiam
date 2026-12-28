@@ -233,3 +233,12 @@ on JDK 21 only. *Found on the way:* K7.
 No high or medium finding, seven low. To fix: two protected APIs ignore an exchanged token's client; a rotation cut-off can move backwards.
 To document: clock requirement in both directions, the five-second leeway of metadata-document clients, and (residual) a token exchanged
 before the original client was deleted lives until its `exp`. Open decision: `client_id` in UMA permission tokens.
+
+### A3 unroutable messages, `6e35511`, and A4 deleted queues (#1124), `02b8ef6`
+
+Every publish to a queue of AXIAM is `mandatory`, and a returned message is an error; five more publish paths had the same loss. Outbound, mail,
+response and reactor queues are declared again when they are gone. *Not anticipated:* lapin attaches a returned message to whichever confirm
+completes next, so a channel carries one publish at a time, with up to eight channels per publisher. A deleted authorization, audit or mail
+queue still stops the server on purpose, and the restart declares it. Against a real RabbitMQ: 24 broker tests, 7 failed before; CI runs them
+in the `Test` job. `axiam-scim` 296 tests after A1 and A2. Not verified: a revoked configure right, a broker restart, a complete server start.
+*Found on the way:* three older queues name a dead-letter exchange that does not exist, so what they refuse is dropped, not kept.

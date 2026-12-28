@@ -71,6 +71,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The password in `AXIAM__AMQP__URL` no longer appears in the log or in an error when the connection to the
   broker times out, when the URL is refused because it is not `amqps://`, or when it contains an unencoded
   `/` or `#`. If one of these happened with an earlier release, change the password.
+- `POST /api/v1/auth/resend-verification` answers before it mints the link and queues the mail, as
+  `POST /api/v1/auth/reset` does. Only an address with an unverified account caused that work, so with a
+  slow broker the time of the answer told it from an unknown address. A database error while the link is
+  minted is logged and no longer answered with `500`.
 
 ### Fixed
 

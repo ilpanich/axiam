@@ -35,6 +35,10 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
 use uuid::Uuid;
 
+#[path = "support/after_answer.rs"]
+mod after_answer;
+use after_answer::{settle, wait_until};
+
 const TEST_PEER: &str = "127.0.0.1:12345";
 const TEST_PASSWORD: &str = "test-only-placeholder-not-a-real-password"; // gitleaks:allow
 /// Arbitrary CSRF token for the double-submit check (SEC-046). Neither
@@ -329,6 +333,8 @@ async fn resend_verification_pending_user_enqueues_mail() {
     assert_eq!(body["sent"], json!(true));
     assert!(body.get("token").is_none());
 
+    wait_until(|| !sent_handle.lock().unwrap().is_empty()).await;
+    settle().await;
     let sent = sent_handle.lock().unwrap();
     assert_eq!(
         sent.len(),
@@ -375,10 +381,12 @@ async fn each_resent_mail_carries_the_one_capped_token_it_minted() {
             .to_request()
     };
     // The cap is two a day: two resends mail, the third does not.
-    for _ in 0..3 {
+    for mails in [1, 2, 2] {
         let resp = test::call_service(&app, resend()).await;
         assert_eq!(resp.status().as_u16(), 200);
+        wait_until(|| sent_handle.lock().unwrap().len() >= mails).await;
     }
+    settle().await;
     let mailed: Vec<String> = sent_handle
         .lock()
         .unwrap()
@@ -460,9 +468,62 @@ async fn resend_verification_already_active_user_sends_without_enqueue() {
     let body: Value = test::read_body_json(resp).await;
     assert_eq!(body["sent"], json!(true));
 
+    settle().await;
     let sent = sent_handle.lock().unwrap();
     assert!(
         sent.is_empty(),
         "an already-Active user must not trigger a new verification mail"
     );
+}
+
+/// A broker that keeps the connection open and answers nothing.
+#[derive(Clone, Default)]
+struct SilentPublisher {
+    asked: Arc<Mutex<Vec<OutboundMailMessage>>>,
+}
+
+impl MailPublisher for SilentPublisher {
+    async fn publish(&self, msg: OutboundMailMessage) -> AxiamResult<()> {
+        self.asked.lock().unwrap().push(msg);
+        std::future::pending().await
+    }
+}
+
+/// Only an account that waits for its verification causes a mail. If the answer
+/// waited for the broker, its duration would name those accounts.
+#[actix_rt::test]
+async fn resend_verification_does_not_wait_for_the_broker() {
+    let f = setup().await;
+    let auth = test_auth_config();
+    let silent = SilentPublisher::default();
+    let asked = silent.asked.clone();
+    let mut state = AppState::for_test(f.db.clone(), auth.clone());
+    state.mail.mail_outbound_publisher = Arc::new(silent);
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(auth.clone()))
+            .app_data(web::Data::new(state))
+            .app_data(web::Data::new(
+                Arc::new(AllowAllAuthzChecker) as Arc<dyn AuthzChecker>
+            ))
+            .configure(|cfg| register_api_v1_routes::<TestDb>(cfg, &RateLimitConfig::default())),
+    )
+    .await;
+
+    for email in ["no-such-address@example.com", "pending-user@example.com"] {
+        let req = with_csrf(test::TestRequest::post())
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri("/api/v1/auth/resend-verification")
+            .set_json(json!({ "tenant_id": f.tenant_id, "email": email }))
+            .to_request();
+        let answer = test::call_service(&app, req);
+        let resp = tokio::time::timeout(std::time::Duration::from_secs(5), answer)
+            .await
+            .unwrap_or_else(|_| panic!("the answer for {email} waits for the broker"));
+        assert_eq!(resp.status().as_u16(), 200);
+        let body: Value = test::read_body_json(resp).await;
+        assert_eq!(body, json!({ "sent": true }));
+    }
+    wait_until(|| !asked.lock().unwrap().is_empty()).await;
+    assert_eq!(asked.lock().unwrap()[0].user_id, f.pending_user_id);
 }

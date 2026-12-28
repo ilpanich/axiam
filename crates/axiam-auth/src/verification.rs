@@ -198,17 +198,34 @@ where
         tenant_id: Uuid,
         email: &str,
     ) -> AxiamResult<Option<(String, Uuid, chrono::DateTime<chrono::Utc>)>> {
-        // Look up user -- silently return None if not found.
-        let user = match self.user_repo.get_by_email(tenant_id, email).await {
-            Ok(u) => u,
-            Err(AxiamError::NotFound { .. }) => return Ok(None),
-            Err(e) => return Err(e),
-        };
-
-        if !Self::may_resend_verification(&user) {
-            return Ok(None);
+        match self.find_resendable(tenant_id, email).await? {
+            Some(user) => self.mint_resend(&user).await,
+            None => Ok(None),
         }
+    }
 
+    /// The account a verification mail may be resent to for `email`: `None` for
+    /// an unknown address and for every other account alike.
+    ///
+    /// The same work whatever it finds. What [`Self::mint_resend`] does happens
+    /// only for such an account, so an answer that must not tell does not wait
+    /// for it.
+    pub async fn find_resendable(&self, tenant_id: Uuid, email: &str) -> AxiamResult<Option<User>> {
+        match self.user_repo.get_by_email(tenant_id, email).await {
+            Ok(user) => Ok(Some(user).filter(Self::may_resend_verification)),
+            Err(AxiamError::NotFound { .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Mint the token of a resent mail for an account from
+    /// [`Self::find_resendable`], with the results of
+    /// [`Self::resend_verification`].
+    pub async fn mint_resend(
+        &self,
+        user: &User,
+    ) -> AxiamResult<Option<(String, Uuid, chrono::DateTime<chrono::Utc>)>> {
+        let tenant_id = user.tenant_id;
         // Rate limit: max resends per day. This count is the early refusal;
         // the cap itself is counted again inside the mint below (item 7 of the
         // 1.1.0 atomicity audit), because requests sent together each read a

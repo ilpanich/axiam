@@ -71,6 +71,7 @@ All taken by the maintainer on 2026-12-28, with the multiple-choice tool. No def
 | #1106 (CA-09) | Optional field in API and admin UI; existing credentials are filled once in the background at start |
 | #1126 | No change; documented behaviour. The maintainer closes the issue |
 | axiam-rust-sdk#180 | Works for origins on the CORS list too: the server allows credentials and exposes the CSRF header for listed origins only. The list stays empty by default. Upgrade note |
+| axiam-rust-sdk#180, after a reload | (same day, during execution) `GET /api/v1/auth/me` also returns `X-CSRF-Token`, so that a page on another listed origin keeps its session after a reload. Additive, contract 1.76 |
 | Failed role restore (K4) | Additive fields in Java, Swift and Kotlin; in C the public structure grows and the SOVERSION goes from 5 to 6 |
 
 ## 4. Work list
@@ -171,3 +172,32 @@ Accepted by the maintainer on 2026-12-28, each documented or without a sound fix
 ## 6. Execution record
 
 One block per task: what shipped, the tests, what turned out differently.
+
+### A7 Vault StatefulSet (#1133), `d41f54a`
+
+`command: vault server ...` replaces the image's entrypoint. Reproduced in Docker: the entrypoint first fails on `setcap`, and with
+`SKIP_SETCAP` alone on a second listener, so the issue's first suggestion was not enough. `scripts/check-vault-manifest-start.py` reads the
+manifest, starts it, initialises, unseals, restarts and reads a value back; in CI, and it fails on the old manifest. Not tried on a cluster.
+
+### T4, Vault part (#957), `bec251f`
+
+Measured on Vault 1.20.4 and 1.18.3: every AXIAM leaf fits the allow-list. `sign-verbatim` copies every requested extension except
+`basicConstraints`; AXIAM's check before signing refuses all of them, so #957 is closed by this round.
+[Measurement](vault-sign-verbatim-measurement-2026-12-28.md). *Differently than expected:* the check after signing would miss a copied CRLDP,
+AIA, policy, SAN, key usage, SKI and AKI. Not a hole, a second line of defence; proposal for the next round in the measurement.
+
+### A8 browser package (axiam-rust-sdk#180), SDK half `a3fdaa5`, `fea0392`
+
+Sign-in, renewal, checks and logout work without a readable token. 51 tests in Chromium against a stub; 32 of the first 34 failed before. Native suite:
+1,565 passed. Independent review: 4 medium and 7 low findings, all fixed; one of them is contract text for 1.76. *Not anticipated:* the server's CORS list must also allow `X-Tenant-ID`, or every preflight fails; retries used a timer that
+does not exist in a browser. Open: the run against a real server (K6).
+
+### K3 logout skew test (C#), `237dc00`
+
+The code was right. Seven values (unset, zero, negative, too large) on `exp`, `iat` and `nbf`; six fail with the clamp removed. .NET 11 not run.
+
+### K5 gRPC identity (TypeScript), `3fd598a`
+
+The three gRPC clients take CA and client certificate from their session. Certificate and key always come from one source. Six of nine new tests
+failed before; whole suite 3,115 passed on Node 22. *Residual:* a `customCa` passed directly to a gRPC client replaces the default roots, while
+CONTRACT §6 says it adds one. Stricter than the contract, so not a hole; changing it alters a default and is not part of this round.

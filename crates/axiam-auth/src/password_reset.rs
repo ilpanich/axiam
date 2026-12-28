@@ -1448,7 +1448,7 @@ mod tests {
         let result = svc
             .confirm_reset(
                 tid,
-                "bogus-token",
+                &Uuid::new_v4().to_string(),
                 &axiam_test_support::other_password(),
                 &policy,
                 &Peppers::default(),

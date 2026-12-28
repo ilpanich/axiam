@@ -3785,6 +3785,9 @@ async fn h155_a_change_of_what_the_stored_secret_is_needs_a_new_one() {
         body
     };
 
+    let client_secret = uuid::Uuid::new_v4().to_string();
+    let signing_key = uuid::Uuid::new_v4().to_string();
+
     // What the unfixed code left: the `.p8` key, now sent as a client secret.
     let (status, body) = put_config(&app, &token, id, clear.clone()).await;
     let row = configs
@@ -3808,15 +3811,15 @@ async fn h155_a_change_of_what_the_stored_secret_is_needs_a_new_one() {
         assert_eq!(status, 200, "{body}");
     }
 
-    let (status, body) = put_config(&app, &token, id, with_secret(&clear, "a-client-secret")).await;
+    let (status, body) = put_config(&app, &token, id, with_secret(&clear, &client_secret)).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["mints_client_secret"], false, "{body}");
-    assert_eq!(stored_secret(&db, tenant_id, id).await, "a-client-secret");
+    assert_eq!(stored_secret(&db, tenant_id, id).await, client_secret);
 
     // And back: a client secret is no signing key.
     let (status, body) = put_config(&app, &token, id, set.clone()).await;
     assert_eq!(status, 400, "{body}");
-    let (status, body) = put_config(&app, &token, id, with_secret(&set, "p8-key")).await;
+    let (status, body) = put_config(&app, &token, id, with_secret(&set, &signing_key)).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["mints_client_secret"], true, "{body}");
 }

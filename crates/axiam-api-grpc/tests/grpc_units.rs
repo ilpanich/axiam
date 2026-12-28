@@ -1132,11 +1132,11 @@ async fn validate_credentials_with_pepper_succeeds() {
 async fn validate_credentials_knows_the_previous_pepper() {
     let tenant = Uuid::new_v4();
     let mut cfg = auth_config();
-    cfg.pepper = Some("test-pepper-value".into());
-    cfg.pepper_previous = Some("previous-pepper-value".into());
-    let stored =
-        axiam_auth::password::hash_password(&test_password(), Some("previous-pepper-value"))
-            .unwrap();
+    let pepper = Uuid::new_v4().to_string();
+    let previous = Uuid::new_v4().to_string();
+    cfg.pepper = Some(pepper.clone().into());
+    cfg.pepper_previous = Some(previous.clone().into());
+    let stored = axiam_auth::password::hash_password(&test_password(), Some(&previous)).unwrap();
     let user = active_user(tenant, stored.clone());
     let repo = MockUserRepo {
         user: Some(user.clone()),
@@ -1153,7 +1153,10 @@ async fn validate_credentials_knows_the_previous_pepper() {
         svc.validate_credentials(req)
     };
 
-    let answer = ask("wrong".into()).await.unwrap().into_inner();
+    let answer = ask(axiam_test_support::other_password())
+        .await
+        .unwrap()
+        .into_inner();
     assert!(!answer.valid);
     assert!(repo.upgrades.lock().unwrap().is_empty());
 
@@ -1165,12 +1168,7 @@ async fn validate_credentials_knows_the_previous_pepper() {
     };
     assert_eq!(*verified, stored);
     assert!(
-        axiam_auth::password::verify_password(
-            &test_password(),
-            upgraded,
-            Some("test-pepper-value")
-        )
-        .unwrap()
+        axiam_auth::password::verify_password(&test_password(), upgraded, Some(&pepper)).unwrap()
     );
 }
 

@@ -745,7 +745,7 @@ async fn grpc_validate_credentials_does_not_lock_an_account_without_a_password()
                 .validate_credentials(ValidateCredentialsRequest {
                     tenant_id: tenant_id.to_string(),
                     username_or_email: name.into(),
-                    password: "definitely-wrong-password".into(),
+                    password: axiam_test_support::other_password(),
                 })
                 .await
                 .expect("the call succeeds")
@@ -789,7 +789,7 @@ async fn grpc_validate_credentials_does_not_lock_an_account_without_a_password()
     };
     assert!(ask(own_password).await);
     for _ in 0..auth_config.max_failed_login_attempts {
-        assert!(!ask("definitely-wrong-password".into()).await);
+        assert!(!ask(axiam_test_support::other_password()).await);
     }
     let row = user_repo.get_by_id(tenant_id, federated.id).await.unwrap();
     assert!(axiam_auth::lockout::is_locked_out(&row));

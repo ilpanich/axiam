@@ -343,7 +343,7 @@ async fn each_operation_takes_exactly_the_proof_of_the_account() {
                         "/api/v1/federation/oidc/authorize".into(),
                         json!({
                             "config_id": okta, "redirect_uri": SPA_CALLBACK,
-                            "state": "ignored", "nonce": "ignored",
+                            "state": "ignored", "nonce": Uuid::new_v4().to_string(),
                         }),
                         200,
                     ),
@@ -617,7 +617,10 @@ async fn an_attempt_belongs_to_its_account_session_and_browser() {
     let (status, body, _) = step_up_start(&app, &w.token(other, w.tenant_id), link).await;
     assert_eq!(status, 404, "{body}");
 
-    let foreign_browser = format!("; axiam_fed_bind={}", URL_SAFE_NO_PAD.encode([7u8; 32]));
+    let foreign_browser = format!(
+        "; axiam_fed_bind={}",
+        URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
+    );
     for (who, completing, cookies) in [
         ("another account", w.token(other, w.tenant_id), None),
         ("another session", w.token(user, w.tenant_id), None),
@@ -665,7 +668,7 @@ async fn states_are_not_exchanged_between_link_step_up_and_sign_in() {
             .await;
         let body = json!({
             "state": started["state"], "code": code, "config_id": okta,
-            "redirect_uri": SPA_CALLBACK, "nonce": "ignored",
+            "redirect_uri": SPA_CALLBACK, "nonce": Uuid::new_v4().to_string(),
         });
         let (status, body, _) = call(&app, req("POST", uri, &token, &cookies, Some(body))).await;
         assert_eq!(status, 401, "{uri}: {body}");
@@ -957,13 +960,14 @@ async fn a_token_from_before_the_first_password_is_refused() {
     let link = w.add_link(user, &github, "new-1").await;
     w.add_link(user, &github, "new-2").await;
     let session = Uuid::new_v4();
+    let old_token = Uuid::new_v4().simple().to_string();
     SurrealFederationLinkStepUpRepository::new(w.db.clone())
         .create(CreateFederationLinkStepUp {
             tenant_id: w.tenant_id,
             user_id: user,
             lineage_id: session,
             federation_link_id: link,
-            token_hash: hex::encode(Sha256::digest(b"old-token")),
+            token_hash: hex::encode(Sha256::digest(old_token.as_bytes())),
             expires_at: chrono::Utc::now() + chrono::Duration::minutes(5),
         })
         .await
@@ -972,7 +976,7 @@ async fn a_token_from_before_the_first_password_is_refused() {
     w.reset_password(&app, "new@example.com", first_password())
         .await;
     let token = session_token(&w, user, session);
-    let (status, body) = unlink(&app, &token, link, json!({ "step_up_token": "old-token" })).await;
+    let (status, body) = unlink(&app, &token, link, json!({ "step_up_token": old_token })).await;
     assert_eq!(status, 400, "{body}");
     let password = json!({ "current_password": first_password() });
     let (status, body) = unlink(&app, &token, link, password).await;
@@ -1074,7 +1078,11 @@ mod form_return {
             ),
             ("thief", signed_in(), "another_identity"),
             // An answer that does not verify.
-            ("amy", json!({ "nonce": "other" }), "provider_error"),
+            (
+                "amy",
+                json!({ "nonce": Uuid::new_v4().to_string() }),
+                "provider_error",
+            ),
         ] {
             let (returned, ..) = back(sub, extra).await;
             assert_eq!(returned["error"], error);

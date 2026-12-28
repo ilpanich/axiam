@@ -169,7 +169,7 @@ async fn an_account_of_an_oauth2_provider_sets_a_password_and_links_a_second_pro
     .await;
     assert_eq!(status, 401, "the old refresh token is refused");
     assert_eq!(w.links_of(user_id).await, 1, "the link is kept");
-    let login = |password: &'static str| {
+    let login = |password: &str| {
         public(
             "/api/v1/auth/login",
             "",
@@ -187,7 +187,7 @@ async fn an_account_of_an_oauth2_provider_sets_a_password_and_links_a_second_pro
     assert_eq!(status, 200, "sign-in with the provider");
 
     // A wrong password counts now.
-    let (status, ..) = call(&app, login("wrong")).await;
+    let (status, ..) = call(&app, login(&axiam_test_support::other_password())).await;
     assert_eq!(status, 401);
     let account = SurrealUserRepository::new(w.db.clone())
         .get_by_id(w.tenant_id, user_id)

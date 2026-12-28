@@ -710,7 +710,7 @@ fn totp_code(secret: &str, step: u64) -> String {
 #[actix_rt::test]
 async fn nothing_is_linked_before_the_second_factor() {
     let mut w = world().await;
-    w.auth.mfa_encryption_key = Some([7; 32]);
+    w.auth.mfa_encryption_key = Some(rand::random::<[u8; 32]>());
     w.auth.totp_issuer = "AXIAM-Test".into();
     set_up!(@rest w, idp, app, okta, alice, app!(w));
     let mut settings = system_defaults();
@@ -982,7 +982,7 @@ async fn a_session_proves_only_a_sign_in_made_after_the_offer() {
         assert_eq!(w.links_of(alice).await, 0, "{case}");
 
         // A wrong password is the answer it always is, not the offer's.
-        let wrong = json!({ "current_password": "not-the-password" });
+        let wrong = json!({ "current_password": axiam_test_support::other_password() });
         let answer = complete(&app, &jar, &offer, wrong).await;
         assert_eq!(answer.status, 401, "{case}");
         assert!(
@@ -1058,7 +1058,7 @@ async fn an_account_without_a_password_confirms_at_its_provider() {
         answer.body.get("reason_code").is_none(),
         "the request is answered as expected"
     );
-    let made_up = json!({ "step_up_token": "made-up" });
+    let made_up = json!({ "step_up_token": Uuid::new_v4().to_string() });
     let answer = complete(&app, &jar, &offer, made_up).await;
     assert_eq!(answer.status, 401);
     assert!(
@@ -1289,7 +1289,7 @@ async fn wrong_passwords_lock_the_account_as_without_an_offer() {
             .failed_login_attempts
     };
     for n in 1..=3 {
-        let wrong = json!({ "current_password": "not-the-password" });
+        let wrong = json!({ "current_password": axiam_test_support::other_password() });
         let answer = complete(&app, &jar, &offer, wrong).await;
         assert_eq!(answer.status, 401);
         assert_eq!(failures().await, n);

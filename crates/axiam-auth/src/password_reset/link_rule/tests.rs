@@ -193,7 +193,7 @@ impl World {
                 protocol,
                 metadata_url: None,
                 client_id: "client".into(),
-                client_secret: "secret".into(),
+                client_secret: Uuid::new_v4().to_string(),
                 attribute_map: None,
                 idp_signing_cert_pem: None,
                 allowed_algorithms: None,

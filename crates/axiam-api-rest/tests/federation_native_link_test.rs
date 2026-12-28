@@ -71,7 +71,14 @@ async fn a_state_that_was_never_started_is_refused() {
     let token = w.token(alice, w.tenant_id);
     let nonce = fresh_nonce();
     let id_token = earlier(&idp, "alice-1", &nonce);
-    let (status, body) = native(&app, &token, &okta, (&id_token, &nonce), json!("made-up")).await;
+    let (status, body) = native(
+        &app,
+        &token,
+        &okta,
+        (&id_token, &nonce),
+        json!(Uuid::new_v4().simple().to_string()),
+    )
+    .await;
     assert_eq!(status, 401, "{body}");
     assert_eq!(w.links_of(alice).await, 0);
 }
@@ -220,7 +227,7 @@ async fn a_started_attempt_refuses_every_other_answer() {
         if twist == WrongPassword {
             let body = json!({
                 "provider": provider, "id_token": id_token, "nonce": nonce,
-                "state": state, "current_password": "nope",
+                "state": state, "current_password": axiam_test_support::other_password(),
             });
             let (status, ..) = call(&app, req("POST", NATIVE, &token, "", Some(body))).await;
             assert_eq!(status, 401);

@@ -139,7 +139,7 @@ fn config() -> AuthConfig {
         jwt_public_key_pem: pair.public_key_pem(),
         jwt_issuer: "axiam-test".into(),
         totp_issuer: "axiam-test".into(),
-        mfa_encryption_key: Some([42u8; 32]),
+        mfa_encryption_key: Some(rand::random()),
         ..Default::default()
     }
 }
@@ -591,7 +591,7 @@ async fn a_veto_on_a_refresh_changes_nothing() {
     f.gate.deny(PRE_ISSUE);
     for _ in 0..2 {
         let refusal = f.refresh(&out.refresh_token).await.expect_err("vetoed");
-        let unknown = f.refresh("never-issued").await.unwrap_err();
+        let unknown = f.refresh(&Uuid::new_v4().to_string()).await.unwrap_err();
         assert_eq!(text(&refusal), text(&unknown));
         assert!(text(&refusal).contains(UNKNOWN_REFRESH_TOKEN));
         assert_eq!(f.sessions().await, before);
@@ -610,7 +610,9 @@ async fn a_dead_refresh_token_is_refused_without_a_question() {
     let out = f.signed_in().await;
     f.gate.take();
 
-    f.refresh("never-issued").await.expect_err("unknown");
+    f.refresh(&Uuid::new_v4().to_string())
+        .await
+        .expect_err("unknown");
     f.db.query("UPDATE session SET expires_at = time::now() - 1h")
         .await
         .unwrap()

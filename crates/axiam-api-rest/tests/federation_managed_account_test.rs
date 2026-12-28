@@ -306,7 +306,7 @@ async fn a_managed_person_changes_none_of_the_links() {
                 "/api/v1/federation/oidc/authorize".into(),
                 json!({
                     "config_id": github, "redirect_uri": SPA_CALLBACK,
-                    "state": "s", "nonce": "n",
+                    "state": "s", "nonce": Uuid::new_v4().to_string(),
                 }),
             ),
             (
@@ -314,7 +314,7 @@ async fn a_managed_person_changes_none_of_the_links() {
                 "/api/v1/federation/oidc/callback".into(),
                 json!({
                     "config_id": github, "redirect_uri": SPA_CALLBACK,
-                    "state": "s", "nonce": "n", "code": "c",
+                    "state": "s", "nonce": Uuid::new_v4().to_string(), "code": "c",
                 }),
             ),
             #[cfg(feature = "saml")]

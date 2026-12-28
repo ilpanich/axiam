@@ -49,7 +49,7 @@ async fn the_authenticated_oidc_pair_links_to_the_caller_not_a_new_user() {
                 "config_id": config_id,
                 "redirect_uri": SPA_CALLBACK,
                 "state": "legacy-client-state-0001",
-                "nonce": "ignored",
+                "nonce": fresh_nonce(),
                 "current_password": fixture_password(),
             })),
         ),
@@ -75,7 +75,7 @@ async fn the_authenticated_oidc_pair_links_to_the_caller_not_a_new_user() {
                 "code": "legacy-code",
                 "redirect_uri": SPA_CALLBACK,
                 "state": server_state,
-                "nonce": "ignored",
+                "nonce": fresh_nonce(),
             })),
         ),
     )
@@ -121,7 +121,7 @@ async fn the_authenticated_oidc_authorize_requires_the_current_password() {
                 "config_id": config_id,
                 "redirect_uri": SPA_CALLBACK,
                 "state": "legacy-client-state-0002",
-                "nonce": "n",
+                "nonce": fresh_nonce(),
             })),
         ),
     )
@@ -192,7 +192,7 @@ async fn starting_a_link_requires_the_current_password() {
         &app,
         &token,
         &config_id,
-        json!({ "current_password": "nope" }),
+        json!({ "current_password": axiam_test_support::other_password() }),
     )
     .await;
     assert_eq!(wrong, 401);
@@ -686,6 +686,11 @@ async fn inviting_needs_users_update() {
 // Native ID-token link
 // ---------------------------------------------------------------------------
 
+/// A nonce of this run; no literal one (CodeQL).
+fn fresh_nonce() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
 async fn native<S>(
     app: &S,
     token: &str,
@@ -729,15 +734,17 @@ async fn a_native_id_token_links_once_and_is_then_spent() {
     let app = app!(w);
     let config_id = create_provider(&app, &w, &token, &idp, true).await;
 
-    let id_token = idp.native_token("native-sub", "raw-nonce-1", json!({}));
-    let (status, _) = native(&app, &token, &config_id, &id_token, "raw-nonce-1", None).await;
+    // One nonce and one token throughout: the last request is a replay.
+    let nonce = fresh_nonce();
+    let id_token = idp.native_token("native-sub", &nonce, json!({}));
+    let (status, _) = native(&app, &token, &config_id, &id_token, &nonce, None).await;
     assert_eq!(status, 400, "step-up required");
     let (status, body) = native(
         &app,
         &token,
         &config_id,
         &id_token,
-        "raw-nonce-1",
+        &nonce,
         Some(fixture_password()),
     )
     .await;
@@ -751,7 +758,7 @@ async fn a_native_id_token_links_once_and_is_then_spent() {
         &token,
         &config_id,
         &id_token,
-        "raw-nonce-1",
+        &nonce,
         Some(fixture_password()),
     )
     .await;
@@ -776,7 +783,7 @@ async fn a_native_id_token_with_the_wrong_audience_expired_or_unlisted_is_refuse
             json!({ "aud": WEB_CLIENT_ID, "azp": "unlisted-app" }),
         ),
     ] {
-        let nonce = format!("nonce-{case}");
+        let nonce = fresh_nonce();
         let id_token = idp.native_token("native-sub", &nonce, overrides);
         let (status, body) = native(
             &app,
@@ -790,13 +797,13 @@ async fn a_native_id_token_with_the_wrong_audience_expired_or_unlisted_is_refuse
         assert_eq!(status, 400, "{case}: {body}");
     }
     // A wrong nonce, too.
-    let id_token = idp.native_token("native-sub", "the-real-nonce", json!({}));
+    let id_token = idp.native_token("native-sub", &fresh_nonce(), json!({}));
     let (status, _) = native(
         &app,
         &token,
         &config_id,
         &id_token,
-        "another-nonce",
+        &fresh_nonce(),
         Some(fixture_password()),
     )
     .await;
@@ -813,13 +820,14 @@ async fn a_provider_without_native_trust_accepts_no_native_link() {
     let idp = Idp::start().await;
     let app = app!(w);
     let config_id = create_provider(&app, &w, &token, &idp, false).await;
-    let id_token = idp.native_token("native-sub", "n1", json!({ "aud": WEB_CLIENT_ID }));
+    let nonce = fresh_nonce();
+    let id_token = idp.native_token("native-sub", &nonce, json!({ "aud": WEB_CLIENT_ID }));
     let (status, _) = native(
         &app,
         &token,
         &config_id,
         &id_token,
-        "n1",
+        &nonce,
         Some(fixture_password()),
     )
     .await;
@@ -871,7 +879,7 @@ async fn a_token_minted_for_an_oauth2_client_cannot_use_the_legacy_pair() {
                 "config_id": config_id,
                 "redirect_uri": SPA_CALLBACK,
                 "state": "s",
-                "nonce": "n",
+                "nonce": fresh_nonce(),
                 "current_password": fixture_password(),
             })),
         ),
@@ -890,7 +898,7 @@ async fn a_token_minted_for_an_oauth2_client_cannot_use_the_legacy_pair() {
                 "code": "c",
                 "redirect_uri": SPA_CALLBACK,
                 "state": "s",
-                "nonce": "n",
+                "nonce": fresh_nonce(),
             })),
         ),
     )
@@ -935,7 +943,7 @@ async fn a_directory_account_links_only_after_a_directory_bind() {
         &app,
         &token,
         &config_id,
-        json!({ "current_password": "nope" }),
+        json!({ "current_password": axiam_test_support::other_password() }),
     )
     .await;
     assert_eq!(wrong, 401, "a password the directory refuses");
@@ -949,8 +957,18 @@ async fn a_directory_account_links_only_after_a_directory_bind() {
     assert_eq!(right, 200, "the directory's password: {body}");
 
     // Native link.
-    let id_token = idp.native_token("dora-native", "dn-1", json!({}));
-    let (status, body) = native(&app, &token, &config_id, &id_token, "dn-1", Some("nope")).await;
+    let nonce = fresh_nonce();
+    let id_token = idp.native_token("dora-native", &nonce, json!({}));
+    let wrong = axiam_test_support::other_password();
+    let (status, body) = native(
+        &app,
+        &token,
+        &config_id,
+        &id_token,
+        &nonce,
+        Some(wrong.as_str()),
+    )
+    .await;
     assert_eq!(status, 401, "native, wrong directory password: {body}");
     assert_eq!(w.links_of(dora).await, 0);
 
@@ -965,12 +983,12 @@ async fn a_directory_account_links_only_after_a_directory_bind() {
                 "config_id": config_id,
                 "redirect_uri": SPA_CALLBACK,
                 "state": "s",
-                "nonce": "n",
+                "nonce": fresh_nonce(),
                 "current_password": password,
             })),
         )
     };
-    let (status, body, _) = call(&app, legacy("nope")).await;
+    let (status, body, _) = call(&app, legacy(&axiam_test_support::other_password())).await;
     assert_eq!(status, 401, "legacy, wrong directory password: {body}");
     let (status, body, _) = call(&app, legacy(directory_password())).await;
     assert_eq!(status, 200, "legacy, the directory's password: {body}");
@@ -1125,7 +1143,7 @@ async fn unlinking_needs_the_step_up_and_mails_the_owner() {
             &uri,
             &token,
             "",
-            Some(json!({ "current_password": "nope" })),
+            Some(json!({ "current_password": axiam_test_support::other_password() })),
         ),
     )
     .await;
@@ -1302,7 +1320,7 @@ async fn the_legacy_authorize_refuses_a_foreign_redirect_and_makes_its_own_state
                 "config_id": config_id,
                 "redirect_uri": redirect,
                 "state": "caller-chosen-state",
-                "nonce": "n",
+                "nonce": fresh_nonce(),
                 "current_password": fixture_password(),
             })),
         )
@@ -1329,7 +1347,7 @@ async fn the_legacy_authorize_refuses_a_foreign_redirect_and_makes_its_own_state
                 "code": "code-l4",
                 "redirect_uri": SPA_CALLBACK,
                 "state": state,
-                "nonce": "n",
+                "nonce": fresh_nonce(),
             })),
         )
     };

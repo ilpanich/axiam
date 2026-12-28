@@ -23,8 +23,6 @@ use uuid::Uuid;
 
 const PRIV_PEM: &str = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEINvQFIZqeI5OX7TDEFKcYhLxO5R75FOv/nC4+o+HHPfM\n-----END PRIVATE KEY-----";
 const PUB_PEM: &str = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAcweT2rPwpUxadO56wIhW1XBoMF63aWOE2UMAVsRudhs=\n-----END PUBLIC KEY-----";
-const OLD: &str = "old-pepper-0123456789abcdef";
-const NEW: &str = "new-pepper-0123456789abcdef";
 
 struct AllowAll;
 
@@ -57,10 +55,14 @@ async fn a_refusal_costs_the_same_for_known_and_unknown_accounts() {
     let users = SurrealUserRepository::new(db.clone());
     let tenant = Uuid::new_v4();
     let right = format!("pw-{}", Uuid::new_v4());
+    // Two peppers and a password that is nobody's, none a literal (CodeQL).
+    let old_pepper = Uuid::new_v4().to_string();
+    let new_pepper = Uuid::new_v4().to_string();
+    let wrong = Uuid::new_v4().to_string();
     for (name, pepper, status) in [
-        ("old", OLD, UserStatus::Active),
-        ("new", NEW, UserStatus::Active),
-        ("inactive", OLD, UserStatus::Inactive),
+        ("old", old_pepper.as_str(), UserStatus::Active),
+        ("new", new_pepper.as_str(), UserStatus::Active),
+        ("inactive", old_pepper.as_str(), UserStatus::Inactive),
     ] {
         let id = users
             .create(CreateUser {
@@ -89,12 +91,12 @@ async fn a_refusal_costs_the_same_for_known_and_unknown_accounts() {
 
     // As the server does at start, so that no request makes the dummy hash.
     warm_up_equalisation(&Peppers::default());
-    for (previous, runs) in [(None, 1), (Some(OLD), 2)] {
+    for (previous, runs) in [(None, 1), (Some(old_pepper.as_str()), 2)] {
         let config = AuthConfig {
             jwt_private_key_pem: PRIV_PEM.into(),
             jwt_public_key_pem: PUB_PEM.into(),
             jwt_issuer: "axiam-test".into(),
-            pepper: Some(NEW.into()),
+            pepper: Some(new_pepper.clone().into()),
             pepper_previous: previous.map(Into::into),
             ..Default::default()
         };
@@ -116,9 +118,9 @@ async fn a_refusal_costs_the_same_for_known_and_unknown_accounts() {
             Arc::new(NoAudit),
         );
         for (name, password) in [
-            ("nobody", "wrong"),
-            ("old", "wrong"),
-            ("new", "wrong"),
+            ("nobody", wrong.as_str()),
+            ("old", wrong.as_str()),
+            ("new", wrong.as_str()),
             ("inactive", right.as_str()),
         ] {
             let mut request = Request::new(ValidateCredentialsRequest {

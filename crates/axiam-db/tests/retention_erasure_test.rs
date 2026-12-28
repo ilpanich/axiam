@@ -85,7 +85,7 @@ async fn export_job(
             format!("hash-{}", job.id),
             Some("blob".into()),
             None,
-            Some("nonce".into()),
+            Some(Uuid::new_v4().to_string()),
             Utc::now() + expires_in,
         )
         .await
@@ -209,7 +209,7 @@ async fn an_erasure_takes_the_export_jobs_and_session_participations_and_no_one_
         "late".into(),
         Some("blob".into()),
         None,
-        Some("nonce".into()),
+        Some(Uuid::new_v4().to_string()),
         Utc::now() + Duration::hours(1),
     )
     .await

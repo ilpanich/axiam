@@ -176,7 +176,12 @@ mod tests {
     // the webhook survive.
 
     const SECRET: &str = "s3cr3t-hmac-key-do-not-log";
-    const PREVIOUS_SECRET: &str = "pr3v10us-hmac-key-do-not-log";
+
+    /// The secret before the last rotation: one value per process.
+    fn previous_secret() -> &'static str {
+        static VALUE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        VALUE.get_or_init(|| Uuid::new_v4().to_string())
+    }
 
     fn webhook() -> Webhook {
         Webhook {
@@ -185,7 +190,7 @@ mod tests {
             url: "https://hooks.example.test/axiam".into(),
             events: vec!["user.created".into(), "auth.login".into()],
             secret: SECRET.into(),
-            previous_secret: Some(PREVIOUS_SECRET.into()),
+            previous_secret: Some(previous_secret().into()),
             previous_secret_expires_at: Some(Utc::now()),
             enabled: true,
             retry_policy: RetryPolicy::default(),

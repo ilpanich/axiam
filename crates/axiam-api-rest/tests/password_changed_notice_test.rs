@@ -103,7 +103,7 @@ async fn a_reset_is_mailed_once_and_a_refused_one_not_at_all() {
             })),
         )
     };
-    let (status, ..) = call(&app, confirm(json!("no-such-token"))).await;
+    let (status, ..) = call(&app, confirm(json!(Uuid::new_v4().to_string()))).await;
     assert_ne!(status, 200);
     assert!(notices(&w).is_empty(), "an invalid link changes nothing");
 
@@ -211,7 +211,7 @@ async fn nothing_is_mailed_for_a_refused_change_or_an_address_nobody_verified() 
     // A wrong current password.
     let bob = w.user(w.tenant_id, "bob", None).await;
     w.verify_email(bob).await;
-    let (status, ..) = call(&app, change(&w, bob, "wrong")).await;
+    let (status, ..) = call(&app, change(&w, bob, &axiam_test_support::other_password())).await;
     assert_eq!(status, 401);
 
     // A directory account has no password here to change.
@@ -228,9 +228,9 @@ async fn nothing_is_mailed_for_a_refused_change_or_an_address_nobody_verified() 
 #[actix_rt::test]
 async fn nothing_is_mailed_for_a_new_account_or_a_rewritten_hash() {
     let mut w = world().await;
-    let old_pepper = "old-pepper-of-this-test"; // gitleaks:allow
-    w.auth.pepper = Some("new-pepper-of-this-test".to_owned().into()); // gitleaks:allow
-    w.auth.pepper_previous = Some(old_pepper.to_owned().into());
+    let old_pepper = Uuid::new_v4().to_string();
+    w.auth.pepper = Some(Uuid::new_v4().to_string().into());
+    w.auth.pepper_previous = Some(old_pepper.clone().into());
     let app = app!(w);
     let admin = w.token(w.user(w.tenant_id, "admin", None).await, w.tenant_id);
 
@@ -250,7 +250,8 @@ async fn nothing_is_mailed_for_a_new_account_or_a_rewritten_hash() {
     assert_eq!(status, 201, "{created}");
 
     let user_id = w.user(w.tenant_id, "alice", None).await;
-    let by_old = axiam_auth::password::hash_password(fixture_password(), Some(old_pepper)).unwrap();
+    let by_old =
+        axiam_auth::password::hash_password(fixture_password(), Some(&old_pepper)).unwrap();
     SurrealUserRepository::new(w.db.clone())
         .update(
             w.tenant_id,

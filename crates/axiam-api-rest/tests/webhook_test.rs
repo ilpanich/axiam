@@ -1327,9 +1327,24 @@ async fn sa14_an_unsubscribed_event_is_not_delivered() {
 // changed secret keeps signing until its grace window ends.
 // ---------------------------------------------------------------------------
 
-const OLD_SECRET: &str = "old-webhook-secret";
-const NEW_SECRET: &str = "new-webhook-secret";
-const NEWEST_SECRET: &str = "newest-webhook-secret";
+/// The webhook secrets of this run: three different values, none a literal
+/// (CodeQL).
+fn rotation_secrets() -> &'static [String; 3] {
+    static SECRETS: std::sync::OnceLock<[String; 3]> = std::sync::OnceLock::new();
+    SECRETS.get_or_init(|| std::array::from_fn(|_| Uuid::new_v4().to_string()))
+}
+
+fn old_secret() -> &'static str {
+    &rotation_secrets()[0]
+}
+
+fn new_secret() -> &'static str {
+    &rotation_secrets()[1]
+}
+
+fn newest_secret() -> &'static str {
+    &rotation_secrets()[2]
+}
 
 /// A loopback receiver that keeps every request it is sent.
 async fn recording_receiver() -> wiremock::MockServer {
@@ -1352,7 +1367,7 @@ fn loopback_delivery(
     .admitting_private_networks_for_tests()
 }
 
-/// A webhook signed with [`OLD_SECRET`], subscribed to `user.created`.
+/// A webhook signed with [`old_secret`], subscribed to `user.created`.
 async fn stored_webhook(db: &Surreal<TestDb>, tenant_id: Uuid, url: &str) -> Uuid {
     SurrealWebhookRepository::new(db.clone())
         .create(axiam_core::models::webhook::CreateWebhook {
@@ -1360,7 +1375,7 @@ async fn stored_webhook(db: &Surreal<TestDb>, tenant_id: Uuid, url: &str) -> Uui
             url: url.into(),
             events: vec!["user.created".into()],
             secret: loopback_delivery(db)
-                .encrypt_secret(OLD_SECRET)
+                .encrypt_secret(old_secret())
                 .expect("encrypt"),
             retry_policy: None,
         })
@@ -1464,7 +1479,7 @@ async fn h131_a_delivery_carries_a_v2_signature_over_its_id_and_event() {
     let first = delivered(&db, &receiver, tenant_id, id, delivery_id).await;
     assert_eq!(
         header(&first, "X-Axiam-Signature"),
-        expected_signature(&first, &[OLD_SECRET])
+        expected_signature(&first, &[old_secret()])
     );
     assert_eq!(header(&first, "X-Axiam-Delivery"), delivery_id.to_string());
 
@@ -1477,7 +1492,7 @@ async fn h131_a_delivery_carries_a_v2_signature_over_its_id_and_event() {
     );
     assert_eq!(
         header(&retry, "X-Axiam-Signature"),
-        expected_signature(&retry, &[OLD_SECRET])
+        expected_signature(&retry, &[old_secret()])
     );
 }
 
@@ -1495,10 +1510,15 @@ async fn ca08_a_changed_secret_keeps_signing_for_its_grace_window() {
     let id = stored_webhook(&db, tenant_id, &receiver.uri()).await;
 
     let before = chrono::Utc::now();
-    let (status, body) = put_webhook!(app, token, id, serde_json::json!({ "secret": NEW_SECRET }));
+    let (status, body) = put_webhook!(
+        app,
+        token,
+        id,
+        serde_json::json!({ "secret": new_secret() })
+    );
     assert_eq!(status, 200, "{body}");
     assert!(!body.to_string().contains("secret\":"), "{body}");
-    assert!(!body.to_string().contains(NEW_SECRET), "{body}");
+    assert!(!body.to_string().contains(new_secret()), "{body}");
     let expires: chrono::DateTime<chrono::Utc> = body["previous_secret_expires_at"]
         .as_str()
         .expect("a previous secret is active")
@@ -1510,20 +1530,20 @@ async fn ca08_a_changed_secret_keeps_signing_for_its_grace_window() {
     let req = delivered(&db, &receiver, tenant_id, id, Uuid::new_v4()).await;
     assert_eq!(
         header(&req, "X-Axiam-Signature"),
-        expected_signature(&req, &[NEW_SECRET, OLD_SECRET])
+        expected_signature(&req, &[new_secret(), old_secret()])
     );
 
     let (status, body) = put_webhook!(
         app,
         token,
         id,
-        serde_json::json!({ "secret": NEWEST_SECRET, "secret_grace_secs": 604_800 })
+        serde_json::json!({ "secret": newest_secret(), "secret_grace_secs": 604_800 })
     );
     assert_eq!(status, 200, "{body}");
     let req = delivered(&db, &receiver, tenant_id, id, Uuid::new_v4()).await;
     assert_eq!(
         header(&req, "X-Axiam-Signature"),
-        expected_signature(&req, &[NEWEST_SECRET, NEW_SECRET]),
+        expected_signature(&req, &[newest_secret(), new_secret()]),
         "the oldest secret is dropped"
     );
 }
@@ -1541,12 +1561,17 @@ async fn ca08_no_grace_and_an_ended_window_leave_one_signature() {
     let id = stored_webhook(&db, tenant_id, &receiver.uri()).await;
 
     // A window is open, and a change without one closes it.
-    put_webhook!(app, token, id, serde_json::json!({ "secret": NEW_SECRET }));
+    put_webhook!(
+        app,
+        token,
+        id,
+        serde_json::json!({ "secret": new_secret() })
+    );
     let (status, body) = put_webhook!(
         app,
         token,
         id,
-        serde_json::json!({ "secret": NEWEST_SECRET, "secret_grace_secs": 0 })
+        serde_json::json!({ "secret": newest_secret(), "secret_grace_secs": 0 })
     );
     assert_eq!(status, 200, "{body}");
     assert!(
@@ -1558,21 +1583,21 @@ async fn ca08_no_grace_and_an_ended_window_leave_one_signature() {
     let req = delivered(&db, &receiver, tenant_id, id, Uuid::new_v4()).await;
     assert_eq!(
         header(&req, "X-Axiam-Signature"),
-        expected_signature(&req, &[NEWEST_SECRET])
+        expected_signature(&req, &[newest_secret()])
     );
 
     let (_, body) = put_webhook!(
         app,
         token,
         id,
-        serde_json::json!({ "secret": NEW_SECRET, "secret_grace_secs": 1 })
+        serde_json::json!({ "secret": new_secret(), "secret_grace_secs": 1 })
     );
     assert!(body["previous_secret_expires_at"].is_string(), "{body}");
     tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
     let req = delivered(&db, &receiver, tenant_id, id, Uuid::new_v4()).await;
     assert_eq!(
         header(&req, "X-Axiam-Signature"),
-        expected_signature(&req, &[NEW_SECRET])
+        expected_signature(&req, &[new_secret()])
     );
     let (_, body) = put_webhook!(app, token, id, serde_json::json!({ "enabled": true }));
     assert!(
@@ -1594,11 +1619,16 @@ async fn ca08_the_same_secret_again_changes_nothing() {
     let receiver = recording_receiver().await;
     let id = stored_webhook(&db, tenant_id, &receiver.uri()).await;
 
-    let (_, first) = put_webhook!(app, token, id, serde_json::json!({ "secret": NEW_SECRET }));
+    let (_, first) = put_webhook!(
+        app,
+        token,
+        id,
+        serde_json::json!({ "secret": new_secret() })
+    );
     assert!(first["previous_secret_expires_at"].is_string(), "{first}");
     for again in [
-        serde_json::json!({ "secret": NEW_SECRET, "enabled": true }),
-        serde_json::json!({ "secret": NEW_SECRET, "secret_grace_secs": 60 }),
+        serde_json::json!({ "secret": new_secret(), "enabled": true }),
+        serde_json::json!({ "secret": new_secret(), "secret_grace_secs": 60 }),
     ] {
         let (status, again) = put_webhook!(app, token, id, again);
         assert_eq!(status, 200, "{again}");
@@ -1610,19 +1640,19 @@ async fn ca08_the_same_secret_again_changes_nothing() {
     let req = delivered(&db, &receiver, tenant_id, id, Uuid::new_v4()).await;
     assert_eq!(
         header(&req, "X-Axiam-Signature"),
-        expected_signature(&req, &[NEW_SECRET, OLD_SECRET])
+        expected_signature(&req, &[new_secret(), old_secret()])
     );
 
     // The second time there is no window left to end.
     for _ in 0..2 {
-        let end = serde_json::json!({ "secret": NEW_SECRET, "secret_grace_secs": 0 });
+        let end = serde_json::json!({ "secret": new_secret(), "secret_grace_secs": 0 });
         let (status, ended) = put_webhook!(app, token, id, end);
         assert_eq!(status, 200, "{ended}");
         assert!(ended["previous_secret_expires_at"].is_null(), "{ended}");
         let req = delivered(&db, &receiver, tenant_id, id, Uuid::new_v4()).await;
         assert_eq!(
             header(&req, "X-Axiam-Signature"),
-            expected_signature(&req, &[NEW_SECRET])
+            expected_signature(&req, &[new_secret()])
         );
     }
     let mut stored = db
@@ -1651,8 +1681,8 @@ async fn ca08_a_grace_without_a_secret_or_beyond_a_week_is_refused() {
 
     for body in [
         serde_json::json!({ "secret_grace_secs": 60 }),
-        serde_json::json!({ "secret": NEW_SECRET, "secret_grace_secs": 604_801 }),
-        serde_json::json!({ "secret": NEW_SECRET, "secret_grace_secs": -1 }),
+        serde_json::json!({ "secret": new_secret(), "secret_grace_secs": 604_801 }),
+        serde_json::json!({ "secret": new_secret(), "secret_grace_secs": -1 }),
     ] {
         let (status, answer) = put_webhook!(app, token, id, body.clone());
         assert_eq!(status, 400, "{body}: {answer}");
@@ -1660,7 +1690,7 @@ async fn ca08_a_grace_without_a_secret_or_beyond_a_week_is_refused() {
     let req = delivered(&db, &receiver, tenant_id, id, Uuid::new_v4()).await;
     assert_eq!(
         header(&req, "X-Axiam-Signature"),
-        expected_signature(&req, &[OLD_SECRET])
+        expected_signature(&req, &[old_secret()])
     );
 }
 
@@ -1684,22 +1714,22 @@ async fn ca08_concurrent_changes_never_lose_the_current_secret() {
             let token = &token;
             async move { put_webhook!(app, token, id, serde_json::json!({ "secret": secret })) }
         };
-        let (a, b) = futures::future::join(change(NEW_SECRET), change(NEW_SECRET)).await;
+        let (a, b) = futures::future::join(change(new_secret()), change(new_secret())).await;
         assert_eq!((a.0, b.0), (200, 200), "round {round}: {} {}", a.1, b.1);
         let req = delivered(&db, &receiver, tenant_id, id, Uuid::new_v4()).await;
         assert_eq!(
             header(&req, "X-Axiam-Signature"),
-            expected_signature(&req, &[NEW_SECRET, OLD_SECRET]),
+            expected_signature(&req, &[new_secret(), old_secret()]),
             "round {round}: the receiver still has the old secret"
         );
 
-        let (a, b) = futures::future::join(change(NEWEST_SECRET), change(OLD_SECRET)).await;
+        let (a, b) = futures::future::join(change(newest_secret()), change(old_secret())).await;
         assert_eq!((a.0, b.0), (200, 200), "round {round}: {} {}", a.1, b.1);
         let req = delivered(&db, &receiver, tenant_id, id, Uuid::new_v4()).await;
         let got = header(&req, "X-Axiam-Signature");
         assert!(
-            got == expected_signature(&req, &[NEWEST_SECRET, OLD_SECRET])
-                || got == expected_signature(&req, &[OLD_SECRET, NEWEST_SECRET]),
+            got == expected_signature(&req, &[newest_secret(), old_secret()])
+                || got == expected_signature(&req, &[old_secret(), newest_secret()]),
             "round {round}: one change after the other"
         );
     }
@@ -1724,7 +1754,7 @@ async fn ca08_an_unreadable_previous_secret_does_not_stop_a_delivery() {
     let req = delivered(&db, &receiver, tenant_id, id, Uuid::new_v4()).await;
     assert_eq!(
         header(&req, "X-Axiam-Signature"),
-        expected_signature(&req, &[OLD_SECRET])
+        expected_signature(&req, &[old_secret()])
     );
 }
 
@@ -1742,7 +1772,7 @@ async fn h131_an_event_type_that_cannot_be_signed_is_dead_lettered() {
                 tenant_id,
                 url: receiver.uri(),
                 events: vec![event_type.to_owned()],
-                secret: loopback_delivery(&db).encrypt_secret(OLD_SECRET).unwrap(),
+                secret: loopback_delivery(&db).encrypt_secret(old_secret()).unwrap(),
                 retry_policy: None,
             })
             .await
@@ -1799,17 +1829,17 @@ async fn ca08_the_audit_row_says_that_the_secret_was_replaced() {
     let id = stored_webhook(&db, tenant_id, "https://hooks.example.test/axiam").await;
     for (json, status) in [
         (
-            serde_json::json!({ "secret": NEW_SECRET, "secret_grace_secs": 3600 }),
+            serde_json::json!({ "secret": new_secret(), "secret_grace_secs": 3600 }),
             200,
         ),
-        (serde_json::json!({ "secret": NEW_SECRET }), 200),
+        (serde_json::json!({ "secret": new_secret() }), 200),
         (serde_json::json!({ "secret_grace_secs": 3600 }), 400),
         (
-            serde_json::json!({ "secret": NEW_SECRET, "secret_grace_secs": 0 }),
+            serde_json::json!({ "secret": new_secret(), "secret_grace_secs": 0 }),
             200,
         ),
         (
-            serde_json::json!({ "secret": NEW_SECRET, "secret_grace_secs": 0 }),
+            serde_json::json!({ "secret": new_secret(), "secret_grace_secs": 0 }),
             200,
         ),
     ] {
@@ -1857,5 +1887,5 @@ async fn ca08_the_audit_row_says_that_the_secret_was_replaced() {
     for row in others {
         assert!(row.metadata.get("grace_secs").is_none(), "{row:?}");
     }
-    assert!(!format!("{rows:?}").contains(NEW_SECRET));
+    assert!(!format!("{rows:?}").contains(new_secret()));
 }

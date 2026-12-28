@@ -45,7 +45,14 @@ use surrealdb::engine::local::{Db, Mem};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
-const MASTER_KEY: &[u8] = b"test-amqp-master-signing-key-for-anchor-sync";
+/// The master signing key of this run: random, the same for every call.
+fn master_key() -> &'static [u8] {
+    static KEY: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| {
+        let parts = [uuid::Uuid::new_v4(), uuid::Uuid::new_v4()];
+        parts.iter().flat_map(|u| u.into_bytes()).collect()
+    })
+}
 
 async fn database() -> Surreal<Db> {
     let db = Surreal::new::<Mem>(()).await.expect("in-memory DB");
@@ -84,7 +91,7 @@ async fn store_flagged(repo: &SurrealCaCertificateRepository<Db>, org: Uuid, ca:
 /// What the consumer does with a delivery, without the broker.
 fn deliver(raw: &[u8], replica: Uuid, guard: &NonceGuard, wake: &Notify) {
     let skew = chrono::Duration::seconds(300);
-    let outcome = process_reload(raw, MASTER_KEY, replica, guard, skew, Utc::now());
+    let outcome = process_reload(raw, master_key(), replica, guard, skew, Utc::now());
     assert_eq!(outcome, ReloadOutcome::Reload);
     wake.notify_one();
 }
@@ -170,7 +177,7 @@ async fn a_change_made_on_another_replica_reaches_both_listeners() {
     let sync = spawn_trust_anchor_sync(reload.clone(), NEVER_BY_ITSELF);
     let guard = NonceGuard::new();
     let (this_replica, other_replica) = (Uuid::new_v4(), Uuid::new_v4());
-    let signer = InternalSigner::new(MASTER_KEY.to_vec());
+    let signer = InternalSigner::new(master_key().to_vec());
     let broadcast = || {
         let raw = build_signed_reload(&signer, other_replica, Utc::now()).unwrap();
         deliver(&raw, this_replica, &guard, &reload.wake());

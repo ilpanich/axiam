@@ -36,7 +36,14 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Mem;
 use uuid::Uuid;
 
-const MASTER: &[u8] = b"test-amqp-master-signing-key-for-authz-reply-queues";
+/// The master signing key of this run: random, the same for every call.
+fn master_key() -> &'static [u8] {
+    static KEY: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| {
+        let parts = [uuid::Uuid::new_v4(), uuid::Uuid::new_v4()];
+        parts.iter().flat_map(|u| u.into_bytes()).collect()
+    })
+}
 const DIRECT_REPLY_TO: &str = "amq.rabbitmq.reply-to";
 
 fn test_amqp_config() -> AmqpConfig {
@@ -77,7 +84,7 @@ async fn start_consumer(amqp: &AmqpManager, listed: &str) -> tokio::task::JoinHa
     tokio::spawn(start_authz_consumer(
         channel,
         engine,
-        MASTER.to_vec(),
+        master_key().to_vec(),
         SurrealAmqpNonceRepository::new(db.clone()),
         SurrealTenantRepository::new(db),
         chrono::Duration::seconds(300),
@@ -112,7 +119,7 @@ async fn request(channel: &Channel, reply_to: &str) -> Uuid {
         "" => BasicProperties::default(),
         queue => BasicProperties::default().with_reply_to(queue.into()),
     };
-    let key = derive_tenant_key(MASTER, tenant_id, CURRENT_KEY_VERSION);
+    let key = derive_tenant_key(master_key(), tenant_id, CURRENT_KEY_VERSION);
     request.hmac_signature = Some(sign_payload(&key, &serde_json::to_vec(&request).unwrap()));
     channel
         .basic_publish(

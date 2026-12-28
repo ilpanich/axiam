@@ -664,7 +664,7 @@ async fn a_token_naming_another_users_session_is_refused_as_a_revoked_one() {
         .create(CreateSession {
             tenant_id,
             user_id: alice,
-            token_hash: "h".into(),
+            token_hash: Uuid::new_v4().to_string(),
             ip_address: None,
             user_agent: None,
             expires_at: chrono::Utc::now() + chrono::Duration::hours(1),

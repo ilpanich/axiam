@@ -488,8 +488,24 @@ mod tests {
             std::fs::read_to_string(path).expect("the released-hash password")
         })
     }
-    const OLD: &str = "old-pepper-0123456789abcdef";
-    const NEW: &str = "new-pepper-0123456789abcdef";
+    /// The peppers the hashes below were made with: known-answer values, so
+    /// test data and not literals here (CodeQL).
+    fn pepper_vector(cell: &'static std::sync::OnceLock<String>, file: &str) -> &'static str {
+        cell.get_or_init(|| {
+            let path = format!("{}/testdata/{file}", env!("CARGO_MANIFEST_DIR"));
+            std::fs::read_to_string(path).expect("a released-hash pepper")
+        })
+    }
+
+    fn old_pepper() -> &'static str {
+        static VALUE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        pepper_vector(&VALUE, "released-hash-pepper-old.txt")
+    }
+
+    fn new_pepper() -> &'static str {
+        static VALUE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        pepper_vector(&VALUE, "released-hash-pepper-new.txt")
+    }
 
     /// Written by `hash_password` as it was in every release up to 1.7:
     /// without a pepper, and with OLD and NEW in front of the password.
@@ -522,12 +538,12 @@ mod tests {
         assert_eq!(verdict(&none, LEGACY_PLAIN), Match, "no pepper, as ever");
         assert_eq!(verdict(&none, LEGACY_OLD), Mismatch);
 
-        let old = peppers(Some(OLD), None);
+        let old = peppers(Some(old_pepper()), None);
         assert_eq!(verdict(&old, LEGACY_OLD), MatchNeedsUpgrade);
         assert_eq!(verdict(&old, LEGACY_NEW), Mismatch);
         assert_eq!(verdict(&old, LEGACY_PLAIN), Mismatch, "a pepper just added");
 
-        let rotating = peppers(Some(NEW), Some(OLD));
+        let rotating = peppers(Some(new_pepper()), Some(old_pepper()));
         assert_eq!(verdict(&rotating, LEGACY_OLD), MatchNeedsUpgrade);
         assert_eq!(verdict(&rotating, LEGACY_NEW), MatchNeedsUpgrade);
         assert_eq!(verdict(&rotating, LEGACY_PLAIN), Mismatch);
@@ -539,10 +555,10 @@ mod tests {
     fn the_tagged_format_is_stable() {
         const TAGGED_NEW: &str = "v2.3c0f36f3$argon2id$v=19$m=19456,t=2,p=1$Q6hOO8HNHrzygmpNb88FyQ$SN1YjH8oMghMoX+XYVdiD8FkUYpt/cOGex/Oh2h49gI";
         assert_eq!(
-            verdict(&peppers(Some(NEW), None), TAGGED_NEW),
+            verdict(&peppers(Some(new_pepper()), None), TAGGED_NEW),
             PasswordVerdict::Match
         );
-        let written = hash_password(released_password(), Some(NEW)).unwrap();
+        let written = hash_password(released_password(), Some(new_pepper())).unwrap();
         let (tag, phc) = split_tag(&written);
         assert_eq!(tag, split_tag(TAGGED_NEW).0, "{written}");
         assert!(phc.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"));
@@ -554,21 +570,28 @@ mod tests {
     /// The pepper is the secret input and not a prefix of the password.
     #[test]
     fn a_new_hash_does_not_concatenate() {
-        let written = hash_password(released_password(), Some(NEW)).unwrap();
+        let written = hash_password(released_password(), Some(new_pepper())).unwrap();
         let (_, phc) = split_tag(&written);
-        assert!(!verify_password(released_password(), phc, Some(NEW)).unwrap());
+        assert!(!verify_password(released_password(), phc, Some(new_pepper())).unwrap());
         assert!(!verify_password(released_password(), phc, None).unwrap());
-        assert!(!verify_password(&format!("{NEW}{}", released_password()), phc, None).unwrap());
+        assert!(
+            !verify_password(
+                &format!("{}{}", new_pepper(), released_password()),
+                phc,
+                None
+            )
+            .unwrap()
+        );
     }
 
     #[test]
     fn a_rotation_verifies_under_both_peppers_and_upgrades_to_the_current() {
         use PasswordVerdict::{Match, MatchNeedsUpgrade, Mismatch};
-        let by_old = hash_password(released_password(), Some(OLD)).unwrap();
-        let by_new = hash_password(released_password(), Some(NEW)).unwrap();
+        let by_old = hash_password(released_password(), Some(old_pepper())).unwrap();
+        let by_new = hash_password(released_password(), Some(new_pepper())).unwrap();
         assert_ne!(split_tag(&by_old).0, split_tag(&by_new).0);
 
-        let rotating = peppers(Some(NEW), Some(OLD));
+        let rotating = peppers(Some(new_pepper()), Some(old_pepper()));
         assert_eq!(verdict(&rotating, &by_old), MatchNeedsUpgrade);
         assert_eq!(verdict(&rotating, &by_new), Match);
         assert_eq!(
@@ -576,10 +599,13 @@ mod tests {
             Match,
             "an upgraded hash is current"
         );
-        assert_eq!(verdict(&peppers(Some(NEW), None), &by_old), Mismatch);
+        assert_eq!(
+            verdict(&peppers(Some(new_pepper()), None), &by_old),
+            Mismatch
+        );
         // A replica that has not been given the new pepper as current yet.
         assert_eq!(
-            verdict(&peppers(Some(OLD), Some(NEW)), &by_new),
+            verdict(&peppers(Some(old_pepper()), Some(new_pepper())), &by_new),
             MatchNeedsUpgrade
         );
     }
@@ -588,8 +614,8 @@ mod tests {
     /// the previous one, and go back to the form without a pepper.
     #[test]
     fn a_removed_pepper_can_be_the_previous_one() {
-        let by_old = hash_password(released_password(), Some(OLD)).unwrap();
-        let removing = peppers(None, Some(OLD));
+        let by_old = hash_password(released_password(), Some(old_pepper())).unwrap();
+        let removing = peppers(None, Some(old_pepper()));
         assert_eq!(
             verdict(&removing, &by_old),
             PasswordVerdict::MatchNeedsUpgrade
@@ -621,14 +647,14 @@ mod tests {
     /// The tag informs; it neither admits nor refuses.
     #[test]
     fn a_wrong_pepper_version_does_not_decide_the_password() {
-        let written = hash_password(released_password(), Some(NEW)).unwrap();
+        let written = hash_password(released_password(), Some(new_pepper())).unwrap();
         let renamed = format!("v2.00000000{}", split_tag(&written).1);
         assert_eq!(
-            verdict(&peppers(Some(NEW), None), &renamed),
+            verdict(&peppers(Some(new_pepper()), None), &renamed),
             PasswordVerdict::MatchNeedsUpgrade
         );
         assert_eq!(
-            verdict(&peppers(Some(OLD), None), &renamed),
+            verdict(&peppers(Some(old_pepper()), None), &renamed),
             PasswordVerdict::Mismatch
         );
     }
@@ -691,16 +717,16 @@ mod tests {
 
     #[test]
     fn neither_debug_nor_errors_show_a_pepper() {
-        let p = peppers(Some(NEW), Some(OLD));
+        let p = peppers(Some(new_pepper()), Some(old_pepper()));
         let shown = format!(
             "{p:?} {:?}",
             p.verify(released_password(), "not-a-hash").unwrap_err()
         );
-        assert!(!shown.contains("pepper-0123456789"), "{shown}");
+        assert!(!shown.contains("pepper-0123456789"), "a pepper is shown");
         assert!(
-            !hash_password(released_password(), Some(NEW))
+            !hash_password(released_password(), Some(new_pepper()))
                 .unwrap()
-                .contains(NEW)
+                .contains(new_pepper())
         );
     }
 
@@ -718,9 +744,10 @@ mod tests {
 
     #[test]
     fn pepper_is_applied() {
-        let hash = hash_password(&axiam_test_support::test_password(), Some("pepper!")).unwrap();
+        let pepper = axiam_test_support::other_password();
+        let hash = hash_password(&axiam_test_support::test_password(), Some(&pepper)).unwrap();
         assert!(
-            verify_password(&axiam_test_support::test_password(), &hash, Some("pepper!")).unwrap()
+            verify_password(&axiam_test_support::test_password(), &hash, Some(&pepper)).unwrap()
         );
         // Without pepper should fail.
         assert!(!verify_password(&axiam_test_support::test_password(), &hash, None).unwrap());

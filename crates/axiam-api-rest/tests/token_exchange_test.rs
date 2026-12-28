@@ -1992,7 +1992,13 @@ async fn a_malformed_or_repeated_client_ip_is_refused_after_authentication() {
             "{stated}"
         );
 
-        let (status, body) = exchange!(app, f, f.client_id, "wrong-secret", extra);
+        let (status, body) = exchange!(
+            app,
+            f,
+            f.client_id,
+            &axiam_test_support::other_password(),
+            extra
+        );
         assert_eq!(status, 401, "{stated}: {body}");
         assert_eq!(body["error"], "invalid_client", "{stated}");
     }

@@ -71,7 +71,10 @@ pub fn first_password() -> &'static str {
     VALUE.get_or_init(axiam_test_support::other_password)
 }
 /// Test-only AES-256-GCM key — not a secret. gitleaks:allow
-pub const TEST_FED_ENC_KEY: [u8; 32] = [0x2a; 32];
+pub fn fed_enc_key() -> [u8; 32] {
+    static KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    *KEY.get_or_init(rand::random)
+}
 pub const KID: &str = "mock-idp-kid";
 pub const WEB_CLIENT_ID: &str = "mock-idp-client";
 pub const APP_CLIENT_ID: &str = "com.example.app";
@@ -260,7 +263,7 @@ pub fn auth_config() -> AuthConfig {
         access_token_lifetime_secs: 900,
         jwt_issuer: "axiam-test".into(),
         sso_spa_origins: vec!["https://spa.example.com".into()],
-        federation_encryption_key: Some(TEST_FED_ENC_KEY),
+        federation_encryption_key: Some(fed_enc_key()),
         ..AuthConfig::default()
     }
 }
@@ -401,7 +404,7 @@ macro_rules! app {
                             state.user_repo.clone(),
                             state.http_client.clone(),
                             Arc::clone(&state.jwks_cache),
-                            TEST_FED_ENC_KEY,
+                            fed_enc_key(),
                         )
                         .with_tenant_admission(Arc::new(state.tenant_repo.clone())),
                     );

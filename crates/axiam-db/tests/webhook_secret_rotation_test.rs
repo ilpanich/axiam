@@ -25,6 +25,11 @@ async fn setup() -> (Surreal<Db>, Repo) {
     (db.clone(), SurrealWebhookRepository::new(db))
 }
 
+/// A webhook secret of this run; no literal one (CodeQL).
+fn fresh_secret() -> String {
+    Uuid::new_v4().to_string()
+}
+
 async fn webhook(repo: &Repo, tenant_id: Uuid, secret: &str) -> Uuid {
     repo.create(CreateWebhook {
         tenant_id,
@@ -52,21 +57,25 @@ fn change(secret: &str, expected: Option<&str>, grace_secs: u32) -> UpdateWebhoo
 #[tokio::test]
 async fn one_update_moves_the_secret_to_the_previous_one() {
     let (_db, repo) = setup().await;
+    let one = fresh_secret();
+    let two = fresh_secret();
+    let three = fresh_secret();
+    let four = fresh_secret();
     let tenant = Uuid::new_v4();
-    let id = webhook(&repo, tenant, "one").await;
+    let id = webhook(&repo, tenant, &one).await;
     let fresh = repo.get_by_id(tenant, id).await.unwrap();
     assert_eq!(fresh.previous_secret, None);
     assert_eq!(fresh.previous_secret_expires_at, None);
 
     let before = Utc::now();
     let changed = repo
-        .update(tenant, id, change("two", Some("one"), 3600))
+        .update(tenant, id, change(&two, Some(one.as_str()), 3600))
         .await
         .unwrap();
     let stored = repo.get_by_id(tenant, id).await.unwrap();
     for w in [&changed, &stored] {
-        assert_eq!(w.secret, "two");
-        assert_eq!(w.previous_secret.as_deref(), Some("one"));
+        assert_eq!(w.secret, two);
+        assert_eq!(w.previous_secret.as_deref(), Some(one.as_str()));
         let grace = w.previous_secret_expires_at.unwrap() - before;
         assert!(
             grace >= Duration::seconds(3600) && grace < Duration::seconds(3610),
@@ -86,8 +95,8 @@ async fn one_update_moves_the_secret_to_the_previous_one() {
         )
         .await
         .unwrap();
-    assert_eq!(renamed.secret, "two");
-    assert_eq!(renamed.previous_secret.as_deref(), Some("one"));
+    assert_eq!(renamed.secret, two);
+    assert_eq!(renamed.previous_secret.as_deref(), Some(one.as_str()));
     assert_eq!(
         renamed.previous_secret_expires_at,
         stored.previous_secret_expires_at
@@ -95,16 +104,16 @@ async fn one_update_moves_the_secret_to_the_previous_one() {
 
     // A second change drops the oldest; one without a window drops both.
     let third = repo
-        .update(tenant, id, change("three", None, 60))
+        .update(tenant, id, change(&three, None, 60))
         .await
         .unwrap();
-    assert_eq!(third.secret, "three");
-    assert_eq!(third.previous_secret.as_deref(), Some("two"));
+    assert_eq!(third.secret, three);
+    assert_eq!(third.previous_secret.as_deref(), Some(two.as_str()));
     let fourth = repo
-        .update(tenant, id, change("four", Some("three"), 0))
+        .update(tenant, id, change(&four, Some(three.as_str()), 0))
         .await
         .unwrap();
-    assert_eq!(fourth.secret, "four");
+    assert_eq!(fourth.secret, four);
     assert_eq!(fourth.previous_secret, None);
     assert_eq!(fourth.previous_secret_expires_at, None);
 }
@@ -114,23 +123,26 @@ async fn one_update_moves_the_secret_to_the_previous_one() {
 #[tokio::test]
 async fn a_change_that_expects_another_secret_writes_nothing() {
     let (_db, repo) = setup().await;
+    let one = fresh_secret();
+    let two = fresh_secret();
+    let zero = fresh_secret();
     let tenant = Uuid::new_v4();
-    let id = webhook(&repo, tenant, "one").await;
+    let id = webhook(&repo, tenant, &one).await;
 
     let stale = UpdateWebhook {
         enabled: Some(false),
-        ..change("two", Some("zero"), 60)
+        ..change(&two, Some(zero.as_str()), 60)
     };
     let err = repo.update(tenant, id, stale).await.unwrap_err();
     assert!(matches!(err, AxiamError::Conflict { .. }), "{err:?}");
     let stored = repo.get_by_id(tenant, id).await.unwrap();
-    assert_eq!(stored.secret, "one");
+    assert_eq!(stored.secret, one);
     assert_eq!(stored.previous_secret, None);
     assert!(stored.enabled);
 
     for (tenant, id) in [(Uuid::new_v4(), id), (tenant, Uuid::new_v4())] {
         let err = repo
-            .update(tenant, id, change("two", Some("one"), 60))
+            .update(tenant, id, change(&two, Some(one.as_str()), 60))
             .await
             .unwrap_err();
         assert!(matches!(err, AxiamError::NotFound { .. }), "{err:?}");
@@ -144,21 +156,24 @@ async fn a_change_that_expects_another_secret_writes_nothing() {
 async fn two_changes_at_once_never_lose_the_current_secret() {
     let (_db, repo) = setup().await;
     let tenant = Uuid::new_v4();
+    // Shared by the two tasks of a pair, so `'static`.
+    let [old, a_secret, b_secret, c, d]: [&'static str; 5] =
+        std::array::from_fn(|_| &*Box::leak(fresh_secret().into_boxed_str()));
     let mut first_won = 0;
     for round in 0..40 {
-        let id = webhook(&repo, tenant, "old").await;
+        let id = webhook(&repo, tenant, old).await;
         let run = |secret: &'static str, expected: Option<&'static str>| {
             let repo = repo.clone();
             tokio::spawn(async move { repo.update(tenant, id, change(secret, expected, 60)).await })
         };
-        let (a, b) = (run("a", Some("old")), run("b", Some("old")));
+        let (a, b) = (run(a_secret, Some(old)), run(b_secret, Some(old)));
         let (a, b) = (a.await.unwrap(), b.await.unwrap());
         let (winner, loser) = match (a, b) {
             (Ok(_), Err(e)) => {
                 first_won += 1;
-                ("a", e)
+                (a_secret, e)
             }
-            (Err(e), Ok(_)) => ("b", e),
+            (Err(e), Ok(_)) => (b_secret, e),
             other => panic!("round {round}: exactly one is written: {other:?}"),
         };
         assert!(matches!(loser, AxiamError::Conflict { .. }), "{loser:?}");
@@ -166,18 +181,18 @@ async fn two_changes_at_once_never_lose_the_current_secret() {
         assert_eq!(stored.secret, winner, "round {round}");
         assert_eq!(
             stored.previous_secret.as_deref(),
-            Some("old"),
+            Some(old),
             "round {round}"
         );
 
-        let (c, d) = (run("c", None), run("d", None));
-        c.await.unwrap().unwrap();
-        d.await.unwrap().unwrap();
+        let (first, second) = (run(c, None), run(d, None));
+        first.await.unwrap().unwrap();
+        second.await.unwrap().unwrap();
         let stored = repo.get_by_id(tenant, id).await.unwrap();
         let pair = (stored.secret.as_str(), stored.previous_secret.as_deref());
         assert!(
-            matches!(pair, ("c", Some("d")) | ("d", Some("c"))),
-            "round {round}: {pair:?}"
+            pair == (c, Some(d)) || pair == (d, Some(c)),
+            "round {round}: the second two left another pair"
         );
     }
     eprintln!("the first of two won {first_won} of 40 rounds");
@@ -187,18 +202,25 @@ async fn two_changes_at_once_never_lose_the_current_secret() {
 #[tokio::test]
 async fn the_sweep_clears_only_ended_windows() {
     let (_db, repo) = setup().await;
+    let s1 = fresh_secret();
+    let e1 = fresh_secret();
+    let l1 = fresh_secret();
+    let n1 = fresh_secret();
+    let s2 = fresh_secret();
+    let e2 = fresh_secret();
+    let l2 = fresh_secret();
     let (one, other) = (Uuid::new_v4(), Uuid::new_v4());
-    let short = webhook(&repo, one, "s1").await;
-    let elsewhere = webhook(&repo, other, "e1").await;
-    let long = webhook(&repo, one, "l1").await;
-    let never = webhook(&repo, one, "n1").await;
-    repo.update(one, short, change("s2", None, 60))
+    let short = webhook(&repo, one, &s1).await;
+    let elsewhere = webhook(&repo, other, &e1).await;
+    let long = webhook(&repo, one, &l1).await;
+    let never = webhook(&repo, one, &n1).await;
+    repo.update(one, short, change(&s2, None, 60))
         .await
         .unwrap();
-    repo.update(other, elsewhere, change("e2", None, 60))
+    repo.update(other, elsewhere, change(&e2, None, 60))
         .await
         .unwrap();
-    repo.update(one, long, change("l2", None, 7200))
+    repo.update(one, long, change(&l2, None, 7200))
         .await
         .unwrap();
 
@@ -213,10 +235,10 @@ async fn the_sweep_clears_only_ended_windows() {
     assert_eq!(repo.clear_expired_previous_secrets(later).await.unwrap(), 0);
 
     for (tenant, id, secret, previous) in [
-        (one, short, "s2", None),
-        (other, elsewhere, "e2", None),
-        (one, long, "l2", Some("l1")),
-        (one, never, "n1", None),
+        (one, short, s2.as_str(), None),
+        (other, elsewhere, e2.as_str(), None),
+        (one, long, l2.as_str(), Some(l1.as_str())),
+        (one, never, n1.as_str(), None),
     ] {
         let w = repo.get_by_id(tenant, id).await.unwrap();
         assert_eq!(w.secret, secret);

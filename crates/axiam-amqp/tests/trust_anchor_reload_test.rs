@@ -27,18 +27,25 @@ use chrono::Utc;
 use tokio::sync::Notify;
 use uuid::Uuid;
 
-const MASTER_KEY: &[u8] = b"test-amqp-master-signing-key-for-trust-anchor-reload";
+/// The master signing key of this run: random, the same for every call.
+fn master_key() -> &'static [u8] {
+    static KEY: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| {
+        let parts = [uuid::Uuid::new_v4(), uuid::Uuid::new_v4()];
+        parts.iter().flat_map(|u| u.into_bytes()).collect()
+    })
+}
 
 fn skew() -> chrono::Duration {
     chrono::Duration::seconds(300)
 }
 
 fn signer() -> InternalSigner {
-    InternalSigner::new(MASTER_KEY.to_vec())
+    InternalSigner::new(master_key().to_vec())
 }
 
 fn deliver(raw: &[u8], replica: Uuid, guard: &NonceGuard) -> ReloadOutcome {
-    process_reload(raw, MASTER_KEY, replica, guard, skew(), Utc::now())
+    process_reload(raw, master_key(), replica, guard, skew(), Utc::now())
 }
 
 #[test]
@@ -116,7 +123,7 @@ fn a_message_signed_for_something_else_is_refused() {
         deliver(&mail, Uuid::new_v4(), &guard),
         ReloadOutcome::Rejected(Rejection::WrongPurpose)
     );
-    let foreign = InternalSigner::new(b"another-key".to_vec());
+    let foreign = InternalSigner::new(Uuid::new_v4().into_bytes().to_vec());
     let raw = build_signed_reload(&foreign, Uuid::new_v4(), Utc::now()).unwrap();
     assert_eq!(
         deliver(&raw, Uuid::new_v4(), &guard),
@@ -134,13 +141,13 @@ fn the_reload_and_the_cache_invalidation_consumers_survive_each_others_messages(
     let replica = Uuid::new_v4();
     let now = Utc::now();
     let invalidate =
-        |raw: &[u8]| process_invalidation(raw, MASTER_KEY, replica, &guard, skew(), now);
+        |raw: &[u8]| process_invalidation(raw, master_key(), replica, &guard, skew(), now);
 
     let event = InvalidationEvent::Tenant {
         tenant_id: Uuid::new_v4(),
     };
-    let invalidation = build_signed_invalidation(MASTER_KEY, Uuid::new_v4(), event, now).unwrap();
-    let (heartbeat, _) = build_signed_heartbeat(MASTER_KEY, Uuid::new_v4(), now).unwrap();
+    let invalidation = build_signed_invalidation(master_key(), Uuid::new_v4(), event, now).unwrap();
+    let (heartbeat, _) = build_signed_heartbeat(master_key(), Uuid::new_v4(), now).unwrap();
     let reload = build_signed_reload(&signer(), Uuid::new_v4(), now).unwrap();
 
     assert!(matches!(
@@ -196,7 +203,7 @@ async fn the_broadcast_reaches_the_other_replica_over_a_real_broker() {
         tokio::spawn(keep_trust_anchor_reload_consumer(
             Arc::clone(&manager) as Arc<dyn PublisherChannelFactory>,
             Arc::clone(&wake),
-            MASTER_KEY.to_vec(),
+            master_key().to_vec(),
             replica,
             skew(),
         ));

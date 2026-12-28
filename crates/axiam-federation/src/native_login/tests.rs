@@ -334,6 +334,7 @@ impl Fx {
         tweak: impl FnOnce(&mut CreateFederationConfig),
     ) -> Uuid {
         let mut c = CreateFederationConfig {
+            encrypted_client_secret: None,
             tenant_id,
             provider: "Acme".into(),
             protocol: FederationProtocol::OidcConnect,

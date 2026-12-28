@@ -1293,7 +1293,8 @@ pub async fn create<C: Connection + Clone>(
             )))
         })?;
 
-    // Store with empty legacy plaintext (field required by schema; nulled by set_encrypted_secret).
+    // One write: the row is never there without its secret. The legacy
+    // plaintext column is required by the schema and stays empty.
     let config = state
         .federation
         .federation_config_repo
@@ -1304,6 +1305,11 @@ pub async fn create<C: Connection + Clone>(
             metadata_url: req.metadata_url,
             client_id: req.client_id,
             client_secret: String::new(), // plaintext never stored
+            encrypted_client_secret: Some(EncryptedClientSecret {
+                nonce: nonce_b64,
+                ciphertext: ciphertext_b64,
+                key_version: current_key_version(),
+            }),
             attribute_map: req.attribute_map,
             idp_signing_cert_pem: req.idp_signing_cert_pem,
             allowed_algorithms: req.allowed_algorithms,
@@ -1325,26 +1331,6 @@ pub async fn create<C: Connection + Clone>(
             manages_accounts: req.manages_accounts,
             idp_metadata_signing_cert_pem: req.idp_metadata_signing_cert_pem,
         })
-        .await?;
-
-    // Write the encrypted secret columns (overwrites the empty plaintext row).
-    state
-        .federation
-        .federation_config_repo
-        .set_encrypted_secret(
-            user.tenant_id,
-            config.id,
-            nonce_b64,
-            ciphertext_b64,
-            current_key_version(),
-        )
-        .await?;
-
-    // Reload to return the canonical state (with ciphertext set, plaintext empty).
-    let config = state
-        .federation
-        .federation_config_repo
-        .get_by_id(user.tenant_id, config.id)
         .await?;
 
     if config.allow_sha1_signatures {

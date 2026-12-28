@@ -993,6 +993,7 @@ async fn seed_config_row(db: &Surreal<TestDb>, tenant_id: Uuid) -> Uuid {
     use axiam_core::models::federation::{CreateFederationConfig, FederationProtocol};
     SurrealFederationConfigRepository::new(db.clone())
         .create(CreateFederationConfig {
+            encrypted_client_secret: None,
             tenant_id,
             provider: "Seeded".into(),
             protocol: FederationProtocol::OidcConnect,
@@ -4003,4 +4004,57 @@ async fn h092_exchange_restrictions_are_validated_kept_when_omitted_and_audited(
     assert_eq!(block["allowed_client_ids"], serde_json::json!([]));
     assert_eq!(block["single_use"], false);
     assert_eq!(audit_rows().await.len(), 2);
+}
+
+/// #1117 — the provider and its encrypted secret are one write. A datastore
+/// that refuses any later change to the row stands for a failure between two
+/// writes: a provider must never be left behind without its secret.
+#[actix_rt::test]
+async fn a_provider_is_never_stored_without_its_secret() {
+    let (db, org_id, tenant_id) = setup_db().await;
+    let auth = test_auth_config();
+    let user_id = create_admin_user(&db, tenant_id).await;
+    let token = mint_token(&auth, user_id, tenant_id, org_id);
+    let app = test_app!(db, auth);
+
+    db.query(
+        "DEFINE EVENT refuse_later_write ON TABLE federation_config \
+         WHEN $event = 'UPDATE' THEN { THROW 'injected failure' }",
+    )
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+
+    let req = test::TestRequest::post()
+        .uri("/api/v1/federation-configs")
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .insert_header(("Authorization", format!("Bearer {token}")))
+        .insert_header(("Cookie", format!("axiam_csrf={CSRF_TOKEN}")))
+        .insert_header(("X-CSRF-Token", CSRF_TOKEN))
+        .set_json(serde_json::json!({
+            "provider": "Google",
+            "protocol": "OidcConnect",
+            "metadata_url":
+                "https://accounts.google.com/.well-known/openid-configuration",
+            "client_id": "google-client-id",
+            "client_secret": uuid::Uuid::new_v4().to_string(),
+        }))
+        .to_request();
+    let status = test::call_service(&app, req).await.status().as_u16();
+
+    let mut result = db
+        .query(
+            "SELECT count() AS total FROM federation_config \
+             WHERE client_secret_ciphertext IS NONE GROUP ALL",
+        )
+        .await
+        .unwrap();
+    let without_secret: Option<i64> = result.take("total").unwrap();
+    assert_eq!(
+        without_secret.unwrap_or(0),
+        0,
+        "a provider was left without its secret (create answered {status})"
+    );
+    assert_eq!(status, 201, "creating a provider takes one write");
 }

@@ -73,6 +73,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (or SSF, SCIM, CIBA) retry, a queued mail or an authorization answer on `axiam.authz.response` could be
   lost without a trace. A delivery whose retry copy cannot be queued now stays queued and is tried again,
   with a wait that grows to 30 seconds; a mail retry is acked only once its copy is confirmed.
+- Creating a federation provider stores it and its encrypted client secret in one write. A failure between
+  the two writes used to leave a provider that existed and could not work
+  ([#1117](https://github.com/ilpanich/axiam/issues/1117)).
 - A queue deleted while the server runs is declared again
   ([#1124](https://github.com/ilpanich/axiam/issues/1124)): the outbound queues and their dead-letter
   queues, `axiam.mail.outbound` on publish, `axiam.authz.response` and reactor queues, with the same

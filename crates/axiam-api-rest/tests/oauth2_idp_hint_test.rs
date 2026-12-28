@@ -119,6 +119,7 @@ async fn provider(
 ) -> Uuid {
     SurrealFederationConfigRepository::new(db.clone())
         .create(CreateFederationConfig {
+            encrypted_client_secret: None,
             tenant_id,
             provider: format!("{} {}", kind.as_str(), slug.unwrap_or("")),
             protocol: FederationProtocol::OidcConnect,

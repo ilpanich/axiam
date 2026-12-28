@@ -188,6 +188,7 @@ impl World {
     ) -> Uuid {
         SurrealFederationConfigRepository::new(self.db.clone())
             .create(CreateFederationConfig {
+                encrypted_client_secret: None,
                 tenant_id,
                 provider: "Provider".into(),
                 protocol,

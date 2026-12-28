@@ -610,6 +610,7 @@ async fn setup(keycloak_user_id: Uuid) -> Fixture {
     let fed_repo = SurrealFederationConfigRepository::new(db.clone());
     let config = fed_repo
         .create(CreateFederationConfig {
+            encrypted_client_secret: None,
             tenant_id: tenant.id,
             provider: "Keycloak (X4 e2e)".into(),
             protocol: FederationProtocol::OidcConnect,

@@ -180,6 +180,7 @@ async fn setup() -> Fixture {
         .unwrap();
 
     let provider = |slug: &str, native_enabled: bool| CreateFederationConfig {
+        encrypted_client_secret: None,
         tenant_id: tenant.id,
         provider: format!("Acme ({slug})"),
         protocol: FederationProtocol::OidcConnect,

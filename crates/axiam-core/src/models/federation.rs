@@ -1278,6 +1278,10 @@ pub struct CreateFederationConfig {
     pub metadata_url: Option<String>,
     pub client_id: String,
     pub client_secret: String,
+    /// The client secret, encrypted. It is stored by the statement that
+    /// creates the row, so no provider ever exists without its secret.
+    #[serde(skip)]
+    pub encrypted_client_secret: Option<EncryptedClientSecret>,
     pub attribute_map: Option<serde_json::Value>,
     /// PEM-encoded X.509 cert used to verify SAML assertions (CQ-B40/REQ-14 AC-5).
     pub idp_signing_cert_pem: Option<String>,

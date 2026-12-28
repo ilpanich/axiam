@@ -108,6 +108,16 @@ async fn main() -> std::io::Result<()> {
 
     let mut config = load_config();
 
+    // Before any consumer or job starts: the REST listener, which would be the
+    // first to notice a bad entry, is the last thing to come up.
+    match axiam_api_rest::check_origin_lists(
+        &config.server.cors_allowed_origins,
+        &config.auth.sso_spa_origins,
+    ) {
+        Ok(warnings) => warnings.iter().for_each(|w| tracing::warn!("{w}")),
+        Err(refused) => panic!("{refused}"),
+    }
+
     // REQ-15 AC-1: install the process-level rustls CryptoProvider.
     // rustls 0.23 links BOTH `ring` and `aws-lc-rs` in this build (transitively —
     // e.g. via rustls-platform-verifier), so it cannot auto-select a default

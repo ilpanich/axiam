@@ -141,6 +141,9 @@ application served that way cannot use the session and has to move to `https`. P
 for 5 minutes instead of an hour. `null` in the list is now ignored. `GET /api/v1/auth/me` returns `X-CSRF-Token` to a
 cookie session.
 
+The server now checks this list and `AXIAM__AUTH__SSO_SPA_ORIGINS` at start and warns about entries that
+cannot work; look for the two setting names in the log after the first start.
+
 **Who is affected.** Deployments that have set the list. It is empty by default, and then nothing changes.
 
 **What to do.** Before upgrading, remove every origin you do not trust as much as AXIAM itself, among them

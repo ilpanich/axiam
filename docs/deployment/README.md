@@ -447,7 +447,8 @@ For an origin that gets the session, and only for it, the server sends `Access-C
 allows the request headers `Authorization`, `Content-Type`, `Accept`, `X-CSRF-Token`, `X-Tenant-ID`
 and `X-Axiam-Tenant`, and exposes `X-CSRF-Token` and `Retry-After`. `*` stops the server from
 starting, and `null` is ignored with a warning. Entries are compared as written: scheme, host and
-port, in lower case, without a default port or a trailing slash.
+port, in lower case, without a default port or a trailing slash. The server checks this list and
+`AXIAM__AUTH__SSO_SPA_ORIGINS` when it starts, and warns about every entry that cannot work.
 
 **To take an origin's access away**, remove it from the list, restart every replica and end the
 sessions of the users who used it (revoke their sessions; a password reset does it too). A browser

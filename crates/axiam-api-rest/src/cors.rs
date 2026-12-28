@@ -14,6 +14,7 @@ use actix_cors::{Cors, CorsConfigError};
 use actix_web::Error;
 use actix_web::body::{EitherBody, MessageBody};
 use actix_web::dev::{Service, ServiceRequest, ServiceResponse, Transform};
+use actix_web::http::Uri;
 use actix_web::http::header::{self, HeaderValue};
 use url::{Host, Url};
 
@@ -38,6 +39,9 @@ const PREFLIGHT_MAX_AGE_SECS: usize = 300;
 /// Two entries are special. `*` is refused: actix-cors fails to build the
 /// service, so the server does not start. `null`, the origin of sandboxed and
 /// local documents, which anyone can produce, is left out.
+///
+/// [`check_origin_lists`] tells the operator about both, and about entries
+/// that cannot work.
 pub fn build_cors(allowed_origins: &[String]) -> CorsPolicy {
     let mut plain = base();
     let mut session = base()
@@ -49,16 +53,7 @@ pub fn build_cors(allowed_origins: &[String]) -> CorsPolicy {
 
     for origin in allowed_origins {
         if origin.eq_ignore_ascii_case("null") {
-            tracing::warn!(
-                "AXIAM__SERVER__CORS_ALLOWED_ORIGINS: `null` is ignored, it names no origin \
-                 that could be trusted"
-            );
             continue;
-        }
-        if origin == "*" {
-            tracing::error!(
-                "AXIAM__SERVER__CORS_ALLOWED_ORIGINS: `*` is not allowed, name each origin"
-            );
         }
         plain = plain.allowed_origin(origin);
         if may_hold_session(origin)
@@ -194,5 +189,114 @@ where
         } else {
             self.plain.call(req)
         }
+    }
+}
+
+const CORS_SETTING: &str = "AXIAM__SERVER__CORS_ALLOWED_ORIGINS";
+const SSO_SETTING: &str = "AXIAM__AUTH__SSO_SPA_ORIGINS";
+
+/// Check the two origin lists when the configuration is loaded, before
+/// anything starts.
+///
+/// Returns the warnings to log, one per entry that does not do what it says.
+///
+/// # Errors
+///
+/// An entry of the CORS list that [`build_cors`] could not take, `*` or no URI
+/// at all: the listener would fail on it anyway, after the consumers and jobs
+/// had started. The sign-in list refuses nothing; an entry it cannot read is
+/// ignored.
+pub fn check_origin_lists(cors: &[String], sso: &[String]) -> Result<Vec<String>, String> {
+    let mut warnings = Vec::new();
+    for entry in cors {
+        let shown = shown(entry);
+        if entry.eq_ignore_ascii_case("null") {
+            warnings.push(format!(
+                "{CORS_SETTING}: `{shown}` is ignored, it names no origin that could be trusted"
+            ));
+            continue;
+        }
+        if entry == "*" || Uri::try_from(entry.as_str()).is_err() {
+            return Err(format!(
+                "{CORS_SETTING}: `{shown}` is not an origin; name each origin as \
+                 scheme://host[:port]"
+            ));
+        }
+        match browser_form(entry) {
+            None => warnings.push(format!(
+                "{CORS_SETTING}: `{shown}` can never match a browser's Origin, write it as \
+                 scheme://host[:port]"
+            )),
+            Some(form) if form != *entry => warnings.push(format!(
+                "{CORS_SETTING}: `{shown}` can never match a browser's Origin, write it as \
+                 `{form}`"
+            )),
+            Some(_) if !may_hold_session(entry) => warnings.push(format!(
+                "{CORS_SETTING}: `{shown}` is listed without credentials: only https origins, \
+                 and http ones on the loopback, may use the browser session"
+            )),
+            Some(_) => {}
+        }
+    }
+    for entry in sso {
+        // As the sign-in reads it: an entry without an origin is skipped.
+        if !Url::parse(entry).is_ok_and(|url| url.origin().is_tuple()) {
+            warnings.push(format!(
+                "{SSO_SETTING}: `{}` names no origin and is ignored, write it as \
+                 scheme://host[:port]",
+                shown(entry)
+            ));
+        }
+    }
+    Ok(warnings)
+}
+
+/// How a browser writes the origin of `entry`, or `None` if it names none.
+fn browser_form(entry: &str) -> Option<String> {
+    let url = Url::parse(entry).ok()?;
+    let origin = url.origin();
+    if origin.is_tuple() {
+        return Some(origin.ascii_serialization());
+    }
+    // A scheme of an application's own (`tauri://localhost`): its web view
+    // sends scheme and host.
+    url.host_str()
+        .filter(|host| !host.is_empty())
+        .map(|host| match url.port() {
+            Some(port) => format!("{}://{host}:{port}", url.scheme()),
+            None => format!("{}://{host}", url.scheme()),
+        })
+}
+
+/// An entry as it may be logged: one with user information could hold a
+/// password.
+fn shown(entry: &str) -> &str {
+    if entry.contains('@') {
+        "<an entry with user information>"
+    } else {
+        entry
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check(entry: &str) -> Result<Vec<String>, String> {
+        check_origin_lists(&[entry.to_owned()], &[])
+    }
+
+    #[test]
+    fn an_application_scheme_is_only_named_for_having_no_credentials() {
+        let warnings = check("tauri://localhost").unwrap();
+        assert!(warnings.len() == 1 && warnings[0].contains("credentials"));
+        assert!(check("tauri://localhost/").unwrap()[0].contains("write it as"));
+    }
+
+    #[test]
+    fn user_information_is_not_repeated() {
+        let entry = format!("https://user:{}@app.example.test", uuid::Uuid::new_v4());
+        let warnings = check(&entry).unwrap();
+        assert!(warnings.len() == 1 && !warnings[0].contains("user:"));
     }
 }

@@ -36,7 +36,7 @@ pub mod webhook_consumer;
 
 pub use authz::{AuthzChecker, AuthzData, RequirePermission};
 pub use config::{RateLimitConfig, RateLimitPosture, RateLimitProfile, ServerConfig};
-pub use cors::{CorsPolicy, build_cors};
+pub use cors::{CorsPolicy, build_cors, check_origin_lists};
 pub use error::AxiamApiError;
 pub use extractors::auth::{
     ACTIVE_TENANT_HEADER, AuthenticatedPrincipal, AuthenticatedUser, ConsoleSignIn,

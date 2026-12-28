@@ -92,6 +92,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Creating a federation provider stores it and its encrypted client secret in one write. A failure between
   the two writes used to leave a provider that existed and could not work
   ([#1117](https://github.com/ilpanich/axiam/issues/1117)).
+- The two origin lists (`AXIAM__SERVER__CORS_ALLOWED_ORIGINS`, `AXIAM__AUTH__SSO_SPA_ORIGINS`) are checked
+  when the configuration is loaded. An entry that cannot work (a trailing slash, a path, a default port, upper
+  case, no scheme) is named in a warning with the form to write. `*` and unparsable CORS entries, which
+  stopped the listener already, now stop the start before any consumer or job runs.
 - A datastore failure while a federation request reads the caller's tenant is answered `500`, not `401`.
 - `GET /api/v1/federation/saml/metadata` answers for a SAML provider a tenant inherits from its
   organization, instead of `404`. It is resolved as at sign-in

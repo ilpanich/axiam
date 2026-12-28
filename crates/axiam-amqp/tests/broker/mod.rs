@@ -319,6 +319,10 @@ impl Outage {
     pub fn hold_answers(&self, hold: bool) {
         self.held.send_replace(hold);
     }
+
+    pub fn holds_answers(&self) -> bool {
+        *self.held.borrow()
+    }
 }
 
 async fn relay(

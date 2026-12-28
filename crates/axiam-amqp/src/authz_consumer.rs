@@ -17,7 +17,7 @@ use lapin::types::FieldTable;
 use lapin::{BasicProperties, Channel};
 use tracing::{error, info, warn};
 
-use crate::confirm::{PublishChannels, Published, within_limit};
+use crate::confirm::{PublishChannels, Published};
 use crate::connection::{AmqpManager, queues, response_queue};
 use crate::error::AmqpError;
 use crate::messages::{
@@ -508,21 +508,20 @@ pub async fn start_authz_consumer<R, P, Res, S, G, N, T>(
             refusals.record(tenant_id, queue);
         }
         let properties = answer_properties(&route);
-        let publish = async {
-            match route {
-                ReplyRoute::Refused(_) | ReplyRoute::Shared => {
-                    publish_shared_response(&amqp, &publisher, &payload, properties).await
-                }
-                // A requester's own queue: it is gone with the requester, and
-                // there is nothing to keep the decision for.
-                ReplyRoute::Requested(queue) => {
-                    publisher
-                        .publish_if_there(queue, &payload, properties)
-                        .await
-                }
+        // Without a time limit: a request whose answer may still arrive is not
+        // to be refused.
+        let published = match route {
+            ReplyRoute::Refused(_) | ReplyRoute::Shared => {
+                publish_shared_response(&amqp, &publisher, &payload, properties).await
+            }
+            // A requester's own queue: it is gone with the requester, and
+            // there is nothing to keep the decision for.
+            ReplyRoute::Requested(queue) => {
+                publisher
+                    .publish_if_there(queue, &payload, properties)
+                    .await
             }
         };
-        let published = within_limit(publish).await;
 
         let confirmed = match published {
             Ok(Published::Queued) => true,
@@ -550,8 +549,8 @@ pub async fn start_authz_consumer<R, P, Res, S, G, N, T>(
             }
         } else {
             // requeue: false — dead-letter the poison message instead of
-            // hot-looping (CQ-B05 / REQ-14 AC-5). An answer that was not
-            // confirmed in time may still reach the requester.
+            // hot-looping (CQ-B05 / REQ-14 AC-5). After a lost connection
+            // this has no effect: the broker delivers the request again.
             let _ = delivery
                 .acker
                 .nack(BasicNackOptions {

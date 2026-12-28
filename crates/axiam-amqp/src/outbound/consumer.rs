@@ -358,8 +358,12 @@ where
             );
             let queue = OutboundTopology::for_kind(kind).primary;
             record(audit, rejection_audit_entry(&queue, rejection)).await;
-            // Without a DLQ only a message that failed no check may come again:
-            // a replay would return marked as redelivered, and be admitted.
+            // Without a DLQ only a message whose nonce could not be looked up
+            // may come again. A replay that was recognised would return marked
+            // as redelivered, and be admitted. One that arrives while both the
+            // DLQ and the nonce store are away is not recognised, and is
+            // admitted later if it is still fresh; the alternative is to drop
+            // every delivery of that time.
             let requeue =
                 !retry.before_dead_letter(kind).await && rejection == Rejection::NonceStore;
             let _ = settle.nack(requeue).await;

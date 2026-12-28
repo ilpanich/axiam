@@ -88,11 +88,12 @@ A broker configured with a low `channel_max` must allow the additional channels 
   does for any lost consumer, and the orchestrator restarts it. Until now the consumer could stay
   subscribed to nothing without a sign. This includes a broker that stays away for longer than the
   reconnect attempts last. A server that is not restarted automatically needs that now.
-- A publish that the broker does not confirm within 10 seconds fails with "the message may still arrive".
-  It is not configurable. The message can be delivered all the same: a mail or a webhook can then arrive
-  twice if it is sent again, and `mail_sent: false` in the answer to a link invitation means that nobody
+- A publish on behalf of a request that the broker does not confirm within 10 seconds fails with "the
+  message may still arrive". It is not configurable. The message can be delivered all the same: a mail or a
+  webhook can then arrive twice if it is sent again, and `mail_sent: false` in the answer to a link invitation means that nobody
   confirmed the mail, not that it was not sent. Every link in such a mail is valid. A change of roles or
   permissions answers `503` as for any unreachable broker: the change is stored, and repeating it is safe.
+  The consumers have no such limit: they wait for the broker, or for the end of the connection.
 - An audit event the broker delivers again after a lost connection is recorded, so an event can be in the
   log twice. Its producer's metadata is equal in both rows.
 - A failed delivery whose dead-letter queue is missing and cannot be declared is attempted again until the
@@ -112,7 +113,7 @@ of the same names. Failed mail is still dropped, on purpose; the documentation s
 until somebody empties them, and audit events can name people. A broker account with narrow rights needs
 `read` on the two names besides the `configure` and `write` it already needs for the queues.
 
-**What to do.** Watch the length of the two queues or set a limit with a broker policy. Look for
+**What to do.** Watch the length and size of the two queues or set a limit with a broker policy. Look for
 `Refused messages will be DROPPED` in the log after the first start: the server starts without the right,
 and drops refused messages as before. See
 [Messages the server refused](../docs/deployment/README.md#messages-the-server-refused).

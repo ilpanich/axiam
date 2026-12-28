@@ -77,16 +77,6 @@ impl AmqpOutboundPublisher {
         properties: BasicProperties,
         issued_at: chrono::DateTime<chrono::Utc>,
     ) -> Result<(), AmqpError> {
-        confirm::within_limit(self.publish_unlimited(queue, msg, properties, issued_at)).await
-    }
-
-    async fn publish_unlimited(
-        &self,
-        queue: &str,
-        msg: &OutboundMessage,
-        properties: BasicProperties,
-        issued_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), AmqpError> {
         let payload = wire::seal(&self.signer, msg, issued_at).map_err(|e| {
             error!(kind = %msg.kind, error = %e, "Failed to serialize outbound message");
             AmqpError::Publish(e.to_string())
@@ -117,28 +107,25 @@ impl AmqpOutboundPublisher {
             return true; // no means to look
         };
         let dlq = OutboundTopology::for_kind(kind).dlq;
-        let ready = async {
-            if amqp.has_queue(&dlq).await {
-                return Ok(true);
-            }
-            warn!(%kind, queue = %dlq, "Dead-letter queue is gone - declaring it again");
-            amqp.restore_queues(outbound_queues(kind)).await;
-            Ok(amqp.has_queue(&dlq).await)
-        };
-        confirm::within_limit(ready).await.unwrap_or(false)
+        if amqp.has_queue(&dlq).await {
+            return true;
+        }
+        warn!(%kind, queue = %dlq, "Dead-letter queue is gone - declaring it again");
+        amqp.restore_queues(outbound_queues(kind)).await;
+        amqp.has_queue(&dlq).await
     }
 
     /// Publish to the kind's primary queue (first attempt, or a message that
     /// already dead-lettered back from the retry queue).
     pub async fn publish(&self, msg: &OutboundMessage) -> Result<(), AmqpError> {
         let topology = OutboundTopology::for_kind(msg.kind);
-        self.publish_to(
+        let publish = self.publish_to(
             &topology.primary,
             msg,
             primary_properties(),
             chrono::Utc::now(),
-        )
-        .await
+        );
+        confirm::within_limit(publish).await
     }
 
     /// Publish to the kind's retry queue with a per-message TTL of `ttl_ms`.
@@ -149,6 +136,9 @@ impl AmqpOutboundPublisher {
     /// The copy's `issued_at` is the time its TTL expires, not the publish
     /// time: it re-enters the primary queue then, and a backoff longer than the
     /// freshness window must not make it stale on arrival (SA-14).
+    ///
+    /// For the consumer, so without a time limit: it waits for what becomes of
+    /// the copy, or for the end of the connection.
     pub async fn publish_retry(&self, msg: &OutboundMessage, ttl_ms: u64) -> Result<(), AmqpError> {
         let topology = OutboundTopology::for_kind(msg.kind);
         self.publish_to(

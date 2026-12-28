@@ -67,7 +67,12 @@ async fn publish_and_confirm(
 /// and answers nothing, for as long as the alarm lasts.
 const PUBLISH_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Give up on `publish` after [`PUBLISH_TIMEOUT`].
+/// Give up on `publish` after [`PUBLISH_TIMEOUT`]: somebody waits for it.
+///
+/// Not for a consumer that settles a message by the outcome. If it gave the
+/// original back while the broker still takes the copy, there would be two of
+/// them, at every attempt. It waits for the broker, or for the end of the
+/// connection, with which the publish fails.
 ///
 /// The message may be with the broker by then, or still get there: the error
 /// says that nobody confirmed it, not that it was not sent. A caller that

@@ -20,6 +20,7 @@ use axiam_amqp::audit_consumer::start_audit_consumer;
 use axiam_amqp::authz_consumer::start_authz_consumer;
 use axiam_amqp::cache_invalidation::declare_cache_invalidation_topology;
 use axiam_amqp::connection::queues;
+use axiam_amqp::mail_consumer::default_retry_delay;
 use axiam_amqp::messages::{
     AuditEventMessage, AuthzRequest, CURRENT_KEY_VERSION, MailType, OutboundMailMessage,
     derive_tenant_key, sign_payload,
@@ -38,6 +39,7 @@ use axiam_authz::AuthorizationEngine;
 use axiam_authz::decision_cache::{DecisionCache, DecisionCacheConfig};
 use axiam_authz::invalidation::InvalidationEvent;
 use axiam_core::error::AxiamResult;
+use axiam_core::models::email::{ApiProviderConfig, ProviderConfig, SetOrgEmailConfig};
 use axiam_core::models::reactor::{FailurePolicy, Reactor, ReactorMode};
 use axiam_core::models::tenant::TenantAdmission;
 use axiam_core::outbound::{
@@ -45,7 +47,8 @@ use axiam_core::outbound::{
     OutboundMessage,
 };
 use axiam_core::repository::{
-    AmqpNonceRepository, AuditLogFilter, AuditLogRepository, MailPublisher, Pagination,
+    AmqpNonceRepository, AuditLogFilter, AuditLogRepository, EmailConfigRepository, MailPublisher,
+    Pagination,
 };
 use axiam_db::repository::{
     SurrealGroupRepository, SurrealPermissionRepository, SurrealResourceRepository,
@@ -58,8 +61,8 @@ use axiam_db::{
 };
 use chrono::Utc;
 use lapin::options::{
-    BasicGetOptions, BasicPublishOptions, ExchangeDeclareOptions, ExchangeDeleteOptions,
-    QueueDeclareOptions,
+    BasicGetOptions, BasicNackOptions, BasicPublishOptions, ExchangeDeclareOptions,
+    ExchangeDeleteOptions, QueueBindOptions, QueueDeclareOptions,
 };
 use lapin::types::FieldTable;
 use lapin::{BasicProperties, Channel, ExchangeKind};
@@ -67,10 +70,12 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Db;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
+use wiremock::matchers::method;
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use broker::{
-    Account, Outage, PATIENCE, connect, connect_as, delete, eventually, master_key, messages,
-    next_on, setup_db, wait_for_consumers, wait_for_queue,
+    Account, Outage, PATIENCE, connect, connect_as, delete, eventually, exists, master_key,
+    messages, next_on, setup_db, wait_for_consumers, wait_for_queue,
 };
 
 // ---------------------------------------------------------------------------
@@ -102,8 +107,30 @@ fn gate(db: &Surreal<Db>) -> InternalQueueGate {
     )
 }
 
+/// Holds the broker's answers back from the moment a request is evaluated.
+struct ThenHold(Arc<Outage>);
+
+impl TenantAdmission for ThenHold {
+    fn admit(
+        &self,
+        _tenant_id: Uuid,
+    ) -> std::pin::Pin<Box<dyn Future<Output = AxiamResult<()>> + Send + '_>> {
+        self.0.hold_answers(true);
+        Box::pin(async { Ok(()) })
+    }
+}
+
 /// Any subject gets a denial: there are no roles.
 fn authz_consumer(amqp: &Arc<AmqpManager>, channel: Channel, db: &Surreal<Db>) -> JoinHandle<()> {
+    authz_consumer_admitting(amqp, channel, db, AnyTenant)
+}
+
+fn authz_consumer_admitting(
+    amqp: &Arc<AmqpManager>,
+    channel: Channel,
+    db: &Surreal<Db>,
+    tenants: impl TenantAdmission + 'static,
+) -> JoinHandle<()> {
     tokio::spawn(start_authz_consumer(
         Arc::clone(amqp),
         channel,
@@ -116,7 +143,7 @@ fn authz_consumer(amqp: &Arc<AmqpManager>, channel: Channel, db: &Surreal<Db>) -
         ),
         master_key(),
         SurrealAmqpNonceRepository::new(db.clone()),
-        AnyTenant,
+        tenants,
         skew(),
         ReplyQueues::parse("").expect("an empty list"),
     ))
@@ -133,16 +160,20 @@ fn audit_consumer(channel: Channel, db: &Surreal<Db>) -> JoinHandle<()> {
     ))
 }
 
+fn email_config(db: &Surreal<Db>) -> SurrealEmailConfigRepository<Db> {
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&master_key()[..32]);
+    SurrealEmailConfigRepository::new(db.clone(), key)
+}
+
 fn mail_consumer(amqp: &Arc<AmqpManager>, channel: Channel, db: &Surreal<Db>) -> JoinHandle<()> {
-    let mut email_key = [0u8; 32];
-    email_key.copy_from_slice(&master_key()[..32]);
     tokio::spawn(start_mail_consumer(
         Arc::clone(amqp),
         channel,
         gate(db),
         InternalSigner::new(master_key()),
-        axiam_email::EmailEgress::default(),
-        SurrealEmailConfigRepository::new(db.clone(), email_key),
+        axiam_email::EmailEgress::default().allowing_private_http_for_tests(),
+        email_config(db),
         SurrealAuditLogRepository::new(db.clone()),
         SurrealUserRepository::new(db.clone()),
         SurrealEmailTemplateRepository::new(db.clone()),
@@ -178,6 +209,34 @@ impl OutboundDeliverer for Receiver {
                 DeliveryOutcome::Delivered {
                     response_status: None,
                 }
+            })
+        })
+    }
+}
+
+/// Fails every delivery for now, and holds the broker's answers back from the
+/// first one on.
+struct FailsThenHolds {
+    kind: OutboundKind,
+    outage: Arc<Outage>,
+    attempts: Arc<AtomicU32>,
+}
+
+impl OutboundDeliverer for FailsThenHolds {
+    fn kind(&self) -> OutboundKind {
+        self.kind
+    }
+
+    fn deliver_attempt<'a>(
+        &'a self,
+        _msg: &'a OutboundMessage,
+    ) -> OutboundFuture<'a, Result<DeliveryOutcome, OutboundError>> {
+        if self.attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+            self.outage.hold_answers(true);
+        }
+        Box::pin(async {
+            Ok(DeliveryOutcome::Retry {
+                reason: "busy".into(),
             })
         })
     }
@@ -477,23 +536,15 @@ async fn a_refused_declaration_does_not_stop_the_authorization_consumer() {
     wait_for_consumers(&admin, queues::AUTHZ_REQUEST).await;
     delete(&admin, queues::AUTHZ_RESPONSE).await;
 
-    let (unanswered, nonce) = authz_request(Uuid::new_v4());
+    let (unanswered, _) = authz_request(Uuid::new_v4());
     send(&admin, queues::AUTHZ_REQUEST, &unanswered).await;
-    // Its nonce is spent once the consumer has looked at it.
-    let tenant: AuthzRequest = serde_json::from_slice(&unanswered).unwrap();
-    let nonces = SurrealAmqpNonceRepository::new(db.clone());
-    eventually("the request is processed", async || {
-        let expires = Utc::now() + chrono::Duration::seconds(1);
-        nonces
-            .insert_nonce(tenant.tenant_id, nonce, expires)
-            .await
-            .is_err()
-    })
-    .await;
-    eventually("the request is settled", async || {
-        messages(&admin, queues::AUTHZ_REQUEST).await == 0
-    })
-    .await;
+    // Refused only after the declaration was.
+    assert_eq!(
+        next_on(&admin, queues::AUTHZ_REQUEST_DLQ).await,
+        Some(unanswered),
+        "the unanswered request is not kept"
+    );
+    assert!(!exists(&admin, queues::AUTHZ_RESPONSE).await);
     admin.declare_queues().await.expect("restore the queue");
 
     let (request, _) = authz_request(Uuid::new_v4());
@@ -676,26 +727,81 @@ async fn refused_events_and_requests_are_kept() {
     authz.abort();
 }
 
+/// Refuse a message on [`queues::AUDIT_EVENTS`]: does the dead-letter queue
+/// have it?
+async fn a_refused_event_is_kept(admin: &AmqpManager) -> bool {
+    let (before, body) = (
+        messages(admin, queues::AUDIT_EVENTS_DLQ).await,
+        Uuid::new_v4().into_bytes(),
+    );
+    send(admin, queues::AUDIT_EVENTS, &body).await;
+    let channel = admin.create_channel().await.expect("channel");
+    let got = channel
+        .basic_get(queues::AUDIT_EVENTS.into(), BasicGetOptions::default())
+        .await
+        .expect("basic.get")
+        .expect("the message");
+    got.delivery
+        .acker
+        .nack(BasicNackOptions::default())
+        .await
+        .expect("nack");
+    // The broker has handled the refusal once it answers on the same channel.
+    channel.close(200, "done".into()).await.expect("close");
+    assert_eq!(messages(admin, queues::AUDIT_EVENTS).await, 0);
+    messages(admin, queues::AUDIT_EVENTS_DLQ).await > before
+}
+
 /// The server starts with an account that may do what 1.8 needed and no more,
-/// and with an exchange an operator made under the name.
+/// and with an exchange an operator made under the name. Refused messages are
+/// dropped then, as in 1.8.
 #[tokio::test]
 #[ignore = "needs a live RabbitMQ broker"]
 async fn dead_letter_exchanges_are_no_condition_for_the_start() {
     let admin = connect().await;
     fresh_queues(&admin).await;
+    assert!(a_refused_event_is_kept(&admin).await);
+    let delete_exchange = async |name: &str| {
+        admin
+            .create_channel()
+            .await
+            .expect("channel")
+            .exchange_delete(name.into(), ExchangeDeleteOptions::default())
+            .await
+            .expect("delete");
+    };
+    // Bound by an earlier start.
+    delete_exchange(queues::AUDIT_EVENTS_DLQ).await;
+    delete_exchange(queues::AUTHZ_REQUEST_DLQ).await;
+
     let account = Account::create(".*", ".*", "^(?!axiam\\..*\\.dlq$).*").await;
     let amqp = connect_as(Some(&account), None).await;
     amqp.declare_queues()
         .await
         .expect("start without the binding");
+    let refusal = amqp
+        .create_channel()
+        .await
+        .expect("channel")
+        .queue_bind(
+            queues::AUDIT_EVENTS_DLQ.into(),
+            queues::AUDIT_EVENTS_DLQ.into(),
+            "".into(),
+            QueueBindOptions::default(),
+            FieldTable::default(),
+        )
+        .await
+        .expect_err("the account may not bind")
+        .to_string();
+    assert!(refusal.contains("ACCESS_REFUSED"), "{refusal}");
+    assert!(!a_refused_event_is_kept(&admin).await, "who bound it?");
 
     let exchange = queues::AUDIT_EVENTS_DLQ;
-    let channel = admin.create_channel().await.expect("channel");
-    channel
-        .exchange_delete(exchange.into(), ExchangeDeleteOptions::default())
+    delete_exchange(exchange).await;
+    admin
+        .create_channel()
         .await
-        .expect("delete");
-    channel
+        .expect("channel")
         .exchange_declare(
             exchange.into(),
             ExchangeKind::Direct,
@@ -708,13 +814,236 @@ async fn dead_letter_exchanges_are_no_condition_for_the_start() {
         .declare_queues()
         .await
         .expect("start with another exchange of that name");
+    assert!(!a_refused_event_is_kept(&admin).await, "who bound it?");
 
-    channel
-        .exchange_delete(exchange.into(), ExchangeDeleteOptions::default())
-        .await
-        .expect("delete");
+    delete_exchange(exchange).await;
     admin.declare_queues().await.expect("restore");
+    assert!(a_refused_event_is_kept(&admin).await);
     account.remove().await;
+}
+
+/// A mail holds an address and often a live link: neither a refused nor a
+/// failed one is kept.
+#[tokio::test]
+#[ignore = "needs a live RabbitMQ broker"]
+async fn a_failed_mail_is_not_kept() {
+    let amqp = connect().await;
+    delete(&amqp, queues::MAIL_OUTBOUND_DLQ).await;
+    fresh_queues(&amqp).await;
+    let db = setup_db().await;
+    let channel = amqp.create_channel().await.expect("channel");
+    let consumer = mail_consumer(&amqp, channel.clone(), &db);
+    wait_for_consumers(&amqp, queues::MAIL_OUTBOUND).await;
+
+    // No email configuration: the mail cannot be sent.
+    let mails = mail_publisher(&amqp).await;
+    mails.publish(mail()).await.expect("publish");
+    // Handled one by one: with the second refusal in the log, the failed mail
+    // and the first refused one are settled.
+    for refused in 1..=2 {
+        let unsigned = Uuid::new_v4().into_bytes();
+        send(&amqp, queues::MAIL_OUTBOUND, &unsigned).await;
+        eventually("the refusal is in the system's audit log", async || {
+            audit_rows(&db, Uuid::nil()).await == refused
+        })
+        .await;
+    }
+    channel.close(200, "done".into()).await.expect("close");
+    assert!(messages(&amqp, queues::MAIL_OUTBOUND).await <= 1);
+    assert_eq!(messages(&amqp, queues::MAIL_OUTBOUND_DLQ).await, 0);
+    consumer.abort();
+}
+
+// ---------------------------------------------------------------------------
+// A broker that confirms late
+// ---------------------------------------------------------------------------
+
+/// Longer than a publish on behalf of a request waits.
+const LATE: Duration = Duration::from_secs(12);
+
+/// A retry copy confirmed late is still the only copy.
+#[tokio::test]
+#[ignore = "needs a live RabbitMQ broker"]
+async fn a_late_confirm_does_not_multiply_a_delivery() {
+    let admin = connect().await;
+    let kind = OutboundKind::Webhook;
+    let topology = fresh_topology(&admin, kind).await;
+    let db = setup_db().await;
+    let outage = Arc::new(Outage::proxy().await);
+    let amqp = connect_as(None, Some(outage.port)).await;
+    let attempts = Arc::new(AtomicU32::new(0));
+    let mut deliverers = OutboundDeliverers::new();
+    deliverers
+        .register(Arc::new(FailsThenHolds {
+            kind,
+            outage: Arc::clone(&outage),
+            attempts: Arc::clone(&attempts),
+        }))
+        .expect("register");
+    let consumer = spawn_outbound_consumer(
+        Arc::clone(&amqp),
+        kind,
+        deliverers,
+        outbound_publisher(&amqp).await,
+        SurrealAuditLogRepository::new(db.clone()),
+        // The copies stay on the retry queue.
+        OutboundRetryConfig {
+            backoff_base_ms: 600_000,
+            backoff_ceiling_ms: 600_000,
+            ..OutboundRetryConfig::default()
+        },
+        gate(&db),
+    );
+    let msg = delivery(kind);
+    outbound_publisher(&admin)
+        .await
+        .publish(&msg)
+        .await
+        .expect("enqueue");
+    eventually("the retry copy is queued", async || {
+        messages(&admin, &topology.retry).await == 1
+    })
+    .await;
+    tokio::time::sleep(LATE).await;
+    outage.hold_answers(false);
+    eventually("the retry is in the log", async || {
+        audit_rows(&db, msg.tenant_id).await == 1
+    })
+    .await;
+    assert_eq!(attempts.load(Ordering::SeqCst), 1, "delivered again");
+    assert_eq!(messages(&admin, &topology.retry).await, 1, "a second copy");
+    consumer.abort();
+    fresh_topology(&admin, kind).await;
+}
+
+#[tokio::test]
+#[ignore = "needs a live RabbitMQ broker"]
+async fn a_late_confirm_does_not_multiply_a_mail() {
+    let admin = connect().await;
+    fresh_queues(&admin).await;
+    let db = setup_db().await;
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500))
+        .up_to_n_times(1)
+        .mount(&provider)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(202))
+        .mount(&provider)
+        .await;
+    let org_id = Uuid::new_v4();
+    email_config(&db)
+        .set_org_config(
+            org_id,
+            SetOrgEmailConfig {
+                enabled: true,
+                from_name: "Tenant".into(),
+                from_email: "noreply@example.com".into(),
+                reply_to: None,
+                provider: ProviderConfig::SendGrid(ApiProviderConfig {
+                    api_key: Uuid::new_v4().to_string(),
+                    api_url: Some(format!("{}/v3/mail/send", provider.uri())),
+                }),
+            },
+        )
+        .await
+        .expect("email config");
+    let sent_to = async |address: &str| {
+        let requests = provider.received_requests().await.unwrap_or_default();
+        requests
+            .iter()
+            .filter(|r| String::from_utf8_lossy(&r.body).contains(address))
+            .count()
+    };
+    let to = |address: &str| OutboundMailMessage {
+        mail_type: MailType::Notification,
+        org_id,
+        to_address: address.into(),
+        ..mail()
+    };
+
+    let outage = Outage::proxy().await;
+    let amqp = connect_as(None, Some(outage.port)).await;
+    let channel = amqp.create_channel().await.expect("channel");
+    let consumer = mail_consumer(&amqp, channel, &db);
+    let mails = mail_publisher(&admin).await;
+    mails
+        .publish(to("first@example.com"))
+        .await
+        .expect("publish");
+    eventually("the provider was asked", async || {
+        sent_to("first@example.com").await == 1
+    })
+    .await;
+    outage.hold_answers(true);
+    tokio::time::sleep(default_retry_delay(1) + LATE).await;
+    outage.hold_answers(false);
+    eventually("the retry is sent", async || {
+        sent_to("first@example.com").await >= 2
+    })
+    .await;
+    mails
+        .publish(to("last@example.com"))
+        .await
+        .expect("publish");
+    eventually("the mail behind it is sent", async || {
+        sent_to("last@example.com").await == 1
+    })
+    .await;
+    assert_eq!(sent_to("first@example.com").await, 2, "sent again");
+    consumer.abort();
+}
+
+/// Its answer arrives, so the request is not refused.
+#[tokio::test]
+#[ignore = "needs a live RabbitMQ broker"]
+async fn a_late_confirm_does_not_refuse_an_authorization_request() {
+    let admin = connect().await;
+    fresh_queues(&admin).await;
+    let db = setup_db().await;
+    let outage = Arc::new(Outage::proxy().await);
+    let amqp = connect_as(None, Some(outage.port)).await;
+    let channel = amqp.create_publisher_channel().await.expect("channel");
+    let consumer = authz_consumer_admitting(&amqp, channel, &db, ThenHold(Arc::clone(&outage)));
+    wait_for_consumers(&admin, queues::AUTHZ_REQUEST).await;
+    // Opens the channel the answers are published on.
+    send(
+        &admin,
+        queues::AUTHZ_REQUEST,
+        &authz_request(Uuid::new_v4()).0,
+    )
+    .await;
+    eventually("the request is evaluated", async || outage.holds_answers()).await;
+    outage.hold_answers(false);
+    assert!(next_on(&admin, queues::AUTHZ_RESPONSE).await.is_some());
+
+    send(
+        &admin,
+        queues::AUTHZ_REQUEST,
+        &authz_request(Uuid::new_v4()).0,
+    )
+    .await;
+    eventually("the answer is queued", async || {
+        messages(&admin, queues::AUTHZ_RESPONSE).await == 1
+    })
+    .await;
+    tokio::time::sleep(LATE).await;
+    outage.hold_answers(false);
+    // Requests are handled one by one: the next answer comes once that request
+    // is settled.
+    send(
+        &admin,
+        queues::AUTHZ_REQUEST,
+        &authz_request(Uuid::new_v4()).0,
+    )
+    .await;
+    eventually("the next answer is queued", async || {
+        messages(&admin, queues::AUTHZ_RESPONSE).await == 2
+    })
+    .await;
+    assert_eq!(messages(&admin, queues::AUTHZ_REQUEST_DLQ).await, 0);
+    consumer.abort();
 }
 
 // ---------------------------------------------------------------------------
@@ -983,6 +1312,158 @@ fn reactor(id: Uuid, mode: ReactorMode) -> Reactor {
     }
 }
 
+fn dispatch(
+    transport: &LapinReactorTransport,
+    reactor: &Reactor,
+    correlation_id: Uuid,
+) -> JoinHandle<bool> {
+    let (transport, reactor) = (transport.clone(), reactor.clone());
+    tokio::spawn(async move {
+        let payload = serde_json::json!({});
+        transport
+            .round_trip(&reactor, "login.post_auth", correlation_id, payload, 10_000)
+            .await
+            .is_ok()
+    })
+}
+
+/// Take the reactor's event: where does it want the reply?
+async fn event_received(admin: &AmqpManager, queue: &str) -> String {
+    wait_for_queue(admin, queue).await;
+    let channel = admin.create_channel().await.expect("channel");
+    let mut reply_to = None;
+    eventually("the reactor gets its event", async || {
+        let got = channel
+            .basic_get(queue.into(), BasicGetOptions { no_ack: true })
+            .await
+            .expect("basic.get");
+        reply_to = got.and_then(|m| m.delivery.properties.reply_to().clone());
+        reply_to.is_some()
+    })
+    .await;
+    reply_to.expect("a reply queue").to_string()
+}
+
+async fn reply(admin: &AmqpManager, reactor: &Reactor, correlation_id: Uuid, reply_to: &str) {
+    let reply = ReactorReply {
+        correlation_id,
+        tenant_id: reactor.tenant_id,
+        event: "login.post_auth".into(),
+        decision: ReplyDecision::Allow,
+        reason: None,
+        patch: None,
+        require_mfa: false,
+        key_version: CURRENT_KEY_VERSION,
+        nonce: Uuid::new_v4(),
+        issued_at: Utc::now(),
+        hmac_signature: None,
+    };
+    send(admin, reply_to, &serde_json::to_vec(&reply).unwrap()).await;
+}
+
+/// The reply queue has a name only the broker may give, so lapin is refused when
+/// it declares the queue again after an outage. It then connects once more,
+/// without that queue: the consumers on the connection come back.
+#[tokio::test]
+#[ignore = "needs a live RabbitMQ broker"]
+async fn reactors_and_consumers_survive_outages_together() {
+    let admin = connect().await;
+    fresh_queues(&admin).await;
+    let kind = OutboundKind::Webhook;
+    fresh_topology(&admin, kind).await;
+    let db = setup_db().await;
+    let outage = Outage::proxy().await;
+    let amqp = connect_as(None, Some(outage.port)).await;
+    let transport = LapinReactorTransport::start(Arc::clone(&amqp), master_key());
+    let channel = async || amqp.create_publisher_channel().await.expect("channel");
+    let (deliverers, attempts) = deliverers(kind, 0);
+    let consumers = [
+        ("authz", authz_consumer(&amqp, channel().await, &db)),
+        ("audit", audit_consumer(channel().await, &db)),
+        ("mail", mail_consumer(&amqp, channel().await, &db)),
+    ];
+    let outbound = spawn_outbound_consumer(
+        Arc::clone(&amqp),
+        kind,
+        deliverers,
+        outbound_publisher(&amqp).await,
+        SurrealAuditLogRepository::new(db.clone()),
+        OutboundRetryConfig::default(),
+        gate(&db),
+    );
+    let reactor = reactor(Uuid::new_v4(), ReactorMode::Intercept);
+    let queue = queue_name(reactor.tenant_id, reactor.id);
+    let deliveries = outbound_publisher(&admin).await;
+
+    // lapin restores the channels in no fixed order.
+    for outages in 0..6 {
+        if outages > 0 {
+            outage.down();
+            eventually("the outage is noticed", async || {
+                !amqp.connection().status().connected()
+            })
+            .await;
+            outage.up();
+        }
+
+        send(
+            &admin,
+            queues::AUTHZ_REQUEST,
+            &authz_request(Uuid::new_v4()).0,
+        )
+        .await;
+        assert!(
+            next_on(&admin, queues::AUTHZ_RESPONSE).await.is_some(),
+            "no authorization after {outages} outages"
+        );
+        let tenant_id = Uuid::new_v4();
+        send(&admin, queues::AUDIT_EVENTS, &audit_event(tenant_id).0).await;
+        eventually("the event is in the log", async || {
+            audit_rows(&db, tenant_id).await == 1
+        })
+        .await;
+        let refused = audit_rows(&db, Uuid::nil()).await;
+        send(&admin, queues::MAIL_OUTBOUND, &Uuid::new_v4().into_bytes()).await;
+        eventually("the mail is refused", async || {
+            audit_rows(&db, Uuid::nil()).await > refused
+        })
+        .await;
+        let delivered = attempts.load(Ordering::SeqCst);
+        deliveries.publish(&delivery(kind)).await.expect("enqueue");
+        eventually("the webhook is delivered", async || {
+            attempts.load(Ordering::SeqCst) > delivered
+        })
+        .await;
+
+        eventually("a reactor answers", async || {
+            if !transport.is_connected() {
+                return false;
+            }
+            let correlation_id = Uuid::new_v4();
+            let waiting = dispatch(&transport, &reactor, correlation_id);
+            // A session that ends right now fails the dispatch.
+            let received = tokio::select! {
+                reply_to = event_received(&admin, &queue) => reply_to,
+                () = tokio::time::sleep(Duration::from_secs(3)) => return false,
+            };
+            reply(&admin, &reactor, correlation_id, &received).await;
+            waiting.await.expect("no panic")
+        })
+        .await;
+        for (name, consumer) in &consumers {
+            assert!(
+                !consumer.is_finished(),
+                "the {name} consumer ended after {outages} outages"
+            );
+        }
+    }
+    for (_, consumer) in consumers {
+        consumer.abort();
+    }
+    outbound.abort();
+    delete(&admin, &queue).await;
+}
+
 /// A queue the server may not declare fails the dispatches to that reactor, not
 /// the ones other tenants are waiting for.
 #[tokio::test]
@@ -999,55 +1480,17 @@ async fn a_refused_reactor_queue_does_not_fail_other_tenants() {
     eventually("a reactor session", async || transport.is_connected()).await;
 
     let correlation_id = Uuid::new_v4();
-    let waiting = {
-        let (transport, served) = (transport.clone(), served.clone());
-        tokio::spawn(async move {
-            let payload = serde_json::json!({});
-            transport
-                .round_trip(&served, "login.post_auth", correlation_id, payload, 10_000)
-                .await
-        })
-    };
-    let channel = admin.create_channel().await.expect("channel");
-    wait_for_queue(&admin, &queue).await;
-    let mut reply_to = None;
-    eventually("the reactor gets its event", async || {
-        let got = channel
-            .basic_get(queue.as_str().into(), BasicGetOptions { no_ack: true })
-            .await
-            .expect("basic.get");
-        reply_to = got.and_then(|m| m.delivery.properties.reply_to().clone());
-        reply_to.is_some()
-    })
-    .await;
+    let waiting = dispatch(&transport, &served, correlation_id);
+    let reply_to = event_received(&admin, &queue).await;
 
     let result = transport
         .publish_listen(&refused, "login.post_auth", serde_json::json!({}))
         .await;
     assert!(result.is_err(), "its queue does not exist");
 
-    let reply = ReactorReply {
-        correlation_id,
-        tenant_id: served.tenant_id,
-        event: "login.post_auth".into(),
-        decision: ReplyDecision::Allow,
-        reason: None,
-        patch: None,
-        require_mfa: false,
-        key_version: CURRENT_KEY_VERSION,
-        nonce: Uuid::new_v4(),
-        issued_at: Utc::now(),
-        hmac_signature: None,
-    };
-    let reply_to = reply_to.expect("a reply queue");
-    send(
-        &admin,
-        reply_to.as_str(),
-        &serde_json::to_vec(&reply).unwrap(),
-    )
-    .await;
+    reply(&admin, &served, correlation_id, &reply_to).await;
     let answered = waiting.await.expect("no panic");
-    assert!(answered.is_ok(), "{:?}", answered.err());
+    assert!(answered, "the round trip failed");
     delete(&admin, &queue).await;
     account.remove().await;
 }

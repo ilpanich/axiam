@@ -764,9 +764,7 @@ pub async fn start_mail_consumer<E, A, U, T, N, O, L>(
                 tokio::time::sleep(default_retry_delay(retry_msg.attempt_count)).await;
 
                 let queued = match seal_mail(&signer, &retry_msg) {
-                    Ok(payload) => {
-                        confirm::within_limit(republish_mail(&amqp, &publisher, &payload)).await
-                    }
+                    Ok(payload) => republish_mail(&amqp, &publisher, &payload).await,
                     Err(e) => Err(AmqpError::Publish(e.to_string())),
                 };
                 match queued {
@@ -777,7 +775,8 @@ pub async fn start_mail_consumer<E, A, U, T, N, O, L>(
                         }
                     }
                     // The original comes again, after the same backoff. If the
-                    // copy was queued after all, the mail is sent twice.
+                    // connection was lost before the confirm of a copy that is
+                    // queued, the mail is sent twice.
                     Err(e) => {
                         error!(error = %e, delivery_tag = tag, "Failed to re-publish mail retry");
                         let _ = delivery

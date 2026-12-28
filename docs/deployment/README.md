@@ -3722,7 +3722,7 @@ What is deleted decides what happens next:
 | An outbound queue (`axiam.webhook`, `axiam.ssf_push`, `axiam.scim_push`, `axiam.ciba_ping`, their `.retry` and `.dlq`), `axiam.authz.response`, or a reactor's queue | Declared again when it is next needed: by the consumer within seconds of the deletion, or by the publisher or consumer at the next message. |
 | `axiam.mail.outbound` | The mail publisher declares it again. The mail consumer is cancelled, and the server stops as for any lost consumer; the restart brings it back. |
 | `axiam.authz.request`, `axiam.audit.events` | The server stops, and declares the queue when it starts again. |
-| `axiam.authz.request.dlq`, `axiam.audit.events.dlq` | Declared when the server starts. Until then the broker drops refused messages. |
+| `axiam.authz.request.dlq`, `axiam.audit.events.dlq`, or the exchange of either name | Declared when the server starts. Until then the broker drops refused messages. |
 
 The messages that were **in** a deleted queue are gone; nothing brings them
 back. All of this needs the `configure` right on the queues, which starting the
@@ -3733,8 +3733,9 @@ Two cases to know about:
 
 - **A missing primary queue.** The copies in a `.retry` queue go back to the
   primary queue when their delay ends. One whose delay ends while the primary
-  queue is missing is dropped by the broker. The consumer declares the queue
-  again within about a second.
+  queue is missing is dropped by the broker. The consumer first finishes the
+  deliveries it already has (up to ten by default, each as long as its receiver
+  takes), then declares the queue again within about a second.
 - **A missing dead-letter queue that cannot be declared.** A failed delivery is
   not given up: it goes back to its queue and is attempted again, after a wait of
   up to 30 s, until the dead-letter queue is there or the message is older than
@@ -3753,13 +3754,21 @@ Two cases to know about:
 
 `axiam.audit.events.dlq` and `axiam.authz.request.dlq` (and `axiam.webhook.dlq`)
 have **no limit**: they grow until an operator empties them. Watch their length,
-and set a limit with a broker policy, which needs no change of the queue:
+and set a limit with a broker policy, which needs no change of the queue. Limit
+the size too: a message is as large as its sender made it. With a limit the
+oldest messages are dropped first.
 
 ```sh
 rabbitmqctl set_policy axiam-refused '^axiam\.(audit\.events|authz\.request)\.dlq$' \
-  '{"message-ttl": 604800000, "max-length": 100000}' --apply-to queues
+  '{"message-ttl": 604800000, "max-length": 100000, "max-length-bytes": 268435456}' \
+  --apply-to queues
 rabbitmqctl purge_queue axiam.audit.events.dlq   # empties it at once
 ```
+
+Set an alert on the length and the size of both queues (`rabbitmqctl list_queues
+name messages message_bytes`), with or without a policy: a full disk stops every
+publish to the broker, and a queue that grows means that something sends messages
+the server refuses.
 
 They hold whatever was published, so also unsigned messages, and audit events can
 name people and addresses. A message in them cannot be published again after the
@@ -3779,10 +3788,12 @@ again rather than refused as a replay. So a delivery, a mail, an authorization
 decision or an audit row can exist twice. A copy that somebody publishes does not
 carry the mark and is still refused.
 
-A publish waits at most 10 seconds for the broker, also while a memory or disk
-alarm makes the broker stop answering. After that it counts as failed, although
-the message may still arrive: a mail or delivery that is then sent again can
-arrive twice.
+A publish on behalf of a request waits at most 10 seconds for the broker, also
+while a memory or disk alarm makes the broker stop answering. After that it counts
+as failed, although the message may still arrive: a mail that is then asked for
+again can arrive twice. The consumers have no such limit. They wait until the
+broker confirms a retry copy or an authorization answer, or until the connection
+is lost, and handle nothing else meanwhile.
 
 If the broker stays away for longer than the reconnect attempts last, or closes
 the channel of the authorization, audit or mail consumer, the server stops so

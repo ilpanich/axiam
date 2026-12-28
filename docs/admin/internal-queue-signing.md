@@ -66,3 +66,23 @@ queue and a reason in its metadata: `malformed`, `unsigned`, `wrong_purpose`,
 The SDK-facing queues (`axiam.authz.request`, `axiam.audit.events`) keep their
 own per-tenant signing described in [`sdks/CONTRACT.md`](../../sdks/CONTRACT.md)
 §8; since SA-15 the authorization response is signed too.
+
+### A copied message and the redelivered mark
+
+Those two queues refuse a message whose nonce was used before, unless the broker
+marks it as redelivered: then a consumer had taken it and lost its connection
+before it settled it. A publisher cannot set the mark. But somebody who can
+publish a **copy** of a signed message gets it accepted if the connection drops
+exactly while the server has the copy and has not settled it. The copy must still
+be fresh (`AXIAM__AMQP__REPLAY_SKEW_SECS`). It can then cause:
+
+- a second, equal row in the audit log for one event;
+- a second, signed answer to one authorization request, for the same subject,
+  action and resource and with the nonce of the original request. `reply_to` is a
+  message property that the signature does not cover, so the copy can name another
+  reply queue, if the server honours it
+  (`AXIAM__AMQP__AUTHZ_REPLY_QUEUES`).
+
+It cannot change what is asked or recorded. A requester accepts one answer per
+nonce. To close it, let no principal both read these messages and publish on the
+vhost; the same rule as under "Always" above.

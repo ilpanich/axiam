@@ -1,9 +1,9 @@
 //! Publisher for notification events to the `axiam.notifications` queue.
 
-use lapin::options::BasicPublishOptions;
-use lapin::{BasicProperties, Channel, Confirmation};
+use lapin::{BasicProperties, Channel};
 use tracing::error;
 
+use crate::confirm::{self, OneAtATime};
 use crate::connection::queues;
 use crate::error::AmqpError;
 use crate::messages::NotificationEvent;
@@ -11,12 +11,14 @@ use crate::messages::NotificationEvent;
 /// Publishes notification events to the `axiam.notifications` queue.
 #[derive(Clone)]
 pub struct NotificationPublisher {
-    channel: Channel,
+    channel: OneAtATime,
 }
 
 impl NotificationPublisher {
     pub fn new(channel: Channel) -> Self {
-        Self { channel }
+        Self {
+            channel: OneAtATime::new(channel),
+        }
     }
 
     /// Publish a notification event.
@@ -26,33 +28,14 @@ impl NotificationPublisher {
             AmqpError::Publish(e.to_string())
         })?;
 
-        let confirm = self
+        let properties = BasicProperties::default()
+            .with_content_type("application/json".into())
+            .with_delivery_mode(2);
+        let published = self
             .channel
-            .basic_publish(
-                "".into(),
-                queues::NOTIFICATIONS.into(),
-                BasicPublishOptions::default(),
-                &payload,
-                BasicProperties::default()
-                    .with_content_type("application/json".into())
-                    .with_delivery_mode(2),
-            )
+            .publish(queues::NOTIFICATIONS, &payload, properties)
             .await
-            .map_err(|e| AmqpError::Publish(e.to_string()))?;
-
-        match confirm.await {
-            Ok(Confirmation::Nack(_)) => {
-                return Err(AmqpError::Publish(
-                    "broker nacked notification publish".into(),
-                ));
-            }
-            Err(e) => {
-                error!(error = %e, "Notification publish not confirmed by broker");
-                return Err(AmqpError::Publish(e.to_string()));
-            }
-            Ok(_) => {}
-        }
-
-        Ok(())
+            .inspect_err(|e| error!(error = %e, "Notification publish not confirmed by broker"))?;
+        confirm::require_queued(published, "notification")
     }
 }

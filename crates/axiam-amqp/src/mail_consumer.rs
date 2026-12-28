@@ -10,7 +10,9 @@
 //! [`MAX_RETRIES`] exhausted attempts the message is dead-lettered and a
 //! PII-minimal `email.delivery_failed` audit event is appended (D-16).
 
+use crate::confirm;
 use crate::connection::queues;
+use crate::error::AmqpError;
 use crate::internal_envelope::{
     InternalQueueGate, InternalSigner, MAIL_PURPOSE, Rejection, rejection_audit_entry,
 };
@@ -28,7 +30,9 @@ use axiam_email::template::{TemplateContext, render_email, resolve_template};
 use futures_lite::StreamExt;
 use lapin::BasicProperties;
 use lapin::Channel;
-use lapin::options::{BasicAckOptions, BasicConsumeOptions, BasicNackOptions, BasicPublishOptions};
+use lapin::options::{
+    BasicAckOptions, BasicConsumeOptions, BasicNackOptions, ConfirmSelectOptions,
+};
 use lapin::types::FieldTable;
 use tracing::{error, info, warn};
 
@@ -608,6 +612,15 @@ where
     None
 }
 
+/// Publish a retry copy. Only the consume loop publishes on `channel`, one
+/// message at a time.
+async fn republish_mail(channel: &Channel, payload: &[u8]) -> Result<(), AmqpError> {
+    let properties = BasicProperties::default().with_delivery_mode(2);
+    let published =
+        confirm::publish_to_queue(channel, queues::MAIL_OUTBOUND, payload, properties).await?;
+    confirm::require_queued(published, "mail retry")
+}
+
 // ---------------------------------------------------------------------------
 // AMQP consumer loop
 // ---------------------------------------------------------------------------
@@ -649,6 +662,16 @@ pub async fn start_mail_consumer<E, A, U, T, N, O, L>(
     L: AccountLockReportRepository + 'static,
 {
     info!("Starting mail AMQP consumer");
+
+    // The retry copy is published on this channel and must be confirmed before
+    // the original is acked.
+    if let Err(e) = channel
+        .confirm_select(ConfirmSelectOptions::default())
+        .await
+    {
+        error!(error = %e, "Failed to start mail consumer");
+        return;
+    }
 
     let mut consumer = match channel
         .basic_consume(
@@ -736,32 +759,28 @@ pub async fn start_mail_consumer<E, A, U, T, N, O, L>(
                 );
                 tokio::time::sleep(default_retry_delay(retry_msg.attempt_count)).await;
 
-                match seal_mail(&signer, &retry_msg) {
-                    Ok(payload) => {
-                        let publish_result = channel
-                            .basic_publish(
-                                "".into(),
-                                queues::MAIL_OUTBOUND.into(),
-                                BasicPublishOptions::default(),
-                                &payload,
-                                BasicProperties::default().with_delivery_mode(2),
-                            )
-                            .await;
-                        if let Err(e) = publish_result {
-                            error!(
-                                error = %e,
-                                delivery_tag = tag,
-                                "Failed to re-publish mail retry"
-                            );
+                let queued = match seal_mail(&signer, &retry_msg) {
+                    Ok(payload) => republish_mail(&channel, &payload).await,
+                    Err(e) => Err(AmqpError::Publish(e.to_string())),
+                };
+                match queued {
+                    // Ack the original only now that the retry copy is queued.
+                    Ok(()) => {
+                        if let Err(e) = delivery.acker.ack(BasicAckOptions::default()).await {
+                            error!(error = %e, delivery_tag = tag, "Failed to ack original mail delivery");
                         }
                     }
+                    // The original comes again, after the same backoff.
                     Err(e) => {
-                        error!(error = %e, "Failed to serialize retry mail message");
+                        error!(error = %e, delivery_tag = tag, "Failed to re-publish mail retry");
+                        let _ = delivery
+                            .acker
+                            .nack(BasicNackOptions {
+                                requeue: true,
+                                ..BasicNackOptions::default()
+                            })
+                            .await;
                     }
-                }
-                // Ack the original message — retry copy has been queued.
-                if let Err(e) = delivery.acker.ack(BasicAckOptions::default()).await {
-                    error!(error = %e, delivery_tag = tag, "Failed to ack original mail delivery");
                 }
             }
             Ok(SendOutcome::Exhausted) => {

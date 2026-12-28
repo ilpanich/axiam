@@ -60,3 +60,13 @@ token, above all an account that rotates its own secret; whoever deletes a clien
    optional field; secrets rotated before the upgrade have no effect on tokens.
 
 Resource servers that only verify signatures are not affected: they accept a token until its `exp`.
+
+## A message no queue takes is an error
+
+**What changes.** AXIAM publishes to its queues with `mandatory`, so a publish to a queue that does not
+exist now fails instead of being dropped by the broker.
+
+**Who is affected.** Deployments where something deletes AXIAM's queues at run time (a policy, a script,
+an operator). Errors about failed publishes can appear where messages were lost silently until now.
+
+**What to do.** Nothing is required.

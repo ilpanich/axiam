@@ -1,13 +1,13 @@
 //! Enqueue and re-enqueue outbound messages.
 
-use lapin::options::BasicPublishOptions;
-use lapin::{BasicProperties, Channel, Confirmation};
+use lapin::{BasicProperties, Channel};
 use tracing::error;
 
 use axiam_core::outbound::{OutboundError, OutboundFuture, OutboundMessage, OutboundPublisher};
 
 use super::topology::OutboundTopology;
 use super::wire;
+use crate::confirm::{self, OneAtATime};
 use crate::error::AmqpError;
 use crate::internal_envelope::InternalSigner;
 
@@ -20,9 +20,13 @@ use crate::internal_envelope::InternalSigner;
 ///
 /// SA-14 (N3): every message is sealed in the server-only signed envelope;
 /// the consume loop refuses anything else.
+///
+/// A publish no queue takes is an error. Publishes of one publisher (and of its
+/// clones) wait for each other's confirm, so that the broker's answer is known
+/// to be about the message it is read for.
 #[derive(Clone)]
 pub struct AmqpOutboundPublisher {
-    channel: Channel,
+    channel: OneAtATime,
     signer: InternalSigner,
 }
 
@@ -42,7 +46,10 @@ pub(crate) fn retry_properties(ttl_ms: u64) -> BasicProperties {
 impl AmqpOutboundPublisher {
     /// Wrap a confirm-enabled publisher channel; `signer` seals every message.
     pub fn new(channel: Channel, signer: InternalSigner) -> Self {
-        Self { channel, signer }
+        Self {
+            channel: OneAtATime::new(channel),
+            signer,
+        }
     }
 
     async fn publish_to(
@@ -58,29 +65,14 @@ impl AmqpOutboundPublisher {
         })?;
 
         // The default (nameless) exchange routes by queue name.
-        let confirm = self
+        let published = self
             .channel
-            .basic_publish(
-                "".into(),
-                queue.into(),
-                BasicPublishOptions::default(),
-                &payload,
-                properties,
-            )
+            .publish(queue, &payload, properties)
             .await
-            .map_err(|e| AmqpError::Publish(e.to_string()))?;
-
-        match confirm.await {
-            Ok(Confirmation::Nack(_)) => Err(AmqpError::Publish(format!(
-                "broker nacked {} publish",
-                msg.kind
-            ))),
-            Err(e) => {
+            .inspect_err(|e| {
                 error!(kind = %msg.kind, error = %e, "Outbound publish not confirmed by broker");
-                Err(AmqpError::Publish(e.to_string()))
-            }
-            Ok(_) => Ok(()),
-        }
+            })?;
+        confirm::require_queued(published, msg.kind.as_str())
     }
 
     /// Publish to the kind's primary queue (first attempt, or a message that

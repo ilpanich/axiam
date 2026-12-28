@@ -12,10 +12,12 @@ use chrono::Utc;
 use futures_lite::StreamExt;
 use lapin::options::{BasicAckOptions, BasicConsumeOptions, BasicNackOptions, BasicPublishOptions};
 use lapin::types::FieldTable;
-use lapin::{BasicProperties, Channel, Confirmation};
+use lapin::{BasicProperties, Channel};
 use tracing::{error, info, warn};
 
+use crate::confirm::{self, Published};
 use crate::connection::queues;
+use crate::error::AmqpError;
 use crate::messages::{
     AuthzRequest, AuthzResponse, MIN_ACCEPTED_KEY_VERSION, is_fresh, verify_tenant_signature,
 };
@@ -322,6 +324,33 @@ fn publish_signed(
     }
 }
 
+/// Publish to the requester's own queue.
+async fn publish_reply(
+    channel: &Channel,
+    queue: &str,
+    payload: &[u8],
+    properties: BasicProperties,
+) -> Result<Published, AmqpError> {
+    let confirm = channel
+        .basic_publish(
+            "".into(),
+            queue.into(),
+            BasicPublishOptions::default(),
+            payload,
+            properties,
+        )
+        .await
+        .map_err(|e| AmqpError::Publish(e.to_string()))?;
+    let confirmation = confirm
+        .await
+        .map_err(|e| AmqpError::Publish(e.to_string()))?;
+    Ok(if confirmation.is_nack() {
+        Published::Nacked
+    } else {
+        Published::Queued
+    })
+}
+
 /// Start consuming authorization requests from the `axiam.authz.request` queue.
 ///
 /// Each message is deserialized, evaluated through the authorization engine,
@@ -435,33 +464,27 @@ pub async fn start_authz_consumer<R, P, Res, S, G, N, T>(
         }
         let routing_key = route.routing_key();
 
-        let confirm = match channel
-            .basic_publish(
-                "".into(),
-                routing_key.into(),
-                BasicPublishOptions::default(),
+        let published = if matches!(route, ReplyRoute::Refused(_) | ReplyRoute::Shared) {
+            confirm::publish_to_queue(
+                &channel,
+                queues::AUTHZ_RESPONSE,
                 &payload,
                 answer_properties(&route),
             )
             .await
-        {
-            Ok(confirm) => confirm,
-            Err(e) => {
-                error!(
-                    error = %e,
-                    delivery_tag = tag,
-                    "Failed to publish authz response"
-                );
-                let _ = delivery.acker.nack(BasicNackOptions::default()).await;
-                continue;
-            }
+        } else {
+            // A requester's own queue: it is gone with the requester, and
+            // there is nothing to keep the decision for.
+            publish_reply(&channel, routing_key, &payload, answer_properties(&route)).await
         };
 
-        let confirmed = match confirm.await {
-            Ok(Confirmation::Nack(_)) => {
+        let confirmed = match published {
+            Ok(Published::Queued) => true,
+            Ok(other) => {
                 warn!(
                     delivery_tag = tag,
-                    "Authz response publish was nacked by broker"
+                    outcome = ?other,
+                    "Authz response publish was not accepted by broker"
                 );
                 false
             }
@@ -473,7 +496,6 @@ pub async fn start_authz_consumer<R, P, Res, S, G, N, T>(
                 );
                 false
             }
-            Ok(_) => true,
         };
 
         if confirmed {

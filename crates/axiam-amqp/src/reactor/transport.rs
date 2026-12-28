@@ -80,8 +80,7 @@ use std::time::Duration;
 use chrono::Utc;
 use futures_lite::StreamExt;
 use lapin::options::{
-    BasicConsumeOptions, BasicPublishOptions, ExchangeDeclareOptions, QueueBindOptions,
-    QueueDeclareOptions,
+    BasicConsumeOptions, ExchangeDeclareOptions, QueueBindOptions, QueueDeclareOptions,
 };
 use lapin::types::{AMQPValue, FieldTable};
 use lapin::{BasicProperties, Channel, ExchangeKind};
@@ -90,6 +89,7 @@ use uuid::Uuid;
 
 use axiam_core::models::reactor::Reactor;
 
+use crate::confirm::{self, OneAtATime};
 use crate::connection::AmqpManager;
 use crate::error::AmqpError;
 
@@ -144,6 +144,8 @@ pub const REACTOR_TRANSPORT_DISCONNECTED: &str =
 #[derive(Clone)]
 struct Session {
     channel: Channel,
+    /// The same channel, for publishing.
+    publisher: OneAtATime,
     reply_queue: String,
 }
 
@@ -323,34 +325,22 @@ impl LapinReactorTransport {
             props = props.with_expiration(ms.to_string().into());
         }
 
-        let confirm = session
-            .channel
-            .basic_publish(
-                // The default exchange, addressing the reactor's queue by
-                // name — see the module docs on why an interception is not
-                // fanned out through the topic exchange.
-                "".into(),
-                queue_name(reactor.tenant_id, reactor.id).into(),
-                BasicPublishOptions::default(),
-                &body,
-                props,
-            )
-            .await
-            .map_err(|e| DispatchFailure::Transport(e.to_string()))?;
-
         // Publisher confirms are enabled on this channel, so awaiting the
         // confirmation turns "the broker refused this" into a transport
         // failure now rather than into a timeout `timeout_ms` from now. It is
         // a broker-local acknowledgement, not a reactor round trip.
-        let confirmation = confirm
+        //
+        // The default exchange, addressing the reactor's queue by name — see
+        // the module docs on why an interception is not fanned out through the
+        // topic exchange.
+        let queue = queue_name(reactor.tenant_id, reactor.id);
+        let transport = |e: AmqpError| DispatchFailure::Transport(e.to_string());
+        let published = session
+            .publisher
+            .publish(&queue, &body, props)
             .await
-            .map_err(|e| DispatchFailure::Transport(e.to_string()))?;
-        if confirmation.is_nack() {
-            return Err(DispatchFailure::Transport(
-                "broker nacked the reactor event".into(),
-            ));
-        }
-        Ok(())
+            .map_err(transport)?;
+        confirm::require_queued(published, "reactor event").map_err(transport)
     }
 }
 
@@ -676,6 +666,7 @@ async fn run_reply_session(amqp: &AmqpManager, shared: &Shared) -> Result<(), Am
         .map_err(AmqpError::Channel)?;
 
     shared.set_session(Some(Session {
+        publisher: OneAtATime::new(channel.clone()),
         channel,
         reply_queue: reply_queue_name.clone(),
     }));

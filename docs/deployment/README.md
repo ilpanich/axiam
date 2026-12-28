@@ -3674,6 +3674,12 @@ plugin's `scope` grammar in a token is a *possible* third option, and it means
 minting a second, RabbitMQ-shaped token; it is not what these variables
 configure and it is not covered here.
 
+### A message no queue takes
+
+Every publish to a queue is `mandatory`: a message that no queue takes is an
+error, not a success. A delivery whose retry copy cannot be queued stays on its
+queue and is tried again, after a wait that grows from 1 s to 30 s.
+
 ### Configuration reference
 
 | Variable | Default | Meaning |

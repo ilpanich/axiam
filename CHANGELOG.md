@@ -64,6 +64,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A message the broker could not route is no longer counted as sent. Publishes to AXIAM's queues are
+  `mandatory`; until now the broker acknowledged and dropped a message for a missing queue, so a webhook
+  (or SSF, SCIM, CIBA) retry, a queued mail or an authorization answer on `axiam.authz.response` could be
+  lost without a trace. A delivery whose retry copy cannot be queued now stays queued and is tried again,
+  with a wait that grows to 30 seconds; a mail retry is acked only once its copy is confirmed.
 - The Kubernetes Vault StatefulSet (`k8s/vault/statefulset.yml`) starts
   ([#1133](https://github.com/ilpanich/axiam/issues/1133)). It runs `vault` directly: the image's
   entrypoint needs a capability the pod drops, and loaded the configuration twice. CI now starts the

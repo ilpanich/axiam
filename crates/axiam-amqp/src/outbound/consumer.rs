@@ -249,6 +249,7 @@ where
     on_subscribed();
 
     let audit = RepoAuditSink(audit_repo);
+    let mut requeue_wait = ReconnectBackoff::new();
     while let Some(delivery_result) = consumer.next().await {
         let delivery = match delivery_result {
             Ok(d) => d,
@@ -257,7 +258,7 @@ where
                 continue;
             }
         };
-        process_delivery(
+        let requeued = process_delivery(
             kind,
             &delivery.data,
             delivery.delivery_tag,
@@ -271,6 +272,13 @@ where
             delivery.redelivered,
         )
         .await;
+        if requeued {
+            // The broker redelivers at once; without a wait, a retry queue
+            // that stays unusable would have the receiver called in a loop.
+            tokio::time::sleep(requeue_wait.wait()).await;
+        } else {
+            requeue_wait.subscribed();
+        }
     }
 
     warn!(%kind, "Outbound AMQP consumer stream ended");
@@ -289,6 +297,8 @@ async fn record<A: AuditSink>(audit: &A, entry: CreateAuditLogEntry) {
 /// What an attempt's outcome *means* is decided by [`outcome::decide`], shared
 /// with the in-process dispatcher; this function only carries the verdict out
 /// against the broker (ack, TTL-delayed republish, nack to the DLQ).
+///
+/// Returns whether the delivery was handed back to the broker to come again.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn process_delivery<S, R, A>(
     kind: OutboundKind,
@@ -302,7 +312,8 @@ pub(crate) async fn process_delivery<S, R, A>(
     gate: &InternalQueueGate,
     now: chrono::DateTime<chrono::Utc>,
     redelivered: bool,
-) where
+) -> bool
+where
     S: Settlement,
     R: RetryPublisher,
     A: AuditSink,
@@ -335,7 +346,7 @@ pub(crate) async fn process_delivery<S, R, A>(
             let queue = OutboundTopology::for_kind(kind).primary;
             record(audit, rejection_audit_entry(&queue, rejection)).await;
             let _ = settle.nack(false).await;
-            return;
+            return false;
         }
     };
 
@@ -370,7 +381,7 @@ pub(crate) async fn process_delivery<S, R, A>(
                         "Failed to nack original outbound delivery after retry-publish failure"
                     );
                 }
-                return;
+                return true;
             }
 
             record(audit, entry).await;
@@ -389,6 +400,7 @@ pub(crate) async fn process_delivery<S, R, A>(
             let _ = settle.nack(false).await;
         }
     }
+    false
 }
 
 // ---------------------------------------------------------------------------

@@ -8,10 +8,10 @@
 use axiam_core::error::{AxiamError, AxiamResult};
 use axiam_core::models::mail::OutboundMailMessage;
 use axiam_core::repository::MailPublisher;
-use lapin::options::BasicPublishOptions;
-use lapin::{BasicProperties, Channel, Confirmation};
+use lapin::{BasicProperties, Channel};
 use tracing::error;
 
+use crate::confirm::{self, OneAtATime};
 use crate::connection::queues;
 use crate::error::AmqpError;
 use crate::internal_envelope::{InternalSigner, MAIL_PURPOSE};
@@ -25,13 +25,16 @@ use crate::internal_envelope::{InternalSigner, MAIL_PURPOSE};
 /// ([`crate::internal_envelope`]); the mail consumer refuses anything else.
 #[derive(Clone)]
 pub struct MailOutboundPublisher {
-    channel: Channel,
+    channel: OneAtATime,
     signer: InternalSigner,
 }
 
 impl MailOutboundPublisher {
     pub fn new(channel: Channel, signer: InternalSigner) -> Self {
-        Self { channel, signer }
+        Self {
+            channel: OneAtATime::new(channel),
+            signer,
+        }
     }
 
     async fn publish_inner(&self, msg: OutboundMailMessage) -> Result<(), AmqpError> {
@@ -40,30 +43,15 @@ impl MailOutboundPublisher {
             AmqpError::Publish(e.to_string())
         })?;
 
-        let confirm = self
+        let properties = BasicProperties::default()
+            .with_content_type("application/json".into())
+            .with_delivery_mode(2); // persistent
+        let published = self
             .channel
-            .basic_publish(
-                "".into(),
-                queues::MAIL_OUTBOUND.into(),
-                BasicPublishOptions::default(),
-                &payload,
-                BasicProperties::default()
-                    .with_content_type("application/json".into())
-                    .with_delivery_mode(2), // persistent
-            )
+            .publish(queues::MAIL_OUTBOUND, &payload, properties)
             .await
-            .map_err(|e| AmqpError::Publish(e.to_string()))?;
-
-        match confirm.await {
-            Ok(Confirmation::Nack(_)) => {
-                Err(AmqpError::Publish("broker nacked mail publish".into()))
-            }
-            Err(e) => {
-                error!(error = %e, "Mail publish not confirmed by broker");
-                Err(AmqpError::Publish(e.to_string()))
-            }
-            Ok(_) => Ok(()),
-        }
+            .inspect_err(|e| error!(error = %e, "Mail publish not confirmed by broker"))?;
+        confirm::require_queued(published, "mail")
     }
 }
 

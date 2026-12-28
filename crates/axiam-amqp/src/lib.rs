@@ -4,6 +4,7 @@ pub mod audit_consumer;
 pub mod authz_consumer;
 pub mod cache_invalidation;
 pub mod config;
+mod confirm;
 pub mod connection;
 pub mod error;
 pub mod internal_envelope;

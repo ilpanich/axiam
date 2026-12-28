@@ -796,6 +796,17 @@ jobs:
         run: |
           cargo test -p axiam-amqp --test reactor_containerized_test \
             -- --ignored --test-threads=1 --nocapture
+      # What a publish no queue takes and a queue deleted at run time do, on the
+      # same broker (#1124). The tests delete the server's queues, so they run
+      # one at a time and after everything else that uses the broker.
+      - name: Build the queue repair test
+        run: cargo test -p axiam-amqp --test topology_repair_broker_test --no-run
+      - timeout-minutes: 10
+        env:
+          RUST_BACKTRACE: "1"
+        run: |
+          cargo test -p axiam-amqp --test topology_repair_broker_test \
+            -- --ignored --test-threads=1 --nocapture
 
   frontend-quality:
     name: Frontend Lint + Type Check

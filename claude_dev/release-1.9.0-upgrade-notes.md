@@ -41,6 +41,9 @@ make the account active again. Nothing has to be migrated: roles stay assigned.
 - An access token with a `client_id` claim is refused once that OAuth2 client is deleted (`401`, gRPC
   `UNAUTHENTICATED`, introspection `active: false`, token exchange and `claim_token` `invalid_grant`). Until
   1.8 a user's token issued through the client worked until its `exp`.
+- A UMA permission token (RPT) carries the `client_id` of the client that redeemed the ticket, in the token
+  and in the introspection response, and is reported inactive once that client is deleted. An RPT issued by
+  1.8 has no such claim and lives, as before, until its session ends or its `exp`, at most five minutes.
 - `POST /api/v1/service-accounts/{sa_id}/rotate-secret` ends every access token the account holds, also one
   obtained with a certificate. Until 1.8 they worked until their `exp`.
 - Both take effect at once on the replica that served the call and within

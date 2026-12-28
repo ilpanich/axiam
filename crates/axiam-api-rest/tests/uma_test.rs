@@ -1610,6 +1610,73 @@ macro_rules! introspect {
     }};
 }
 
+/// #1112: an RPT names the client that redeemed the ticket and ends with it,
+/// before its own `exp`. One without the claim, as 1.8 issued them, does not.
+#[actix_web::test]
+async fn an_rpt_names_its_client_and_ends_with_it() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let clients = SurrealOAuth2ClientRepository::new(f.db.clone());
+    let (asking, secret) = clients
+        .create(
+            serde_json::from_value(json!({
+                "tenant_id": f.tenant_id,
+                "name": "asking",
+                "redirect_uris": [],
+                "grant_types": ["client_credentials"],
+                "scopes": [],
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let introspect = async |token: &str| -> Value {
+        let form = format!(
+            "token={token}&client_id={}&client_secret={secret}",
+            asking.client_id
+        );
+        let req = test::TestRequest::post()
+            .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+            .uri(&format!("/oauth2/introspect?tenant_id={}", f.tenant_id))
+            .insert_header(("content-type", "application/x-www-form-urlencoded"))
+            .set_payload(form)
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        assert_eq!(resp.status().as_u16(), 200);
+        test::read_body_json(resp).await
+    };
+
+    let ticket = mint_view_ticket!(app, f);
+    let claim = user_token(&f);
+    let (status, body) = redeem!(app, f, f.rs_client_id, f.rs_client_secret, ticket, claim);
+    assert_eq!(status, 200);
+    let rpt = body["access_token"].as_str().unwrap();
+    let from_1_8 = axiam_auth::token::issue_rpt(
+        f.user_id,
+        f.tenant_id,
+        f.org_id,
+        vec![],
+        300,
+        Some(f.session_id),
+        &f.auth,
+        None,
+    )
+    .unwrap();
+
+    let state = introspect(rpt).await;
+    assert_eq!(state["active"], true);
+    assert_eq!(state["client_id"], f.rs_client_id);
+    assert_eq!(introspect(&from_1_8).await["active"], true);
+
+    let client = clients
+        .get_by_client_id(f.tenant_id, &f.rs_client_id)
+        .await
+        .unwrap();
+    clients.delete(f.tenant_id, client.id).await.unwrap();
+    assert_eq!(introspect(rpt).await["active"], false);
+    assert_eq!(introspect(&from_1_8).await["active"], true);
+}
+
 /// **N3.** A logged-out user's still-unexpired access token must not be
 /// accepted as the `claim_token`: REST admission, introspection and every
 /// other grant refuse it, and an RPT minted from it would introspect active.

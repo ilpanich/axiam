@@ -237,6 +237,7 @@ export const OAUTH2_PAGES: DocPage[] = [
             "The names of the subject's global roles in the tenant (direct or through a group; resource-scoped assignments excluded), sorted. A snapshot taken at mint time, stale for at most one access-token lifetime — `require_access` stays the authoritative check. See [`docs/api/roles-claim.md`](https://github.com/ilpanich/axiam/blob/main/docs/api/roles-claim.md).",
             "Only when the `roles` scope was granted — absent otherwise, never `[]`. Never in an ID token or UserInfo.",
           ],
+          ["`client_id`", "The OAuth2 client the token was issued through. The token ends when that client is deleted.", "When a client obtained the token for somebody else: a user flow, a token exchange, an RPT. Not on a console sign-in's or a client-credentials token."],
           ["`sub_kind`", "Whether the subject is a user, a service account or an OAuth2 client. Informational — it does not affect validation or authorization.", "Always."],
           [
             "`cnf`",

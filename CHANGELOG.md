@@ -58,8 +58,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   administrator, by itself (RFC 7592) or by the unused-client sweep, ends users' tokens issued through it on
   REST and gRPC, at userinfo, introspection, token exchange and as a UMA `claim_token`, within about five
   seconds. Rotating a service account's secret ends every token the account held before, in the same places;
-  the new optional field `tokens_valid_after` of a service account shows from when. gRPC `ValidateToken`
-  still checks the token alone. Schema migration v146
+  the new optional field `tokens_valid_after` of a service account shows from when. A UMA permission token
+  (RPT) now carries the `client_id` of the client that redeemed the ticket, and ends with it too.
+  gRPC `ValidateToken` still checks the token alone. Schema migration v146
   ([#1112](https://github.com/ilpanich/axiam/issues/1112)).
 
 ### Fixed

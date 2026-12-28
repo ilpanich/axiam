@@ -5366,6 +5366,8 @@ async fn handle_uma_ticket<C: Connection + Clone>(
         Some(session_id),
         cnf.clone(),
     )
+    // #1112 — the client that redeemed the ticket, so the RPT ends with it.
+    .client_id(Some(&client.client_id))
     // X1 / SB-18 — what a `token.pre_issue` reactor contributed.
     .ext(ext)
     // T21.6 — the RPT is a token this request minted, so it names the

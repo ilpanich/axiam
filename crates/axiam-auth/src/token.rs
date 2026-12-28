@@ -1657,8 +1657,9 @@ pub fn issue_rpt(
 }
 
 /// The [`AccessTokenSpec`] [`issue_rpt`] signs, for a caller that adds to it
-/// first — the UMA ticket grant adds the `ext` claims a `token.pre_issue`
-/// reactor contributed (X1, SB-18) before signing.
+/// first — the UMA ticket grant adds the client that redeemed the ticket (#1112)
+/// and the `ext` claims a `token.pre_issue` reactor contributed (X1, SB-18)
+/// before signing.
 pub fn rpt_spec(
     subject_id: Uuid,
     tenant_id: Uuid,

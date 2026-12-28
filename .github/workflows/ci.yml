@@ -183,6 +183,22 @@ jobs:
       - name: Vault seeder never overwrites an existing secret
         run: python3 -m unittest discover -s scripts -p 'test_*.py' --verbose
 
+      # #1133 -- the Vault StatefulSet shipped for months without starting:
+      # nothing ran it. This starts the image with the command, user, security
+      # context, volumes and probe READ FROM THE MANIFEST, initialises and
+      # unseals it, replaces the container and reads a stored value back. A
+      # manifest field the script does not translate fails it. The image comes
+      # from Docker Hub, hence the mirror.
+      - name: Docker Hub mirror
+        uses: ./.github/actions/docker-hub-mirror
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
+          token: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
+      - name: Vault manifest check self-test (fixtures)
+        run: python3 scripts/check-vault-manifest-start.py --self-test
+      - name: Vault starts, unseals and restarts as the StatefulSet describes
+        run: python3 scripts/check-vault-manifest-start.py
+
       # The conformance workflow's gate (P23W5-11) decides a run's verdict, and
       # runs only when a human dispatches the workflow; its rules are pinned here
       # so a change to them is seen on a pull request, not at the next dispatch.

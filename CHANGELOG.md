@@ -47,6 +47,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of replacing it with the administrator's own.
 - The conformance `private_key_jwt` clients are registered with PS256 keys instead of ES256, so the suite runs
   its RS256 refusal module instead of skipping it. Run `just conformance-register` again to get them.
+### Fixed
+
+- The Kubernetes Vault StatefulSet (`k8s/vault/statefulset.yml`) starts
+  ([#1133](https://github.com/ilpanich/axiam/issues/1133)). It runs `vault` directly: the image's
+  entrypoint needs a capability the pod drops, and loaded the configuration twice. CI now starts the
+  container as the manifest describes it. Applying the change replaces the pod, so Vault has to be
+  unsealed again.
 
 ## [1.8.0] - 2026-12-28
 

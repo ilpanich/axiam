@@ -3762,3 +3762,34 @@ async fn a_disabled_override_shadows_the_inherited_metadata_and_keeps_its_own() 
     assert_eq!(status, 200);
     assert!(xml.contains("https://sp.example.test/own"));
 }
+
+/// L3 — a datastore error while the caller's tenant is read is the server's
+/// failure, not a refusal of the credentials.
+#[cfg(feature = "saml")]
+#[actix_rt::test]
+async fn an_unreadable_tenant_is_not_reported_as_a_failed_sign_in() {
+    let f = setup("metadata-broken").await;
+    let auth = test_auth_config();
+    let app = test_app!(f.db, auth);
+    let user = admin_in(&f.db, f.tenant_id, "member").await;
+    let token = mint_token(&auth, user, f.tenant_id, f.org_id);
+
+    f.db.query("UPDATE type::record('tenant', $id) SET organization_id = 'not-a-uuid'")
+        .bind(("id", f.tenant_id.to_string()))
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+
+    let req = test::TestRequest::get()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri(&format!(
+            "/api/v1/federation/saml/metadata?config_id={}\
+             &acs_url=https%3A%2F%2Fspa.example.test%2Facs",
+            Uuid::new_v4()
+        ))
+        .insert_header(("Authorization", format!("Bearer {token}")))
+        .to_request();
+    let status = test::call_service(&app, req).await.status().as_u16();
+    assert_eq!(status, 500);
+}

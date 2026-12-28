@@ -1548,11 +1548,18 @@ pub(crate) async fn workspace_for_tenant<C: Connection + Clone>(
     state: &AppState<C>,
     tenant_id: Uuid,
 ) -> Result<Workspace, AxiamApiError> {
-    let tenant = state.tenant_repo.get_by_id(tenant_id).await.map_err(|_| {
-        AxiamApiError(AxiamError::AuthenticationFailed {
-            reason: "invalid federation request".into(),
-        })
-    })?;
+    // Only a tenant that is not there refuses the request. A datastore failure
+    // is the server's own, and is answered as one.
+    let tenant = state
+        .tenant_repo
+        .get_by_id(tenant_id)
+        .await
+        .map_err(|e| match e {
+            AxiamError::NotFound { .. } => AxiamError::AuthenticationFailed {
+                reason: "invalid federation request".into(),
+            },
+            other => other,
+        })?;
     Ok(Workspace {
         organization_id: tenant.organization_id,
         tenant_id,

@@ -553,6 +553,41 @@ misbehaves in each of those ways and asserts on what was written, because the
 failure this prevents lived in the shell around a correct pure function, not in
 the function.
 
+Every run writes a new version of the whole secret with **every field that was
+there**, including fields the script does not know.
+
+#### Getting back a field an earlier seeder removed
+
+Up to and including 1.8.0, each run of the seeder (`just vault-seed`, and every
+`just prod-up`) removed the fields it did not know from the new version, among
+them `directory_encryption_key` and `saml_pairwise_key`. The older versions
+still hold them, but KV v2 keeps only 10 by default and every run adds one, so
+look before you run anything again. These commands print names, never values:
+
+```bash
+vault kv metadata get -mount=secret axiam                  # current_version, max_versions
+cur=12                                                     # current_version from above
+for v in $(seq "$cur" -1 1); do
+    printf 'version %s: ' "$v"
+    vault kv get -mount=secret -version="$v" -format=json axiam \
+        | jq -r '.data.data // {} | keys | join(" ")'
+done
+```
+
+Copy each missing field from the newest version that has it (here 7), without
+showing it, then restart the server:
+
+```bash
+vault kv get -mount=secret -version=7 -field=saml_pairwise_key axiam \
+    | vault kv patch -mount=secret axiam saml_pairwise_key=-
+```
+
+If somebody has set a **new** value for the field since, decide first: putting
+the old `directory_encryption_key` back makes the bind secrets saved under the
+new one unreadable, and the two `saml_pairwise_key` values give users different
+identifiers. If no version holds the field any more, restore it from a backup of
+Vault.
+
 ### 5.6 Authenticate AXIAM — prefer Kubernetes auth over a static token
 
 A static token in `k8s/server/secret.yml` works and is what the manifests ship

@@ -31,10 +31,13 @@ EXPECTED = [
     "amqp_url",
 ]
 
-# Read when present, and normally absent, so not reported as missing: what only
-# a rotation of the pepper or of the JWT signing key sets.
+# Read when present, and normally absent, so not reported as missing: the keys
+# of optional features, and what only a rotation of the pepper or of the JWT
+# signing key sets.
 OPTIONAL = frozenset(
     {
+        "directory_encryption_key",
+        "saml_pairwise_key",
         "auth_pepper_previous",
         "jwt_next_public_keys_pem",
         "jwt_previous_public_keys_pem",

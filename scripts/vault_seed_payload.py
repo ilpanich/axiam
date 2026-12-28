@@ -11,11 +11,10 @@ talking to Vault — and this does the one decision that carries real risk.
 - Regenerating `opaque_setup_key` makes every OPAQUE registration record in
   every tenant unopenable, requiring a password reset for every user.
 - Regenerating `auth_pepper` invalidates every stored password hash.
-- Dropping `auth_pepper_previous` in the middle of a pepper rotation
-  invalidates every hash that has not been rewritten yet.
-- Dropping the public keys of a JWT signing-key rollover
-  (`jwt_next_public_keys_pem`, `jwt_previous_public_keys_pem`) makes replicas
-  reject tokens signed with the other key.
+- Dropping a field is as bad as regenerating it. The write replaces the whole
+  secret, so every field that was read is written back, including those this
+  script has never heard of: `saml_pairwise_key` cannot be made again, and the
+  next release or the operator may keep more here.
 - Regenerating `pki_encryption_key` makes every stored CA private key
   undecryptable.
 - Regenerating `gdpr_pseudonym_pepper` breaks the link between existing audit
@@ -67,15 +66,6 @@ KEY_NAMES = [
 #: Text secrets, which are not keys. The pepper is free text; the JWT keys are
 #: PEM documents.
 PEM_NAMES = ["jwt_private_key_pem", "jwt_public_key_pem"]
-
-#: Present only while something is being rotated: the other pepper, and the
-#: public JWT keys published beside the active one. Carried over when present,
-#: never minted and never taken from the environment.
-ROTATION_NAMES = [
-    "auth_pepper_previous",
-    "jwt_next_public_keys_pem",
-    "jwt_previous_public_keys_pem",
-]
 
 #: Datastore and broker credentials (T-132's follow-up, R-5). Names match
 #: `axiam_core::secrets`' constants, as above.
@@ -150,28 +140,20 @@ def build(existing_fields, env, keygen=generate_ed25519_keypair):
     `env` supplies `JWT_PRIVATE_KEY_PEM` / `JWT_PUBLIC_KEY_PEM` when the caller
     has them on disk. `keygen` is injectable so the tests need no `openssl`.
     """
-    out, minted = {}, []
+    # Everything that was read is written back; the rules below only fill in
+    # what is missing, apart from a JWT pair the caller supplies.
+    out, minted = dict(existing_fields), []
 
     for name in KEY_NAMES:
-        if existing_fields.get(name):
-            out[name] = existing_fields[name]
-        else:
+        if not out.get(name):
             out[name] = secrets.token_hex(32)
             minted.append(name)
 
-    if existing_fields.get("auth_pepper"):
-        out["auth_pepper"] = existing_fields["auth_pepper"]
-    else:
+    if not out.get("auth_pepper"):
         # URL-safe rather than hex: it is free text, so there is no reason to
         # constrain it to an even number of hex nibbles.
         out["auth_pepper"] = secrets.token_urlsafe(48)
         minted.append("auth_pepper")
-
-    # Only there during a rotation, and never minted. The write replaces the
-    # whole secret, so what is not carried over is lost.
-    for name in ROTATION_NAMES:
-        if existing_fields.get(name):
-            out[name] = existing_fields[name]
 
     # The JWT keypair, in precedence order: an explicitly supplied pair wins,
     # then whatever Vault already holds, and only a genuinely empty slot is
@@ -183,15 +165,10 @@ def build(existing_fields, env, keygen=generate_ed25519_keypair):
         # Overwriting is intended here and nowhere else.
         for name in PEM_NAMES:
             if supplied[name]:
-                if not existing_fields.get(name):
+                if not out.get(name):
                     minted.append(name)
                 out[name] = supplied[name]
-            elif existing_fields.get(name):
-                out[name] = existing_fields[name]
-    elif all(existing_fields.get(name) for name in PEM_NAMES):
-        for name in PEM_NAMES:
-            out[name] = existing_fields[name]
-    else:
+    elif not all(out.get(name) for name in PEM_NAMES):
         # Neither supplied nor present: mint one. Both halves are replaced
         # together — a private key from one pair beside a public key from
         # another verifies nothing, and half a pair in Vault is a worse state
@@ -207,9 +184,7 @@ def build(existing_fields, env, keygen=generate_ed25519_keypair):
     # rotated datastore password is exactly the case where a stale environment
     # variable would silently undo the rotation.
     for name in CREDENTIAL_NAMES:
-        if existing_fields.get(name):
-            out[name] = existing_fields[name]
-        elif env.get(CREDENTIAL_ENV[name]):
+        if not out.get(name) and env.get(CREDENTIAL_ENV[name]):
             out[name] = env[CREDENTIAL_ENV[name]]
             minted.append(name)
 
@@ -291,23 +266,24 @@ def interpret_read(http_status, body_text):
 
 
 def assert_preserved(existing_fields, out, overwritable=()):
-    """Fail loudly if `build()` replaced a value that was already there.
+    """Fail loudly if `build()` replaced or dropped a value that was there.
 
     Belt and braces over the property the unit tests already assert: it costs
     nothing, and it runs on the operator's machine rather than in CI, which is
     where an accident would actually be paid for. `overwritable` names the
     fields whose replacement the caller has decided is intended — only ever the
-    JWT pair, and only in the two cases `main` documents.
+    JWT pair, and only in the two cases `main` documents. No field may be
+    dropped, those included.
     """
     clobbered = [
         name
         for name, value in existing_fields.items()
-        if value and name not in overwritable and name in out and out[name] != value
+        if value and (name not in out or (name not in overwritable and out[name] != value))
     ]
     if clobbered:
         raise SeedAbort(
-            "Refusing to write: the payload would replace secrets that already "
-            "exist in Vault — " + ", ".join(sorted(clobbered)) + ". This is a bug "
+            "Refusing to write: the payload would replace or drop secrets that "
+            "already exist in Vault — " + ", ".join(sorted(clobbered)) + ". This is a bug "
             "in the seeder, not an operator error; nothing has been written."
         )
 

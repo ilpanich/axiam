@@ -8,6 +8,7 @@ import pathlib
 import re
 import unittest
 
+from test_vault_seed_payload import server_secret_names
 from vault_status_report import (
     CA_KEY_DATA_PROBE,
     CA_KEY_METADATA_PROBE,
@@ -71,6 +72,11 @@ class SecretPresence(unittest.TestCase):
         self.assertEqual(unexpected_fields(body), [])
         for name in names:
             self.assertNotIn(name, secret_presence(body))
+
+    def test_every_secret_the_server_reads_is_known(self):
+        # Otherwise the report calls a key AXIAM needs one it never reads.
+        body = {"data": {"data": {name: "x" for name in server_secret_names()}}}
+        self.assertEqual(unexpected_fields(body), [])
 
     def test_a_response_with_no_data_is_all_missing(self):
         self.assertEqual(len(secret_presence({})), len(EXPECTED))

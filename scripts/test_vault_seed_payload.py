@@ -8,7 +8,9 @@ import contextlib
 import io
 import json
 import os
+import re
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from vault_seed_payload import (
@@ -80,6 +82,51 @@ class PreservesExistingSecrets(unittest.TestCase):
         existing["jwt_public_key_pem"] = "v"
         _, minted = build(existing, {}, keygen=lambda: ("p", "u"))
         self.assertEqual(minted, ["pki_encryption_key"])
+
+
+def server_secret_names():
+    """Every name the server reads, taken from its own lists in secrets.rs, so
+    that a secret added there is covered here without anyone remembering to."""
+    source = (Path(__file__).parent.parent / "crates/axiam-core/src/secrets.rs").read_text()
+    constants = dict(re.findall(r'pub const (\w+): &str = "(\w+)";', source))
+    names = []
+    for list_name in ("ALL_KEYS", "ALL_SECRETS"):
+        body = re.search(rf"pub const {list_name}: &\[&str\] = &\[(.*?)\];", source, re.S)
+        names += [constants[c] for c in re.findall(r"\b[A-Z][A-Z0-9_]+\b", body.group(1))]
+    return names
+
+
+class ARewriteLosesNothing(unittest.TestCase):
+    """The KV write replaces the whole secret, so a field left out is deleted."""
+
+    def test_every_secret_the_server_reads_survives(self):
+        names = server_secret_names()
+        self.assertIn("saml_pairwise_key", names)
+        self.assertIn("jwt_private_key_pem", names)
+        existing = {name: f"existing-{name}" for name in names}
+        out, minted = build(existing, {}, keygen=lambda: ("p", "u"))
+        for name in names:
+            with self.subTest(name=name):
+                self.assertEqual(out.get(name), existing[name])
+        self.assertEqual(minted, [])
+
+    def test_a_field_the_seeder_does_not_know_survives(self):
+        existing = {"added_by_a_later_release": "a", "an_operators_own": "b"}
+        out, minted = build(existing, {}, keygen=lambda: ("p", "u"))
+        for name, value in existing.items():
+            self.assertEqual(out.get(name), value)
+            self.assertNotIn(name, minted)
+
+    def test_a_payload_that_drops_a_field_is_refused(self):
+        with self.assertRaises(SeedAbort) as caught:
+            assert_preserved({"saml_pairwise_key": "x"}, {})
+        self.assertIn("saml_pairwise_key", str(caught.exception))
+
+    def test_dropping_a_field_that_may_be_replaced_is_refused_too(self):
+        with self.assertRaises(SeedAbort):
+            assert_preserved(
+                {"jwt_public_key_pem": "x"}, {}, overwritable=("jwt_public_key_pem",)
+            )
 
 
 class MintsWhatIsAbsent(unittest.TestCase):

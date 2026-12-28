@@ -37,7 +37,7 @@ use axiam_db::repository::{
 use axiam_oauth2::token_exchange::{
     MAY_IMPERSONATE_GRANT, TOKEN_EXCHANGE_GRANT_TYPE, TOKEN_TYPE_ACCESS_TOKEN,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use surrealdb::Surreal;
@@ -284,6 +284,11 @@ macro_rules! test_app {
                         state.oauth2.token_exchange_service = state
                             .oauth2
                             .token_exchange_service
+                            .clone()
+                            .with_reactor_gate(gate.clone());
+                        state.oauth2.token_service = state
+                            .oauth2
+                            .token_service
                             .clone()
                             .with_reactor_gate(gate.clone());
                         state.events.reactor_gate = gate;
@@ -1666,6 +1671,147 @@ async fn a_disabled_accounts_and_a_deleted_clients_tokens_are_not_live() {
         }
     }
     assert!(admitted.is_empty(), "{admitted:?}");
+}
+
+/// #1112: a user's token issued through a client that has since been deleted,
+/// and a service account's from before its secret was rotated, buy no new token
+/// and are introspected inactive.
+#[actix_web::test]
+async fn a_token_through_a_deleted_client_or_from_before_a_rotation_is_not_live() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let accounts = SurrealServiceAccountRepository::new(f.db.clone());
+    let clients = SurrealOAuth2ClientRepository::new(f.db.clone());
+    let (account, _secret) = accounts
+        .create(CreateServiceAccount {
+            tenant_id: f.tenant_id,
+            name: "worker".into(),
+            description: None,
+        })
+        .await
+        .unwrap();
+    let account_token = issue_service_account_client_credentials_token(
+        account.id,
+        f.tenant_id,
+        f.org_id,
+        &["read".to_owned()],
+        &f.auth,
+    )
+    .unwrap();
+    let params = |subject: &str| {
+        format!(
+            "&subject_token={}&subject_token_type={}&actor_token={}&actor_token_type={}&scope=read",
+            subject,
+            enc(TOKEN_TYPE_ACCESS_TOKEN),
+            own_actor_token(&f),
+            enc(TOKEN_TYPE_ACCESS_TOKEN)
+        )
+    };
+    let subjects = [
+        ("client", code_grant_token(&f, &f.imp_client_id)),
+        ("rotation", account_token),
+    ];
+    for (what, token) in &subjects {
+        let (status, body) = exchange!(app, f, f.client_id, f.client_secret, params(token));
+        assert_eq!(status, 200, "{what}: {body}");
+        let state = introspect!(app, f, f.client_id, f.client_secret, token);
+        assert_eq!(state["active"], true, "{what}");
+    }
+
+    let client = clients
+        .get_by_client_id(f.tenant_id, &f.imp_client_id)
+        .await
+        .unwrap();
+    clients.delete(f.tenant_id, client.id).await.unwrap();
+    accounts
+        .rotate_secret(f.tenant_id, account.id)
+        .await
+        .unwrap();
+
+    let mut admitted = Vec::new();
+    for (what, token) in &subjects {
+        let (status, body) = exchange!(app, f, f.client_id, f.client_secret, params(token));
+        if status != 400 || body["error"] != "invalid_grant" {
+            admitted.push(format!("{what}: exchange answered {status}"));
+        }
+        let state = introspect!(app, f, f.client_id, f.client_secret, token);
+        if state["active"] != false {
+            admitted.push(format!("{what}: introspected active"));
+        }
+    }
+    assert!(admitted.is_empty(), "{admitted:?}");
+}
+
+/// #1112: a secret rotated while a reactor holds up the answer ends the sign-in
+/// with the old secret and the exchange of an old token. Both would otherwise
+/// issue a token later than the rotation, which nothing would end.
+#[actix_web::test]
+async fn a_rotation_while_a_reactor_answers_ends_what_the_old_secret_started() {
+    let f = setup().await;
+    let accounts = SurrealServiceAccountRepository::new(f.db.clone());
+    let (account, secret) = accounts
+        .create(CreateServiceAccount {
+            tenant_id: f.tenant_id,
+            name: "worker".into(),
+            description: None,
+        })
+        .await
+        .unwrap();
+    let subject = || {
+        issue_service_account_client_credentials_token(
+            account.id,
+            f.tenant_id,
+            f.org_id,
+            &["read".to_owned()],
+            &f.auth,
+        )
+        .unwrap()
+    };
+    let (tenant_id, id) = (f.tenant_id, account.id);
+    let rotate = {
+        let accounts = accounts.clone();
+        move || {
+            let accounts = accounts.clone();
+            async move {
+                accounts.rotate_secret(tenant_id, id).await.unwrap();
+                // Past the second the rotation still covers by itself.
+                tokio::time::sleep(std::time::Duration::from_millis(2_100)).await;
+            }
+        }
+    };
+    let (gate, _) = event_gate::meanwhile("token.pre_issue", rotate);
+    let app = test_app!(f, Some(gate));
+
+    let params = format!(
+        "&subject_token={}&subject_token_type={}&actor_token={}&actor_token_type={}&scope=read",
+        subject(),
+        enc(TOKEN_TYPE_ACCESS_TOKEN),
+        own_actor_token(&f),
+        enc(TOKEN_TYPE_ACCESS_TOKEN)
+    );
+    // The sign-in first: the exchange's rotation ends the first secret.
+    let body = format!(
+        "grant_type=client_credentials&client_id={}&client_secret={secret}",
+        account.client_id
+    );
+    let req = test::TestRequest::post()
+        .peer_addr(TEST_PEER.parse::<SocketAddr>().unwrap())
+        .uri(&format!("/oauth2/token?tenant_id={}", f.tenant_id))
+        .insert_header(("content-type", "application/x-www-form-urlencoded"))
+        .set_payload(body)
+        .to_request();
+    let resp = test::call_service(&app, req).await;
+    let status = resp.status().as_u16();
+    let body: Value = test::read_body_json(resp).await;
+    assert_eq!((status, &body["error"]), (401, &json!("invalid_client")));
+
+    let fresh = params.replacen(
+        params.split('&').nth(1).unwrap(),
+        &format!("subject_token={}", subject()),
+        1,
+    );
+    let (status, body) = exchange!(app, f, f.client_id, f.client_secret, fresh);
+    assert_eq!((status, &body["error"]), (400, &json!("invalid_grant")));
 }
 
 /// A client's user token that names no session (the device grant's shape)

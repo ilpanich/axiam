@@ -82,6 +82,7 @@ struct ServiceAccountRow {
     client_id: String,
     client_secret_hash: String,
     status: String,
+    tokens_valid_after: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -97,6 +98,7 @@ pub(crate) struct ServiceAccountRowWithId {
     client_id: String,
     client_secret_hash: String,
     status: String,
+    tokens_valid_after: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -115,6 +117,7 @@ impl ServiceAccountRowWithId {
             client_id: self.client_id,
             client_secret_hash: self.client_secret_hash,
             status: parse_status(&self.status)?,
+            tokens_valid_after: self.tokens_valid_after,
             created_at: self.created_at,
             updated_at: self.updated_at,
         })
@@ -197,6 +200,7 @@ impl<C: Connection> ServiceAccountRepository for SurrealServiceAccountRepository
             client_id: row.client_id,
             client_secret_hash: row.client_secret_hash,
             status: parse_status(&row.status)?,
+            tokens_valid_after: row.tokens_valid_after,
             created_at: row.created_at,
             updated_at: row.updated_at,
         };
@@ -233,6 +237,7 @@ impl<C: Connection> ServiceAccountRepository for SurrealServiceAccountRepository
             client_id: row.client_id,
             client_secret_hash: row.client_secret_hash,
             status: parse_status(&row.status)?,
+            tokens_valid_after: row.tokens_valid_after,
             created_at: row.created_at,
             updated_at: row.updated_at,
         })
@@ -344,6 +349,7 @@ impl<C: Connection> ServiceAccountRepository for SurrealServiceAccountRepository
             client_id: row.client_id,
             client_secret_hash: row.client_secret_hash,
             status: parse_status(&row.status)?,
+            tokens_valid_after: row.tokens_valid_after,
             created_at: row.created_at,
             updated_at: row.updated_at,
         })
@@ -457,11 +463,18 @@ impl<C: Connection> ServiceAccountRepository for SurrealServiceAccountRepository
             .query(
                 "UPDATE type::record('service_account', $id) SET \
                  client_secret_hash = $secret_hash, \
+                 tokens_valid_after = $tokens_valid_after, \
                  updated_at = time::now() \
                  WHERE tenant_id = $tenant_id",
             )
             .bind(("id", id_str.clone()))
             .bind(("secret_hash", secret_hash))
+            // #1112: in the same statement, so the new secret never takes effect
+            // while tokens the old one bought are still admitted.
+            .bind((
+                "tokens_valid_after",
+                axiam_auth::machine::tokens_valid_after(),
+            ))
             .bind(("tenant_id", tenant_id.to_string()))
             .await
             .map_err(DbError::from)?;

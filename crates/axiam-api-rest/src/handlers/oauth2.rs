@@ -2870,7 +2870,7 @@ async fn token_inner<C: Connection + Clone>(
             ));
         };
         // SEC-093, as for the token-exchange grant above.
-        return handle_uma_ticket(tenant_id, form, &state, &authz, &ctx).await;
+        return handle_uma_ticket(&req, tenant_id, form, &state, &authz, &ctx).await;
     }
 
     // G-7 / CIBA Core §10.1. Dispatched here, after the shared context and the
@@ -5088,6 +5088,7 @@ const UMA_CLAIM_TOKEN_REFUSED: &str = "the claim_token is not a live user access
 /// expired, wrong client — answers `invalid_grant` with one message, because a
 /// caller that could tell them apart could probe for live ticket handles.
 async fn handle_uma_ticket<C: Connection + Clone>(
+    req: &HttpRequest,
     tenant_id: Uuid,
     form: TokenRequest,
     state: &web::Data<AppState<C>>,
@@ -5237,6 +5238,24 @@ async fn handle_uma_ticket<C: Connection + Clone>(
         .await
     {
         return refuse("session revoked or expired");
+    }
+    // #1112: nor one issued through a client that is deleted since.
+    let machines = crate::extractors::auth::machine_admission_of(req);
+    match crate::extractors::auth::admit_machine_principal(machines.as_ref(), tenant_id, &claims)
+        .await
+    {
+        Ok(()) => {}
+        Err(crate::error::AxiamApiError(AxiamError::AuthenticationFailed { .. })) => {
+            return refuse("the client it was issued through is deleted");
+        }
+        Err(e) => {
+            tracing::error!(
+                tenant_id = %tenant_id,
+                error = %e,
+                "uma-ticket grant: the claim_token's client could not be read"
+            );
+            return build_oauth2_error_response(&OAuth2Error::ServerError("server error".into()));
+        }
     }
     match state
         .user_repo

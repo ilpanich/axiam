@@ -758,6 +758,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "user_no_password_version",
         sql: SCHEMA_V145,
     },
+    Migration {
+        version: 146,
+        name: "service_account_tokens_valid_after",
+        sql: SCHEMA_V146,
+    },
 ];
 
 // -----------------------------------------------------------------------
@@ -6708,9 +6713,31 @@ const SCHEMA_V145: &str = "\
 DEFINE FIELD IF NOT EXISTS no_password_version ON TABLE user TYPE option<int>;
 ";
 
+// -----------------------------------------------------------------------
+// Schema v146 — #1112: a secret rotation ends a service account's tokens
+// -----------------------------------------------------------------------
+//
+// Set by a rotation: tokens issued until then are refused. Optional, no
+// backfill: when an earlier release rotated a secret is not known, and its
+// tokens expire within minutes.
+const SCHEMA_V146: &str = "\
+DEFINE FIELD IF NOT EXISTS tokens_valid_after ON TABLE service_account TYPE option<datetime>;
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1112 — v146 adds one optional field.
+    #[test]
+    fn v146_is_additive() {
+        assert!(is_additive(SCHEMA_V146));
+        assert_eq!(
+            SCHEMA_V146,
+            "DEFINE FIELD IF NOT EXISTS tokens_valid_after ON TABLE service_account \
+             TYPE option<datetime>;\n"
+        );
+    }
 
     /// S5g-M2 — v145 adds one optional field.
     #[test]
@@ -9338,8 +9365,10 @@ mod tests {
         assert_eq!(versions, sorted, "migrations must be unique and ascending");
         assert_eq!(
             versions.last(),
-            Some(&145),
-            "v145 is the newest migration (S5g-M2: the optional \
+            Some(&146),
+            "v146 is the newest migration (#1112: the optional \
+             `service_account.tokens_valid_after`, additive, no backfill); \
+             v145 was (S5g-M2: the optional \
              `user.no_password_version`, additive, no backfill); \
              v144 was (S5 review F2: the optional \
              `account_lock_report.previous_status`, additive, no backfill); \

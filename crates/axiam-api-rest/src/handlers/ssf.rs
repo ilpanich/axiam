@@ -223,6 +223,8 @@ pub struct SsfReceiverToken {
     pub client_id: String,
     /// The token's tenant.
     pub tenant_id: Uuid,
+    /// The token's `iat`.
+    issued_at: i64,
 }
 
 fn forbidden(reason: &str) -> AxiamApiError {
@@ -257,6 +259,7 @@ fn extract_receiver(req: &HttpRequest) -> Result<SsfReceiverToken, AxiamApiError
     Ok(SsfReceiverToken {
         client_id: claims.sub,
         tenant_id,
+        issued_at: claims.iat,
     })
 }
 
@@ -287,6 +290,7 @@ impl actix_web::FromRequest for SsfReceiverToken {
                     &req,
                     receiver.tenant_id,
                     &receiver.client_id,
+                    receiver.issued_at,
                 )
                 .await?;
                 Ok(receiver)

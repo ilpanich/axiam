@@ -1502,10 +1502,11 @@ where
             None => repo,
         }
     };
-    // H-026: what refuses the token of a disabled or deleted service account, and
-    // of a deleted OAuth2 client, on every request — REST, UMA, SSF, gRPC and the
-    // token exchange. Over clones of the two repositories the admin API writes
-    // through, so that a disable or delete here drops the cached record at once.
+    // H-026, #1112: what refuses the token of a disabled or deleted service
+    // account or from before its secret was rotated, and any token of a deleted
+    // OAuth2 client, on every request — REST, UMA, SSF and gRPC. Over clones of
+    // the two repositories the admin API writes through, so that a write here
+    // drops the cached record at once.
     let machine_admission: Arc<dyn axiam_auth::machine::MachineAdmission> =
         Arc::new(axiam_auth::machine::MachinePrincipals::new(
             service_account_repo.clone(),
@@ -1718,7 +1719,11 @@ where
         axiam_api_rest::token_exchange::SessionAndAccountLiveness::new(
             Arc::clone(&session_validator),
             user_repo.clone(),
-            Arc::clone(&machine_admission),
+            // #1112: without the record caches; see `SubjectLiveness::machine`.
+            Arc::new(axiam_auth::machine::MachinePrincipals::new(
+                SurrealServiceAccountRepository::new(pool.handle_for_repo()),
+                SurrealOAuth2ClientRepository::new(pool.handle_for_repo()),
+            )),
         ),
     ))
     // And a refusal for the account's status is recorded as a refused sign-in is.

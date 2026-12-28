@@ -1598,6 +1598,47 @@ async fn the_grant_refuses_a_claim_token_whose_session_is_revoked() {
     assert_eq!(body["error"], "invalid_grant");
 }
 
+/// #1112: a `claim_token` issued through a client that has since been deleted
+/// is refused as one whose session is revoked.
+#[actix_web::test]
+async fn the_grant_refuses_a_claim_token_of_a_deleted_client() {
+    let f = setup().await;
+    let app = test_app!(f);
+    let clients = SurrealOAuth2ClientRepository::new(f.db.clone());
+    let (client, _secret) = clients
+        .create(
+            serde_json::from_value(json!({
+                "tenant_id": f.tenant_id,
+                "name": "app",
+                "redirect_uris": ["https://app.example.test/cb"],
+                "grant_types": ["authorization_code"],
+                "scopes": [],
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let claim = axiam_auth::token::AccessTokenSpec::user(
+        f.user_id,
+        f.tenant_id,
+        f.org_id,
+        Uuid::new_v4().to_string(),
+    )
+    .client_id(Some(&client.client_id))
+    .session(Some(f.session_id))
+    .issue(&f.auth)
+    .unwrap();
+    let ticket = mint_view_ticket!(app, f);
+    let (status, body) = redeem!(app, f, f.rs_client_id, f.rs_client_secret, ticket, claim);
+    assert_eq!(status, 200, "the client is registered: {body}");
+
+    clients.delete(f.tenant_id, client.id).await.unwrap();
+    let ticket = mint_view_ticket!(app, f);
+    let (status, body) = redeem!(app, f, f.rs_client_id, f.rs_client_secret, ticket, claim);
+    assert_eq!(status, 400, "the client is deleted");
+    assert_eq!(body["error"], "invalid_grant");
+}
+
 /// H-041: a `claim_token` naming another user's live session is refused as one
 /// whose session is revoked.
 #[actix_web::test]

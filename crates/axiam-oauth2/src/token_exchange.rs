@@ -20,6 +20,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use axiam_auth::config::AuthConfig;
+use axiam_auth::machine::TokenPrincipal;
 use axiam_auth::new_account::NewAccountGate;
 use axiam_auth::token::{
     AUD_M2M, AUD_USER, AccessTokenClaims, ActClaim, ExtExchangeClaim, MAX_ACT_CHAIN_DEPTH,
@@ -635,14 +636,17 @@ pub trait SubjectLiveness: Send + Sync {
         >,
     >;
 
-    /// Whether the machine principal `subject` may still act
+    /// Whether the machine principals a token names may still act
     /// (`axiam_auth::machine::machine_may_act`): `Err(AuthenticationFailed)`
-    /// when it may not, any other error when it could not be read.
+    /// when one may not, any other error when it could not be read.
+    ///
+    /// Read them without a cache: the exchanged token gets a new `iat`, so an
+    /// exchange that does not see a secret rotation yet would hand out a token
+    /// the rotation no longer ends (#1112).
     fn machine<'a>(
         &'a self,
         tenant_id: Uuid,
-        kind: SubjectKind,
-        subject: &'a str,
+        principal: TokenPrincipal<'a>,
     ) -> Pin<Box<dyn Future<Output = axiam_core::error::AxiamResult<()>> + Send + 'a>>;
 }
 
@@ -792,14 +796,16 @@ where
             );
             return Err(OAuth2Error::ServerError("server error".into()));
         };
-        if claims.sub_kind != SubjectKind::User {
-            return match liveness
-                .machine(tenant_id, claims.sub_kind, &claims.sub)
+        let is_user = claims.sub_kind == SubjectKind::User;
+        // #1112: a user's token names the client it was issued through.
+        if !is_user || claims.client_id.is_some() {
+            match liveness
+                .machine(tenant_id, TokenPrincipal::of(claims))
                 .await
             {
-                Ok(()) => Ok(None),
+                Ok(()) => {}
                 Err(axiam_core::error::AxiamError::AuthenticationFailed { .. }) => {
-                    Err(refuse("the machine principal may not act"))
+                    return Err(refuse("the machine principal may not act"));
                 }
                 Err(e) => {
                     tracing::error!(
@@ -807,9 +813,12 @@ where
                         error = %e,
                         "token exchange: the subject's machine principal could not be read"
                     );
-                    Err(OAuth2Error::ServerError("server error".into()))
+                    return Err(OAuth2Error::ServerError("server error".into()));
                 }
-            };
+            }
+        }
+        if !is_user {
+            return Ok(None);
         }
         let Ok(user_id) = Uuid::parse_str(&claims.sub) else {
             return Err(refuse("the subject is not a user id"));
@@ -1154,6 +1163,7 @@ where
         // let a logged-out or locked user's unexpired token buy a new one. A
         // user subject must name a live session of an account that may act,
         // and the exchanged token names that session, so it ends with it.
+        let subject_read = std::time::Instant::now();
         let subject_session = self
             .live_principal_session(tenant_id, &client.client_id, "subject", &subject, origin)
             .await?;
@@ -1337,6 +1347,15 @@ where
             origin.client_ip_recorded().as_deref(),
         )
         .await?;
+        // #1112: the reactors can take seconds. A user's exchanged token ends
+        // with the session, but a service account's gets an `iat` later than a
+        // rotation of the secret in the meantime, so the subject is asked again.
+        if subject.sub_kind == SubjectKind::ServiceAccount
+            && subject_read.elapsed() >= axiam_auth::machine::ACCOUNT_READ_VALID_FOR
+        {
+            self.live_principal_session(tenant_id, &client.client_id, "subject", &subject, origin)
+                .await?;
+        }
         let access_token = exchanged_token_spec(
             &subject.sub,
             subject.sub_kind,
@@ -2330,8 +2349,7 @@ mod tests {
             fn machine<'a>(
                 &'a self,
                 _tenant_id: Uuid,
-                _kind: SubjectKind,
-                _subject: &'a str,
+                _principal: TokenPrincipal<'a>,
             ) -> Pin<Box<dyn Future<Output = AxiamResult<()>> + Send + 'a>> {
                 Box::pin(async { Ok(()) })
             }

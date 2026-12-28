@@ -43,6 +43,10 @@ pub struct ServiceAccountResponse {
     pub description: Option<String>,
     pub client_id: String,
     pub status: UserStatus,
+    /// Set by a rotation of the secret: a token of this account issued in this
+    /// second or before is refused. Absent while the secret was never rotated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokens_valid_after: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -56,6 +60,7 @@ impl From<ServiceAccount> for ServiceAccountResponse {
             description: sa.description,
             client_id: sa.client_id,
             status: sa.status,
+            tokens_valid_after: sa.tokens_valid_after,
             created_at: sa.created_at,
             updated_at: sa.updated_at,
         }
@@ -269,6 +274,11 @@ pub async fn delete<C: Connection + Clone>(
 }
 
 /// `POST /api/v1/service-accounts/{sa_id}/rotate-secret`
+///
+/// Issues a new client secret and ends the old one. Every access token the
+/// account holds ends too, within about five seconds, whichever credential it
+/// was issued for; a caller that rotates its own secret has to sign in again. A
+/// sign-in within the next two seconds is answered once those have passed.
 #[utoipa::path(
     post,
     path = "/api/v1/service-accounts/{sa_id}/rotate-secret",

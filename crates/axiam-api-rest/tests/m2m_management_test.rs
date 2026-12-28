@@ -1003,6 +1003,111 @@ async fn a_disabled_or_deleted_service_accounts_token_is_refused() {
     assert_eq!(deleted, disabled, "one answer for both");
 }
 
+/// An OAuth2 client registered in `tenant_id`: its row id and its `client_id`.
+async fn oauth2_client(db: &Surreal<TestDb>, tenant_id: Uuid) -> (Uuid, String) {
+    let (client, _secret) = SurrealOAuth2ClientRepository::new(db.clone())
+        .create(
+            serde_json::from_value(serde_json::json!({
+                "tenant_id": tenant_id,
+                "name": "shop",
+                "redirect_uris": ["https://shop.example.test/cb"],
+                "grant_types": ["authorization_code"],
+                "scopes": ["openid"],
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    (client.id, client.client_id)
+}
+
+/// #1112: a user's token that names an OAuth2 client ends with the client, on a
+/// management route and at userinfo. The client is looked up in the tenant the
+/// token was issued in, so an organization principal that acts on another
+/// tenant keeps its token as long as its own client exists. A token that names
+/// no client is not affected.
+#[actix_rt::test]
+async fn a_users_token_ends_with_the_client_it_names() {
+    let w = world().await;
+    let auth = test_auth_config();
+    let authz = engine(&w.db);
+    let clients = SurrealOAuth2ClientRepository::new(w.db.clone());
+    let organization = organization_tenant(&w.db, w.org_id).await;
+    let app = app!(w.db, auth, authz);
+
+    // The tenant the user and the client live in, and the one acted on.
+    for (home, acted_on) in [(w.tenant_id, None), (organization, Some(w.tenant_id))] {
+        let person = user(&w.db, home, Some("super-admin")).await;
+        let (row, client_id) = oauth2_client(&w.db, home).await;
+        let spec = AccessTokenSpec::user(person, home, w.org_id, Uuid::new_v4().to_string())
+            .scopes(&["openid".to_owned()]);
+        let console = spec.clone().issue(&auth).unwrap();
+        let token = spec.client_id(Some(&client_id)).issue(&auth).unwrap();
+        let ask = |uri: &str, token: &str| {
+            let mut req = bearer(&Method::GET, uri, token);
+            if let Some(tenant) = acted_on {
+                req = req.insert_header(("X-Axiam-Tenant", tenant.to_string()));
+            }
+            req
+        };
+
+        for uri in ["/api/v1/roles", "/oauth2/userinfo"] {
+            let (status, body) = call(&app, ask(uri, &token)).await;
+            assert_eq!(status, 200, "{uri}, the client is registered: {body}");
+        }
+        clients.delete(home, row).await.unwrap();
+        for uri in ["/api/v1/roles", "/oauth2/userinfo"] {
+            let (status, body) = call(&app, ask(uri, &token)).await;
+            assert_eq!(status, 401, "{uri}, the client is deleted: {body}");
+        }
+        let (status, body) = call(&app, ask("/api/v1/roles", &console)).await;
+        assert_eq!(status, 200, "a token that names no client: {body}");
+    }
+}
+
+/// #1112: rotating a service account's secret ends the tokens issued before,
+/// and a sign-in with the new secret right after is admitted.
+#[actix_rt::test]
+async fn a_secret_rotation_ends_the_tokens_issued_before() {
+    let w = world().await;
+    let auth = test_auth_config();
+    let authz = engine(&w.db);
+    let sa = service_account(&w.db, w.tenant_id, Some("admin")).await;
+    let account = SurrealServiceAccountRepository::new(w.db.clone())
+        .get_by_id(w.tenant_id, sa)
+        .await
+        .unwrap();
+    let admin = user(&w.db, w.tenant_id, Some("super-admin")).await;
+    let admin = user_token(&auth, admin, w.tenant_id, w.org_id);
+    let app = app!(w.db, auth, authz);
+    let old = service_account_token(&auth, sa, w.tenant_id, w.org_id);
+    let roles = |token: &str| bearer(&Method::GET, "/api/v1/roles", token);
+    assert_eq!(call(&app, roles(&old)).await.0, 200, "before the rotation");
+
+    // Twice: the second rotation ends the token the first secret bought.
+    let mut ended = old;
+    for _ in 0..2 {
+        let rotate = format!("/api/v1/service-accounts/{sa}/rotate-secret");
+        let (status, rotated) = call(&app, bearer(&Method::POST, &rotate, &admin)).await;
+        assert_eq!(status, 200);
+        let sign_in = test::TestRequest::post()
+            .uri(&format!("/oauth2/token?tenant_id={}", w.tenant_id))
+            .peer_addr("127.0.0.1:40000".parse().unwrap())
+            .set_form([
+                ("grant_type", "client_credentials"),
+                ("client_id", account.client_id.as_str()),
+                ("client_secret", rotated["client_secret"].as_str().unwrap()),
+            ]);
+        let (status, signed_in) = call(&app, sign_in).await;
+        assert_eq!(status, 200, "a sign-in with the new secret");
+        let fresh = signed_in["access_token"].as_str().unwrap().to_owned();
+        assert_eq!(call(&app, roles(&fresh)).await.0, 200, "the new token");
+        let (status, body) = call(&app, roles(&ended)).await;
+        assert_eq!(status, 401, "a token from before the rotation: {body}");
+        ended = fresh;
+    }
+}
+
 /// #1113: a check on behalf of a disabled or deleted account is refused like
 /// the account's own request, by the single and by the batch endpoint.
 #[actix_rt::test]
@@ -1133,19 +1238,26 @@ impl MachineAdmission for Unreadable {
     fn admit<'a>(
         &'a self,
         _tenant_id: Uuid,
-        _kind: SubjectKind,
-        _subject: &'a str,
+        _principal: axiam_auth::machine::TokenPrincipal<'a>,
     ) -> Pin<Box<dyn Future<Output = axiam_core::error::AxiamResult<()>> + Send + 'a>> {
         Box::pin(async { Err(axiam_core::error::AxiamError::Database("down".into())) })
     }
 }
 
-/// H-026 fails closed: when the account cannot be read the request is refused,
-/// as it is when the tenant cannot be, and the handler does not run.
+/// H-026, #1112 fail closed: when the account, or the client a user's token
+/// names, cannot be read the request is refused, as it is when the tenant
+/// cannot be, and the handler does not run.
 #[actix_rt::test]
-async fn an_unreadable_service_account_is_not_admitted() {
+async fn an_unreadable_service_account_or_client_is_not_admitted() {
     let auth = test_auth_config();
-    let token = service_account_token(&auth, Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let jti = Uuid::new_v4().to_string();
+    let tokens = [
+        service_account_token(&auth, Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()),
+        AccessTokenSpec::user(Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), jti)
+            .client_id(Some("oa_unreadable"))
+            .issue(&auth)
+            .unwrap(),
+    ];
     let app = test::init_service(
         App::new()
             .app_data(web::Data::new(auth.clone()))
@@ -1158,12 +1270,10 @@ async fn an_unreadable_service_account_is_not_admitted() {
             ),
     )
     .await;
-    let resp = test::call_service(
-        &app,
-        bearer(&Method::GET, "/principal", &token).to_request(),
-    )
-    .await;
-    assert_eq!(resp.status().as_u16(), 500);
+    for token in &tokens {
+        let req = bearer(&Method::GET, "/principal", token).to_request();
+        assert_eq!(test::call_service(&app, req).await.status().as_u16(), 500);
+    }
 }
 
 // --- The I1, as a differential ------------------------------------------

@@ -422,9 +422,10 @@ it, and an administrator deletes the client through the admin API.
 
 **Deletion.** `DELETE` removes the client, revokes its refresh tokens, deletes
 its outstanding authorization codes and pushed requests, and frees its place
-under `dcr_max_clients`. Access tokens already issued keep
-working until they expire (the access-token lifetime, 15 minutes by default),
-exactly as when an administrator deletes a client. The end user's own sessions
+under `dcr_max_clients`. AXIAM refuses the access tokens issued through it, to
+the client and to users, within about five seconds; a resource server that only
+verifies signatures accepts them until they expire (15 minutes by default). All of
+this is the same when an administrator deletes a client. The end user's own sessions
 are not touched, and the consent records users gave the client stay theirs to
 withdraw. The token dies with the client; a second `DELETE` is `401`.
 

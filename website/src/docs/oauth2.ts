@@ -950,7 +950,8 @@ export const OAUTH2_PAGES: DocPage[] = [
         proseFirstCol: true,
         headers: ["The agent holds", "Ended by", "Stops working"],
         rows: [
-          ["A service account's secret", "`rotate-secret`, a non-active status, or deletion", "No new token is issued. After a disable or delete AXIAM refuses one in hand at once (within 5 s on other replicas); a resource server that only verifies signatures accepts it until its `exp`"],
+          ["A service account's secret", "`rotate-secret`, a non-active status, or deletion", "No new token is issued with the old secret. AXIAM refuses one in hand at once (within 5 s on other replicas); a resource server that only verifies signatures accepts it until its `exp`"],
+          ["A token issued through an OAuth2 client", "Deleting the client", "AXIAM refuses it at once (within 5 s on other replicas), a user's too; a resource server that only verifies signatures accepts it until its `exp`"],
           ["A refresh token", "RFC 7009 `POST /oauth2/revoke`, by the confidential client that owns it", "The refresh token, at once. An access token is **not** revoked and expires on its own"],
           ["An access token with a `sid`", "The user's session ending", "At the next poll of the revocation feed, if the resource server polls it; otherwise at `exp`"],
           ["An exchanged token", "The user's session ending, when it was exchanged from a user's token (it carries the same `sid`)", "As the row above; always by `exp`, never later than its subject token's"],

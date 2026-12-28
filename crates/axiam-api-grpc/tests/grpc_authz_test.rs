@@ -1269,6 +1269,92 @@ async fn check_access_refuses_a_disabled_accounts_and_a_deleted_clients_token() 
     assert!(admitted.is_empty(), "{admitted:?}");
 }
 
+/// #1112 on this transport: a user's token ends with the OAuth2 client it names,
+/// and a service account's with the secret that was rotated. `CheckAccess`
+/// refuses both, `IntrospectToken` reports them inactive, and `ValidateToken`
+/// stays a check of the claims alone.
+#[tokio::test]
+async fn a_deleted_clients_user_token_and_a_token_from_before_a_rotation_end() {
+    use axiam_api_grpc::proto::token_service_server::TokenService;
+    use axiam_api_grpc::proto::{IntrospectTokenRequest, ValidateTokenRequest};
+    use axiam_api_grpc::services::TokenServiceImpl;
+    use axiam_auth::token::{AccessTokenSpec, validate_access_token};
+
+    let (db, tenant_id, user_id) = setup().await;
+    let resource_id = create_resource(&db, tenant_id, "svc-read").await;
+    let auth_config = test_auth_config();
+    let accounts = SurrealServiceAccountRepository::new(db.clone());
+    let clients = SurrealOAuth2ClientRepository::new(db.clone());
+    let account = create_service_account(&db, tenant_id).await;
+    let (client, _secret) = clients
+        .create(
+            serde_json::from_value(serde_json::json!({
+                "tenant_id": tenant_id,
+                "name": "app",
+                "redirect_uris": ["https://app.example.test/cb"],
+                "grant_types": ["authorization_code"],
+                "scopes": [],
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let jti = || Uuid::new_v4().to_string();
+    let user_token = AccessTokenSpec::user(user_id, tenant_id, Uuid::nil(), jti())
+        .client_id(Some(&client.client_id))
+        .issue(&auth_config)
+        .unwrap();
+    let account_token = AccessTokenSpec::service_account(account, tenant_id, Uuid::nil(), jti())
+        .issue(&auth_config)
+        .unwrap();
+
+    let principals = MachinePrincipals::new(accounts.clone(), clients.clone());
+    let tokens = TokenServiceImpl::new(
+        auth_config.clone(),
+        SurrealUserRepository::new(db.clone()),
+        std::sync::Arc::new(principals),
+    );
+    let (endpoint, _shutdown) = start_admitting_test_server(&db, auth_config.clone()).await;
+    // Whether `CheckAccess` admits the token, `IntrospectToken` calls it active
+    // and `ValidateToken` valid.
+    let answers = async |token: &str| {
+        let claims = validate_access_token(token, &auth_config).unwrap();
+        let admitted = match check_own_access(&endpoint, token, tenant_id, resource_id).await {
+            Ok(_) => true,
+            Err(status) => {
+                assert_eq!(status.code(), tonic::Code::Unauthenticated, "{status:?}");
+                false
+            }
+        };
+        let mut introspect = tonic::Request::new(IntrospectTokenRequest {
+            access_token: token.to_owned(),
+        });
+        introspect.extensions_mut().insert(claims.clone());
+        let active = tokens.introspect_token(introspect).await.unwrap();
+        let mut validate = tonic::Request::new(ValidateTokenRequest {
+            access_token: token.to_owned(),
+        });
+        validate.extensions_mut().insert(claims);
+        let valid = tokens.validate_token(validate).await.unwrap();
+        (
+            admitted,
+            active.into_inner().active,
+            valid.into_inner().valid,
+        )
+    };
+    assert_eq!(answers(&user_token).await, (true, true, true));
+    assert_eq!(answers(&account_token).await, (true, true, true));
+
+    clients.delete(tenant_id, client.id).await.unwrap();
+    accounts.rotate_secret(tenant_id, account).await.unwrap();
+    assert_eq!(answers(&user_token).await, (false, false, true), "client");
+    assert_eq!(
+        answers(&account_token).await,
+        (false, false, true),
+        "rotation"
+    );
+}
+
 /// H-026 fails closed: a principal that cannot be read is not admitted, and the
 /// answer is retryable.
 #[tokio::test]
@@ -1282,8 +1368,7 @@ async fn an_unreadable_machine_principal_is_unavailable() {
         fn admit<'a>(
             &'a self,
             _tenant_id: Uuid,
-            _kind: axiam_auth::token::SubjectKind,
-            _subject: &'a str,
+            _principal: axiam_auth::machine::TokenPrincipal<'a>,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = axiam_core::error::AxiamResult<()>> + Send + 'a>,
         > {

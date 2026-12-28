@@ -33,3 +33,30 @@ background job of a user who has since been disabled, or for a service account t
 
 **What to do.** Look for such jobs before the upgrade. Run them as a service account of their own, or
 make the account active again. Nothing has to be migrated: roles stay assigned.
+
+## Deleting a client and rotating a service account's secret end access tokens (#1112)
+
+**What changes.**
+
+- An access token with a `client_id` claim is refused once that OAuth2 client is deleted (`401`, gRPC
+  `UNAUTHENTICATED`, introspection `active: false`, token exchange and `claim_token` `invalid_grant`). Until
+  1.8 a user's token issued through the client worked until its `exp`.
+- `POST /api/v1/service-accounts/{sa_id}/rotate-secret` ends every access token the account holds, also one
+  obtained with a certificate. Until 1.8 they worked until their `exp`.
+- Both take effect at once on the replica that served the call and within
+  `AXIAM__DB__RECORD_CACHE_TTL_SECS` (5 s by default) on the others.
+- A sign-in of the account in the two seconds after a rotation is answered once they have passed.
+
+**Who is affected.** Automation that rotates a service account's secret and goes on with the old access
+token, above all an account that rotates its own secret; whoever deletes a client that is still in use.
+
+**What to do.**
+
+1. After a rotation, sign in with the new secret before the next call. An SDK that signs in again on a `401`
+   needs the new secret first.
+2. Keep the clocks of the replicas in sync (NTP), as token lifetimes already require. A replica whose clock
+   is more than a second behind can answer a sign-in right after a rotation with an error.
+3. During a rolling upgrade the replicas on 1.8 still admit the ended tokens. Migration v146 adds one
+   optional field; secrets rotated before the upgrade have no effect on tokens.
+
+Resource servers that only verify signatures are not affected: they accept a token until its `exp`.

@@ -54,6 +54,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   holds. The temporary lockout after wrong passwords changes nothing. Every change of such a status, by the
   directory sync, an unlock and an erasure request too, now drops the account's cached decisions
   ([#1113](https://github.com/ilpanich/axiam/issues/1113)).
+- **Breaking.** An access token that names an OAuth2 client ends with the client: deleting the client, by an
+  administrator, by itself (RFC 7592) or by the unused-client sweep, ends users' tokens issued through it on
+  REST and gRPC, at userinfo, introspection, token exchange and as a UMA `claim_token`, within about five
+  seconds. Rotating a service account's secret ends every token the account held before, in the same places;
+  the new optional field `tokens_valid_after` of a service account shows from when. gRPC `ValidateToken`
+  still checks the token alone. Schema migration v146
+  ([#1112](https://github.com/ilpanich/axiam/issues/1112)).
 
 ### Fixed
 

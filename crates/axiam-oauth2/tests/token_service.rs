@@ -3512,6 +3512,7 @@ fn make_service_account(
         description: None,
         client_id: "sa_deadbeefdeadbeefdeadbeefdeadbeef".into(),
         client_secret_hash: secret_hash,
+        tokens_valid_after: None,
         status,
         created_at: Utc::now(),
         updated_at: Utc::now(),

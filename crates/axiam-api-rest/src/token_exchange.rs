@@ -17,9 +17,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use axiam_auth::machine::MachineAdmission;
+use axiam_auth::machine::{MachineAdmission, TokenPrincipal};
 use axiam_auth::new_account::NewAccountGate;
-use axiam_auth::token::SubjectKind;
 use axiam_core::error::AxiamError;
 use axiam_core::models::federation::SubjectTokenUse;
 use axiam_core::models::permission::PermissionEffect;
@@ -91,10 +90,9 @@ where
     fn machine<'a>(
         &'a self,
         tenant_id: Uuid,
-        kind: SubjectKind,
-        subject: &'a str,
+        principal: TokenPrincipal<'a>,
     ) -> Pin<Box<dyn Future<Output = axiam_core::error::AxiamResult<()>> + Send + 'a>> {
-        self.machines.admit(tenant_id, kind, subject)
+        self.machines.admit(tenant_id, principal)
     }
 }
 

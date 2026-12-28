@@ -1690,7 +1690,8 @@ pub trait ServiceAccountRepository: Send + Sync {
         tenant_id: Uuid,
         pagination: Pagination,
     ) -> impl Future<Output = AxiamResult<PaginatedResult<ServiceAccount>>> + Send;
-    /// Regenerate client credentials; returns the new raw secret.
+    /// Regenerate client credentials; returns the new raw secret. Sets
+    /// [`ServiceAccount::tokens_valid_after`], which ends the tokens issued before.
     fn rotate_secret(
         &self,
         tenant_id: Uuid,

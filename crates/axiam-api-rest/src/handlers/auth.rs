@@ -1300,7 +1300,7 @@ pub async fn device_auth<C: Connection + Clone>(
 ) -> Result<HttpResponse, AxiamApiError> {
     let cert_auth = CertificateAuthenticated::extract::<C>(&req).await?;
 
-    let (tenant, account) = admit_device(&req, &state, &cert_auth).await?;
+    let (tenant, mut account) = admit_device(&req, &state, &cert_auth).await?;
 
     // H-152: the certificate is the credential, so this is a sign-in and it
     // mints a token: both events are asked, before the token exists.
@@ -1360,8 +1360,10 @@ pub async fn device_auth<C: Connection + Clone>(
             }
             return Err(error);
         }
-        admit_device(&req, &state, &cert_auth).await?;
+        (_, account) = admit_device(&req, &state, &cert_auth).await?;
     }
+    // #1112: a token issued in the second of a secret rotation is refused.
+    axiam_auth::machine::await_token_validity(&account).await?;
 
     // S-3 / DF-014: bind the token to the certificate that obtained it
     // (RFC 8705 §3.1). The device has just proved possession of a private key;

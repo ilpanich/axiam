@@ -1493,6 +1493,25 @@ async fn device_auth_asks_the_reactors() {
         assert_eq!(status, 401, "disabled during {event}: {body}");
         set_account(UserStatus::Active).await;
     }
+    // #1112: and the secret rotation, which ends tokens issued until its second
+    // is over. The certificate still signs in, with a token that is later.
+    let accounts = axiam_db::SurrealServiceAccountRepository::new(db.clone());
+    let rotate = {
+        let accounts = accounts.clone();
+        move || {
+            let accounts = accounts.clone();
+            async move {
+                accounts.rotate_secret(tenant_id, sa_uuid).await.unwrap();
+            }
+        }
+    };
+    let (status, body) = sign_in(event_gate::meanwhile(PRE_ISSUE, rotate).0).await;
+    assert_eq!(status, 200);
+    let device_token = body["access_token"].as_str().unwrap();
+    let issued = axiam_auth::token::validate_access_token(device_token, &auth).unwrap();
+    let account = accounts.get_by_id(tenant_id, sa_uuid).await.unwrap();
+    let ended = account.tokens_valid_after.expect("rotated").timestamp();
+    assert!(issued.0.iat > ended, "{} s before", ended - issued.0.iat);
     // B2: so is the certificate: revoked, expired, or bound to nobody any more.
     // The refusal is recorded, as the others are.
     let changed_certificates = async || {

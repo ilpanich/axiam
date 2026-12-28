@@ -46,6 +46,8 @@ pub struct ProtectionApiToken {
     /// The resource server's `client_id` — the token's `sub`, unparsed.
     pub client_id: String,
     pub tenant_id: Uuid,
+    /// The token's `iat`.
+    issued_at: i64,
 }
 
 impl actix_web::FromRequest for ProtectionApiToken {
@@ -71,8 +73,13 @@ impl actix_web::FromRequest for ProtectionApiToken {
                 // request: a suspended tenant's token is refused
                 // `403 tenant_suspended` for the rest of its lifetime. H-026:
                 // so is a deleted client's, `401`.
-                crate::extractors::auth::admit_client_token(&req, pat.tenant_id, &pat.client_id)
-                    .await?;
+                crate::extractors::auth::admit_client_token(
+                    &req,
+                    pat.tenant_id,
+                    &pat.client_id,
+                    pat.issued_at,
+                )
+                .await?;
                 Ok(pat)
             }
             .await;
@@ -135,6 +142,7 @@ fn extract_pat(req: &actix_web::HttpRequest) -> Result<ProtectionApiToken, Axiam
     Ok(ProtectionApiToken {
         client_id: claims.sub,
         tenant_id,
+        issued_at: claims.iat,
     })
 }
 
